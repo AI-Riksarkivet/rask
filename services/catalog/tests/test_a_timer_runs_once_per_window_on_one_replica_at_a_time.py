@@ -1,10 +1,7 @@
 """A fixed timer's work runs once per window, and on one replica at a time, however many replicas run its loop.
 
-Each replica's loop takes the timer's session lock on the catalog's database and claims the window in the timer's row
-(`catalog.services.timer_windows`). Two :class:`Timer` objects on one pool stand for two replicas: each lock is taken on
-a login of its own, as two pods' are, and the pool is of ONE connection, so a lock held across work that took a pooled
-connection would starve the other replica's read and fail it. A test waits for a window exactly as long as the timer's
-own turn says the next one is away.
+Two `Timer` objects on one pool stand for two replicas, since each takes its lock on a login of its own. The pool has one
+connection, so a timer that held it across its work would starve the other's read and fail the test.
 """
 
 import asyncio
@@ -33,7 +30,7 @@ PERIOD = 0.3
 
 @pytest_asyncio.fixture
 async def pool(postgres: PostgresServer, postgres_database: PostgresDatabase, catalog_credential: IssuedCredential, tmp_path: Path) -> AsyncIterator[Database]:
-    """The catalog's pool of ONE connection on this test's database, opened on the test's loop as a replica's is on its own."""
+    """The catalog's pool of one connection on this test's database, opened on the test's loop."""
     database = open_database(
         pool_settings(postgres, postgres_database, tmp_path / "credential", catalog_credential, role=ROLES.catalog), application_name="catalog-timers"
     )
@@ -53,11 +50,10 @@ def _replica(database: Database, ran: list[str], *, name: str = "relay", holder:
 
 
 async def _next_window(timer: Timer, after: Turn) -> Turn:
-    """The timer's first turn in a window that began after ``after``'s: the loop's own waiting, bounded.
+    """The timer's first turn in a window that began after `after`'s.
 
-    A wait is measured on the monotonic clock and a window on the database's, so a turn taken exactly when the wait ends
-    can still find the old window; the loop then waits what that turn says, as this does. A window of another length
-    can begin before ``after``'s and hold it, and that window is served.
+    A wait runs on the monotonic clock and a window on the database's, so a turn taken exactly when the wait ends can still
+    find the old window. It then waits again, as the timer's loop does.
     """
     deadline = monotonic() + 10
     turn = after
@@ -98,9 +94,8 @@ def _gauge(reader: InMemoryMetricReader) -> float:
 async def test_a_replica_whose_work_runs_holds_every_other_replica_off_until_it_ends(
     pool: Database, postgres_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The lock is the database's, held on a login of the holder's own across its work: the next window finds it held and
-    runs nothing, and the first turn after the work ended runs the window it is in. A turn held off reports the window the
-    row last recorded, so a tick that never ends ages its timer into the stopped alert."""
+    """A turn held off reports the window last claimed. Work that never ends then makes the timer look old, which is what the
+    alert for a stopped timer reads."""
     reader = InMemoryMetricReader()
     monkeypatch.setattr(timer_windows, "_last_claimed", MeterProvider(metric_readers=[reader]).get_meter("lance.timers").create_gauge("timer.last_claimed"))
     ran: list[str] = []
@@ -115,8 +110,8 @@ async def test_a_replica_whose_work_runs_holds_every_other_replica_off_until_it_
     two = _replica(pool, ran, holder="pod-2")
     running = asyncio.create_task(one.turn())
     await asyncio.wait_for(started.wait(), timeout=10)
-    # The window the holder claimed, as its row records it before its work starts: a turn of the other replica's would be
-    # no anchor, since one the database did not answer under load names no window.
+    # The window is read from the holder's row. A turn of the other replica's names none when the database, under load, did
+    # not answer it.
     with psycopg.connect(postgres_database.url) as connection:
         claimed = connection.execute("SELECT window_start FROM rask.timer_windows WHERE timer = 'relay'").fetchone()
     assert claimed is not None
@@ -135,8 +130,8 @@ async def test_a_replica_whose_work_runs_holds_every_other_replica_off_until_it_
 
 @pytest.mark.asyncio
 async def test_work_whose_lock_the_server_ended_is_cancelled_and_another_replica_runs(pool: Database, postgres_database: PostgresDatabase) -> None:
-    """A lock ends with its session, and the server may end a session under a running tick (an operator's terminate, a
-    failover): the holder cancels its work rather than run beside the replica that takes the lock next."""
+    """The lock ends with its session, and a failover or an operator may end that while the work runs. Work that went on would
+    run beside the next replica's."""
     cancelled, started = asyncio.Event(), asyncio.Event()
 
     async def long_work() -> None:
@@ -163,8 +158,8 @@ async def test_work_whose_lock_the_server_ended_is_cancelled_and_another_replica
 async def test_a_servers_idle_session_limit_leaves_a_held_lock_standing(
     postgres: PostgresServer, postgres_database: PostgresDatabase, catalog_credential: IssuedCredential, tmp_path: Path
 ) -> None:
-    """The lock's login sits idle between the holder's asks while its work runs; a limit a platform puts on idle sessions
-    would end it, and with it the lock, under every tick longer than the limit."""
+    """The lock's session is idle while the work runs, so a platform's limit on idle sessions would end the lock under any work
+    longer than the limit."""
     with psycopg.connect(postgres_database.url, autocommit=True) as connection:
         connection.execute(sql.SQL("ALTER DATABASE {} SET idle_session_timeout = '200ms'").format(sql.Identifier(postgres_database.name)))
     database = open_database(
@@ -228,7 +223,7 @@ async def test_work_that_fails_keeps_the_timer_and_runs_again_next_window(pool: 
 
 @pytest.mark.asyncio
 async def test_each_run_of_a_timers_work_is_timed_by_timer_and_by_how_it_ended(pool: Database, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A turn that ran no work (another replica's window) records no time: the histogram's count is the work's runs."""
+    """A turn that ran no work records no time, so the histogram counts runs."""
     reader = InMemoryMetricReader()
     histogram = MeterProvider(metric_readers=[reader]).get_meter("lance.timers").create_histogram("timer.work.duration", unit="s")
     monkeypatch.setattr(timer_windows, "_work_duration", histogram)
@@ -253,8 +248,7 @@ async def test_each_run_of_a_timers_work_is_timed_by_timer_and_by_how_it_ended(p
 
 @pytest.mark.asyncio
 async def test_a_period_changed_in_git_is_due_at_its_own_next_window(pool: Database) -> None:
-    """The row names its window by when it began, so a claim made under another period is judged on the database's
-    clock, never on a count of windows of another length."""
+    """The row names a window by when it began. Numbered windows would mean something else once the period changes."""
     ran: list[str] = []
     short = await _replica(pool, ran, holder="pod-1", period=0.2).turn()
     assert short.outcome is Outcome.RAN
@@ -280,8 +274,8 @@ async def test_a_window_the_database_will_not_read_runs_nothing_and_is_read_agai
 
 @pytest.mark.asyncio
 async def test_the_loop_takes_turn_after_turn_until_it_is_cancelled(pool: Database, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every outcome's series of the turn counter exists from the loop's start, the ones that never happen at 0: an
-    alert reads a counter's increase, and a series born at a timer's first failed turn would show none."""
+    """Every outcome's counter exists from the start, at 0. An alert reads an increase, and a series that begins with the first
+    failed turn shows none."""
     reader = InMemoryMetricReader()
     monkeypatch.setattr(timer_windows, "_turns", MeterProvider(metric_readers=[reader]).get_meter("lance.timers").create_counter("timer.turns"))
     ran: list[str] = []
@@ -293,8 +287,7 @@ async def test_the_loop_takes_turn_after_turn_until_it_is_cancelled(pool: Databa
             fourth_run.set()
 
     loop = asyncio.create_task(Timer("relay", period=0.1, work=work, database=pool, holder="pod-1").run())
-    # A turn is counted once its work has returned, so the fourth run starting is the loop's own sign that three turns
-    # ended and were counted.
+    # A turn is counted once its work has returned, so when the fourth run starts three turns have been counted.
     await asyncio.wait_for(fourth_run.wait(), timeout=30)
     still_turning = not loop.done()
     loop.cancel()
@@ -308,8 +301,7 @@ async def test_the_loop_takes_turn_after_turn_until_it_is_cancelled(pool: Databa
         for point in data.resource_metrics[0].scope_metrics[0].metrics[0].data.data_points
         if isinstance(point, NumberDataPoint)
     }
-    # A turn taken as its wait ends can still find the window this replica ran, which counts as claimed before the
-    # turn: `elsewhere` is there from the start and may have risen.
+    # A turn taken just as its wait ends can still find the window this replica ran, so `elsewhere` may have risen.
     assert set(turns) == {"ran", "failed", "elsewhere", "held", "unread"}
     assert {outcome: turns[outcome] for outcome in ("failed", "held", "unread")} == {"failed": 0, "held": 0, "unread": 0}
     assert turns["ran"] >= 3
@@ -317,8 +309,8 @@ async def test_the_loop_takes_turn_after_turn_until_it_is_cancelled(pool: Databa
 
 @pytest.mark.asyncio
 async def test_a_window_dated_more_than_a_period_past_the_databases_clock_is_claimed_over(pool: Database, postgres_database: PostgresDatabase) -> None:
-    """A row ahead of the database's own time was claimed on a clock that has since gone back (a failover to a server
-    whose clock lags): honoured, it would hold every replica off until the time passed it."""
+    """A failover to a server whose clock lags leaves a window dated in the future. Honoured, it would hold every replica off
+    until that time came."""
     ran: list[str] = []
     with psycopg.connect(postgres_database.url, autocommit=True) as connection:
         connection.execute(

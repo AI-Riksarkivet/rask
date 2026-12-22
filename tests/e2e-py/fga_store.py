@@ -1,9 +1,6 @@
-"""The catalog's OpenFGA store, read directly, for a claim about the tuples it holds.
+"""The tuples the catalog's OpenFGA store holds, read directly, since no catalog door lists them to a tenant.
 
-No catalog door lists a store's raw tuples to a tenant, so a leg holding a door to the tuples it seeds, or a refused call
-to the tuples it leaves, reads the store itself, as the model hook's ServiceAccount (the run's `fga-token`
-credential, [[XC-077]]). The store is `LANCE_E2E_FGA_STORE_ID` when the runner pinned one, else the newest store named
-`lance-catalog` (`fga_provision.newest_store`), the rule the hook and every service share ([[LH-201]]).
+The store is `LANCE_E2E_FGA_STORE_ID` where the run names one, else the newest of its name, as every service picks it.
 """
 
 import os
@@ -32,7 +29,7 @@ def _store() -> tuple[dict[str, str], str]:
 
 
 def read(**query: object) -> list[dict[str, Any]]:
-    """Every tuple the store answers ``query`` with, across every page of the read."""
+    """Every tuple the store answers `query` with, across every page of the read."""
     headers, store = _store()
     tuples: list[dict[str, Any]] = []
     continuation = ""
@@ -48,6 +45,8 @@ def read(**query: object) -> list[dict[str, Any]]:
 
 
 def tuples_on(obj: str) -> frozenset[tuple[str, str, str]]:
-    """Each tuple the store holds on ``obj``, as ``(user, relation, timestamp)``: a reading that does not depend on the
-    order the store reads in, and still tells a tuple written again from the one that stood."""
+    """Each tuple the store holds on `obj`, as `(user, relation, timestamp)`.
+
+    The timestamp tells a tuple deleted and written again from one left alone.
+    """
     return frozenset((held["key"]["user"], held["key"]["relation"], held["timestamp"]) for held in read(tuple_key={"object": obj}))

@@ -1,42 +1,20 @@
-"""Closes-when (a) of [[LH-494]] (ADR 0198): a commit's pass costs a fixed handful of store requests, and an idle estate
-costs what is due, never a read of every table.
+"""What maintenance costs in requests to the store, as the estate and its tables grow.
 
-Counted on the wire, at two estate sizes: the real catalog and what maintenance's worker stands on over one moto store, maintenance's
-requests passing through `store_requests.counted`, since Lance's and pyarrow's native S3 clients go through no Python
-hook. Each table is a catalog table of three commits and three fragments, and a commit's pass is measured after the pass
-before that commit.
-
-* **A commit's pass** (`table_pass.run_table_pass`) reads its claim, its trash record, its namespace's warehouse, the rows of
-  its bucket's ``__manifest`` naming it and its namespace, the claim on its bucket and its own datasets, each by key, and
-  the policy that governs it in one query of the catalog's database: the same number of store requests at 4 tables as at
-  12, and once eight more warehouses and a policy on every other table are there, since a pass that listed the registries
-  would read each record. The files its commits recorded are rows of the catalog's database, read in one query
-  (`lakehouse.records.committed_files.of_table`) and checked against one listing of its root. The pass opens
-  each dataset once before its expiry and once after, and asks Lance's count of its reclaimable versions once where it
-  holds no vend. Measured 2026-11-29: 46 for a table of 4 versions, and 158 for one of 25. What still grows with a table is Lance's
-  own cleanup accounting, which reads each retained version's manifest (`explain_cleanup_old_versions` and `versions`,
-  [[LH-562]]), bounded by the table's retention.
-* **An idle estate** runs, besides each table's own schedule (its recheck, a day out), only the hourly audit
-  (`audit.run_audit`): it opens no table, and grows with the estate by at most one request per table, the claim record its
-  drift report reads, which its backstop reuses to find a table whose schedule was lost. Measured: about 1 request per
-  table. The orphan scan, which opens every table, is the daily scan's (owner, 2026-11-09). Owner, 2026-11-09, through
-  the multi-question tool: an idle table costs about one request an hour and one pass a day, and nothing walks the
-  estate's files; a commit's pass costs a fixed handful plus Lance's own cleanup accounting.
-* **Each maintenance process** reads its store's root once a health round (`lakehouse.process.health`, every 5 s) for its
-  `/readyz`: one request of the process's own, whatever the estate, and no pass's. Here maintenance runs on what its
-  worker stands on and keeps no health watch, so no round lands inside a window the test counts (measured 2026-11-12:
-  one landing in a pass's window cost it 51).
+The requests are counted by a proxy in front of the store, because the S3 clients inside Lance and pyarrow cannot be
+observed from Python.
 """
 
 import uuid
 from collections import Counter
 from datetime import datetime
+from functools import partial
 from typing import Any, cast
 
 import pytest
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.database import Database
+from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.naming import UUID_PROPERTY
 from maintenance.core.config import get_settings as maintenance_settings
 from maintenance.services.audit import run_audit
@@ -50,16 +28,15 @@ from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
 from tests.integration.store_requests import CountedStore, StoreRequest, counted
 
 
-#: The most a pass may cost: what one table's datasets, its records and its bucket's manifest need, with headroom for a
-#: pylance that reads a little differently. A pass that read every table would cost a multiple of the estate.
+#: The most requests a pass may cost, with some room for a pylance that reads a little differently.
 _PASS_CEILING = 80
-#: The most a pass of a table of 25 versions may cost: one open of the dataset before its expiry and one after, and one
-#: count of its reclaimable versions, which reads every retained manifest; a second count would cost 25 reads more.
+#: The same for a table of 25 versions, which cost 101 when measured. Lance reads the manifest of every version it lists or
+#: counts, so this part grows with the versions a table keeps.
 _PASS_AT_25_VERSIONS = 160
 
 
 class _IdleQueue:
-    """An idle estate's queue: a schedule holds every table's pass and check but one's, whose schedules were lost. `TaskQueue`'s signatures."""
+    """A queue that holds the next pass and the next check of the tables in `scheduled`, and records what is added."""
 
     def __init__(self, scheduled: list[TableTask]) -> None:
         self._scheduled = scheduled
@@ -79,7 +56,7 @@ class _IdleQueue:
 
 
 class _Estate:
-    """One warehouse's raw namespace, grown a table at a time through the catalog's doors."""
+    """A warehouse with one namespace, to which a test adds tables through the catalog."""
 
     def __init__(self, both: TwoServices, store: CountedStore, *, database: Database) -> None:
         self.both = both
@@ -89,7 +66,6 @@ class _Estate:
         ok = both.catalog.post("/management/v1/projects", json={"id": "acme"})
         assert ok.status_code == 200, ok.text
         warehouse = f"wh-{uuid.uuid4().hex[:6]}"
-        #: The warehouse's raw namespace, the parent of every table grown here.
         self.raw = f"{warehouse}$raw"
         for path, body in (
             ("/management/v1/warehouses", {"id": warehouse, "project": "acme"}),
@@ -99,7 +75,7 @@ class _Estate:
             assert answer.status_code == 200, answer.text
 
     def grow(self, to: int) -> None:
-        """Tables made until there are ``to``, each of three commits."""
+        """Creates tables of three commits each until there are `to` tables."""
         while len(self.tables) < to:
             table = f"{self.raw}$t{len(self.tables)}"
             for door in ("create", "insert", "insert"):
@@ -108,7 +84,7 @@ class _Estate:
             self.tables.append(TableTask(uuid=str(described["properties"][UUID_PROPERTY]), location=str(described["location"])))
 
     def crowd(self, warehouses: int, *, spared: set[int]) -> None:
-        """``warehouses`` more warehouses of the project, and a policy set on every table but those ``spared``."""
+        """Creates `warehouses` more warehouses, and sets a policy on every table except those in `spared`."""
         for _ in range(warehouses):
             answer = self.both.catalog.post("/management/v1/warehouses", json={"id": f"wh-{uuid.uuid4().hex[:6]}", "project": "acme"})
             assert answer.status_code == 200, answer.text
@@ -117,12 +93,11 @@ class _Estate:
             assert answer.status_code == 200, answer.text
 
     def deepen(self, table: int, commits: int) -> None:
-        """The ``table``-th table given ``commits`` more commits."""
         for _ in range(commits):
             self._commit(f"{self.raw}$t{table}", "insert")
 
     def a_commits_pass(self, table: int) -> list[StoreRequest]:
-        """What the ``table``-th table's pass asked the store for one more commit, its pass before that commit already run."""
+        """Returns the store requests of the pass that follows one new commit. A first pass takes care of older commits."""
         self._pass(table)
         self._commit(f"{self.raw}$t{table}", "insert")
         self.store.taken()
@@ -139,8 +114,10 @@ class _Estate:
         assert [result.error for result in outcome.results] == [None], outcome
 
     def audited(self) -> list[StoreRequest]:
-        """What one hourly audit of the idle estate asked the store, which queues the pass of the one table whose schedule
-        was lost, at the location its announcement would name."""
+        """Returns the store requests of one hourly audit.
+
+        The last table is missing from the queue, so the audit has to find it and queue its pass.
+        """
         *scheduled, lost = self.tables
         queue = _IdleQueue(scheduled)
         self.store.taken()
@@ -148,12 +125,13 @@ class _Estate:
         assert portal is not None, "the maintenance client was never entered"
         with catalog_doors(self.both.catalog):
             database = app_of(self.both.maintenance).state.database
-            out: dict[str, Any] = portal.call(lambda: run_audit(maintenance_settings(), queue=cast(TaskQueue, queue), database=database))
+            audit = partial(run_audit, maintenance_settings(), queue=cast(TaskQueue, queue), control=NoopControlEmitter(), database=database)
+            out: dict[str, Any] = portal.call(audit)
         assert (out["unscheduled"], queue.queued) == ({"tables": 1, "trash": 0, "checks": 1}, [Task(kind="table", uuid=lost.uuid, location=lost.location)])
         return self.store.taken()
 
     def opened(self, seen: list[StoreRequest]) -> list[StoreRequest]:
-        """The requests among ``seen`` that read inside one of the tables."""
+        """Returns the requests in `seen` that read inside one of the tables."""
         keys = [table.location.removeprefix("s3://").split("/", 1) for table in self.tables]
         return [
             request
@@ -167,15 +145,18 @@ class _Estate:
 def test_a_commits_pass_costs_a_fixed_handful_and_an_idle_estate_opens_no_table(
     moto_url: str, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database
 ) -> None:
+    """A pass must not cost more because there are more tables, warehouses or policies. The hourly audit may cost one
+    request more for each table."""
     with counted(moto_url) as store:
         env = {"MAINTENANCE_CATALOG_URL": CATALOG_URL, "MAINTENANCE_S3_ENDPOINT": store.url}
+        # Maintenance runs without its periodic health check here, whose requests to the store would be counted too.
         with catalog_and_maintenance(moto_url, monkeypatch, env=env) as both:
             estate = _Estate(both, store, database=maintenance_database)
             estate.grow(4)
             small_pass, small_audit = estate.a_commits_pass(0), estate.audited()
             estate.grow(12)
             large_pass, large_audit = estate.a_commits_pass(4), estate.audited()
-            # A table measured for the first time, as the fifth was: a second pass of the fifth would read one more commit.
+            # A table not measured before: the one measured above has one commit more by now, and costs more for it.
             estate.crowd(8, spared={5})
             crowded_pass = estate.a_commits_pass(5)
             estate.deepen(0, 8)

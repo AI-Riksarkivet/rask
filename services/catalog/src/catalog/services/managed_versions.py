@@ -1,27 +1,22 @@
-"""The catalog's ``CreateTableVersion``: judge a client-staged manifest, then finalize it ([[LH-471]], ADR 0157).
+"""`CreateTableVersion`: judges the manifest a client staged for its commit, then makes it the table's next version.
 
-Under ``managed_versioning`` a stock writer puts its data, transaction and deletion files and a staged
-``_versions/<n>.manifest-<uuid>`` (under ``tree/<branch>/`` for a commit on a branch, [[LH-490]]), and asks the catalog
-to finalize it. The catalog judges the version that manifest describes before anything is final, so a refusal leaves
-the ref at its version.
+The client has already written its files and a staged manifest, `_versions/<n>.manifest-<uuid>`. A refusal changes nothing
+of the table.
 
-pylance opens no staged manifest, but it opens a DETACHED one: ``_versions/d<id>.manifest`` with the top bit of ``id``
-set is read by ``lance.dataset(location, version=id)`` and never becomes the latest version. The staged manifest is
-copied there with one change, its ``version`` field set to ``id``: Lance refuses a manifest whose own version is not
-the one asked for (measured on pylance 13.0.0, "Version not found" for an unchanged copy), and a create has no
-committed version to ``checkout_version`` from. The copy is judged through pylance and deleted whatever the verdict. The finalize is
-the backend's own put-if-not-exists (``create_table_version`` of the ``dir`` namespace), so two writers racing for one
-version number meet the store's arbitration, not the catalog's.
+pylance cannot open a staged manifest, but it opens a detached one, `_versions/d<id>.manifest`, which never becomes the
+latest version. So `stage` writes the manifest there with its `version` field set to `<id>`, because Lance refuses a
+manifest that states another version than the one asked for. Judge that copy, then delete it with `discard`.
 """
 
 import json
 import logging
-from collections import Counter
 from collections.abc import Callable, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Final
 
 import lance
+import numpy as np
+import numpy.typing as npt
 import pyarrow as pa
 import pyarrow.fs as pafs
 from lance.fragment import DataFile
@@ -65,41 +60,33 @@ log = logging.getLogger(__name__)
 
 
 class CommitRef(BaseModel):
-    """The ref a stock client's staged commit continues: main, or a branch of the table rooted at ``table_location``.
+    """The ref a commit continues: main, or a branch of the table."""
 
-    A branch keeps its own version history, data, transaction, deletion and index files under ``tree/<name>/``
-    (``lance_docs/lance/format/table/branch_tag.md`` § Branch Dataset Layout; measured on pylance 13.0.0, a stock client stages a branch
-    commit there and names the branch in ``CreateTableVersion``), and reads its parent's files through bases on the
-    table's root.
-    """
-
+    #: The table's root, for a branch too.
     table_location: str
+    #: `None` for main.
     branch: str | None = None
-    #: The branch's incarnation (pylance's ``branch_identifier``), ``None`` for main.
+    #: pylance's `branch_identifier`, which differs for a branch created again under the same name. `None` for main.
     identifier: str | None = None
 
     @property
     def key(self) -> str:
-        """The key the commit reconciler reads the ref by (:func:`commit_rows.ref_key`)."""
+        """The ref's key in the catalog's commit rows."""
         return commit_rows.ref_key(self.branch, self.identifier)
 
     @property
     def location(self) -> str:
-        """Where the ref's own versions and files live: the table's root, or its ``tree/<branch>``."""
+        """Where the ref's own versions and files are: the table's root, or `tree/<branch>` beneath it."""
         root = self.table_location.rstrip("/")
         return root if self.branch is None else f"{root}/{BRANCH_CONTAINER}/{self.branch}"
 
 
 def commit_ref(table_location: str, so: StorageOptions, branch: str | None) -> CommitRef:
-    """The ref ``branch`` names on the table rooted at ``table_location``: main for ``None``, else a branch it lists.
-
-    A branch is created through ``CreateTableBranch``, which writes its ref; a stock client's own ``create_branch``
-    commits a ``Clone`` here and then writes ``_refs/branches/<name>.json`` itself (Lance ``rust/lance/src/dataset.rs``
-    ``create_branch`` at v13.0.0), and no writer is vended a put under ``_refs/``.
+    """The ref that `branch` names on a table: main for `None`.
 
     Raises:
-        TableBranchNotFoundError: The table lists no branch named ``branch``.
-        ServiceUnavailableError: The object store did not answer, which says nothing about the table's branches.
+        TableBranchNotFoundError: The table has no such branch. A commit cannot create one.
+        ServiceUnavailableError: The object store did not answer.
     """
     if branch is None:
         return CommitRef(table_location=table_location)
@@ -113,11 +100,9 @@ def commit_ref(table_location: str, so: StorageOptions, branch: str | None) -> C
 
 
 def _listed_branches(table_location: str, so: StorageOptions) -> dict[str, object]:
-    """The branches the table lists, each with what pylance lists of it; none when it has no readable dataset, from which
-    no branch was ever taken.
+    """The table's branches by name, or none when it has no readable dataset.
 
-    A store that did not answer raises rather than reading as no branches ([[LH-247]]): pylance reports it as the same
-    bare error as an absent dataset.
+    pylance raises the same error types for an absent dataset and a store that did not answer, so the two are told apart.
     """
     try:
         return dict(open_dataset(table_location, storage_options=so.in_clear() or None, session=shared_lance_session()).branches.list() or {})
@@ -128,49 +113,49 @@ def _listed_branches(table_location: str, so: StorageOptions) -> dict[str, objec
 
 
 class StagedVersion(BaseModel):
-    """A staged manifest planted as a detached version, and what its transaction says."""
+    """A staged manifest, copied so that it can be judged and finalized, with what it states."""
 
-    #: The ref's own location (:attr:`CommitRef.location`), where its versions and the files it adds live.
+    #: The ref's own location, where its versions and the files it adds are.
     location: str
-    #: The table's root, which the ref's bases are judged against.
+    #: The table's root.
     table_location: str
-    #: ``None`` for main.
+    #: `None` for main.
     branch: str | None = None
+    #: The detached copy to judge.
     detached_id: int
-    #: The catalog-written copy the backend finalizes from: the writer can put over its own staged key until the
-    #: finalize, and the write tier's explicit Deny on ``_versions/*.manifest`` keeps it off this one.
+    #: The unchanged copy to finalize. The writer can overwrite its own staged manifest at any time, but its credential is
+    #: denied a put of `_versions/*.manifest`, so what is finalized is what was judged.
     finalize_id: int
-    #: The writer's staged manifest, which the backend no longer consumes: deleted once the version lands.
+    #: The writer's own staged manifest.
     staged_uri: str
     version: int
+    #: The name of the Lance operation.
     operation: str
-    #: The staged transaction's properties, where a stock writer names its run (:mod:`catalog.core.run_context`).
+    #: The properties of the staged transaction, where a writer names its run.
     properties: dict[str, str] = {}
-    #: The staged transaction's own uuid, canonical, which keys the author the catalog records for the commit (ADR 0187).
+    #: The transaction's uuid, under which the commit's author is recorded.
     transaction_uuid: str = ""
-    #: The :func:`commit_rows.manifest_digest` of the bytes the finalize lands, which the author record names.
+    #: The `commit_rows.manifest_digest` of the finalize copy.
     manifest_digest: str = ""
-    #: The version the staged transaction was planned on, which names its transaction file.
+    #: The version the transaction was planned on.
     read_version: int = 0
-    #: The staged manifest's ``max_fragment_id``, ``None`` when it states none.
+    #: `None` when the manifest states none.
     max_fragment_id: int | None = None
-    #: The staged manifest's ``next_row_id``, ``None`` when it states none.
+    #: `None` when the manifest states none.
     next_row_id: int | None = None
-    #: A ``CreateIndex`` that only updates indices the table already has (:func:`updates_existing_indices`): what
-    #: ``optimize_indices`` commits, which a maintainer may stage as well as a writer.
+    #: The result of `updates_existing_indices`.
     updates_existing_indices: bool = False
 
     @property
     def creates(self) -> bool:
-        """The table's first version: there is no committed version for it to follow."""
+        """Whether this is the table's first version."""
         return self.branch is None and self.version == 1
 
 
 def _staged_uri(location: str, manifest_path: str) -> str:
-    """The staged manifest's URI, refusing any path but one staged name directly under the ref's ``_versions/``.
+    """The URI of a staged manifest; refuses a path that is not a staged name directly under the ref's `_versions/`.
 
-    pylance sends ``manifest_path`` as an object-store path (measured on 13.0.0: the ref's path with no scheme and
-    no leading slash, then ``_versions/<n>.manifest-<uuid>``), so it is compared in that form.
+    pylance sends the path without a scheme and without a leading slash.
     """
     root = location.rstrip("/")
     prefix = f"{table_objects.object_store_path(root)}/_versions/"
@@ -181,16 +166,12 @@ def _staged_uri(location: str, manifest_path: str) -> str:
 
 
 def _latest_version(location: str, so: StorageOptions) -> int:
-    """The ref's latest committed version, 0 for a declared table with none.
-
-    Only an open that fails asks the store whether the ref holds a committed version (:func:`table_objects.holds_a_version`,
-    [[LH-528]]), which no staged manifest counts as: a declared table's first commit is staged beside it.
+    """The ref's latest committed version, or 0 when it has none.
 
     Raises:
-        ServiceUnavailableError: The object store did not answer, which says nothing about the ref's versions ([[LH-545]]).
-        InternalError: The ref holds a committed version that does not open, a state of the table's own the spec answers
-            18 for (`lance_docs/ns_catalog/namespace/operations/errors.md`). Read as none, the version after it would be
-            the slot a reclaimed version 1 left, which the finalize's put-if-not-exists fills as a create.
+        ServiceUnavailableError: The object store did not answer.
+        InternalError: The ref has a committed version that does not open. Answering 0 would let a commit take version 1
+            again on a table whose old versions were cleaned up.
     """
     try:
         return int(open_dataset(location, storage_options=so.in_clear() or None, session=shared_lance_session()).version)
@@ -208,10 +189,21 @@ def _write(location: str, so: StorageOptions, name: str, *, body: bytes) -> None
         sink.write(body)
 
 
+def _plant_or_discard(location: str, so: StorageOptions, bodies: dict[int, bytes]) -> None:
+    """Write each manifest of `bodies` as a detached one under its id. Deletes all of them before it raises.
+
+    One left behind could stay for good, because Lance's cleanup keeps detached manifests.
+    """
+    try:
+        for planted, body in bodies.items():
+            _write(location, so, manifest_names.detached_name(planted), body=body)
+    except BaseException:
+        _discard(location, so, *bodies)
+        raise
+
+
 class VersionTakenError(ConcurrentModificationError):
-    """Another writer took the version a staged commit names before the catalog judged it: the spec's 409 for a version that
-    exists (``lance_docs/ns_catalog/spec.yaml`` CreateTableVersion), and a lost race whose writer is handed the ref's next
-    turn ([[LH-259]])."""
+    """Another writer committed the version first. The transaction and operation are kept so its writer can get the next turn."""
 
     def __init__(self, message: str, *, transaction_uuid: str, operation: str) -> None:
         super().__init__(message)
@@ -220,29 +212,30 @@ class VersionTakenError(ConcurrentModificationError):
 
 
 def writer_turn(caller: str | None, transaction_uuid: str, operation: str) -> commit_turns.Writer | None:
-    """The stock writer a staged commit's turn is handed to: its verified caller and the uuid of the transaction it staged,
-    which pylance keeps when it stages the commit again ([[LH-259]]). ``None`` for a ``Merge``, which pylance never stages
-    again: Lance answers a Merge that lost to any write of data as a conflict its application re-runs
-    (``lance_docs/lance/format/table/transaction.md`` § Merge Compatibility), so a turn handed to it only holds the ref's
-    other writers (measured on pylance 13.0.0 beside the catalog's ``/insert`` appending in a tight loop: 30 s)."""
+    """The writer that gets the ref's next commit turn if this commit loses its race. pylance retries under the same uuid.
+
+    `None` for a `Merge`, which pylance does not retry: a turn kept for it would only make the ref's other writers wait.
+    """
     if operation == "Merge":
         return None
     return commit_turns.Writer(caller=caller or "", transaction=transaction_uuid)
 
 
 def stage(ref: CommitRef, so: StorageOptions, request: CreateTableVersionRequest) -> StagedVersion:
-    """Read the staged manifest ``request`` names once, plant it for judging and for the finalize, and read its operation.
+    """Copy the staged manifest that a request names, once to judge and once to finalize, and read what it states.
 
-    The request must name the version after the ref's latest and say so in the manifest's own ``version`` field: a
-    put into an older slot a cleanup emptied would rewrite history, and a manifest whose version is not its slot's is
-    one Lance refuses to read. The caller must :func:`discard` once judged, whatever the verdict.
+    The version must be the one after the ref's latest. An older number may be free because a cleanup removed that
+    version, and filling it would rewrite history.
+
+    Call `discard` once the version is judged, and `refuse` too if it does not go on to `finalize`. When this raises, it has
+    deleted both copies.
 
     Raises:
-        InvalidInputError: The manifest path is not a staged manifest under the ref, it is not a Lance manifest, it
-            cannot be opened, or its version lies beyond the one after the ref's latest.
-        VersionTakenError: Another writer took the version it names: the ref's latest is that version or a later one.
-        ServiceUnavailableError: The object store did not answer reading the ref's latest version or the staged version.
-        InternalError: The ref holds a committed version that does not open, so no version can follow it.
+        InvalidInputError: The path names no staged manifest of the ref, the manifest is too large or cannot be opened, or
+            its version does not follow the latest one.
+        VersionTakenError: The ref already has this version.
+        ServiceUnavailableError: The object store did not answer.
+        InternalError: The ref's latest version does not open, so no commit can follow it.
     """
     location = ref.location
     staged = _staged_uri(location, request.manifest_path)
@@ -254,14 +247,12 @@ def stage(ref: CommitRef, so: StorageOptions, request: CreateTableVersionRequest
     manifest = _staged_manifest(location, so, staged, manifest_path=request.manifest_path)
     stated = manifest_bytes.varint_field(manifest_bytes.manifest_message(manifest), manifest_bytes.VERSION_FIELD)
     detached_id, finalize_id = manifest_bytes.detached_id(), manifest_bytes.detached_id()
-    _write(location, so, manifest_names.detached_name(detached_id), body=manifest_bytes.with_manifest_version(manifest, detached_id))
-    _write(location, so, manifest_names.detached_name(finalize_id), body=manifest)
+    _plant_or_discard(location, so, {detached_id: manifest_bytes.with_manifest_version(manifest, detached_id), finalize_id: manifest})
     transaction = _planted_transaction_or_discard(location, so, detached_id=detached_id, finalize_id=finalize_id)
     operation = type(transaction.operation).__name__
     if operation == lance.LanceOperation.BaseOperation.__name__:
         operation = _unmodelled_operation(manifest) or operation
-    # Taken first: the version a writer staged went to another writer whatever the manifest states, and the handed turn
-    # names the transaction the writer will stage again ([[LH-259]]).
+    # Checked only now, because the error names the transaction, which had to be read first.
     if request.version <= latest:
         _discard(location, so, detached_id, finalize_id)
         raise VersionTakenError(
@@ -298,11 +289,14 @@ def stage(ref: CommitRef, so: StorageOptions, request: CreateTableVersionRequest
 
 
 def updates_existing_indices(operation: lance.LanceOperation.BaseOperation, existing: Sequence[IndexDescription]) -> bool:
-    """Whether a ``CreateIndex`` only updates indices the table already has: it adds at least one index, each keeps the
-    name, fields and type (its details' type url) of one of ``existing``, the indices of the version it follows, and
-    every segment it removes is one of those indices'. That is the shape of every ``optimize_indices``, whether it
-    appends a segment, merges segments or retrains (measured on pylance 15.0.0, 2026-12-03). A new index adds a new
-    name, an index replaced by another type changes its type url, and a drop adds nothing, so each stays a writer's.
+    """Whether a commit only updates indices the table already has, as pylance's `optimize_indices` does.
+
+    A maintainer may commit that; creating, dropping or replacing an index takes a writer. So every index it adds must have
+    the name, fields and type of one in `existing`, and it may remove segments of those indices only.
+
+    Args:
+        operation: The operation of the staged transaction.
+        existing: The indices of the version the commit follows.
     """
     if not isinstance(operation, lance.LanceOperation.CreateIndex) or not operation.new_indices:
         return False
@@ -320,8 +314,7 @@ def updates_existing_indices(operation: lance.LanceOperation.BaseOperation, exis
 
 
 def _indices_at(location: str, so: StorageOptions, version: int, *, discard: tuple[int, int]) -> list[IndexDescription]:
-    """The indices of the ref at ``version``, the one a staged version follows. A store that does not answer discards both
-    planted versions and is unavailable; a version that does not open is the catalog's ([[LH-471]], as :func:`_latest_version`)."""
+    """The ref's indices at `version`. Deletes the two copies in `discard` before it raises."""
     try:
         return list(open_dataset(location, version=version, storage_options=so.in_clear() or None, session=shared_lance_session()).describe_indices())
     except (OSError, ValueError) as exc:
@@ -334,18 +327,29 @@ def _indices_at(location: str, so: StorageOptions, version: int, *, discard: tup
         raise
 
 
+#: The most bytes a staged manifest may hold, since it is read and copied in memory. An append of 100,000 fragments of
+#: 20 columns takes 26 MiB (pylance 15.0.0).
+MAX_STAGED_MANIFEST_BYTES: Final = 64 * 1024 * 1024
+
+
 def _staged_manifest(location: str, so: StorageOptions, staged: str, *, manifest_path: str) -> bytes:
-    """The bytes of the staged manifest at ``staged``, which the request names as ``manifest_path``; none there is a 400."""
+    """The bytes of the staged manifest; refuses one that is absent or over `MAX_STAGED_MANIFEST_BYTES`."""
     fs, _ = table_objects.dataset_fs(location, so)
     try:
-        with fs.open_input_stream(table_objects.dataset_fs(staged, so)[1]) as source:
-            return source.read()
+        with fs.open_input_file(table_objects.dataset_fs(staged, so)[1]) as source:
+            size = source.size()
+            if size > MAX_STAGED_MANIFEST_BYTES:
+                raise InvalidInputError(
+                    f"commit refused: the staged manifest at {manifest_path} is {size:,} bytes, over the {MAX_STAGED_MANIFEST_BYTES:,} bytes "
+                    "a staged manifest may hold; compact the table, or commit fewer fragments at once"
+                )
+            return bytes(source.read(size))
     except FileNotFoundError as exc:
         raise InvalidInputError(f"commit refused: no staged manifest is at {manifest_path}") from exc
 
 
 def _planted_transaction_or_discard(location: str, so: StorageOptions, *, detached_id: int, finalize_id: int) -> lance.Transaction:
-    """The transaction of the version planted as ``detached_id``; one that cannot be read discards both planted versions."""
+    """The transaction of the copy `detached_id`. Deletes both copies before it raises."""
     try:
         transaction = open_dataset(location, version=detached_id, storage_options=so.in_clear() or None, session=shared_lance_session()).read_transaction(
             detached_id
@@ -354,25 +358,21 @@ def _planted_transaction_or_discard(location: str, so: StorageOptions, *, detach
         _discard(location, so, detached_id, finalize_id)
         if reads_as_store_outage(exc):
             raise ServiceUnavailableError("the object store did not answer opening the staged version") from exc
-        # A version Lance itself cannot open (an overlay on an appended fragment set reader flags 66, measured on
-        # pylance 12.0.0) is the staged manifest's fault, never the catalog's.
+        # The client wrote the manifest, so one that Lance cannot open is the client's error.
         raise InvalidInputError(f"commit refused: the staged manifest cannot be opened: {exc}") from exc
     except BaseException:
         _discard(location, so, detached_id, finalize_id)
         raise
     if transaction is None or not is_canonical_uuid(transaction.uuid):
         _discard(location, so, detached_id, finalize_id)
-        # Every stock writer pylance builds names one (a uuid4, canonical); the catalog keys the commit's author by it.
         raise InvalidInputError("commit refused: the staged manifest names no transaction with a canonical uuid, which the catalog records its author under")
     return transaction
 
 
 def _unmodelled_operation(manifest: bytes) -> str | None:
-    """The operation of ``manifest``'s inline transaction, read off its protobuf, when pylance models no class for it.
+    """The name of an operation that pylance has no class for, read from the manifest's bytes. `None` when unknown.
 
-    A stock compaction commits a ``ReserveFragments`` before its ``Rewrite`` (``lance_docs/lance/format/table/transaction.md`` § Rewrite),
-    and pylance reads it back as ``BaseOperation``. ``None`` when the manifest carries no inline transaction or names
-    another operation, which then stays unnamed and is refused.
+    A compaction commits such an operation, `ReserveFragments`, before its `Rewrite`.
     """
     inline = manifest_bytes.transaction_section(manifest)
     if inline is None:
@@ -385,18 +385,18 @@ def _open(staged: StagedVersion, so: StorageOptions) -> lance.LanceDataset:
 
 
 class _Fragments(BaseModel):
-    """The proposed version's fragments split against the version it follows."""
+    """What a staged version adds to the one it follows."""
 
     new: list[InstanceOf[lance.FragmentMetadata]]
+    #: The data files it adds, to new fragments and to those it keeps, each with its fragment.
     added_files: list[tuple[InstanceOf[lance.FragmentMetadata], InstanceOf[DataFile]]]
 
 
 def _split(proposed: lance.LanceDataset, current: lance.LanceDataset | None) -> _Fragments:
-    """New fragments and the data files the proposed version adds.
+    """The fragments and data files that `proposed` adds.
 
     Raises:
-        InvalidInputError: A new fragment names a data file the table already holds: re-referencing a committed file
-            brings back rows a delete removed.
+        InvalidInputError: A new fragment names a data file the table already has, which would bring back deleted rows.
     """
     held_paths = {data_file.path for fragment in current.get_fragments() for data_file in fragment.metadata.files} if current is not None else set()
     new, carried = primary_keys.fragments_since(proposed, current)
@@ -409,68 +409,64 @@ def _split(proposed: lance.LanceDataset, current: lance.LanceDataset | None) -> 
 
 
 class _HeldCounters(BaseModel):
-    """The id counters of the version a commit follows, read once off its committed manifest."""
+    """The id counters of the version that a commit follows."""
 
-    #: The first stable row id the table had not given out.
+    #: The first stable row id not yet given out.
     next_row_id: int
-    #: ``None`` while the table has given out no fragment id.
+    #: `None` when no fragment id has been given out.
     max_fragment_id: int | None
 
 
 class _Judged(BaseModel):
-    """A staged version beside the version it follows: what every rule of :func:`judge` reads."""
+    """What the rules of `judge` read: a staged version and the version it follows."""
 
     staged: StagedVersion
     so: StorageOptions
     proposed: InstanceOf[lance.LanceDataset]
-    #: ``None`` for the table's first version, which follows none.
+    #: The version it follows. `None` for the table's first version.
     current: InstanceOf[lance.LanceDataset] | None
     split: _Fragments
-    #: ``None`` for the table's first version, as ``current`` is.
+    #: The counters of `current`.
     held: _HeldCounters | None
 
     @property
     def followed(self) -> lance.LanceDataset:
-        """The version this one follows, for a rule that judges a change against it.
-
-        Raises:
-            InvalidInputError: The version is the table's first, so it changes nothing that came before.
-        """
+        """The version this one follows; raises `InvalidInputError` when this is the table's first."""
         if self.current is None:
             raise InvalidInputError(f"commit refused: a {self.staged.operation} needs a version to follow, and this is the table's first")
         return self.current
 
     @property
     def adds_data(self) -> bool:
-        """It names a data file the version it follows does not hold, and is not a compaction or a restore."""
+        """Whether it adds data files with rows the table did not have before."""
         return bool(self.split.added_files) and self.staged.operation not in _CARRIES_HELD_ROWS
 
 
 def _refuse_changed_invariants(proposed: lance.LanceDataset, current: lance.LanceDataset | None) -> None:
-    """A create is 2.2 with stable row ids, and no later version changes either."""
-    stable = bool(proposed.has_stable_row_ids)
+    """A table is created with the file version and stable row ids of `CREATE_FORMAT`, and no commit changes them."""
     if current is None:
-        if table_file_format(proposed) != CREATE_FORMAT:
+        chosen = table_file_format(proposed)
+        missing = [
+            *([f'data_storage_version="{CREATE_FORMAT.data_storage_version}"'] if chosen.data_storage_version != CREATE_FORMAT.data_storage_version else []),
+            *(["enable_stable_row_ids=True"] if chosen.stable_row_ids != CREATE_FORMAT.stable_row_ids else []),
+        ]
+        if missing:
             raise InvalidInputError(
-                f"commit refused: a table is created at data_storage_version {CREATE_FORMAT.data_storage_version} with stable row ids, "
-                f"not {proposed.data_storage_version} with stable row ids {stable}"
+                f"commit refused: a table's first write needs {' and '.join(missing)}. The table's name is declared now, so "
+                'write again with mode="append" or mode="overwrite"; mode="create" is refused.'
             )
         return
-    if proposed.data_storage_version != current.data_storage_version or stable != bool(current.has_stable_row_ids):
+    if table_file_format(proposed) != table_file_format(current):
         raise InvalidInputError("commit refused: a commit may not change the table's data_storage_version or its stable row ids")
 
 
 def _refuse_changed_schema_governance(proposed: lance.LanceDataset, current: lance.LanceDataset | None, *, operation: str) -> None:
-    """Reserved schema metadata, the provenance and key columns, and field-level ``rask.*`` metadata stay as they were.
+    """Reserved schema metadata, provenance and key columns, and `rask.*` field metadata stay as they were.
 
-    Each has its own door (``schema_metadata/update``, ``alter_columns``/``drop_columns``, ``update_field_metadata``)
-    with its own rung, so a staged commit may not change them.
+    Each is changed through an endpoint that asks for its own permission, which a commit would get around.
 
-    A label belongs to a field, which Lance identifies by its id, as the catalog's own column doors judge it
-    (``tables.commits.commit_stamped_keeping_labels``): a rename keeps the id and the label goes with it, and a field
-    dropped and added again at its path is another field. An Overwrite is the exception, judged by path: it writes a
-    schema of its own, whose ids Lance mints by position (measured on pylance 13.0.0: a reordered overwrite moved a
-    labelled field from id 1 to id 0).
+    Field metadata is compared by field id, so that a renamed field keeps its own. An `Overwrite` is compared by path,
+    because Lance numbers the fields of its new schema by position.
     """
     after = proposed.schema
     reserved_after = {key: value for key, value in (after.metadata or {}).items() if provenance_guard.is_reserved_key(key)}
@@ -510,12 +506,10 @@ def _field_at(schema: pa.Schema, path: str) -> pa.Field | None:
 
 
 def _refuse_config(proposed: lance.LanceDataset, current: lance.LanceDataset | None) -> None:
-    """No armed auto-cleanup, no ``lance.compaction.*`` key ([[LH-538]]), no config or schema metadata key that locks the
-    table to a feature flag (:data:`catalog.core.formats.FLAG_LOCKING_KEYS`), and the catalog's own ``rask.*`` config keys
-    stay as the catalog wrote them."""
+    """Refuse config that sets a feature flag, turns on auto-cleanup, steers compaction or changes a `rask.*` key."""
     after = dict(proposed.config())
     formats.refuse_flag_locking_keys([*after, *(proposed.schema.metadata or {})], door="commit refused")
-    # Lance runs auto-cleanup inside the commit that finds it armed, which deletes versions ([[LH-245]]).
+    # With auto-cleanup on, Lance deletes old versions inside the next commit.
     armed = sorted(key for key in after if key.startswith(AUTO_CLEANUP_PREFIX))
     if armed:
         raise InvalidInputError(f"commit refused: manifest config arms Lance auto-cleanup ({armed}), which deletes versions inside a commit")
@@ -529,7 +523,7 @@ def _refuse_config(proposed: lance.LanceDataset, current: lance.LanceDataset | N
 
 
 def _refuse_bases(version: _Judged, judge: BaseJudge) -> None:
-    """The base list stays the table's own, and no added file resolves through a base ([[LH-209]], [[LH-279]])."""
+    """The table's bases are unchanged and permitted, and every added data file is under the table's own location."""
     refs = features.manifest_base_path_refs(version.proposed)
     if version.current is not None and sorted(ref.model_dump_json() for ref in refs) != sorted(
         ref.model_dump_json() for ref in features.manifest_base_path_refs(version.current)
@@ -544,7 +538,7 @@ def _refuse_bases(version: _Judged, judge: BaseJudge) -> None:
 
 
 def _refuse_foreign_file_versions(version: _Judged) -> None:
-    """Every added data file is at the table's file version, which an append never names (reader flag 256 otherwise)."""
+    """Every added data file has the table's file version; another would set reader flag 256, which nothing removes."""
     added = [data_file for _, data_file in version.split.added_files]
     reason = features.describe_foreign_data_file_versions(version.proposed.data_storage_version, added)
     if reason is not None:
@@ -552,7 +546,7 @@ def _refuse_foreign_file_versions(version: _Judged) -> None:
 
 
 def _refuse_forged_files(version: _Judged) -> None:
-    """Every added file is well formed, present at its declared size, and its footer agrees with its fragment ([[LH-211]])."""
+    """Every added data file is named once, exists with its declared size, and has a footer that agrees with its fragment."""
     added = version.split.added_files
     if not added:
         return
@@ -570,8 +564,7 @@ def _refuse_forged_files(version: _Judged) -> None:
 
 
 def _refuse_unverified_blobs(version: _Judged, external_bases: Sequence[base_registry.RecordedBase]) -> None:
-    """Every blob an added data file names is present, under the table's own root or a base its record holds, the file a
-    new fragment's or one a ``Merge`` or a ``DataReplacement`` adds to a fragment the table holds."""
+    """Every blob that an added data file points to exists, under the table's location or one of `external_bases`."""
     columns = client_fragments.blob_columns(version.proposed)
     if not columns or not version.split.added_files:
         return
@@ -586,11 +579,9 @@ def _refuse_unverified_blobs(version: _Judged, external_bases: Sequence[base_reg
 
 
 def _refuse_added_feature_flags(proposed: lance.LanceDataset, current: lance.LanceDataset | None) -> None:
-    """Refuse a feature flag the commit turns on that this catalog does not serve.
+    """Refuse a commit that sets a feature flag the catalog does not support. A flag the table already has is accepted.
 
-    Runs after the file-version rule, which names the files that would set flag 256 rather than only the flag. A flag
-    the table already carries is the table's, not the commit's: a bronze table created with an external blob base has
-    flag 16 from its first version (measured on pylance 13.0.0), and every honest append to it carries it on.
+    `_refuse_foreign_file_versions` runs before this one, because its error names the files that set flag 256.
     """
     reader, writer = features.manifest_feature_flags(proposed)
     if current is not None:
@@ -602,11 +593,7 @@ def _refuse_added_feature_flags(proposed: lance.LanceDataset, current: lance.Lan
 
 
 def _held_counters(location: str, so: StorageOptions, version: int) -> _HeldCounters:
-    """The id counters of the table's committed manifest at ``version``.
-
-    pylance exposes neither ``next_row_id`` nor ``max_fragment_id``. A V2-named manifest is
-    ``_versions/<u64::MAX - version>.manifest`` and a V1-named one ``_versions/<version>.manifest`` (``lance_docs/lance/format/table/transaction.md``).
-    """
+    """The id counters of a committed version, read from its manifest because pylance does not expose them."""
     fs, base = table_objects.dataset_fs(location, so)
     for name in manifest_names.committed_names(version):
         try:
@@ -622,11 +609,9 @@ def _held_counters(location: str, so: StorageOptions, version: int) -> _HeldCoun
 
 
 def _refuse_malformed_new_fragments(version: _Judged) -> None:
-    """Every new fragment names a data file, and an appended one carries no overlay or deletion file.
+    """Every new fragment names a data file, and an appended one has no overlay or deletion file.
 
-    Measured through the client-direct append on pylance 12.0.0, each of these committed: a fragment with no data file,
-    an overlay (the table no longer opened) and a ``row_id_meta`` copied from a committed fragment (two rows with one
-    stable row id, judged by :func:`_refuse_rows_coming_back`).
+    Lance commits such fragments without an error, and an overlay can leave a table that does not open (pylance 12).
     """
     empty = [metadata.id for metadata in version.split.new if not metadata.files]
     if empty:
@@ -638,27 +623,49 @@ def _refuse_malformed_new_fragments(version: _Judged) -> None:
         raise InvalidInputError(f"commit refused: appended fragment(s) {carrying[:5]} carry an overlay or a deletion file, which an append never writes")
 
 
-#: Operations whose new files carry only rows the table held at some version, so they add no data a run produced.
+#: Operations whose files hold only rows the table already had at some version.
 _CARRIES_HELD_ROWS = frozenset({"Rewrite", "Restore"})
 
-#: Operations whose rung is above the writer's: they rewind, rewrite or replace the table, so moving rows and their
-#: ids is what they are for (``door_gates.require_staged_operation``).
+#: Operations that may bring rows back or reuse their ids. They need more than a writer's permission.
 _REWRITING_OPERATIONS = frozenset({"Restore", "Rewrite", "Overwrite"})
 
 
-def _row_ids(dataset: lance.LanceDataset, fragment_ids: set[int]) -> list[int]:
+def _row_ids(dataset: lance.LanceDataset, fragment_ids: set[int]) -> npt.NDArray[np.uint64]:
+    """The stable row ids of the live rows in the fragments `fragment_ids`, sorted.
+
+    They stay in an array, at 8 bytes a row, because a commit may hold any number of rows.
+    """
     fragments = [fragment for fragment in dataset.get_fragments() if fragment.fragment_id in fragment_ids]
     if not fragments:
-        return []
-    return dataset.scanner(columns=[], with_row_id=True, fragments=fragments).to_table().column("_rowid").to_pylist()
+        return np.empty(0, np.uint64)
+    batches = dataset.scanner(columns=[], with_row_id=True, fragments=fragments).to_batches()
+    ids = np.concatenate([np.empty(0, np.uint64), *(batch.column("_rowid").to_numpy(zero_copy_only=False).astype(np.uint64) for batch in batches)])
+    ids.sort()
+    return ids
+
+
+def _among[T: np.generic](values: npt.NDArray[T], held: npt.NDArray[T]) -> npt.NDArray[np.bool_]:
+    """For each of `values`, whether `held` contains it. `held` must be sorted."""
+    at = np.searchsorted(held, values)
+    found = at < len(held)
+    found[found] = held[at[found]] == values[found]
+    return found
+
+
+def _not_matched[T: np.generic](rows: npt.NDArray[T], others: npt.NDArray[T]) -> npt.NDArray[T]:
+    """The values `rows` holds more often than `others`, sorted, each repeated by the difference."""
+    values, counts = np.unique(rows, return_counts=True)
+    theirs, their_counts = np.unique(others, return_counts=True)
+    shared = _among(values, theirs)
+    counts[shared] -= np.minimum(counts[shared], their_counts[np.searchsorted(theirs, values[shared])])
+    return np.repeat(values, counts)
 
 
 def _refuse_rows_coming_back(version: _Judged) -> None:
-    """At a writer's rung, no deleted row comes back and every new row's id is fresh or one this commit deleted.
+    """No deleted row comes back, and a new row has a new id or the id of a row this commit deleted, as an update does.
 
-    Judged on the fragments, never on the operation the writer's transaction file names: relabelled, a restore is an
-    "Append" whose rows reuse old ids, and an undelete an "Update" whose kept fragment lost its deletion file. An
-    Update legitimately moves a row with its stable row id, so an id the commit deleted may reappear once.
+    This compares the fragments and does not trust the operation's name, which the writer chooses: a restore could call
+    itself an `Append` and so need only a writer's permission.
     """
     current, proposed, held_counters = version.current, version.proposed, version.held
     if current is None or held_counters is None or not proposed.has_stable_row_ids or version.staged.operation in _REWRITING_OPERATIONS:
@@ -666,46 +673,36 @@ def _refuse_rows_coming_back(version: _Judged) -> None:
     held = {fragment.fragment_id: fragment.metadata for fragment in current.get_fragments()}
     kept = {fragment.fragment_id: fragment.metadata for fragment in proposed.get_fragments() if fragment.fragment_id in held}
     touched = {fid for fid, metadata in kept.items() if str(metadata.deletion_file) != str(held[fid].deletion_file)}
-    before = set(_row_ids(current, touched | (set(held) - set(kept))))
-    after = set(_row_ids(proposed, touched))
-    if after - before:
+    before = _row_ids(current, touched | (set(held) - set(kept)))
+    after = _row_ids(proposed, touched)
+    if not _among(after, before).all():
         raise InvalidInputError("commit refused: rows a delete removed come back; restore a version through the restore door")
-    deleted = before - after
     added = _row_ids(proposed, {metadata.id for metadata in version.split.new})
-    if len(set(added)) < len(added):
+    if (added[1:] == added[:-1]).any():
         raise InvalidInputError("commit refused: two new rows carry one stable row id")
     floor = held_counters.next_row_id
-    if {row_id for row_id in added if row_id < floor} - deleted:
+    given_out = added[added < floor]
+    if not _among(given_out, before[~_among(before, after)]).all():
         raise InvalidInputError(f"commit refused: new rows reuse stable row ids below the table's next row id {floor} that this commit did not delete")
     ceiling = version.staged.next_row_id or 0
-    if any(row_id >= ceiling for row_id in added):
+    if (added >= ceiling).any():
         raise InvalidInputError(
             f"commit refused: new rows carry stable row ids at or past the version's next_row_id {ceiling}, which a later write would give out again"
         )
 
 
-#: The operations whose new fragments carry ids the table gave out before: a restore's, an earlier version's own, and a
-#: rewrite's, the ids its ``ReserveFragments`` reserved.
+#: Operations whose new fragments have ids given out before: by an earlier version, or by a `ReserveFragments`.
 _IDS_FROM_THE_PAST = frozenset({"Restore", "Rewrite"})
 
 
 def _refuse_counters_that_fall(version: _Judged) -> None:
-    """The version keeps the table's id counters moving forward.
+    """The id counters never go down, every fragment id is within `max_fragment_id`, and a new fragment has a new id.
 
-    Every fragment's id lies within ``max_fragment_id``, and after the table's first version neither ``next_row_id`` nor
-    ``max_fragment_id`` falls, and a new fragment takes an id above the one the table held before. A restore brings an
-    earlier version's fragments back, and a rewrite takes the ids its ``ReserveFragments`` reserved
-    (``lance_docs/lance/format/table/transaction.md`` § Rewrite), which :func:`_refuse_a_reservation_beyond_the_table`
-    judged, so neither is held to the last clause. Measured on pylance 13.0.0, none of Lance's own operations (append,
-    delete, update, merge, compaction, restore, overwrite) lowers either counter or gives a new fragment an id at or below
-    the one before outside a reservation; a writer staging its own manifest sets both, and a later write would then give
-    two rows one stable row id, or two fragments one id.
-
-    Raises:
-        InvalidInputError: A counter falls, a fragment lies beyond ``max_fragment_id``, or a new fragment reuses an id.
+    The writer sets the counters in its manifest. One set too low would make a later write give two rows, or two
+    fragments, the same id.
     """
     staged = version.staged
-    # Unset is no fragment id given out yet, which no fragment's id lies within.
+    # An unset counter means that no fragment id has been given out, so any fragment is beyond it.
     max_fragment_id = -1 if staged.max_fragment_id is None else staged.max_fragment_id
     beyond = sorted(fragment.fragment_id for fragment in version.proposed.get_fragments() if fragment.fragment_id > max_fragment_id)
     if beyond:
@@ -727,7 +724,7 @@ def _refuse_counters_that_fall(version: _Judged) -> None:
 
 
 def _fragment_json(fragment: lance.FragmentMetadata) -> str:
-    """Everything Lance records for one fragment: its files, deletion file, overlays, and row id and version metadata."""
+    """All of a fragment's metadata as text, to compare two versions of it."""
     return json.dumps(fragment.to_json(), sort_keys=True)
 
 
@@ -736,12 +733,12 @@ def _fragments_by_id(dataset: lance.LanceDataset) -> dict[int, str]:
 
 
 def _index_uuids(dataset: lance.LanceDataset) -> set[str]:
-    """Every index segment's uuid: an index's ``_indices/<uuid>/`` is its segment's."""
+    """The uuid of every index segment."""
     return {str(segment.uuid) for index in dataset.describe_indices() for segment in index.segments}
 
 
 def _refuse_changed_data(version: _Judged) -> None:
-    """A ``CreateIndex`` or a ``ReserveFragments`` carries no data: it changes no fragment and no column."""
+    """The commit changes no fragment, no column and no schema metadata."""
     before, after = _fragments_by_id(version.followed), _fragments_by_id(version.proposed)
     changed = sorted(fid for fid in before.keys() | after.keys() if before.get(fid) != after.get(fid))
     if changed:
@@ -751,11 +748,10 @@ def _refuse_changed_data(version: _Judged) -> None:
 
 
 def _refuse_a_reservation_beyond_the_table(version: _Judged) -> None:
-    """A ``ReserveFragments`` reserves fragment ids for the ``Rewrite`` after it and changes nothing else.
+    """A `ReserveFragments` changes nothing but `max_fragment_id`, and reserves at most one id for each row of the table.
 
-    Every fragment a rewrite writes holds at least one row it rewrites, so the table's physical rows bound how many ids
-    one may need; ``max_fragment_id`` at ``2^32 - 1`` exhausts the id space and leaves the table unwritable
-    (``lance_docs/lance/format/table/transaction.md`` § ReserveFragments).
+    A rewrite cannot need more ids than there are rows. Without the limit one commit could use up all fragment ids, which
+    end at 2^32 - 1, and leave a table nobody can write to.
     """
     _refuse_changed_data(version)
     if _index_uuids(version.proposed) != _index_uuids(version.followed):
@@ -768,10 +764,9 @@ def _refuse_a_reservation_beyond_the_table(version: _Judged) -> None:
 
 
 def _refuse_a_rewrite_that_changes_rows(version: _Judged) -> None:
-    """A ``Rewrite`` replaces whole fragments with fresh ones holding exactly their live rows, no fewer and no more.
+    """A `Rewrite` replaces whole fragments with new ones that hold exactly their live rows.
 
-    Measured on pylance 13.0.0, Lance commits a rewrite naming a fragment whose rows it does not carry (they are gone)
-    and one rewriting the rows of a fragment it leaves in place (they are there twice, under one stable row id).
+    Lance does not check this: it commits a rewrite that loses rows or writes them twice (pylance 13).
     """
     before, after = _fragments_by_id(version.followed), _fragments_by_id(version.proposed)
     in_place = sorted(fid for fid in before.keys() & after.keys() if before[fid] != after[fid])
@@ -785,37 +780,35 @@ def _refuse_a_rewrite_that_changes_rows(version: _Judged) -> None:
 
 
 def _refuse_rows_not_carried(version: _Judged, *, replaced: set[int], written: set[int]) -> None:
-    """The fragments a rewrite writes hold the live rows of those it replaces, each with the values it held ([[LH-561]]).
+    """The `written` fragments hold the live rows of the `replaced` ones with the same values. Reads all of both.
 
-    A compaction keeps a row's stable row id, so each row's digest (:mod:`row_digests`) is compared under its id, and
-    each side is read once. A table without stable row ids is held to the rows' digests as a multiset.
+    Rows are matched by their stable row ids. In a table without them, both sides must hold the same rows equally often.
     """
     columns = version.followed.schema.names
     before = row_digests.of_fragments(version.followed, replaced, columns)
     after = row_digests.of_fragments(version.proposed, written, columns)
     if not version.proposed.has_stable_row_ids:
-        held_rows, written_rows = Counter(before.digests.tolist()), Counter(after.digests.tolist())
-        if held_rows != written_rows:
-            lost, extra = (held_rows - written_rows).total(), (written_rows - held_rows).total()
+        lost, extra = _not_matched(before.digests, after.digests), _not_matched(after.digests, before.digests)
+        if len(lost) or len(extra):
             raise InvalidInputError(
                 f"commit refused: a Rewrite carries exactly the live rows of the fragments it replaces, with their values; "
-                f"it loses {lost} and writes {extra} that none of them held"
+                f"it loses {len(lost)} and writes {len(extra)} that none of them held"
             )
         return
-    held, carried = Counter(before.row_ids.tolist()), Counter(after.row_ids.tolist())
-    if held != carried:
-        lost, extra = sorted((held - carried).elements()), sorted((carried - held).elements())
+    if not np.array_equal(before.row_ids, after.row_ids):
+        lost, extra = _not_matched(before.row_ids, after.row_ids), _not_matched(after.row_ids, before.row_ids)
         raise InvalidInputError(
             f"commit refused: a Rewrite carries exactly the live rows of the fragments it replaces; it loses {len(lost)} "
-            f"(stable row ids {lost[:5]}) and adds or repeats {len(extra)} (stable row ids {extra[:5]})"
+            f"(stable row ids {lost[:5].tolist()}) and adds or repeats {len(extra)} (stable row ids {extra[:5].tolist()})"
         )
-    changed = before.row_ids[before.digests != after.digests].tolist()
-    if changed:
-        raise InvalidInputError(f"commit refused: a Rewrite keeps the values of every row it carries; it changes {len(changed)} (stable row ids {changed[:5]})")
+    changed = before.row_ids[before.digests != after.digests]
+    if len(changed):
+        raise InvalidInputError(
+            f"commit refused: a Rewrite keeps the values of every row it carries; it changes {len(changed)} (stable row ids {changed[:5].tolist()})"
+        )
 
 
-#: What one operation may change beyond the rules every commit meets: a ``ReserveFragments`` and a ``CreateIndex``
-#: carry no data, and a ``Rewrite`` carries exactly the rows it replaces. Judged once the version's files are sound.
+#: The extra rule of an operation, applied once the added files are known to be sound.
 _OPERATION_RULES: Final[frozendict[str, Callable[[_Judged], None]]] = frozendict(
     {
         "ReserveFragments": _refuse_a_reservation_beyond_the_table,
@@ -833,7 +826,7 @@ def _refuse_beyond_the_operation(version: _Judged) -> None:
 
 
 class _AddedIndex(BaseModel):
-    """One entry of the version's index section that the version it follows does not hold."""
+    """One index segment that a version adds."""
 
     uuid: str
     name: str
@@ -842,7 +835,7 @@ class _AddedIndex(BaseModel):
     fragment_ids: set[int]
 
 
-#: Index types pylance reads no statistics for: ``index_stats`` on one panics (``lance-index/src/scalar/json.rs``).
+#: Index types on which pylance's `index_stats` panics.
 _INDEX_TYPES_WITHOUT_STATS = frozenset({"json"})
 
 
@@ -863,40 +856,30 @@ def _added_indices(version: _Judged) -> list[_AddedIndex]:
 
 
 def _declared_index_files(version: _Judged) -> dict[str, dict[str, int]]:
-    """The files each index the staged transaction adds says it has, by name and size."""
+    """The files that each added index says it has: uuid to file name to size."""
     transaction = version.proposed.read_transaction(version.staged.detached_id)
     new_indices = getattr(transaction.operation, "new_indices", None) if transaction is not None else None
     return {index.uuid: {file.path: file.size_bytes for file in index.files or []} for index in new_indices or []}
 
 
 def _index_directory(version: _Judged, uuid: str) -> dict[str, int]:
-    """The files under the table's own ``_indices/<uuid>/``, by name and size."""
+    """The files in the store under `_indices/<uuid>/`, by name, with their sizes."""
     fs, base = table_objects.dataset_fs(version.staged.location, version.so)
     selector = pafs.FileSelector(f"{base.rstrip('/')}/_indices/{uuid}", allow_not_found=True)
     return {info.path.rsplit("/", 1)[-1]: info.size or 0 for info in fs.get_file_info(selector) if info.is_file}
 
 
 def _refuse_a_mem_wal(version: _Judged) -> None:
-    """No version carries a MemWAL (:data:`catalog.core.formats.MEM_WAL_NOT_SERVED`), read with Lance's own
-    ``mem_wal_index_details()``: measured on pylance 13.0.0, ``initialize_mem_wal`` commits a ``CreateIndex`` of the
-    MemWAL system index, which holds no files, so the index rules below would refuse it only for an empty directory.
-
-    Raises:
-        UnsupportedOperationError: The version carries a MemWAL.
-    """
+    """Refuse a MemWAL. It is an index without files, so the later index rules would refuse it with a misleading error."""
     if version.proposed.mem_wal_index_details() is not None:
         raise UnsupportedOperationError(f"commit refused: {formats.MEM_WAL_NOT_SERVED}")
 
 
 def _refuse_overlapping_segments(version: _Judged) -> None:
-    """No two segments of an index the version adds to cover one fragment (:func:`catalog.core.namespace.overlapping_segments`).
+    """No two segments of an index that the version adds to cover the same fragment.
 
-    The read of an overlapping index's statistics migrates the table from the reader (what the app factory,
-    :func:`lakehouse.service_app.factory.build_service_app`, keeps from happening here), and the rules after this one read
-    every added index's statistics, so this one runs first.
-
-    Raises:
-        InvalidInputError: Two segments of one index cover one fragment.
+    This must run before any rule that reads index statistics: on such an index, that read makes Lance write a migration
+    to the table, unless `LANCE_AUTO_MIGRATION` is `false`.
     """
     held = _index_uuids(version.current) if version.current is not None else set()
     if (overlap := overlapping_segments(version.proposed.describe_indices(), judged=held)) is not None:
@@ -904,10 +887,9 @@ def _refuse_overlapping_segments(version: _Judged) -> None:
 
 
 def _refuse_an_index_outside_its_directory(version: _Judged) -> None:
-    """Every index the version adds is read from the table's own ``_indices/<uuid>/``, holds the files it names, and opens.
+    """Every added index is in the table's own `_indices/<uuid>/`, has its files there, and opens.
 
-    Measured on pylance 13.0.0, Lance commits an index naming a base the table does not have, and one whose directory
-    holds nothing, and every query the index serves then fails.
+    Lance commits an index without its files, and every query that uses it then fails (pylance 13).
     """
     added = _added_indices(version)
     if not added:
@@ -939,7 +921,7 @@ def _refuse_an_index_without_its_files(index: _AddedIndex, *, declared: dict[str
 
 
 def _refuse_an_index_that_does_not_open(proposed: lance.LanceDataset, index: _AddedIndex) -> None:
-    """The index opens: ``index_stats`` reads it. The JSON index type has none, so its directory is all that is judged."""
+    """The index opens when its statistics are read. A type in `_INDEX_TYPES_WITHOUT_STATS` is not checked."""
     if index.type.lower() in _INDEX_TYPES_WITHOUT_STATS:
         return
     try:
@@ -949,10 +931,11 @@ def _refuse_an_index_that_does_not_open(proposed: lance.LanceDataset, index: _Ad
 
 
 class Verdict(BaseModel):
-    """A staged version the judge admitted: whether it adds data, and the files it adds as the store held them."""
+    """What `judge` found out about a version it accepted."""
 
+    #: Whether it adds rows the table did not have before. A compaction or a restore does not.
     adds_data: bool
-    #: Read before any of the version's files is judged, so a file replaced after the read is found later ([[LH-419]]).
+    #: The files it adds, as they were before they were judged, so that a file replaced since then can be found out.
     files: CommittedFiles
 
 
@@ -964,19 +947,21 @@ def judge(
     external_bases: Sequence[base_registry.RecordedBase],
     contract: contracts.Contract | None,
 ) -> Verdict:
-    """Refuse the staged version if it breaks a rule the catalog's own write doors hold; say whether it adds data, and
-    what it adds under the table's root.
+    """Check a staged version against the version it follows, by the rules the catalog's own writes keep.
 
-    The version is compared with the one it follows. What it adds is judged: a file or a row carried over was judged
-    when it landed. It adds data when it names a data file the version it follows does not hold, unless it is a
-    compaction or a restore, whose files carry rows the table already held: such a commit under the run rule names its
-    run. A compaction of a table a registered clone reads is judged as any other: the clone's tag keeps the version it
-    reads, whatever a compaction and the cleanup after it remove (ADR 0198 §1).
+    The client wrote the manifest itself, so nothing in it is trusted. Only what the version adds or changes is checked.
+
+    Args:
+        staged: The version from `stage`.
+        so: Storage options that can read the table.
+        base_judge: Decides which base paths the table may have.
+        external_bases: The bases outside the table where its blobs may be.
+        contract: The table's data contract, if it has one.
 
     Raises:
-        InvalidInputError: The version breaks one of the rules below; nothing was finalized.
-        InvalidTableStateError: The version breaks ``contract``, the data contract the table holds (ADR 0212).
-        UnsupportedOperationError: The version needs a Lance feature this catalog does not serve.
+        InvalidInputError: The version breaks a rule.
+        InvalidTableStateError: The version breaks the table's data contract.
+        UnsupportedOperationError: The version needs a Lance feature the catalog does not support.
     """
     proposed = _open(staged, so)
     current = (
@@ -1016,8 +1001,8 @@ def judge(
     return Verdict(adds_data=version.adds_data, files=files)
 
 
-#: The lineage operation each staged Lance operation is announced as. pylance stages merge_insert as an ``Update`` and
-#: add_columns as a ``Merge`` (measured on 13.0.0), so each maps to the door that writes the same transaction.
+#: The operation each staged Lance operation is announced as. pylance commits `merge_insert` as an `Update` and
+#: `add_columns` as a `Merge`.
 LINEAGE_OPERATION: Final[frozendict[str, str]] = frozendict(
     {
         "Append": lineage_emit.INSERT,
@@ -1038,12 +1023,12 @@ LINEAGE_OPERATION: Final[frozendict[str, str]] = frozendict(
 
 
 def staged_field_labels(staged: StagedVersion, so: StorageOptions) -> dict[str, dict[str, str]]:
-    """The ``rask.*`` metadata on the staged version's fields, by dotted path: what a table's first version labels."""
+    """The `rask.*` metadata of the staged version's fields, by the field's dotted path. Call it before `discard`."""
     return provenance_guard.field_labels(_open(staged, so).schema)
 
 
 def lineage_operation(staged: StagedVersion) -> str:
-    """The lineage operation the finalized version is announced as; a table's first version is its create."""
+    """The operation the version is announced as. A table's first version is its create, whatever the client called it."""
     return lineage_emit.CREATE_TABLE if staged.creates else LINEAGE_OPERATION[staged.operation]
 
 
@@ -1053,12 +1038,12 @@ def _discard(location: str, so: StorageOptions, *ids: int) -> None:
 
 
 def discard(staged: StagedVersion, so: StorageOptions) -> None:
-    """Delete the copy :func:`stage` planted for judging; the client's staged manifest stays the client's."""
+    """Delete the copy that `stage` made to be judged."""
     _discard(staged.location, so, staged.detached_id)
 
 
 def refuse(staged: StagedVersion, so: StorageOptions) -> None:
-    """Delete the finalize copy of a version the judge refused."""
+    """Delete the copy that `stage` made to be finalized. The client's own staged manifest stays."""
     _discard(staged.location, so, staged.finalize_id)
 
 
@@ -1071,17 +1056,23 @@ def finalize(
     writer: commit_turns.Writer | None,
     kept: bool,
 ) -> CreateTableVersionResponse:
-    """Finalize the judged bytes through the backend's put-if-not-exists; a lost race is the backend's 409.
+    """Make a judged version the table's next one. The store lets one of two racing commits win; the other gets a 409.
 
-    The backend is handed the catalog's own copy, which it moves into the version slot (measured on pylance 13.0.0), so
-    the version that lands is the one judged whatever the writer puts over its staged key meanwhile. The copy carries the
-    writer's transaction byte for byte, and a client whose answer was lost relies on that: Lance reads the version back
-    and keeps the commit as its own only when the transaction there is the one it staged ([[LH-491]]). The finalize names
-    the table and no location, so it is the door's guarded native write ([[LH-530]]), made once its door waited out a door's
-    commit turn, which answered whether the record ``kept`` a turn under ``writer`` (:func:`writer_turn`); the writer is
-    handed the next one when it loses the race ([[LH-259]], :meth:`table_claims.DoorTable.finalize_staged_version`). The
-    writer waits rather than being refused, since pylance fails a commit whose finalize answered 409 with no version at its
-    target as of unknown outcome (measured on pylance 13.0.0).
+    Wait for the ref's commit turn before this call, and do not answer 409 while another commit holds the turn: when
+    pylance gets a 409 and then finds no such version, it reports the commit's outcome as unknown.
+
+    On failure the copy to finalize is deleted, and the client's own staged manifest stays.
+
+    The bytes must stay exactly as the client staged them. A client that lost the answer compares the transaction in the
+    version with its own to find out whether its commit went through.
+
+    Args:
+        table: The table, resolved for this request.
+        staged: The version from `stage`, accepted by `judge`.
+        request: The client's request.
+        so: Storage options that can write the table's `_versions/`.
+        writer: The result of `writer_turn`, which gets the next turn if this commit loses.
+        kept: Whether a turn was already kept for `writer`.
     """
     path = f"{table_objects.object_store_path(staged.location.rstrip('/'))}/_versions/{manifest_names.detached_name(staged.finalize_id)}"
     judged = request.model_copy(update={"manifest_path": path})
@@ -1096,10 +1087,11 @@ def finalize(
 
 
 def forget_unlanded_author(table: table_claims.DoorTable, staged: StagedVersion, so: StorageOptions) -> None:
-    """Delete the author recorded for ``staged`` once its finalize did not land, unless the version it was staged for holds
-    the very manifest it judged: a finalize whose answer was lost landed it (ADR 0187). Any other content there, a writer's
-    who read the transaction's uuid off the staged manifest included, matches the record nowhere. A read the store refuses,
-    or a delete the database does not answer, is logged and leaves the record.
+    """Delete the author recorded for a commit whose finalize failed.
+
+    The record stays when the table has exactly the judged manifest at that version, since the commit then went through and
+    only its answer was lost. The digest is compared because another writer can read the transaction's uuid and use it. The
+    record also stays, with a warning in the log, when the store or the database fails.
     """
     try:
         if commits.committed_manifest_digest(staged.location, so, staged.version) == staged.manifest_digest:
@@ -1113,5 +1105,5 @@ def forget_unlanded_author(table: table_claims.DoorTable, staged: StagedVersion,
 
 
 def _delete_staged(staged: StagedVersion, so: StorageOptions) -> None:
-    """Delete the writer's staged manifest once its version landed."""
+    """Delete the writer's staged manifest."""
     table_objects.delete_table_object(staged.location, so, f"_versions/{staged.staged_uri.rsplit('/', 1)[-1]}")

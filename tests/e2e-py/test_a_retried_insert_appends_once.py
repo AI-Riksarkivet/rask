@@ -1,15 +1,6 @@
-"""An append its caller gave up on and sent again under the same key lands once, on the deployed release ([[LH-577]]).
+"""An append its caller gave up on and sent again under the same `Idempotency-Key` lands once.
 
-The console aborts a write it waits too long for, and the catalog may commit it anyway; a person then sends it again.
-The offline suites drive the insert door's key over real pylance
-(`tests/integration/test_a_retried_create_does_not_rewrite_the_table.py`) and the console's retry against a stand-in
-(`frontend/console/e2e/admin/tables-detail.spec.ts`). This proves what only the release can: the first send is given up on
-long before the catalog answers it, it commits on the estate's own store all the same, and the resend under its key is
-answered with that commit and appends nothing. The requests go through the Gateway, as the browser's do, where the run
-names one (`RASK_E2E_EDGE_URL`, the `/api/catalog` route); a lane that stands up no Gateway reaches the catalog directly.
-
-The e2e-stack lane runs it on every push. Against a deployed release, `bash scripts/e2e_live.sh
-tests/e2e-py/test_a_retried_insert_appends_once.py` discovers the addresses.
+The console stops waiting for a slow write, the catalog may commit it all the same, and a person then sends it again.
 """
 
 import os
@@ -27,7 +18,7 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
 pytestmark = [pytest.mark.e2e, pytest.mark.skipif(not scenario.LIVE, reason=scenario.REQUIRES)]
 
-#: The catalog as the browser reaches it: the Gateway's `/api/catalog` route, else the catalog itself.
+#: The catalog behind the Gateway, as a browser reaches it, or directly on an estate with no Gateway.
 _EDGE = os.environ.get("RASK_E2E_EDGE_URL", "").rstrip("/")
 _CATALOG = f"{_EDGE}/api/catalog" if _EDGE else CATALOG
 #: Rows in the append: enough bytes that the catalog cannot have answered within the first send's read timeout.

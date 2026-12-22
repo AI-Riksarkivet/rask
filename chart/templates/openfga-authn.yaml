@@ -42,12 +42,19 @@ metadata:
 data:
   subjects: {{ $subjects | quote }}
 ---
-{{- $deadline := "" }}{{- range $fga.extraEnvVars }}{{- if eq .name "OPENFGA_LIST_OBJECTS_DEADLINE" }}{{- $deadline = .value }}{{- end }}{{- end }}
-{{- $trusted := include "lance.fgaListObjectsDeadline" . }}
+{{- $trusted := include "lance.fgaListDeadline" . }}
+{{- range $variable := list "OPENFGA_LIST_OBJECTS_DEADLINE" "OPENFGA_LIST_USERS_DEADLINE" }}
+{{- $deadline := "" }}{{- range $fga.extraEnvVars }}{{- if eq .name $variable }}{{- $deadline = .value }}{{- end }}{{- end }}
 {{- if ne $deadline $trusted }}
-{{- fail (printf "OpenFGA's OPENFGA_LIST_OBJECTS_DEADLINE is %q, but the catalog trusts a list answered before %q (auth.fgaListObjectsDeadline): a list OpenFGA cut at its deadline would be read as whole" $deadline $trusted) }}
+{{- fail (printf "OpenFGA's %s is %q, but the catalog trusts a list answered before %q (auth.fgaListDeadline): a list OpenFGA cut at its deadline would be read as whole" $variable $deadline $trusted) }}
 {{- end }}
-{{- if .Values.auth.issuerMirror.enabled }}
+{{- end }}
+{{- if .Values.auth.serviceAccountIssuerPublic }}
+{{- $dialled := tpl (($fga.authn).oidc).issuer . }}
+{{- if ne $dialled .Values.auth.serviceAccountIssuer }}
+{{- fail (printf "openfga.authn.oidc.issuer is %q, but auth.serviceAccountIssuerPublic renders no issuer mirror: set it to auth.serviceAccountIssuer, %q, or OpenFGA would not start" $dialled .Values.auth.serviceAccountIssuer) }}
+{{- end }}
+{{- else }}
 {{- $alias := "" }}{{- range $fga.extraEnvVars }}{{- if eq .name "OPENFGA_AUTHN_OIDC_ISSUER_ALIASES" }}{{- $alias = .value }}{{- end }}{{- end }}
 {{- if ne $alias .Values.auth.serviceAccountIssuer }}
 {{- fail (printf "OpenFGA's issuer alias is %q, but the tokens carry iss %q (auth.serviceAccountIssuer): every client would be refused" $alias .Values.auth.serviceAccountIssuer) }}

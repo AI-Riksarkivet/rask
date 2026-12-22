@@ -1,15 +1,6 @@
-"""Maintenance's worker is a process of its own (ADR 0198): it serves no API, only its probes, and they follow its life.
+"""The maintenance worker serves no API, only its probes, which follow its life.
 
-The worker's liveness must hold through the whole drain while its readiness says it is stopping: a probe server that
-left at SIGTERM would fail the kubelet's liveness check, which kills the container before its draining pass and the
-publishes it still makes are done. The probes are served from a thread, so liveness is the worker's own loop marking
-that it turns, and a worker asked to stop while it is still starting stops there. Driven over a socket, as the kubelet
-reaches it, and through the process's own
-``main`` under a real SIGTERM.
-
-Through a read-only window (``MAINTENANCE_READ_ONLY``, rendered from the chart's one ``readOnlyWindow``) the worker takes
-no task: it connects to no bus, so every task stays queued on the work queue with its deliveries unspent, and the
-replica the window rolls back takes them.
+Its liveness must hold while it drains, or Kubernetes would kill the container before its last pass is done.
 """
 
 import asyncio
@@ -26,8 +17,10 @@ import httpx
 import pytest
 from tests.secret_store_double import SecretStoreDouble
 
+from lakehouse.events.bus import BusSettings
 from lakehouse.governed.signing_key import SIGNING_STATE
 from lakehouse.process.lifecycle import mark_draining, mark_started
+from lakehouse.process.supervision import EndProcess, Supervisor, end_process
 from maintenance import worker
 from maintenance.core.config import MaintenanceSettings, get_settings
 from maintenance.services.queue import TaskQueue
@@ -51,7 +44,7 @@ def _answers(port: int) -> tuple[int, int, str]:
 
 @pytest.fixture
 def store_pair(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The store pair a process with no projected token signs with, so a start reaches the step under test."""
+    """A key pair for the store, without which a start stops before the step under test."""
     for name in ("MAINTENANCE_S3_ACCESS_KEY_ID", "MAINTENANCE_S3_SECRET_ACCESS_KEY"):
         monkeypatch.setenv(name, "test")
     get_settings.cache_clear()
@@ -62,7 +55,7 @@ def store_pair(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def test_the_workers_probes_follow_its_life_and_liveness_holds_through_the_drain(monkeypatch: pytest.MonkeyPatch) -> None:
     port = _free_port()
 
-    # No worker runs here, so the wire the worker's start publishes is set as one that signs nothing sets it.
+    # No worker runs here, so the test declares, as a start does, that this process signs nothing.
     monkeypatch.setattr(worker.app.state, SIGNING_STATE, None, raising=False)
     with worker.serving_probes(port):
         starting = _answers(port)
@@ -85,21 +78,22 @@ def test_a_worker_with_no_bus_to_take_tasks_from_does_not_start() -> None:
 
 
 def test_a_worker_in_a_read_only_window_takes_no_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moto_url: str, secret_store: SecretStoreDouble) -> None:
-    """It starts, answers ready and holds until it is stopped, dialling no bus: the bus here never answers, so a worker
-    that reached for it would still be starting when stopped. Its settings are the deployed service's: a projected token
-    exchanged at moto's STS, and a secret store it never logs in to, since a worker that dials no bus reads no credential.
-    Ready because it declares that it signs nothing: a process that declared no signing at all is held out of rotation."""
+    """The worker connects to no bus, so every task stays queued until the window ends. It still answers ready.
+
+    The bus here never answers, so a worker that dialled it would hang while starting. Without a bus it needs no secret
+    either, so it does not log in to the secret store.
+    """
     dialled: list[str] = []
-    # `worker.app` is the process's one app: start from a worker no other test has declared a signer on.
+    # The whole process shares `worker.app`, and another test may have declared a signer on it.
     monkeypatch.delattr(worker.app.state, SIGNING_STATE, raising=False)
     port = _free_port()
-    # The kubelet's probe reaches the worker's own socket, which the store's double does not answer for.
+    # The probes are asked over a real socket, which the double of the secret store must let through.
     secret_store.router.route(host="127.0.0.1").pass_through()
 
-    async def _bus(url: str, credentials: str, *, name: str) -> TaskQueue:
+    async def _bus(url: str, presenting: BusSettings, *, name: str, loops: Supervisor, end: EndProcess = end_process) -> TaskQueue:
         dialled.append(url)
         await asyncio.Event().wait()
-        raise AssertionError(f"{name} connected with {len(credentials)} bytes of credential")
+        raise AssertionError(f"{name} connected")
 
     monkeypatch.setattr(TaskQueue, "connect", _bus)
     (token := tmp_path / "token").write_text("a projected token")
@@ -110,8 +104,10 @@ def test_a_worker_in_a_read_only_window_takes_no_task(tmp_path: Path, monkeypatc
     async def _run() -> tuple[bool, tuple[int, int, str]]:
         stop = asyncio.Event()
         running = asyncio.create_task(asyncio.wait_for(worker.run(settings, stop), timeout=20))
-        await asyncio.sleep(0.5)
-        held = await asyncio.to_thread(_answers, port)
+        held = (0, 0, "")
+        while held[2] != "ready" and not running.done():
+            await asyncio.sleep(0.01)
+            held = await asyncio.to_thread(_answers, port)
         stop.set()
         return await running, held
 
@@ -122,7 +118,7 @@ def test_a_worker_in_a_read_only_window_takes_no_task(tmp_path: Path, monkeypatc
 
 
 async def _never_starts(_settings: MaintenanceSettings, _stop: asyncio.Event, _started: asyncio.Event) -> None:
-    """A start that waits for ever, as the first connection to a bus that is down does (nats-py retries it without end)."""
+    """A start that never ends, as when the bus is down: nats-py retries its first connection for ever."""
     await asyncio.Event().wait()
 
 
@@ -136,8 +132,7 @@ async def _never_starts(_settings: MaintenanceSettings, _stop: asyncio.Event, _s
 def test_a_worker_whose_start_never_finishes_does_not_wait_for_it(
     monkeypatch: pytest.MonkeyPatch, stop_after: float | None, allowed: float, ends: type[Exception] | None
 ) -> None:
-    """A stop that waited for the start would hold the pod in Terminating for its whole grace, and a start nobody
-    bounded would leave a pod that is alive and never ready."""
+    """Otherwise a stopped pod would use up its whole grace period, and one left alone would never be ready nor restart."""
     monkeypatch.setattr(worker, "_work", _never_starts)
     monkeypatch.setattr(worker, "START_SECONDS", allowed)
 
@@ -157,7 +152,7 @@ def test_a_worker_whose_start_never_finishes_does_not_wait_for_it(
 
 
 def _polled(port: int, wanted: tuple[int, int, str], process: subprocess.Popen[str], seconds: float = 30.0) -> tuple[int, int, str] | None:
-    """What the probes answer once they answer ``wanted``, or the last answer when the process ends or the time is up."""
+    """The probes' answer once it is `wanted`, or the last one when the process ends or the time is up."""
     deadline, last = time.monotonic() + seconds, None
     while process.poll() is None and time.monotonic() < deadline:
         try:
@@ -178,9 +173,8 @@ def _polled(port: int, wanted: tuple[int, int, str], process: subprocess.Popen[s
     ],
 )
 def test_the_process_under_sigterm_keeps_its_probes_up_until_it_is_done_and_exits_clean(tmp_path: Path, started: bool, code: int) -> None:
-    """``main`` under a real SIGTERM, with the work stood in for. A running worker drains until the test lets it go: the
-    signal reaches the worker's loop and not the probes' server, which answers until the drain is done. A worker stopped
-    while a start step it cannot cancel still runs in a thread ends at once, without waiting for that thread."""
+    """The process runs the worker's own `main`, with the work replaced. A running worker drains until the test lets it go.
+    One that is still starting has a step running in a thread, which it cannot cancel and must not wait for."""
     port, gate, entered = _free_port(), tmp_path / "let-go", tmp_path / "entered"
     script = tmp_path / "drains.py"
     script.write_text(
@@ -216,8 +210,7 @@ def test_the_process_under_sigterm_keeps_its_probes_up_until_it_is_done_and_exit
     process = subprocess.Popen([sys.executable, str(script)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)  # noqa: S603 — this test's own script
     try:
         up = _polled(port, (200, 200, "ready") if started else (200, 503, "starting"), process)
-        # The probes answer before the worker's loop takes SIGTERM for itself: signalled then, the process would die of
-        # the signal, which is no claim of this test.
+        # The probes answer before the worker handles SIGTERM. A signal sent that early would kill the process outright.
         deadline = time.monotonic() + 30
         while not entered.exists() and process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.02)

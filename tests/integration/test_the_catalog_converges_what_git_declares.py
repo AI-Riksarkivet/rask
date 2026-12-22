@@ -1,12 +1,7 @@
-"""The catalog converges the estate's own grants git declares ([[XC-011]], ADR 0235 §3).
+"""The catalog grants the administrators and service roles the chart declares, and revokes those it stops declaring.
 
-The estate declaration is the file the chart renders from its values and the catalog mounts: the estate's
-administrators and the roles the release's services hold on its root. A tick writes the tuples it asks for and takes
-back what git stopped declaring, and while git names no declaring identity it hands back to their doors what that
-identity marked git's. Tenants are lakehouse resources the operator reconciles at the doors, so a test makes its project
-and warehouses at them. Driven on the deployed shape: the real app with authorization on (a loopback Dex, a real
-OpenFGA store of the test's own) over an S3 store, the tick run on the app's own event loop as the catalog's timer runs
-it.
+The chart writes them to a file, and a timer of the catalog compares that file with the grants. The operator's own
+identity may be declared there too. It marks what it makes as `managed_by: git`, and then only it may change those.
 """
 
 import copy
@@ -37,20 +32,20 @@ from tests.postgres_server import PostgresDatabase
 
 ESTATE_BUCKET = "estate"
 CONNECTOR, IDP = "local", "dex"
-#: A pipeline's service account: the kind of principal a declaration grants, never a person.
+#: The service account of somebody's pipeline.
 PIPELINE = "kubernetes~system:serviceaccount:default:pipeline"
-#: The account git names as the declaring identity (ADR 0235), in a namespace of its own.
+#: The operator's account, called the declaring identity here.
 OPERATOR_ACCOUNT = "rask-operator"
 OPERATOR = f"kubernetes~system:serviceaccount:{OPERATOR_ACCOUNT}:{OPERATOR_ACCOUNT}"
 SA_AUDIENCE = "rask-catalog"
-#: One of the release's own accounts (``LANCE_OWN_ACCOUNTS``), whose machine roles on the estate converge to git's.
+#: One of the release's own accounts (`LANCE_OWN_ACCOUNTS`). It holds only the roles the chart declares for it.
 MAINTENANCE = "kubernetes~system:serviceaccount:default:rask-sa-maintenance"
 ROOT, ESTATE_WAREHOUSE = "estate:rask", "warehouse:lance_catalog"
 WRITE, DELETE = AuditAction.ACCESS_TUPLE_WRITE, AuditAction.ACCESS_TUPLE_DELETE
 
 
 class Estate:
-    """The catalog as deployed with a declaration mounted, and what a test reads it back through."""
+    """A running catalog, the declaration it reads, and its OpenFGA store and database."""
 
     def __init__(self, client: TestClient, store: Any, dex: Any, declaration: Path, database_url: str, sa: Any = None) -> None:  # noqa: ANN401, PLR0913 — root conftest's OpenFgaStore, DexIssuer and ServiceAccountIssuer
         self.client = client
@@ -61,11 +56,11 @@ class Estate:
         self.database_url = database_url
 
     def declare(self, **declared: Any) -> None:
-        """Replace the declaration, as a reconcile of the chart's ConfigMap does."""
+        """Replace the declaration. Nothing changes until the next `tick`."""
         self._declaration.write_text(json.dumps(declared))
 
     def tick(self) -> declaration_converge.ConvergeTick:
-        """One converge tick on the catalog app's own event loop, as its timer runs one; what the tick did."""
+        """Do what the catalog's timer does once, on the app's own event loop."""
         app = app_of(self.client)
         assert self.client.portal is not None, "the converge ticks inside the app's lifespan"
         return self.client.portal.call(declaration_converge.tick, Tick(app, app.state.settings))
@@ -74,18 +69,18 @@ class Estate:
         return {"Authorization": f"Bearer {self._dex.mint(user_id, connector=CONNECTOR, audience='lance-catalog')}"}
 
     def declaring_identity(self) -> dict[str, str]:
-        """The headers of :data:`OPERATOR`, its pod's projected token."""
+        """The headers `OPERATOR` signs in with."""
         return {"Authorization": f"Bearer {self._sa.mint(OPERATOR_ACCOUNT, audience=SA_AUDIENCE, namespace=OPERATOR_ACCOUNT)}"}
 
     def record(self, warehouse_id: str) -> dict[str, Any] | None:
-        """The warehouse's row as the catalog's database holds it."""
+        """The warehouse's row in the catalog's database, or `None`."""
         held = seeding.read_warehouse(self.database_url, warehouse_id)
         return held.model_dump(mode="json") if held is not None else None
 
 
 @contextmanager
 def _catalog(moto_url: str, declaration: Path, monkeypatch: pytest.MonkeyPatch, governed: dict[str, str]) -> Generator[TestClient]:
-    """The catalog over an emptied S3 store, ``declaration`` mounted (empty), under ``governed``'s auth settings."""
+    """The catalog with an empty declaration and `governed` as its sign-in settings. Empties the moto store first."""
     s3 = boto3.resource("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
     for bucket in s3.buckets.all():
         bucket.objects.all().delete()
@@ -123,7 +118,7 @@ def estate(  # noqa: PLR0913 — the root conftest's fixtures
     monkeypatch: pytest.MonkeyPatch,
     catalog_database: PostgresDatabase,
 ) -> Iterator[Estate]:
-    """The catalog as deployed: every caller authenticated, authorization on a real OpenFGA store of the test's own."""
+    """A catalog where every caller signs in and OpenFGA decides, on a store of the test's own."""
     governed = {
         "RASK_OIDC_ENABLED": "true",
         "RASK_OIDC_ISSUER": dex_issuer.issuer,
@@ -147,15 +142,14 @@ def estate(  # noqa: PLR0913 — the root conftest's fixtures
 
 @pytest.fixture
 def open_estate(moto_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> Iterator[Estate]:
-    """The catalog on a stack that authenticates nobody: no caller, no authorization store."""
+    """A catalog without sign-in and without OpenFGA."""
     declaration = tmp_path / "declaration.json"
     with _catalog(moto_url, declaration, monkeypatch, {"RASK_OIDC_ENABLED": "false", "RASK_FGA_ENABLED": "false"}) as client:
         yield Estate(client, None, None, declaration, catalog_database.url)
 
 
 def _made_acme(estate: Estate, *warehouses: str) -> dict[str, str]:
-    """Project ``acme`` and ``warehouses`` in it (``acme`` alone by default), made at their doors by alice, whom the
-    estate's root administers; alice's headers."""
+    """Alice, an administrator of the estate, makes project `acme` and `warehouses` in it. Returns her headers."""
     estate.store.write((fga_ids.user_object(f"{IDP}~alice"), "admin", ROOT))
     alice = estate.bearer("alice")
     made = [estate.client.post("/management/v1/projects", json={"id": "acme"}, headers=alice)]
@@ -168,8 +162,10 @@ def _made_acme(estate: Estate, *warehouses: str) -> dict[str, str]:
 
 
 def test_a_paged_root_listing_shows_every_warehouse_the_caller_sees(estate: Estate) -> None:
-    """Warehouses sort before the estate's own id and one after it, and two of them sort one way by code point and the
-    other by the database's collation (`a-ac` and `aab`): the cursor walks them all in one order, a page at a time."""
+    """`a-ac` and `aab` sort one way in Python and the other way in the database.
+
+    The pages must keep to one order, or a warehouse is left out or shown twice.
+    """
     alice, seen, token = _made_acme(estate, "aab", "a-ac", "aad", "zzz"), [], ""
     estate.store.write((fga_ids.user_object(f"{IDP}~alice"), "reader", ESTATE_WAREHOUSE))
 
@@ -182,12 +178,21 @@ def test_a_paged_root_listing_shows_every_warehouse_the_caller_sees(estate: Esta
 
 
 def test_a_deactivated_warehouse_is_told_only_to_a_caller_its_door_would_admit(estate: Estate) -> None:
-    """Bob holds nothing on the warehouse: he is answered for a namespace that stands in it as for a name in no
-    warehouse at all. Alice administers it, and is told at a door that opens the namespace and at one that does not."""
+    """Bob holds nothing on the warehouse, so he gets the same answer as for a warehouse that does not exist.
+
+    Alice administers it and is told that it is deactivated. She can still revoke Carol's grants in it, and grant nothing.
+    """
     alice = _made_acme(estate)
     assert estate.client.post("/v1/namespace/acme$sales/create", json={}, headers=alice).status_code == 200
+    assert estate.client.post("/v1/table/acme$sales$orders/declare", json={}, headers=alice).status_code == 200
+    carol, held = {"user": f"{IDP}~carol", "relation": "reader"}, ("namespace/acme$sales", "table/acme$sales$orders")
+    for on in held:
+        assert estate.client.post(f"/management/v1/{on}/access/grant", json=carol, headers=alice).status_code == 200
     assert estate.client.post("/management/v1/warehouses/acme/deactivate", headers=alice).status_code == 200
     describe, managed_access = "/v1/namespace/{name}/describe", "/management/v1/namespace/{name}/managed-access/describe"
+
+    def access(who: str, change: str) -> list[int]:
+        return [estate.client.post(f"/management/v1/{on}/access/{change}", json=carol, headers=estate.bearer(who)).status_code for on in held]
 
     def answered(who: str, name: str, door: str) -> tuple[int, int, str]:
         answer = estate.client.post(door.format(name=name), json={}, headers=estate.bearer(who)).json()
@@ -199,10 +204,12 @@ def test_a_deactivated_warehouse_is_told_only_to_a_caller_its_door_would_admit(e
         describe: (403, 15, True),
         managed_access: (403, 15, True),
     }
+    assert (access("bob", "revoke"), access("alice", "revoke"), access("alice", "grant")) == ([403, 403], [200, 200], [403, 403])
+    assert [t for t in estate.store.tuples() if t[0] == fga_ids.user_object(f"{IDP}~carol")] == []
 
 
 def _declared_writes(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str, str, str]]:
-    """Each tuple the declaration wrote or deleted, as the audit trail names it: action, grantee, relation, object."""
+    """What the audit log says the declaration granted and revoked: action, grantee, relation and object."""
     rows = [r.__dict__ for r in caplog.records if r.name == AUDIT_LOGGER and r.__dict__.get("audit.subject") == "system:declaration"]
     return sorted(
         (row["audit.action"], row["audit.grantee"], row["audit.relation"], row["audit.resource"]) for row in rows if row["audit.action"] in (WRITE, DELETE)
@@ -256,8 +263,7 @@ def test_another_estate_admin_in_git_moves_both_grants_and_the_audit_trail_names
 
 
 def test_an_estate_admin_whose_successor_could_not_be_granted_keeps_the_estate(estate: Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The store refuses carol's grant on the tick that moves the estate to her: alice keeps both rungs until carol
-    holds them, so the estate never stands without an administrator between ticks."""
+    """Alice is revoked only once Carol is granted. Otherwise a failed grant would leave nobody to administer the estate."""
     estate.declare(admins=[f"{IDP}~alice"])
     estate.tick()
     alice, carol = fga_ids.user_object(f"{IDP}~alice"), fga_ids.user_object(f"{IDP}~carol")
@@ -278,8 +284,10 @@ def test_an_estate_admin_whose_successor_could_not_be_granted_keeps_the_estate(e
 
 
 def _seeded_under_a_wider_model(estate: Estate, held: set[tuple[str, str]]) -> None:
-    """Write ``held`` on the root under this model widened to admit a role's assignees as ``operator``, as a store
-    written before the model narrowed holds them."""
+    """Write `held` on the root under a model that also lets the members of a role be `operator`.
+
+    Today's model refuses such a grant, and a store may still hold one from an older model.
+    """
     model = copy.deepcopy(model_document())
     model.pop("id", None)
     estate_type = next(definition for definition in model["type_definitions"] if definition["type"] == "estate")
@@ -299,15 +307,15 @@ def _may_declare_projects(estate: Estate, user: str) -> bool:
 
 _RELEASE, _PIPELINE_USER = fga_ids.user_object(MAINTENANCE), fga_ids.user_object(PIPELINE)
 _DECLARING, _STRAY = fga_ids.user_object(OPERATOR), fga_ids.user_object(f"{IDP}~mallory")
-#: The account git moves the declaring role to.
+#: The account the chart gives the operator's role to next.
 SUCCESSOR = "kubernetes~system:serviceaccount:rask-operator:rask-operator-next"
 
 
 @pytest.mark.parametrize(
     ("held", "declared", "refused", "kept"),
     [
-        # The release's own account held `reconciler` before any ledger did, as an earlier install writes it; a pipeline
-        # outside the release was made a `decider` at a door. Git declares neither, so only the release's role goes.
+        # Neither `reconciler` nor `decider` is declared. The pipeline is not the release's, and somebody granted it its
+        # role at a door, so that one stays.
         pytest.param(
             {(_RELEASE, "reconciler"), (_RELEASE, "reclaimer"), (_PIPELINE_USER, "decider")},
             {"relation": "reclaimer", "principal": MAINTENANCE},
@@ -315,7 +323,7 @@ SUCCESSOR = "kubernetes~system:serviceaccount:rask-operator:rask-operator-next"
             {(_RELEASE, "reclaimer"), (_PIPELINE_USER, "decider")},
             id="a-machine-role-of-the-release",
         ),
-        # `operator` is git's alone, whoever holds it: a user and a role's assignees git does not name lose it.
+        # Only the chart may give `operator`, so anybody else who holds it loses it.
         pytest.param(
             {(_DECLARING, "operator"), (_STRAY, "operator"), ("role:x#assignee", "operator")},
             {"relation": "operator", "principal": OPERATOR},
@@ -323,8 +331,7 @@ SUCCESSOR = "kubernetes~system:serviceaccount:rask-operator:rask-operator-next"
             {(_DECLARING, "operator")},
             id="the-declaring-role-held-by-whom-git-does-not-name",
         ),
-        # Git moves the role to a successor whose grant the store refuses this tick: the holder keeps it until the
-        # successor holds it, so the estate never stands without a declaring identity between ticks.
+        # The grant to the successor fails, so the holder keeps the role until it succeeds.
         pytest.param(
             {(_DECLARING, "operator")},
             {"relation": "operator", "principal": SUCCESSOR},
@@ -357,7 +364,7 @@ def test_a_root_role_git_does_not_declare_is_taken_where_git_owns_it_and_stands_
 
     records = {(record.user, record.relation) for record in (tuple_migrations.record_of(m, root=ROOT) for m in tuple_migrations.MIGRATIONS)}
     on_the_root = {(user, relation) for user, relation, obj in estate.store.tuples() if obj == ROOT}
-    # A person who held the role and lost it may no longer declare; the cases where nobody did ask nothing.
+    # Empty in the cases where nobody loses `operator`, which then check only the grants.
     strays = sorted(user for user, relation in held - kept if relation == "operator" and user.startswith("user:"))
     assert (on_the_root, [user for user in strays if _may_declare_projects(estate, user)]) == (kept | records, [])
 
@@ -390,8 +397,7 @@ def test_a_stack_that_authenticates_nobody_still_refuses_a_re_post_of_a_warehous
 
 
 def _adopted_acme(estate: Estate) -> tuple[dict[str, str], dict[str, str]]:
-    """Project ``acme`` and its warehouse ``acme``, made at their doors and adopted by the declaring identity git names,
-    as the operator adopts what a resource with ``adopt`` names; alice's headers and the identity's."""
+    """Alice makes project and warehouse `acme`, and the operator takes them over. Returns the headers of both."""
     alice = _made_acme(estate)
     estate.declare(roles=[{"relation": "operator", "principal": OPERATOR}])
     estate.tick()
@@ -407,8 +413,7 @@ def _adopted_acme(estate: Estate) -> tuple[dict[str, str], dict[str, str]]:
 
 
 def test_a_tick_releases_nothing_where_git_names_a_declaring_identity(estate: Estate) -> None:
-    """The declaring identity marks what this declaration never lists (ADR 0235), so a tick that released every mark
-    the declaration does not name would unlock each of those."""
+    """The declaration never lists what the operator marks, so that alone must not be a reason to unlock it."""
     alice, _ = _adopted_acme(estate)
     estate.declare(roles=[{"relation": "operator", "principal": OPERATOR}])
 
@@ -420,9 +425,11 @@ def test_a_tick_releases_nothing_where_git_names_a_declaring_identity(estate: Es
 
 
 def test_what_the_declaring_identity_marked_is_released_to_its_doors_once_git_names_no_declaring_identity(estate: Estate) -> None:
-    """A project, warehouse and role marked git's are the declaring identity's alone, so once git names none the tick
-    hands each to its doors, where the project's admin changes them again. The rungs it granted go to the doors with
-    them: listed as the doors', and no longer holding their grantee as git's when the estate's admin offboards it."""
+    """Only the operator may change what it marked, so without an operator nobody could.
+
+    The project's admin gets it all back, and the grants the operator made with it. The estate's admin can then also
+    offboard the pipeline, which held one of those grants.
+    """
     estate.declare(roles=[{"relation": "operator", "principal": OPERATOR}])
     alice, operator = _adopted_acme(estate)
     roles = "/management/v1/projects/acme/roles"
@@ -449,12 +456,11 @@ def test_what_the_declaring_identity_marked_is_released_to_its_doors_once_git_na
 
 
 def test_the_declaring_identitys_revoke_takes_back_only_a_rung_it_granted_and_a_tick_takes_none_of_them(estate: Estate) -> None:
-    """A rung the declaring identity grants where the store lacked it is recorded as its own, which the catalog's tick
-    reads as none of its: the tick revokes nothing of it. A rung somebody granted at the door first is theirs, so the
-    identity's grant of it records it as not written by the identity and its revoke leaves it, at a warehouse's door, a namespace's and a
-    project's members alike. Its records of a project and a warehouse end with them: a rung granted at a door on one
-    made again under the id is not the identity's to take back, and neither is a rung somebody took away and granted
-    again at the door, on the members door and a namespace's."""
+    """A grant somebody made before the operator made the same one is theirs, and the operator's revoke leaves it.
+
+    So is a grant made after somebody revoked the operator's, and one on a project or warehouse `beta` that was deleted
+    and made again. The catalog's timer revokes none of these grants, whoever made them.
+    """
     estate.declare(roles=[{"relation": "operator", "principal": OPERATOR}])
     alice, operator = _adopted_acme(estate)
     beta = [("/management/v1/projects", {"id": "beta"}), ("/management/v1/warehouses", {"id": "beta", "project": "beta", "bucket": "beta-bucket"})]

@@ -1,7 +1,4 @@
-"""Retention never removes a version a tag pins (#50).
-
-Real Lance, not a mock: the whole feature is unsafe if ``cleanup_old_versions`` ever stops exempting tagged versions.
-"""
+"""A pass deletes a table's old versions with Lance's own cleanup, which must spare every version that a tag names."""
 
 from pathlib import Path
 
@@ -12,9 +9,8 @@ from maintenance.services.expiry import ExpiryPolicy, ExpiryTarget, expire_versi
 
 
 def test_tag_pinned_version_survives_any_retention_policy(tmp_path: Path) -> None:
-    # CONTRACT (the goal's protection clause): retention never removes anything a tag pins, and a tag an old version
-    # carries does not stop the pass from reclaiming the untagged ones beside it. Driven with real Lance, under a write
-    # credential: a pass holding none reclaims nothing at all.
+    # A tag on one old version must not stop the pass from deleting the others. The pass gets a write credential here, since
+    # without one it deletes nothing at all.
     uri = str(tmp_path / "ds")
     table = pa.table({"n": pa.array([1], pa.int64())})
     lance.write_dataset(table, uri, mode="overwrite")  # v1

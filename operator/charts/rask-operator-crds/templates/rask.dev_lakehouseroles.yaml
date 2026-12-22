@@ -34,8 +34,8 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          LakehouseRole declares a role of a declared project in the lakehouse's catalog, and its members, marked as managed
-          by git.
+          LakehouseRole declares a role of a project in the lakehouse's catalog, and its members. While the resource exists,
+          the catalog refuses a change to what it declares from anyone but the operator.
         properties:
           apiVersion:
             description: |-
@@ -55,20 +55,19 @@ spec:
           metadata:
             type: object
           spec:
-            description: 'LakehouseRoleSpec is what git declares of a project''s role:
-              its name, what it is for, and exactly who is in it.'
+            description: LakehouseRoleSpec is the desired state of a project's role.
             properties:
               adopt:
                 description: |-
-                  Adopt takes a role of the name that already stands in the project and git does not declare. Without it such a
-                  role is a conflict, and nothing about it changes.
+                  Adopt takes over a role of the name that already exists in the project. Without it such a role is a conflict, and
+                  nothing about it changes.
                 type: boolean
               deletionPolicy:
                 default: Retain
                 description: |-
-                  DeletionPolicy is what deleting the resource does to the role: Retain keeps it, its members and every grant made
-                  to it, and releases it to its project's role doors; Delete ends it as the role door does, revoking what it holds,
-                  which the catalog refuses while ending it would leave its project with no administrator.
+                  DeletionPolicy is what deleting the resource does to the role: Retain keeps it, its members and its grants,
+                  editable through the catalog's API; Delete ends it and revokes its grants, which the catalog refuses where that
+                  would leave the project with no administrator.
                 enum:
                 - Retain
                 - Delete
@@ -80,17 +79,16 @@ spec:
               members:
                 description: |-
                   Members are the principals in the role, as the catalog names them (dex~alice, or a machine identity such as
-                  kubernetes~system:serviceaccount:<namespace>:<name>). The role holds exactly these: anyone else found in it was
-                  put there behind the declaration and is taken out.
+                  kubernetes~system:serviceaccount:<namespace>:<name>). The role holds exactly these: anyone else found in it is
+                  taken out.
                 items:
                   pattern: ^[a-z0-9-]+~.+$
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               name:
-                description: |-
-                  Name is the role's name, unique in its project. It is fixed once the resource exists: the catalog renames no role,
-                  so another name is another role.
+                description: Name is the role's name, unique in its project and fixed
+                  once the resource exists.
                 maxLength: 255
                 minLength: 1
                 type: string
@@ -99,9 +97,9 @@ spec:
                   rule: self == oldSelf
               projectRef:
                 description: |-
-                  ProjectRef names the LakehouseProject, in this resource's namespace, whose project holds the role. While that
-                  resource is missing or not Ready the role waits, and it is not deleted while this resource names it. It is fixed
-                  once the resource exists, so an edit cannot move the declaration to another project.
+                  ProjectRef names the LakehouseProject, in this resource's namespace, whose project holds the role. The role waits
+                  while that resource is missing or not Ready, and that resource's deletion waits for this one's. Fixed once the
+                  resource exists.
                 properties:
                   name:
                     description: Name is the LakehouseProject resource's name.
@@ -118,13 +116,13 @@ spec:
             - projectRef
             type: object
           status:
-            description: LakehouseRoleStatus is what the operator found of the role.
+            description: LakehouseRoleStatus is the observed state of the role.
             properties:
               conditions:
                 description: |-
                   Conditions are keyed by type: `Ready` says whether the catalog holds the object as declared, `Conflict` why the
-                  resource changes nothing, `Drifted` the last difference found behind the declaration and corrected, and, on a
-                  resource that names a project, `Waiting` while that project's resource is missing or not Ready.
+                  resource changes nothing, `Drifted` the last difference the operator found and corrected, and `Waiting` that
+                  something the resource names is missing or not Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -184,10 +182,8 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               id:
-                description: |-
-                  ID is the role's id in the catalog, which its grants name (role:<id>#assignee), as the catalog last answered it.
-                  The resource's deletion finds its role by it, and ends it only where the catalog answers that id as the declared
-                  role, git's, of this name in this resource's project.
+                description: ID is the role's id in the catalog, which its grants
+                  name (role:<id>#assignee).
                 type: string
               observedGeneration:
                 description: ObservedGeneration is the generation of the spec the

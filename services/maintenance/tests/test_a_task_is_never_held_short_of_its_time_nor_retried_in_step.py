@@ -1,12 +1,7 @@
-"""What the work queue tells the bus about time: when a held task fires, and when a failed one comes again.
+"""When the bus delivers a task that was held for later, and one that failed.
 
-A held task fires at an ``@at`` schedule, which ADR-51 spells to the second. A time between two seconds is held to the
-second after it, never the one before: a trash record's task holds itself until its release, and one fired a fraction
-of a second short of it finds the release still ahead and holds itself again, at once, until the clock passes it.
-
-A failed delivery is asked again after a delay that grows with each delivery up to a ceiling, drawn at random beneath
-that bound (full jitter): tasks that failed together, on one store outage, would otherwise all come back in the same
-second, delivery after delivery.
+A NATS schedule counts whole seconds, so a time between two is rounded up: a task that fired early would only hold itself
+again. Retries are spread at random, or all tasks that failed in one store outage would come back in the same second.
 """
 
 import random

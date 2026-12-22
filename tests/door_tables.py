@@ -14,18 +14,17 @@ from lakehouse.records.control_root import ControlRoot
 from tests import seeding
 
 
-#: The Arrow body cap a write door's handler is handed: the catalog's own default, read off its setting.
+#: The Arrow body cap a write door's handler is handed: the setting's own default.
 BODY_LIMIT: Final[int] = Settings.model_fields["max_body_bytes"].default
 
 
 def record_judge(database: Database) -> BaseJudge:
-    """The judge a door asks of a declared base, over the base records the catalog keeps in its ``database``."""
+    """The judge a door asks whether a table may declare a foreign base, over the base records in `database`."""
     return BaseJudge(database=database, configured=[])
 
 
 def door_table(ns: LanceNamespace, store: ControlRoot, segments: list[str], *, database: Database) -> DoorTable:
-    """The table ``segments`` names now, whose commits judge the contract the catalog's ``database`` holds for it
-    (`catalog_pool`)."""
+    """The table `segments` names; its commits are judged by the data contract `database` holds for it."""
     claims = judged(store, database)
     return DoorTable(
         ns,
@@ -34,17 +33,21 @@ def door_table(ns: LanceNamespace, store: ControlRoot, segments: list[str], *, d
         judge=record_judge(database),
         file_commit=commit_filer(database),
         database=database,
+        originator=None,
     )
 
 
 def judged(store: ControlRoot, database: Database) -> TableClaims:
-    """The control root ``store`` names, with the catalog's ``database`` a door reads its table's row from."""
+    """The control root `store`, with the `database` a door reads its table's row from."""
     return TableClaims(control_root=store.control_root, storage_options=store.storage_options, database=database)
 
 
 def held_and_resolved(ns: LanceNamespace, database: Database, database_url: str, segments: list[str]) -> ResolvedTable:
-    """The table ``segments`` names, resolved as a door resolves it, for a table written straight to ``ns``: its row is
-    put in the catalog's database at ``database_url`` first where none holds its location, as its create leaves one."""
+    """A table written straight to `ns`, resolved as a door resolves it.
+
+    The row the create door would have left is written first, at the superuser's `database_url`, unless one holds the
+    location already.
+    """
     resolved = resolve(ns, database, segments)
     if resolved.location is None or resolved.claim is not None:
         return resolved

@@ -1,12 +1,7 @@
-"""The repository names no institution: fail when any file names one other than inside an address it owns.
+"""The repository names no institution: fail when a file names one outside an address.
 
-Owner, 2026-12-14: rask is an agnostic lakehouse that belongs to no institution, so no file describes it by one, and the
-name is forbidden anywhere in the repository. The one place it may stand is an address the code cannot change by itself:
-a repository on GitHub (`AI-Riksarkivet/<repo>`, in a URL, a `github:` dependency or a `gh` command), its Pages site
-(`ai-riksarkivet.github.io`) and the image registry (`ghcr.io/ai-riksarkivet/`). Those change in one sweep when the
-repository moves. A rule about what files say is a lint, so this runs in `make lint` and `dagger call lint`.
-
-`INSTITUTIONS` is the one place in the repository that names one outside an address.
+rask belongs to no institution. The name may stand only where an address needs it: a GitHub repository, its Pages site
+and the image registry.
 """
 
 import argparse
@@ -21,16 +16,14 @@ from _judged_text import judged_text, spelled
 
 ROOT = Path(__file__).resolve().parent.parent
 
-#: The names no file may carry outside an address, matched in any case.
 INSTITUTIONS = frozenset({"riksarkivet"})
-#: The owner prefix an address spells the name with; the registry, which is an address whatever follows it; and what
-#: follows the name in any other address: a repository path, the Pages host, or the `<owner>-<repo>-<sha>` tag bun's
-#: lockfile files a GitHub dependency under.
+#: What stands before the name in an address.
 ADDRESS_OWNER = "ai-"
+#: An address whatever follows the name.
 REGISTRY = "ghcr.io/ai-"
+#: What follows the name in any other address: a path, the Pages host, or `<repo>-<sha>` as bun's lockfile writes it.
 ADDRESS_TAIL = re.compile(r"/|\.github\.io|-[a-z0-9_.-]+-[0-9a-f]{7}\b", re.IGNORECASE)
-#: Vendored upstream files rask does not write (the chart's packaged subcharts, upstream's Lance docs), this lint, and its
-#: own test, which plants the name to show it refused.
+#: Vendored files, this script, and its test.
 EXCLUDED = (
     "/charts/",
     "lance_docs/",
@@ -40,7 +33,7 @@ EXCLUDED = (
 
 
 def mentions(text: str, found: re.Pattern[str]) -> list[tuple[int, str]]:
-    """Each match of ``found`` in ``text`` that is not inside an address, as its line and the match."""
+    """The line and text of each match that is not inside an address."""
     hits: list[tuple[int, str]] = []
     for match in found.finditer(text):
         before = text[max(match.start() - len(REGISTRY), 0) : match.start()].lower()

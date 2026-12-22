@@ -1,22 +1,14 @@
 #!/usr/bin/env bash
-# The upgrade lane's steps on the cluster KUBECONFIG names, once the previous release is installed there
-# (`dagger call upgrade-from-previous`, .dagger/upgrade_from_previous.go; ADR 0230 § 11). Run from this tree's root, with
-# `rask-dex` and `rask-rustfs` resolving to the fixtures' Dex and store, as a token's issuer and a vended endpoint name
-# them. WORK is the directory the steps share: the seed's record, the credentials directory, the audit lines.
+# Upgrade the previous release to this tree's chart and image, and check that both images work against the migrated
+# database at once. `dagger call upgrade-from-previous` installs the previous release and runs these steps in order. The
+# host must resolve `rask-dex` and `rask-rustfs`, which tokens and vended credentials name. WORK is a directory the steps
+# share.
 #
-#   seed     the previous release's doors make the estate (tests/e2e-py/upgrade_from_previous.py seed), then one audit
-#            the previous maintenance image runs after it is kept
-#   upgrade  this tree's chart and image, as `make k3s-up` upgrades the release; the maintenance worker's rollout is
-#            paused before it and the catalog's as soon as its new ReplicaSet exists, so the previous release's two
-#            catalog pods keep serving beside one new pod and its maintenance pods run alone; once the migration Job has
-#            run and the new pod is Ready, one catalog pod of each image is addressed on its own (`both`), one audit by
-#            an old maintenance pod is kept, and every held pod's log since the Job must hold no error; then both
-#            rollouts resume and complete
-#   verify   through a new pod alone: the estate as both pods left it, the trashed table undropped, the declared estate
-#            tuples; then the old maintenance image's audit during the hold and this tree's after it are each compared
-#            with the one after the seed
-#
-# Each step fails with the item that differs named, and prints how long its parts took.
+#   seed     fill the estate through the previous release's doors and keep one maintenance audit of it
+#   upgrade  upgrade with both rollouts held, so the previous catalog pods serve beside one new pod and the previous
+#            maintenance pods run alone. Both catalog images must serve and read each other's writes, and no held pod may
+#            log an error. Then the rollouts complete.
+#   verify   check the estate through the new pods, and compare the audits during and after the upgrade with the seed's
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -27,7 +19,7 @@ PYTHON=(uv run --no-sync python)
 DEX=http://rask-dex:5556/dex
 CATALOG_COMPONENT=app.kubernetes.io/component=catalog
 MAINTENANCE_COMPONENT=app.kubernetes.io/component=maintenance-worker
-# The catalog image's tag the previous release runs, and this tree's (.dagger/upgrade_from_previous.go pushes both).
+# .dagger/upgrade_from_previous.go pushes both.
 PREVIOUS_IMAGE="lance-rest-catalog:previous"
 NEW_IMAGE="lance-rest-catalog:dev"
 export LANCE_E2E_CREDENTIALS="$WORK/credentials"
@@ -35,7 +27,7 @@ export LANCE_E2E_CREDENTIALS="$WORK/credentials"
 # shellcheck source=scripts/lane_steps.sh
 . scripts/lane_steps.sh
 
-# The upgrade's helm, run in the background while the hold lasts, and its output.
+# helm runs in the background while the rollouts are held.
 HELM_PID=""
 HELM_LOG=""
 on_exit() {
@@ -63,8 +55,8 @@ serving_rs() {
 # rs_selector <component selector> <ReplicaSet>: the selector of <ReplicaSet>'s pods.
 rs_selector() { echo "$1,pod-template-hash=$(kubectl get rs "$2" -o jsonpath='{.metadata.labels.pod-template-hash}')"; }
 
-# held <component selector> <ReplicaSet>: each of <ReplicaSet>'s pods, one line each: its name, uid, image, each
-# container's restart count, and its Ready condition. Two snapshots that are equal saw the same pods, never restarted.
+# held <component selector> <ReplicaSet>: one line for each of <ReplicaSet>'s pods, with its name, uid, image, restart
+# counts and Ready condition. Equal snapshots mean the same pods, never restarted.
 held() {
   kubectl get pods -l "$(rs_selector "$1" "$2")" \
     -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid} {.spec.containers[0].image} {range .status.containerStatuses[*]}{.name}={.restartCount},{end} {.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
@@ -84,7 +76,6 @@ seed() {
   t0="$(date +%s)"
   mkdir -p "$LANCE_E2E_CREDENTIALS"
   chmod 0700 "$LANCE_E2E_CREDENTIALS"
-  # The live lanes' confidential sign-in client, read off the deployed Dex as scripts/e2e_live.sh reads it; never printed.
   (umask 077 && kubectl get cm "$RELEASE-dex" -o jsonpath='{.data.config\.yaml}' | sed -n 's/^ *secret: *//p' | head -1 >"$LANCE_E2E_CREDENTIALS/dex-secret")
   [ -s "$LANCE_E2E_CREDENTIALS/dex-secret" ] || { echo "!! the Dex fixture declares no client secret" >&2; return 1; }
   forward 12333 "svc/$RELEASE-catalog"
@@ -110,19 +101,15 @@ upgrade() {
   fi
   old_pods="$(cut -d' ' -f1 <<<"$held_before")"
   old_mpods="$(cut -d' ' -f1 <<<"$held_mbefore")"
-  # The migration Job is named by the release's revision (rask.bootstrapRev): the one this upgrade makes.
+  # The migration Job is named by the revision this upgrade makes (`rask.bootstrapRev`).
   revision="$(scripts/helm.sh status "$RELEASE" -o json | "${PYTHON[@]}" -c 'import json, sys; print(json.load(sys.stdin)["version"] + 1)')"
   job="$RELEASE-catalog-migrate-r$revision"
 
-  # THE MAINTENANCE HOLD. The audit is a work-queue firing one replica takes, so a new maintenance pod beside the old ones
-  # could take every firing; paused before the upgrade, the Deployment makes no new ReplicaSet at all, so until it
-  # resumes only the previous image's pods run, on the schema the Job applies. A live `spec.paused` the chart does not
-  # render survives the upgrade's three-way merge, and Helm's wait counts a paused Deployment ready.
+  # One replica takes each audit from the queue, so a new pod beside the old ones could take them all. Paused before the
+  # upgrade, the Deployment makes no new ReplicaSet, and only the previous image's pods run. The pause survives the
+  # upgrade, because the chart does not render `spec.paused`, and Helm's wait counts a paused Deployment as ready.
   kubectl rollout pause "deploy/$RELEASE-maintenance-worker"
 
-  # As `make k3s-up` upgrades the release: git's values only (--reset-values), waiting for every workload and Job.
-  # `--take-ownership` is left out: it adopts objects another release made, which an install from empty has none of, and
-  # the pinned Helm (3.16) predates it.
   # shellcheck source=scripts/stack_values.sh
   . scripts/stack_values.sh
   HELM_LOG="$WORK/helm-upgrade.log"
@@ -130,10 +117,9 @@ upgrade() {
     --set console.enabled=false -f "$WORK/lane-values.yaml" >"$HELM_LOG" 2>&1 &
   HELM_PID=$!
 
-  # THE CATALOG HOLD. The new ReplicaSet starts at one pod (2 replicas, maxSurge 25 %, maxUnavailable 0), and its pod
-  # cannot be Ready before the migration Job has applied this tree's revisions (its `schema` init container waits for
-  # them), so a pause taken once that ReplicaSet exists leaves the controller nothing to do: the old ReplicaSet keeps its
-  # two pods, because none may go before a new one is available, and the paused controller adds none.
+  # Pause the catalog's rollout once its new ReplicaSet exists. It then has one new pod (maxSurge 25 % of 2), which cannot
+  # be Ready before the migration Job is done, and no old pod may go before that (maxUnavailable 0). So both old pods keep
+  # serving beside the new one.
   new_rs=""
   until [ -n "$new_rs" ]; do
     kill -0 "$HELM_PID" 2>/dev/null || { echo "!! helm ended before the catalog's new ReplicaSet appeared" >&2; return 1; }
@@ -152,9 +138,7 @@ upgrade() {
     [ "$(since "$waited")" -lt 600 ] || { echo "!! the migration Job $job had not completed 600 s after the pause (conditions: ${state:-none})" >&2; return 1; }
     sleep 1
   done
-  # The Job prints one line, the revision it reached or the database's refusal in its own words, never a statement, its
-  # parameters or a credential (catalog.schema.main); an unexpected exception's traceback carries no DSN either, since
-  # the migrator's credential is a file the secret store's session reads, not an environment value.
+  # The Job's log holds no statement, parameter or credential (catalog.schema.main), so it may be printed.
   if [[ " $state " =~ \ Failed\  ]]; then
     echo "!! the migration Job $job failed:" >&2
     kubectl logs "job/$job" --all-containers --tail=200 >&2 || true
@@ -185,15 +169,13 @@ upgrade() {
   stop_forwards
   if [ "$failed" -eq 0 ]; then
     echo "==> both images served the record, wrote and read each other's writes in $(since "$t1") s"
-    # One audit by the previous maintenance image on the upgraded schema, compared at verify.
     if audit_line "$(rs_selector "$MAINTENANCE_COMPONENT" "$old_mrs")" "$job_done" "$WORK/audit-during.log"; then
       echo "==> the previous maintenance image's audit on the new schema: $(grep -oE '(reconcile_clean|reconcile_drift) total=[0-9]+' "$WORK/audit-during.log")"
     else
       failed=1
     fi
   fi
-  # Whatever the step found, every held pod's log since the Job is read: an old pod's write can answer 2xx while the
-  # record it owes (its event, its provenance) was refused and only logged.
+  # An old pod's write can answer 2xx while its event or provenance was refused and only logged.
   # shellcheck disable=SC2086 # one pod name per word
   held_errors "$job_done" $old_pods "$new_pod" $old_mpods || failed=1
   now="$(held "$CATALOG_COMPONENT" "$old_rs")"
@@ -213,8 +195,7 @@ upgrade() {
   HELM_LOG=""
   kubectl rollout status "deploy/$RELEASE-catalog" --timeout=600s
   kubectl rollout status "deploy/$RELEASE-maintenance-worker" --timeout=600s
-  # A completed rollout still counts the old pods draining (Terminating) until their grace period ends; the audit read
-  # after the upgrade must be this tree's maintenance image's.
+  # Old pods still run through their grace period after the rollout completes, and could take the next audit.
   kubectl wait --for=delete pod -l "$(rs_selector "$CATALOG_COMPONENT" "$old_rs")" --timeout=300s
   kubectl wait --for=delete pod -l "$(rs_selector "$MAINTENANCE_COMPONENT" "$old_mrs")" --timeout=300s
   local component

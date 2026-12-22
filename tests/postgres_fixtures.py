@@ -1,8 +1,4 @@
-"""The suite's Postgres fixtures, a pytest plugin the root `conftest.py` loads (`pytest_plugins`).
-
-A plugin rather than root-conftest code, so a test can run a pytest session of its own against these fixtures
-(`pytester`) and observe what a failing and a passing test leave behind.
-"""
+"""The suite's Postgres fixtures. They are a plugin so that a test can load them into a pytest session of its own."""
 
 from collections.abc import Awaitable, Callable, Generator, Iterator
 from contextlib import contextmanager
@@ -25,10 +21,7 @@ from tests.postgres_server import POSTGRES_INSTALL, ROLES, PostgresDatabase, Pos
 
 @contextmanager
 def _serving(tmp_path_factory: pytest.TempPathFactory) -> Generator[PostgresServer]:
-    """A Postgres holding the template a test's database is cloned from, stopped when the block ends.
-
-    Missing, the server fails the test rather than skips it, so a lane without the server reports the gap.
-    """
+    """A Postgres holding the migrated template, stopped when the block ends. The test fails if the install is missing."""
     try:
         server = PostgresServer(POSTGRES_INSTALL, tmp_path_factory.mktemp("postgres"))
     except PostgresInstallMissingError as missing:
@@ -42,20 +35,21 @@ def _serving(tmp_path_factory: pytest.TempPathFactory) -> Generator[PostgresServ
 
 @pytest.fixture(scope="session")
 def postgres(tmp_path_factory: pytest.TempPathFactory) -> Iterator[PostgresServer]:
-    """One Postgres per worker, holding the template each test's database is cloned from (`postgres_database`)."""
+    """One Postgres per worker; a test takes a database of its own on it with `postgres_database`. Never stop it: every
+    later test on the worker uses it (`stoppable_catalog_database` is one a test may stop)."""
     with _serving(tmp_path_factory) as server:
         yield server
 
 
-#: The database a test was given, read by the report hook below to name it when the test fails.
+#: The database a test was given, which the report hook names when the test fails.
 _POSTGRES_DATABASE: Final = pytest.StashKey[PostgresDatabase]()
-#: Set once any phase of a test that holds a database failed, so its database is kept.
+#: Set once any phase of the test failed, so its database is kept.
 _POSTGRES_KEEP: Final = pytest.StashKey[bool]()
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item: pytest.Item) -> Generator[None, pytest.TestReport, pytest.TestReport]:
-    """Name a failed test's kept database in its report, where the failure is read."""
+    """Name a failed test's kept database in its report."""
     report = yield
     database = item.stash.get(_POSTGRES_DATABASE, None)
     if report.failed and database is not None:
@@ -66,12 +60,11 @@ def pytest_runtest_makereport(item: pytest.Item) -> Generator[None, pytest.TestR
 
 @pytest.fixture
 def postgres_database(request: pytest.FixtureRequest, postgres: PostgresServer) -> Iterator[PostgresDatabase]:
-    """A database of this test's own, cloned from the worker's template: dropped when the test passes, kept when it fails.
+    """A migrated database of this test's own: dropped when the test passes, kept when it fails.
 
-    A kept database outlives the session in the server's data directory under pytest's base temporary directory (pytest
-    keeps the last three runs'): `postgres -D <dir>` with the install's `libs` on `LD_LIBRARY_PATH` serves it again. As
-    root (the CI lane's container) the server's data directory is its own and is removed when the session ends
-    (:class:`tests.postgres_server.PostgresServer`), so there a kept database is read only while the session runs.
+    A kept database outlives the session, in the server's data directory under pytest's base temporary directory: `postgres
+    -D <dir>` with the install's `libs` on `LD_LIBRARY_PATH` serves it again. When the suite runs as root, as in CI, the
+    data directory is removed at the end of the session.
     """
     database = postgres.create_database()
     request.node.stash[_POSTGRES_DATABASE] = database
@@ -80,15 +73,14 @@ def postgres_database(request: pytest.FixtureRequest, postgres: PostgresServer) 
         postgres.drop_database(database)
 
 
-#: How long a catalog door waits for its one pooled connection before it answers unavailable, kept short so a path that
-#: asks for a second connection while it holds the first fails the test quickly.
+#: Short, so a path that asks for a second connection while it holds the pool's only one fails the test quickly.
 _ACQUIRE_TIMEOUT_SECONDS: Final = 2
 
 
 @pytest.fixture
 def issue_credential(postgres_database: PostgresDatabase) -> Iterator[CredentialIssuer]:
-    """Issue a credential in a base role as the store's database engine does, logged in as the issuer on this test's
-    database; each still held when the test ends is revoked then, as its lease's end would."""
+    """A callable that issues a credential in a base role on this test's database, as the secret store's engine does; each
+    is revoked at teardown."""
     issued: list[IssuedCredential] = []
 
     def _issue(base: str, *, lifetime: timedelta = timedelta(hours=1)) -> IssuedCredential:
@@ -103,13 +95,13 @@ def issue_credential(postgres_database: PostgresDatabase) -> Iterator[Credential
 
 @pytest.fixture
 def catalog_lease() -> timedelta:
-    """How long the catalog's credential lives: the chart's default lease, which a test of its end overrides."""
+    """How long the catalog's credential lives; a test of its end overrides this fixture."""
     return timedelta(hours=1)
 
 
 @pytest.fixture
 def catalog_credential(issue_credential: CredentialIssuer, catalog_lease: timedelta) -> IssuedCredential:
-    """The credential the store's engine issued the catalog for this test, the one `catalog_database` renders."""
+    """The credential the catalog logs in with under `catalog_database` and `catalog_pool`."""
     return issue_credential(ROLES.catalog, lifetime=catalog_lease)
 
 
@@ -121,28 +113,25 @@ def catalog_database(
     tmp_path_factory: pytest.TempPathFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> PostgresDatabase:
-    """This test's database as the catalog reaches it: the ``RASK_DATABASE_*`` environment a catalog app built in the test
-    reads, on the credential the store's engine issued it (`catalog_credential`), acting as the catalog's base role, with
-    a pool of ONE connection.
+    """This test's database, with the `RASK_DATABASE_*` environment of a catalog app built after this fixture set to it.
 
-    So every door test runs on rows under the role's grants (a missing GRANT fails offline), and a request path that takes
-    a second connection while its transaction holds the first waits out the acquire timeout and fails. A test that sends
-    two requests at once raises ``RASK_DATABASE_POOL_SIZE`` itself.
+    The app acts as the catalog's base role, so a missing GRANT fails the test. Its pool has one connection, so a request
+    path that takes a second one inside a transaction fails too; a test that sends two requests at once raises
+    `RASK_DATABASE_POOL_SIZE`.
 
-    The catalog runs none of its always-on timers here (the relay of events owed, the settling of owed steps, the expiry of
-    `Idempotency-Key` rows): a tick on its own clock would take a connection of the pool of one, send rows a test reads as
-    owed, or delete a key a test reads. A test ticks each itself on the app's loop; a test of the timers asks for :func:`relay_on_its_timer`.
+    The timers that relay owed events, settle owed steps and expire idempotency keys do not run, because a tick would
+    take the only connection or change rows the test reads. A test ticks them itself, or takes `relay_on_its_timer`.
     """
     _point_a_service_at(postgres, postgres_database, catalog_credential, tmp_path_factory, monkeypatch)
     from catalog.api import timers
 
-    # The catalog's own, as imported: a test's patch of it is undone at its teardown, so the first read is the module's.
+    # Kept from the first test on, when the module's own function is still in place.
     _CATALOG_TIMERS.setdefault("catalog", timers.catalog_timers)
     monkeypatch.setattr(timers, "catalog_timers", _without_the_relay)
     return postgres_database
 
 
-#: The catalog's own `catalog.api.timers.catalog_timers`, which :func:`catalog_database` filters.
+#: The unpatched `catalog.api.timers.catalog_timers`, which `catalog_database` filters.
 _CATALOG_TIMERS: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {}
 
 
@@ -155,7 +144,7 @@ def _without_the_relay(settings: Any) -> dict[str, Any]:  # noqa: ANN401 — the
 
 @pytest.fixture
 def relay_on_its_timer(catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A catalog built in this test runs the relay of events owed on its own timer, as a deployed one does."""
+    """A catalog built after this fixture runs every timer `catalog_database` leaves out, as a deployed one does."""
     del catalog_database
     from catalog.api import timers
 
@@ -163,7 +152,7 @@ def relay_on_its_timer(catalog_database: PostgresDatabase, monkeypatch: pytest.M
 
 
 class OpenedPool(BaseModel):
-    """A pool on the event loop of a thread of its own, and that loop, which a coroutine that awaits the pool runs on."""
+    """A pool and the event loop it was opened on, which runs on a thread of its own."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
@@ -171,16 +160,14 @@ class OpenedPool(BaseModel):
     loop: BlockingPortal
 
     def run[R](self, call: Callable[..., Awaitable[R]], /, *args: Any, **kwargs: Any) -> R:  # noqa: ANN401 — the coroutine's own arguments
-        """``call(*args, database=<this pool>, **kwargs)`` on this pool's loop, as a service runs a coroutine that awaits
-        its pool on the loop the pool was opened on."""
+        """Run the coroutine `call(*args, database=<this pool>, **kwargs)` on the pool's loop, the only one that may await it."""
         return self.loop.call(partial(call, *args, database=self.database, **kwargs))
 
 
 def pool_settings(
     server: PostgresServer, database: PostgresDatabase, credentials: Path, credential: IssuedCredential, *, role: str, pool_size: int = 1
 ) -> DatabaseSettings:
-    """The settings of a pool of ``pool_size`` connections, one unless named, acting as the base role ``role`` on ``database`` at
-    ``server``, on ``credential`` rendered under ``credentials`` as the kubelet writes a mounted Secret."""
+    """The settings of a pool acting as the base role `role`; `credential` is written into the directory `credentials`."""
     database_credentials.render(credentials, credential)
     return DatabaseSettings.model_validate(
         {
@@ -208,14 +195,10 @@ def opened_pool(
     application_name: str,
     pool_size: int = 1,
 ) -> Generator[OpenedPool]:
-    """A pool of ``pool_size`` connections, one unless named, acting as the base role ``role`` on ``database`` at ``server``, on
-    ``credential`` rendered under ``credentials`` as the kubelet writes a mounted Secret, its connections reporting
-    ``application_name``.
+    """A pool acting as the base role `role`, on an event loop of its own thread, closed when the block ends.
 
-    The pool runs on an event loop of its own thread, as a service's runs on its process's loop, so code the test runs on
-    another thread reads through it (`Database.read_blocking`) as a service's threads do: a maintenance pass, a door's
-    commit judging the contract it keeps. A coroutine that awaits the pool, as a service's own loop runs one, is run on
-    that loop (``loop.call``).
+    The test's thread reads through it with `Database.read_blocking`, as a service's threads do; a coroutine that awaits
+    the pool goes through `OpenedPool.run`.
     """
     settings = pool_settings(server, database, credentials, credential, role=role, pool_size=pool_size)
     with start_blocking_portal() as portal:
@@ -230,9 +213,8 @@ def opened_pool(
 def opened_maintenance_pool(
     postgres: PostgresServer, postgres_database: PostgresDatabase, issue_credential: CredentialIssuer, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[OpenedPool]:
-    """This test's database as maintenance reaches it (`opened_pool`), on a credential the store's engine issued it. The
-    catalog a test builds beside it (`catalog_database`) reaches the same database, so a policy set at the catalog's door
-    is the one this pool reads. One of maintenance's coroutines runs on its loop, as the worker runs it: ``.run(...)``."""
+    """Maintenance's pool on this test's database, acting as its base role. A catalog built on `catalog_database` in the
+    same test shares the database."""
     credential = issue_credential(ROLES.maintenance)
     with opened_pool(
         postgres,
@@ -253,17 +235,15 @@ def maintenance_worker_database(
     tmp_path_factory: pytest.TempPathFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> PostgresDatabase:
-    """This test's database as a maintenance worker's own start reaches it (`maintenance.runtime.standing`): the
-    ``RASK_DATABASE_*`` environment set to a credential the store's engine issued maintenance, acting as its base role, so
-    what the worker writes there is judged by maintenance's grants."""
+    """This test's database, with the `RASK_DATABASE_*` environment a maintenance worker's start reads set to it, acting as
+    maintenance's base role."""
     _point_a_service_at(postgres, postgres_database, issue_credential(ROLES.maintenance), tmp_path_factory, monkeypatch, role=ROLES.maintenance)
     return postgres_database
 
 
 @pytest.fixture
 def maintenance_database(opened_maintenance_pool: OpenedPool) -> Database:
-    """Maintenance's pool on this test's database (`opened_maintenance_pool`), as a pass on a thread of its own reads
-    through it."""
+    """The database of `opened_maintenance_pool`, for a pass that runs on the test's thread."""
     return opened_maintenance_pool.database
 
 
@@ -271,8 +251,7 @@ def maintenance_database(opened_maintenance_pool: OpenedPool) -> Database:
 def catalog_pool(
     postgres: PostgresServer, postgres_database: PostgresDatabase, catalog_credential: IssuedCredential, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[Database]:
-    """The catalog's pool on this test's database (`opened_pool`), on the credential `catalog_database` renders, for a
-    test that drives a door's service without a request: a commit there judges the contract it keeps through it."""
+    """The catalog's pool on this test's database, for a test that drives a door's service without a request."""
     with opened_pool(
         postgres,
         postgres_database,
@@ -286,12 +265,9 @@ def catalog_pool(
 
 @pytest.fixture
 def stoppable_catalog_database(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Iterator[PostgresServer]:
-    """The catalog's database on a server of this test's own, which the test stops (:meth:`PostgresServer.stop`) to take
-    the database away, as an operator or a failover does: every session ends and every new connection is refused.
+    """A server of this test's own, which a catalog app built after this fixture uses and the test may `stop()`.
 
-    A catalog app built after it reaches that database as `catalog_database` points one at the worker's, on a credential
-    the store's engine issued. The server is never started again, so no other test meets a server a test stopped, and
-    one stopped mid-test leaves its teardown nothing to do.
+    Stopping it ends every session and refuses every new connection. It cannot be started again.
     """
     with _serving(tmp_path_factory) as server:
         database = server.create_database()
@@ -309,9 +285,7 @@ def _point_a_service_at(
     *,
     role: str = ROLES.catalog,
 ) -> None:
-    """Set the ``RASK_DATABASE_*`` environment a service's start reads to ``database`` on ``server``, on ``credential``
-    rendered as the kubelet writes a mounted Secret, acting as the base role ``role`` (the catalog's unless named), with
-    a pool of ONE connection."""
+    """Set the `RASK_DATABASE_*` environment a service's start reads to `database`, acting as `role`, with a pool of one."""
     credentials = tmp_path_factory.mktemp(f"{role}-credential")
     database_credentials.render(credentials, credential)
     for name, value in {

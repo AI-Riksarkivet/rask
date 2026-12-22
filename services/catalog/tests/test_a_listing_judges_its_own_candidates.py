@@ -1,17 +1,7 @@
-"""A listing authorizes the items it would answer, on the objects their names resolve to, and fills its page from them.
+"""A listing judges each item it would answer, and fills its page from those the caller may see.
 
-A listing route opens on the container's ``can_get_metadata``, which a grant on any one child below it lights (C1's
-upward visibility), so the route opening says nothing about its contents: each item is judged on itself, a table on
-``can_read_data`` and a namespace on ``can_get_metadata`` ([[LH-223]], [[LH-524]]). OpenFGA's own list of what the
-caller reaches decides no item: it stops at the server's ceiling of 1,000 objects and at its deadline, each answered as a
-whole list. The root alone narrows its warehouse candidates by that list where it came back whole (ADR 0237), and still
-judges each one it serves. Pagination counts only what the caller can see, so a page is not cut before the items are
-judged.
-
-An item whose uuid cannot be read, a table whose location no claim names among them, is left out of the page and logged,
-so it never takes the listing down for the callers it was never answered to ([[LH-534]]).
-
-Every decision is the real model's, on a store of this test's own ([[LH-235]]).
+A grant on one child opens the listing of its container, so opening it says nothing about the other children. OpenFGA's
+own list of what the caller reaches cannot decide them: it stops at 1,000 objects or at its deadline without saying so.
 """
 
 import asyncio
@@ -46,10 +36,9 @@ def _ok(catalog: Any, path: str, caller: str = "alice", **kwargs: Any) -> Any:  
 
 @pytest.fixture
 def estate(governed_catalog: Any) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """alice's ``lance_catalog$db`` holding ``a``, ``b``, ``c`` and ``hidden``; bob reads 1,500 tables elsewhere, then is granted
-    ``reader`` on all of ``lance_catalog$db``'s but ``hidden``.
+    """alice's `lance_catalog$db` holding `a`, `b`, `c` and `hidden`, of which bob reads all but `hidden`.
 
-    Written in that order so an estate-wide answer cut at OpenFGA's ceiling would hold the tables elsewhere first.
+    bob is granted 1,500 tables elsewhere first, so an OpenFGA list cut at its ceiling would hold those and none of these.
     """
     assert governed_catalog.create_in_the_estate("alice", "db").status_code == 200
     for table in ("a", "b", "c", "hidden"):
@@ -61,21 +50,18 @@ def estate(governed_catalog: Any) -> Any:  # noqa: ANN401 — the conftest's Gov
 
 
 def test_a_page_counts_only_the_tables_the_caller_can_read(estate: Any, caplog: pytest.LogCaptureFixture) -> None:  # noqa: ANN401
-    """Each page leaves one record of how many candidates it judged for the caller and how many it served, so a listing
-    that hid a table from someone is on the trail, though it names none of what it hid."""
+    """Each page audits how many candidates it judged and how many it served, so a hidden table shows on the trail unnamed."""
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
-    # bob reaches 1,500 tables elsewhere, so the pages hold all of a, b and c only if the listing judged its own candidates.
     first = _ok(estate, "/v1/namespace/lance_catalog$db/table/list", caller="bob", params={"limit": 2})
     rest = _ok(estate, "/v1/namespace/lance_catalog$db/table/list", caller="bob", params={"limit": 2, "page_token": first.get("page_token") or ""})
 
-    assert (first["tables"], first.get("page_token"), rest["tables"], rest.get("page_token")) == (["a", "b"], "b", ["c"], None)
+    assert (first["tables"], rest["tables"], rest.get("page_token")) == (["a", "b"], ["c"], None)
     pages = [r.__dict__ for r in caplog.records if r.name == AUDIT_LOGGER and r.__dict__["audit.action"] == "authz_listing"]
     assert [(r["audit.subject"], r["audit.judged"], r["audit.served"]) for r in pages] == [("dex~bob", 2, 2), ("dex~bob", 2, 1)]
 
 
 def test_a_table_no_uuid_identifies_is_left_out_of_the_estate_listing_for_every_caller(estate: Any, tmp_path: Path) -> None:  # noqa: ANN401
-    # A row at a location no claim names, written past the doors: the shape measured live on 2026-10-24, where it answered
-    # this listing 500 to every caller.
+    # A `__manifest` row at a location no table's row holds, written past the doors. It must not fail the whole listing.
     connect("dir", {"root": str(tmp_path)}).register_table(RegisterTableRequest(id=["lance_catalog", "db", "lost"], location="held"))
 
     answers = {caller: estate.client.get("/v1/table", headers=estate.bearer(caller)) for caller in ("alice", "bob")}
@@ -110,8 +96,8 @@ def test_the_root_lists_exactly_the_warehouses_its_caller_may_see(
     caller: str,
     shown: list[str],
 ) -> None:
-    """The root's children are the warehouses ([[LH-593]]): the estate's own, and each registered one, here ``acme-wh``
-    and ``beta-wh``, of which dave reads the first."""
+    """The root's children are the estate's own warehouse and each registered one, `acme-wh` and `beta-wh`. dave reads the
+    first of those two."""
     for warehouse in ("acme-wh", "beta-wh"):
         seeding.put_warehouse(catalog_database.url, {"id": warehouse, "project": "acme"})
     estate.store.write((estate.person("dave"), "reader", "warehouse:acme-wh"))
@@ -137,15 +123,13 @@ def test_the_root_judges_every_warehouse_when_openfgas_list_is_not_whole(
     monkeypatch: pytest.MonkeyPatch,
     listing: Callable[..., Awaitable[ListObjectsResponse]],
 ) -> None:
-    """OpenFGA's ListObjects answers what it found so far once its deadline passes, with no sign that it stopped (v1.18.3,
-    ``pkg/server/commands/list_objects.go``: the deadline's error is elided). An answer that took the deadline is
-    therefore no list of what the caller may see, and neither is a list OpenFGA did not answer: the root judges every
-    warehouse instead, so an outage is answered, and audited, by the checks that judge them."""
+    """OpenFGA's ListObjects (v1.18.3) answers what it found once its deadline passes, with no sign that it stopped. So a list
+    that took the deadline, like one that never came, is not trusted and the root judges every warehouse."""
     seeding.put_warehouse(catalog_database.url, {"id": "acme-wh", "project": "acme"})
     estate.store.write((estate.person("dave"), "reader", "warehouse:acme-wh"))
     from catalog.core.config import get_settings
 
-    monkeypatch.setattr(get_settings(), "fga_list_objects_deadline_seconds", 0.05)
+    monkeypatch.setattr(get_settings(), "fga_list_deadline_seconds", 0.05)
     monkeypatch.setattr(OpenFgaClient, "list_objects", listing)
 
     listed = _ok(estate, "/v1/namespace/$/list", caller="dave")

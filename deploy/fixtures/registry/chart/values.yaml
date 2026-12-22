@@ -1,6 +1,5 @@
-# The distribution registry, pinned by digest (registry:2 resolved to it on 2026-11-12).
 image: registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
-# The node port Dagger pushes to and k3s pulls from; registries.yaml names `localhost:<port>`.
+# The port on the node; k3s's registries.yaml must name `localhost:<port>`.
 port: 5000
-# The volume every pushed layer lands on, until `make registry-gc` sweeps what no pin or workload names.
+# Only `make registry-gc` frees space on it.
 storage: 200Gi

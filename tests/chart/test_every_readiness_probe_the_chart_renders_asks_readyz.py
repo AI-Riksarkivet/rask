@@ -1,12 +1,7 @@
-"""Every readiness probe the product chart renders asks `/readyz`, never a static badge.
+"""Every readiness probe the product chart renders asks `/readyz`, which answers 503 while a pod drains.
 
-A readiness probe answers whether a pod can serve now, so it has to report draining: `lakehouse.process.probes`' `/readyz`
-answers 503 `shutting_down` while a pod drains, where a liveness badge such as `/api/health` answers 200 and keeps the
-pod in the Service's rotation. Liveness asks "am I alive?", readiness "can I serve?", and one path answering both asks
-neither.
-
-The catalog and the maintenance worker are probed on a port of the probes' own, the one the process is told to
-serve them on from a thread of its own ([[XC-204]]): a probe on the serving port waits behind a burst of requests.
+The catalog and the maintenance worker answer their probes on a separate port, since a probe on the serving port
+waits behind a burst of requests.
 """
 
 import pathlib
@@ -20,7 +15,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 
 def test_the_chart_probes_readiness_at_readyz_not_the_static_badge() -> None:
-    """A readiness probe pointed at a constant cannot report draining, which is its whole job."""
     from test_invariants import _rendered_docs  # noqa: PLC0415
 
     probed: dict[str, str] = {}

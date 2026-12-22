@@ -1,9 +1,8 @@
-"""A blocking read of the catalog's database from a request thread opens the pool's connection however busy the request
-pool is: the read of the credential files a new connection needs runs on threads of its own, so a thread waiting on its
-pool never waits on a thread it is itself holding ([[LH-619]]).
+"""A blocking database read on the last free request thread still opens a new connection.
 
-Driven on a cold pool of one connection on the test's own database, as maintenance's pool runs (`opened_pool`), with the
-loop's request pool cut to one thread: the thread the read runs on holds it."""
+Opening one reads the credential files on a thread; taken from the request pool, that thread would be the one the read
+itself holds, and it would wait for ever. The request pool here has one thread.
+"""
 
 from functools import partial
 

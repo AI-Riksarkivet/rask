@@ -1,12 +1,6 @@
-"""A native library's panic inside a request is answered 500 with the spec's problem body, and the process serves on.
+"""Answers a native library's panic inside a request with a problem body, and lets the process serve on (ADR 0203).
 
-pylance and pyarrow are native code, and pyo3 raises a Rust panic as a BaseException that is no Exception
-(:func:`lakehouse.process.supervision.is_panic`). Every handler the app installs catches Exceptions, so without this layer a panic
-passes them all and reaches the server, which answers a bare text 500 and logs it under its own logger, with nothing
-that names the service or carries the request's trace. Installed by the app factory inside the request's trace, this
-answers it as the problem handlers answer any other failure, logs it with its traceback under the service's logger, and
-lets the process serve the next request: one table that makes Lance panic takes down that request, not the replica
-(ADR 0203). A request to stop (a cancellation, ``SystemExit``) passes through untouched.
+A panic from Lance or Arrow is a BaseException, so no exception handler of the app catches it.
 """
 
 import logging
@@ -19,7 +13,7 @@ from lakehouse.process.supervision import is_panic
 
 
 class PanicCatcherMiddleware:
-    """Answer a panic that escapes the app with a 500 problem body, logged under ``log``."""
+    """Answer a panic that escapes the app with a 500 problem body, logged under `log`."""
 
     def __init__(self, app: ASGIApp, *, log: logging.Logger) -> None:
         self._app = app
@@ -43,8 +37,7 @@ class PanicCatcherMiddleware:
                 raise
             self._log.error("request_panicked", exc_info=exc, extra={"method": scope.get("method"), "path": scope.get("path")})
             if started:
-                # Half a response is on the wire: the server closes the connection, which is all a caller can be told now.
-                raise
+                raise  # half an answer is sent, so the server can only close the connection
             await _answer(send)
 
 

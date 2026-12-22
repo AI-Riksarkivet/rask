@@ -1,37 +1,47 @@
 image:
-  # -- The operator's image, built by Dagger from .docker/operator.dockerfile.
+  # -- The operator's image.
   repository: lance-operator
-  # -- The image tag; required unless `digest` is set, and the pods' `app.kubernetes.io/version` label either way.
+  # -- The image tag. Required unless `digest` is set. It is also the pods' `app.kubernetes.io/version` label.
   tag: ""
-  # -- The image digest (sha256:...), which pins the image by content and wins over `tag`; a release sets it to its image index.
+  # -- The image digest (sha256:...); wins over `tag`.
   digest: ""
   # -- The image pull policy.
   pullPolicy: IfNotPresent
 
-# -- Replicas; one holds the leader-election lease and reconciles, the others wait to take over.
+# -- Replicas. One holds the leader-election lease and reconciles; the others wait to take over.
 replicas: 2
 
 serviceAccount:
-  # -- The operator's ServiceAccount: its only identity. The lakehouse chart's `operator.serviceAccount.name` names the same account, which is how the catalog grants it the estate role `operator`.
+  # -- The operator's ServiceAccount. The lakehouse chart's `operator.serviceAccount.name` must name the same one, or the catalog grants the operator nothing.
   name: rask-operator
 
 catalog:
-  # -- The catalog's address inside the cluster, e.g. http://rask-catalog.<namespace>.svc:2333; required.
+  # -- The catalog's address inside the cluster, e.g. http://rask-catalog.<namespace>.svc:2333. Required.
   url: ""
-  # -- The audience the catalog verifies a ServiceAccount token for (the lakehouse chart's RASK_SA_AUDIENCE for the catalog).
+  # -- The audience the catalog verifies a ServiceAccount token for (its RASK_SA_AUDIENCE).
   audience: rask-catalog
+  # -- NetworkPolicy egress rules ({to, ports}) admitting the operator to the catalog's pods, e.g. [{to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: rask}}, podSelector: {matchLabels: {app.kubernetes.io/component: catalog}}}], ports: [{protocol: TCP, port: 2333}]}]. Required under networkPolicy.enabled.
+  egress: []
 
-# -- Namespaces whose resources the operator reconciles besides the release's own, each mapped to the ids its resources may declare: `<namespace>: {projects: [...], warehouses: [...]}`, every entry an exact id or a prefix ending in `*` (`team-a-*`; `*` alone is every id). A resource naming an id outside its namespace's list reports `Ready=False` reason `Conflict` and the operator calls no door for it; a role or grant reaches only the projects and warehouses its own namespace declares. The release's own namespace may declare any id unless it is listed here with lists of its own. A map, so several values files merge; `false` drops a namespace a file before set. Each watched namespace gets a Role and RoleBinding for the operator's kinds.
+# -- Namespaces the operator watches besides the release's own, each mapped to the ids its resources may declare: `<namespace>: {projects: [...], warehouses: [...]}`. An entry is an exact id or a prefix ending in `*` (`team-a-*`; `*` alone is every id). A resource naming any other id reports `Ready=False`, reason `Conflict`. A role or grant reaches only the projects and warehouses its own namespace declares. The release's own namespace may declare any id unless it is listed here. Several values files merge, and `false` drops a namespace an earlier file set.
 watchNamespaces: {}
 
-# -- Seconds after a reconcile before a resource is read against the catalog again; each recheck is spread by up to a fifth more, so resources reconciled together are not read together after.
+# -- Seconds before a reconciled resource is checked against the catalog again. Each check is delayed by up to a fifth more, at random.
 recheckSeconds: 300
 
 observability:
-  # -- The platform's OTLP/HTTP gateway; empty exports nothing and the operator logs to stdout only.
+  # -- The platform's OTLP/HTTP gateway. Empty exports nothing, and the operator logs to stdout only.
   endpoint: ""
   # -- The audience the gateway verifies the operator's token for.
   audience: rask-otlp
+  # -- NetworkPolicy egress rules ({to, ports}) admitting the operator to the gateway. Required under networkPolicy.enabled when `endpoint` is set.
+  egress: []
+
+networkPolicy:
+  # -- Render the operator's egress NetworkPolicy: DNS and the peers stated here. Set it where the operator's namespace denies egress by default. Needs a CNI that enforces NetworkPolicy.
+  enabled: false
+  # -- NetworkPolicy egress rules ({to, ports}) admitting the operator to the Kubernetes API's endpoints, at the endpoints' own port (6443 on k3s and kubeadm, 443 on most managed clusters), e.g. [{to: [{ipBlock: {cidr: 10.0.0.10/32}}], ports: [{protocol: TCP, port: 6443}]}]. Required under networkPolicy.enabled.
+  apiServerEgress: []
 
 # -- The operator container's resources.
 resources:

@@ -1,16 +1,8 @@
-"""A create lands only in the namespace its request was authorized on ([[LH-585]]).
+"""A create lands only in the namespace its request was authorized on.
 
-The router authorizes a create on its parent namespace's uuid (ADR 0173 §8, [[LH-524]]), and the backend records the new
-object by name. A namespace dropped and created again between the two is another namespace under the same name: bob,
-granted `writer` (`modifier` to register) on alice's `lance_catalog$db`, would put a table, or a namespace, into the `lance_catalog$db` alice
-created after dropping that one, on which he holds nothing, hanging off a parent no object holds.
-
-So the rival lands exactly there, on each door that brings an object into being under a namespace: alice drops
-`lance_catalog$db` and creates it again once the router has authorized bob's request, and before the door writes. The
-door answers 409 code 14, the store holds the tuples alice's create wrote and no other, and the name bob sent is free:
-alice, who owns the namespace standing there, creates under it.
-
-Every decision is the real model's, on a store of this test's own ([[LH-235]]); every tuple is the one the door writes.
+The router authorizes a create on the parent namespace's uuid, and the backend records the new object by name. A namespace
+dropped and created again between the two is another one under the same name, on which the caller may hold nothing. Here
+alice drops and re-creates hers between bob's authorization and the door's write.
 """
 
 from pathlib import Path
@@ -23,12 +15,13 @@ from fastapi import Request
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import ConcurrentModificationError, ServiceUnavailableError
 
-from catalog.api.authz import route_guard
+from catalog.api.authz import object_grants, route_guard
 from catalog.api.authz.context import AuthzContext
 from catalog.api.dependencies import FgaClientDep, ResolverDep, SettingsDep
 from catalog.api.security import CurrentToken
 from catalog.core import native
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.naming import UUID_PROPERTY
 from tests import seeding
 from tests.postgres_server import PostgresDatabase
 
@@ -61,13 +54,13 @@ class _Raced:
 
 
 def _send_raced(catalog: Any, tmp_path: Path, path: str, sent: dict[str, Any]) -> _Raced:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """Send bob's create with alice dropping and re-creating ``lance_catalog$db`` once the router has authorized it."""
+    """Send bob's create, with alice dropping and re-creating the namespace once the router has authorized it."""
     # The app module builds its settings at import, so it is imported once the fixture has pinned the environment.
     from catalog.main import app
 
     alice = catalog.bearer("alice")
     assert catalog.create_in_the_estate("alice", "db").status_code == 200
-    # A register asks the namespace's modifier rung, above a create's writer ([[LH-633]]).
+    # A register asks the namespace's modifier rung, above a create's writer.
     rung = "modifier" if path.endswith("/register") else "writer"
     granted = catalog.client.post("/management/v1/namespace/lance_catalog$db/access/grant", json={"user": "dex~bob", "relation": rung}, headers=alice)
     assert granted.status_code == 200, granted.text
@@ -114,9 +107,44 @@ def test_a_create_raced_by_its_namespaces_drop_and_re_create_lands_nowhere(
     assert answered.json().get("code") == ConcurrentModificationError.code, answered.json()
     assert governed_catalog.store.tuples() == raced.as_alice_made_it, "the refused create left a grant behind"
     assert seeding.tables(catalog_database.url) == [], "the refused create left a location held"
-    # A read answers an object nobody holds a grant on as absent, so what proves nothing stands is the name being free.
+    # A read answers an object nobody holds a grant on as absent, so only a create proves that nothing stands.
     retried = governed_catalog.client.post(path, headers={**governed_catalog.bearer("alice"), **sent.get("headers", {})}, **_keywords(sent))
     assert retried.status_code == 200, f"an object stands under the name bob sent: {retried.status_code} {retried.text}"
+
+
+def test_a_refused_namespace_create_leaves_the_namespace_another_request_made_under_its_name(
+    governed_catalog: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """alice drops bob's new namespace and the one above it, and makes both again, before bob's create checks its parent. The
+    namespace bob's undo would drop is gone, and the one standing under its name is alice's."""
+    alice, bob = governed_catalog.bearer("alice"), governed_catalog.bearer("bob")
+    sub = f"{_NAMESPACE}$sub"
+    assert governed_catalog.create_in_the_estate("alice", "db").status_code == 200
+    granted = {"user": "dex~bob", "relation": "writer"}
+    assert governed_catalog.client.post("/management/v1/namespace/lance_catalog$db/access/grant", json=granted, headers=alice).status_code == 200
+    judged = object_grants.require_parent_as_authorized
+    made: list[str] = []
+
+    def _remade() -> None:
+        for path in (sub, _NAMESPACE):
+            assert governed_catalog.client.post(f"{path}/drop", json={}, headers=alice).status_code == 200
+        assert governed_catalog.create_in_the_estate("alice", "db").status_code == 200
+        assert governed_catalog.client.post(f"{sub}/create", json={}, headers=alice).status_code == 200
+        made.append(governed_catalog.client.post(f"{sub}/describe", json={}, headers=alice).json()["properties"][UUID_PROPERTY])
+
+    async def _asked_once_remade(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the check's own arguments
+        monkeypatch.setattr(object_grants, "require_parent_as_authorized", judged)
+        await run_in_threadpool(_remade)
+        await judged(*args, **kwargs)
+
+    monkeypatch.setattr(object_grants, "require_parent_as_authorized", _asked_once_remade)
+    refused = governed_catalog.client.post(f"{sub}/create", json={}, headers=bob)
+
+    standing = governed_catalog.client.post(f"{sub}/describe", json={}, headers=alice)
+    assert (refused.status_code, refused.json().get("code")) == (409, ConcurrentModificationError.code), refused.text
+    assert standing.status_code == 200, f"bob's undo dropped alice's namespace: {standing.text}"
+    assert [standing.json()["properties"][UUID_PROPERTY]] == made
 
 
 @pytest.mark.parametrize(
@@ -139,10 +167,8 @@ def test_a_raced_create_whose_undo_fails_says_what_stands_and_keeps_its_grants(
     found: str,
     stands: int,
 ) -> None:
-    """The store refuses the door's undo, so what it recorded stands where nobody confirmed it belongs. The answer is
-    503 naming the remedy, never the 409 a retry would follow into ``AlreadyExists``, and the object keeps the grants
-    it was written with, so its creator reads it and can remove it: a registration holds its row before the backend call,
-    so what it leaves is a table its uuid identifies, whose owed step the catalog settles."""
+    """The answer is a 503 naming the remedy, because a retry after a 409 would meet `AlreadyExists`. The object keeps its
+    grants, so its creator can read it and remove it."""
     call = native.call
 
     def _no_undo(ns: Any, method: str, request: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the backend's own request and answer

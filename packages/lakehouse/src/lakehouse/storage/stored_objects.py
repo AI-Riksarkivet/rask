@@ -1,9 +1,10 @@
-"""The objects under one prefix, listed, read and deleted by key, the way the store keeps them.
+"""Lists, reads and deletes objects by their keys, on S3 or under a local directory.
 
-On S3 the object client lists and deletes by key (``DeleteObjects``, a thousand keys a request, or one ``DeleteObject``
-after a ``HeadObject``), because pyarrow's ``delete_file`` and ``delete_dir`` write a directory marker into the parent
-(pyarrow 25.0.0: HEAD, DELETE, then a PUT of ``<parent>/``), a put maintenance's own policy does not grant, so the
-marker is refused ([[LH-535]]). A local root is listed and deleted through pyarrow's filesystem.
+S3 is reached with boto3 and never with pyarrow, which writes a marker object for the parent directory after a delete
+(25.0.0). Maintenance's credentials do not allow that write.
+
+Every URI here is taken literally. For a table's location, whose key may be percent-encoded, pass what
+`lakehouse.table_paths.store_place` returns.
 """
 
 import hashlib
@@ -13,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import pyarrow.fs as pafs
 from pydantic import BaseModel, ConfigDict
@@ -25,46 +26,41 @@ from lakehouse.storage.options import StorageOptions, object_client, on_s3
 from lakehouse.storage.uri import s3_listing, s3_object
 
 
-#: The most keys one S3 DeleteObjects request takes: what :func:`delete_objects` sends at a time, and what a caller
-#: deleting a listing it does not hold whole hands it at a time.
+if TYPE_CHECKING:
+    from mypy_boto3_s3.type_defs import ObjectIdentifierTypeDef
+
+
+#: The most keys that one S3 DeleteObjects request takes.
 DELETE_BATCH: Final = 1000
 
-#: How many objects :func:`identities` asks the store about at once: as many as one client's pool keeps.
 _IDENTITY_READS: Final = MAX_POOL_CONNECTIONS
 
-#: How much of a local object :func:`identities` hashes per read.
 _HASH_CHUNK: Final = 1 << 20
 
-#: The logger every object :func:`delete_objects` removes is recorded on, one line per object ([[LH-232]]). Lance writes
-#: its own deletes as ``lance::events::file_audit`` lines on stderr when ``LANCE_LOG`` asks for them; rask's deletes by
-#: key are ones Lance never sees, so this records them in the same shape (``mode="delete" type=... path=...``), and one
-#: query of the general log table for ``file_audit`` and ``mode="delete"`` reads every file a pass removed. Its ``path``
-#: is the store path, ``<bucket>/<key>`` on S3, where Lance's names the key alone.
+#: The logger with one line for each object deleted here. Lance logs its own deletes under `lance::events::file_audit`,
+#: and these lines have the same form, so that one search for `file_audit` finds both. The path here starts with the
+#: bucket, while Lance's is the key alone.
 FILE_AUDIT_LOGGER: Final = "lakehouse.file_audit"
 _file_audit = logging.getLogger(FILE_AUDIT_LOGGER)
 log = logging.getLogger(__name__)
 
-#: A Lance table's directories, each with the kind Lance's ``file_audit`` line names its files by.
+#: The directories of a Lance table, and what Lance calls the files in each in its audit lines.
 _LAYOUT_KINDS: Final = (("_versions", "manifest"), ("_indices", "index"), ("_deletions", "deletion"), ("_transactions", "transaction"), ("data", "data"))
 
 
 class StoredObject(BaseModel):
-    """One object under a listed prefix."""
+    """An object as a listing returned it."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: Its store path: ``<bucket>/<key>`` on S3, the absolute path on a local root.
+    #: `<bucket>/<key>` on S3, or an absolute local path.
     path: str
     size: int
     modified: datetime
 
 
 def list_under(uri: str, storage_options: StorageOptions) -> list[StoredObject]:
-    """Every object beneath ``uri``, at any depth; ``[]`` when nothing is there.
-
-    Any ``s3://`` root is listed through the object client, endpoint or none, so the listing asks the store for
-    ``<key>/`` alone, what a session scoped to the location may list, and for the whole bucket where the location is
-    its root.
+    """Every object beneath a URI, at any depth. The list is empty where nothing is there.
 
     Raises:
         StorageError: The store refused the listing, or did not answer it.
@@ -73,8 +69,7 @@ def list_under(uri: str, storage_options: StorageOptions) -> list[StoredObject]:
 
 
 def iter_under(uri: str, storage_options: StorageOptions) -> Iterator[StoredObject]:
-    """:func:`list_under` a page at a time, a thousand objects a request on S3, so a caller that stops early has asked
-    the store for no more than it read.
+    """The same as `list_under`, but on S3 each page of a thousand objects is requested only when it is needed.
 
     Raises:
         StorageError: The store refused a page of the listing, or did not answer it.
@@ -91,19 +86,20 @@ def iter_under(uri: str, storage_options: StorageOptions) -> Iterator[StoredObje
 
 
 class StoreListing(BaseModel):
-    """The objects under one prefix, and the store's clock when it listed them."""
+    """A listing, and when it was made."""
 
     model_config = ConfigDict(frozen=True)
 
     objects: list[StoredObject]
-    #: The store's clock when it answered the listing's first page (:func:`_store_clock`), the local
-    #: clock on a local root, read before the listing: an object's age is this, less the stamp the same store put on it.
+    #: The time on the store's clock when the listing began.
     at: datetime
 
 
 def list_under_at(uri: str, storage_options: StorageOptions) -> StoreListing:
-    """:func:`list_under`, with the store's clock at the listing, so an object's age is read off the one clock that
-    stamped it and never off a pod's (ADR 0179).
+    """The same as `list_under`, with the store's time.
+
+    Compute an object's age from that time and never from the pod's clock, since the store set the object's own time
+    (ADR 0179).
 
     Raises:
         StorageError: The store refused a page of the listing, or did not answer it.
@@ -112,14 +108,13 @@ def list_under_at(uri: str, storage_options: StorageOptions) -> StoreListing:
         at = datetime.now(UTC)
         return StoreListing(objects=list_under(uri, storage_options), at=at)
     bucket, pages = _s3_pages(uri, storage_options)
-    # A paginator always answers a first page, an empty listing's included.
+    # There is always a first page, also where nothing is listed.
     first = next(pages)
     return StoreListing(objects=[*_on_page(bucket, first), *(*_on_page(bucket, page) for page in pages)], at=_store_clock(first))
 
 
 def _store_clock(response: Mapping[str, Any]) -> datetime:
-    """The ``Date`` an S3 response carries (RFC 9110 §6.6.1 has every origin server with a clock send one); the local
-    clock, logged, for a store that sends none."""
+    """The `Date` header of an S3 response, or the pod's own time, with a warning, where the store sent none."""
     header = response.get("ResponseMetadata", {}).get("HTTPHeaders", {}).get("date")
     if header:
         return parsedate_to_datetime(header).astimezone(UTC)
@@ -128,8 +123,7 @@ def _store_clock(response: Mapping[str, Any]) -> datetime:
 
 
 def _s3_pages(uri: str, storage_options: StorageOptions) -> tuple[str, Iterator[Mapping[str, Any]]]:
-    """The bucket ``uri`` names, and the pages of a listing of everything beneath its key, each request mapped by
-    :func:`store_call`."""
+    """The bucket of a URI, and the pages of a listing of everything beneath its key."""
     bucket, under = s3_listing(uri)
     doing = f"listing {uri}"
     with store_call(doing):
@@ -138,7 +132,7 @@ def _s3_pages(uri: str, storage_options: StorageOptions) -> tuple[str, Iterator[
 
 
 def _answered_pages(doing: str, pages: Iterator[Mapping[str, Any]]) -> Iterator[Mapping[str, Any]]:
-    """Each of ``pages``, the request the paginator makes for each one under :func:`store_call`."""
+    """The same pages, with a failure of any page's request raised as a `StorageError`."""
     while True:
         with store_call(doing):
             page = next(pages, None)
@@ -153,21 +147,19 @@ def _on_page(bucket: str, page: Mapping[str, Any]) -> Iterator[StoredObject]:
 
 
 class ObjectIdentity(BaseModel):
-    """One object as the store holds it now: its ETag and its size."""
+    """What tells whether an object still has the same content."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: The store's ETag on S3, unquoted; on a local root the SHA-256 of the bytes, which means the same thing, "these
-    #: bytes".
+    #: The ETag on S3, without quotes, or the SHA-256 of a local file.
     etag: str
     size: int
 
 
 def identities(uri: str, storage_options: StorageOptions, keys: Sequence[str]) -> dict[str, ObjectIdentity]:
-    """Each object at ``<uri>/<key>`` the store holds, by key, as it holds it now; an absent one is left out.
+    """The objects at `<uri>/<key>`, by key. One that does not exist is left out.
 
-    ``uri`` is the store's own spelling of a root (``s3://<bucket>/<key>`` or a local path), never decoded here. An S3
-    object is read with one HEAD, sixteen at a time; a local one is hashed.
+    This makes one request for each key. Use `listed_identities` for many keys.
 
     Raises:
         StorageError: The store refused a read, or did not answer it.
@@ -181,11 +173,7 @@ def identities(uri: str, storage_options: StorageOptions, keys: Sequence[str]) -
 
 
 def listed_identities(uri: str, storage_options: StorageOptions, keys: Sequence[str]) -> dict[str, ObjectIdentity]:
-    """Each object at ``<uri>/<key>`` the store holds, as :func:`identities` answers it, read off one listing of ``uri``.
-
-    An S3 ``ListObjectsV2`` page names a thousand objects with the same ETag and size a HEAD answers, so asking about every
-    file a table's commits recorded costs a request per thousand objects under its root rather than one per file. A local
-    root is hashed key by key, as :func:`identities` does.
+    """The same as `identities`, but read from one listing of everything under `uri`: a request for each 1,000 objects.
 
     Raises:
         StorageError: The store refused the listing, or did not answer it.
@@ -204,7 +192,7 @@ def listed_identities(uri: str, storage_options: StorageOptions, keys: Sequence[
 
 
 def _listed_on_page(page: Mapping[str, Any], *, under: str, wanted: set[str]) -> dict[str, ObjectIdentity]:
-    """Each object a ``ListObjectsV2`` ``page`` names whose key under ``under`` is one of ``wanted``, by that key."""
+    """The wanted objects on one page of a listing, by their key below `under`."""
     found: dict[str, ObjectIdentity] = {}
     for entry in page.get("Contents", []):
         if (key := str(entry["Key"]).removeprefix(under)) in wanted:
@@ -244,37 +232,8 @@ def _local_identity(uri: str, storage_options: StorageOptions) -> Callable[[str]
     return read
 
 
-def delete_object(uri: str, storage_options: StorageOptions, key: str) -> bool:
-    """Delete the object at ``<uri>/<key>``; ``False`` when there was none.
-
-    Any ``s3://`` root takes the object client, endpoint or none: a vend naming no endpoint is AWS proper, the store whose
-    policy refuses the marker, and a missing endpoint resolves as ``records``' conditional writes resolve it.
-
-    Raises:
-        StorageError: The store refused the read or the delete, or did not answer it.
-    """
-    if not on_s3(uri):
-        fs, base = fs_and_base(uri, storage_options)
-        try:
-            fs.delete_file(f"{base}/{key}")
-        except FileNotFoundError:
-            return False
-        return True
-    bucket, full_key = s3_object(uri, key)
-    client = object_client(storage_options)
-    try:
-        with store_call(f"deleting {bucket}/{full_key}"):
-            client.head_object(Bucket=bucket, Key=full_key)
-            client.delete_object(Bucket=bucket, Key=full_key)
-    except ObjectNotFoundError:
-        return False
-    return True
-
-
 def _file_kind(path: str) -> str:
-    """What a store path is in a Lance table's layout, as Lance's own ``file_audit`` line names it: ``manifest``, ``data``,
-    ``index``, ``deletion`` or ``transaction`` by the directory it lies in (``lance_docs/lance/format/table/layout.md``),
-    and ``object`` for anything else (a blob sidecar under ``data/`` is ``data``)."""
+    """What kind of file of a Lance table this is, by its directory, or `object` for anything else."""
     directories = path.split("/")[:-1]
     for directory, kind in _LAYOUT_KINDS:
         if directory in directories:
@@ -283,14 +242,15 @@ def _file_kind(path: str) -> str:
 
 
 def delete_objects(uri: str, storage_options: StorageOptions, paths: list[str]) -> None:
-    """Delete the store ``paths``, every one beneath ``uri``'s bucket or root, by key, and record each one deleted.
+    """Delete objects by their store paths, which may be in several buckets, and log each one deleted.
 
-    Any ``s3://`` root takes the object client, endpoint or none: pyarrow's delete puts the deleted object's parent back as
-    a directory marker (measured on pyarrow 25.0.0), a write outside what a session scoped to the location may make. A path
-    already absent is deleted, as S3 answers it. Each path the store deleted is written on :data:`FILE_AUDIT_LOGGER` as it
-    goes, so a delete that stops part-way records what it removed; one the store refused is not. An absent path is no
-    error: S3's DeleteObjects answers it as deleted, so it is recorded there, while a local root records only a path it
-    found. The paths may lie in several buckets; each bucket's are sent in requests of their own.
+    A path that does not exist is no error, though on S3 it is logged as deleted. What was deleted before a failure
+    stays deleted and is logged.
+
+    Args:
+        uri: Any URI in the same store. It only tells S3 from a local directory.
+        storage_options: The store's options.
+        paths: Paths as `StoredObject.path` has them.
 
     Raises:
         StorageError: The store refused a delete, or did not answer it.
@@ -307,11 +267,40 @@ def delete_objects(uri: str, storage_options: StorageOptions, paths: list[str]) 
         by_bucket.setdefault(bucket, []).append(key)
     for bucket, keys in by_bucket.items():
         for start in range(0, len(keys), DELETE_BATCH):
-            _delete_batch(client, bucket, keys[start : start + DELETE_BATCH])
+            _delete_batch(client, bucket, [{"Key": key} for key in keys[start : start + DELETE_BATCH]])
+
+
+def delete_every_version(bucket: str, storage_options: StorageOptions, *, before_each_delete: Callable[[], None]) -> int:
+    """Delete everything in a bucket, with every version and delete marker, and return the number of versions deleted.
+
+    `before_each_delete` is called before each request, which deletes up to a thousand. It can stop the delete by
+    raising.
+
+    Raises:
+        StorageError: The store refused a page of the listing or a delete, or did not answer it.
+    """
+    client = object_client(storage_options)
+    doing = f"listing every version in {bucket}"
+    with store_call(doing):
+        listing = iter(client.get_paginator("list_object_versions").paginate(Bucket=bucket, PaginationConfig={"PageSize": DELETE_BATCH}))
+    pages = _answered_pages(doing, listing)
+    removed = 0
+    page = next(pages, None)
+    while page is not None:
+        # Read the next page before deleting this one. It continues from this page's last version, and S3 does not say
+        # what happens where that version is gone.
+        following = next(pages, None)
+        versions = page.get("Versions", [])
+        if held := [*versions, *page.get("DeleteMarkers", [])]:
+            before_each_delete()
+            _delete_batch(client, bucket, [{"Key": entry["Key"], "VersionId": entry["VersionId"]} for entry in held])
+        removed += len(versions)
+        page = following
+    return removed
 
 
 def _delete_local(uri: str, storage_options: StorageOptions, paths: list[str]) -> None:
-    """Delete each local path that is there, recording each one deleted."""
+    """Delete the local files that exist, and log each."""
     fs, _ = fs_and_base(uri, storage_options)
     for path in paths:
         with suppress(FileNotFoundError):
@@ -319,26 +308,24 @@ def _delete_local(uri: str, storage_options: StorageOptions, paths: list[str]) -
             _record_deleted(path)
 
 
-def _delete_batch(client: S3Client, bucket: str, keys: list[str]) -> None:
-    """One DeleteObjects request for ``keys`` in ``bucket``, recording each key the store deleted.
-
-    A key the store answered with a code saying it did not get to it (:func:`lakehouse.storage.errors.unanswered_code`)
-    is an outage a retry may clear; any other per-key error is its refusal. The keys it did delete are recorded first.
+def _delete_batch(client: S3Client, bucket: str, objects: list[ObjectIdentifierTypeDef]) -> None:
+    """Send one DeleteObjects request, and log the keys that were deleted, also where others failed.
 
     Raises:
-        StorageError: The store failed the request as a whole, or a key of it: ``StoreUnansweredError`` where it did
-            not get to one, ``StoreRefusedError`` where it refused one and got to the rest.
+        StoreUnansweredError: The store did not answer, or did not get to some of the keys. A retry may succeed.
+        StorageError: The store refused the request, or some of the keys (`StoreRefusedError`).
     """
-    with store_call(f"deleting {len(keys)} key(s) in {bucket}"):
-        answered = client.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": key} for key in keys], "Quiet": True})
+    doing = f"deleting {len(objects)} key(s) in {bucket}"
+    with store_call(doing):
+        answered = client.delete_objects(Bucket=bucket, Delete={"Objects": objects, "Quiet": True})
     failed = answered.get("Errors") or []
     failed_keys = {str(error.get("Key")) for error in failed}
-    for key in keys:
-        if key not in failed_keys:
-            _record_deleted(f"{bucket}/{key}")
+    for deleted in objects:
+        if deleted["Key"] not in failed_keys:
+            _record_deleted(f"{bucket}/{deleted['Key']}")
     if not failed:
         return
-    message = f"deleting {len(keys)} key(s) in {bucket}: the store failed {len(failed)} of them: {failed[:3]}"
+    message = f"{doing}: the store failed {len(failed)} of them: {failed[:3]}"
     if any(unanswered_code(str(error.get("Code"))) for error in failed):
         raise StoreUnansweredError(message, response=answered)
     raise StoreRefusedError(message, response=answered)
@@ -346,16 +333,12 @@ def _delete_batch(client: S3Client, bucket: str, keys: list[str]) -> None:
 
 @contextmanager
 def recording_removed_transactions(ref_root: str, storage_options: StorageOptions) -> Generator[None]:
-    """Record each ``_transactions/`` file a Lance cleanup of the ref at ``ref_root`` removes, one line per file.
+    """Log the transaction files that disappear from a ref while the block runs a Lance cleanup, also one that fails.
 
-    Lance's ``file_audit`` lines name every data, deletion and index file and every manifest its cleanup deletes, and no
-    transaction file (measured on pylance 13.0.0: a cleanup that removed 5 transaction files wrote 0 lines for them, its
-    other 12 deletes one line each), and nothing left once they are gone names them. So the ref's ``_transactions/`` is
-    listed before the cleanup and again after it, part-way or not, and each file gone is recorded as rask's own deletes
-    are. A file gone that the cleanup did not remove (another reclaim of the same ref meanwhile) is a removed file too.
+    Lance logs every other file that its cleanup deletes, but not these (pylance 13.0.0).
 
     Raises:
-        StorageError: The store refused the listing before the cleanup, or did not answer it.
+        StorageError: The files could not be listed before the cleanup, which then did not run.
     """
     directory = f"{ref_root.rstrip('/')}/_transactions"
     before = _paths_under(directory, storage_options)
@@ -366,7 +349,7 @@ def recording_removed_transactions(ref_root: str, storage_options: StorageOption
 
 
 def _record_gone(directory: str, storage_options: StorageOptions, before: set[str]) -> None:
-    """Record each of ``before`` no longer under ``directory``; a listing that fails records nothing and says so."""
+    """Log the paths that are no longer in the directory. Where it cannot be listed, only that is logged."""
     try:
         after = _paths_under(directory, storage_options)
     except OSError:
@@ -377,16 +360,12 @@ def _record_gone(directory: str, storage_options: StorageOptions, before: set[st
 
 
 def _paths_under(uri: str, storage_options: StorageOptions) -> set[str]:
-    """The store path of every object beneath ``uri``.
-
-    Raises:
-        StorageError: The store refused the listing, or did not answer it.
-    """
+    """The store path of every object beneath a URI."""
     return {stored.path for stored in iter_under(uri, storage_options)}
 
 
 def _record_deleted(path: str) -> None:
-    """One line on :data:`FILE_AUDIT_LOGGER` for a store path rask deleted, in the shape of Lance's own delete line."""
+    """Log one deleted object, in the form of Lance's own line."""
     kind = _file_kind(path)
     _file_audit.info(
         f'target="{FILE_AUDIT_LOGGER}" mode="delete" type="{kind}" path="{path}"',
@@ -400,7 +379,7 @@ __all__ = [
     "ObjectIdentity",
     "StoreListing",
     "StoredObject",
-    "delete_object",
+    "delete_every_version",
     "delete_objects",
     "identities",
     "iter_under",

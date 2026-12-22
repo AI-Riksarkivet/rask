@@ -1,5 +1,8 @@
-"""What a committed version says: the version, schema facet, location and time a write's announcement reads back, the
-version a transaction committed, a branch's identifier, a tag's ref, and the table's commit log."""
+"""Reads of a table's committed versions and refs, for the events that announce a commit and for the table's history.
+
+Most of these run after the write has committed. They log a failure and answer without the value, because an error would
+make the caller repeat a write that succeeded.
+"""
 
 import logging
 from datetime import datetime
@@ -43,19 +46,15 @@ log = logging.getLogger(__name__)
 
 
 class CommitReadback(BaseModel):
-    """What a committed write's announcement reads back of the commit it made."""
+    """What a write's event says about the commit. `None` or empty stands for what could not be read."""
 
-    #: The version the write committed, ``None`` when it could not be identified.
     version: int | None
-    #: The per-version column schema, empty when it could not be read.
     schema_fields: SchemaFields
-    #: The dataset's physical URI, the standard ``dataSource`` facet.
+    #: The dataset's location.
     uri: str | None
-    #: When the version was committed (the manifest's own time), ISO 8601 in UTC: the announcement's ``eventTime``, so
-    #: the announcement and a re-announcement of the same commit carry the same instant ([[LH-497]]).
+    #: The manifest's own time, ISO 8601 in UTC, so that every event about the commit has the same one.
     committed_at: str | None = None
-    #: The uuid of the transaction the version records, which tells this commit from any other that held its version
-    #: number (:func:`catalog.core.commit_ids.commit_run_id`); ``None`` when it could not be read.
+    #: Tells this commit from another that had the same version number.
     transaction_uuid: str | None = None
 
 
@@ -68,32 +67,21 @@ def read_version_and_schema(
     pin_version: int | None,
     branch: str | None,
 ) -> CommitReadback:
-    """The version, schema-facet fields, location and commit time for stamping lineage after a committed write, read
-    through the checked open, whose bases ``judge`` judges.
+    """Read back what the event of a committed write says about the commit. A failure is logged and does not raise.
 
-    ``pin_version`` is the version the write COMMITTED, as the write itself reported it: a handle's
-    ``version`` after the commit, a response's ``version``, or :func:`committed_version` for a response
-    carrying only a ``transaction_id``. ONE dataset open, AT that version, serves the schema and the
-    location, so neither can come from another writer's snapshot. ``None`` means the commit could not be
-    identified, and the answer is then versionless and schemaless: the latest snapshot names whichever
-    commit landed last, which under concurrent appends is somebody else's (measured on pylance 12.0.0:
-    two handles appending in turn commit v3 and v4, and a reopen after both reports v4 for each).
-
-    ``location`` is where the write committed, the location its door resolved ([[LH-530]]): a name read again after
-    the commit may name another table by then. ``branch`` must name the ref the write COMMITTED TO: a branch keeps its
-    own version sequence, so version N opened on main is a different snapshot.
-
-    Entirely best-effort: the write is already committed, so a readback failure must degrade the lineage
-    enrichment (the pinned version alone), never fail the request.
+    Args:
+        location: Where the write committed. Do not resolve the name again, since it may lead to another table by now.
+        so: The options that reach the store.
+        table_id: The table's name, for messages.
+        judge: Judges the dataset's bases when it is opened.
+        pin_version: The version the write reported. When it is `None`, no version and no schema are returned: the latest
+            version may be another writer's.
+        branch: The branch the write committed to. Each branch numbers its own versions.
     """
     try:
         dataset = open_resolved_dataset(location, so, table_id, judge=judge, version=pin_version, branch=branch)
-        # The physical URI rides the SAME handle, so the standard `dataSource` facet costs nothing
-        # beyond this open. Without it #23 reconcile has no URI to read and reports every live table
-        # `missing_on_storage`, and an event-driven consumer receives a table id it cannot resolve —
-        # `services/maintenance` holds no catalog client by design.
         uri = str(getattr(dataset, "uri", "") or "") or None
-    except BaseException as exc:  # noqa: BLE001 — a Rust panic is no Exception; is_fault passes the rest
+    except BaseException as exc:
         if not is_fault(exc):
             raise
         log.warning("lineage_readback_failed", extra={"table": table_id, "error": str(exc)}, exc_info=exc)
@@ -103,7 +91,7 @@ def read_version_and_schema(
     when, transaction = commit_time(dataset), _transaction_uuid(dataset, pin_version)
     try:
         return CommitReadback(version=pin_version, schema_fields=facet_fields(dataset.schema), uri=uri, committed_at=when, transaction_uuid=transaction)
-    except BaseException as exc:  # noqa: BLE001 — a Rust panic is no Exception; is_fault passes the rest
+    except BaseException as exc:
         if not is_fault(exc):
             raise
         log.warning("schema_facet_read_failed", extra={"table": table_id, "error": str(exc)}, exc_info=exc)
@@ -111,16 +99,13 @@ def read_version_and_schema(
 
 
 def _transaction_uuid(dataset: lance.LanceDataset, version: int) -> str | None:
-    """The uuid of the transaction ``version`` of ``dataset`` records (``lance_docs/lance/format/table/transaction.md``
-    § Transaction Types); ``None`` when it records none or could not be read.
+    """The uuid of the version's transaction, or `None` when it has none or it could not be read.
 
-    Read on the handle the version was read back on: pylance 15.0.0 answers it from the manifest's inline transaction
-    section (§ Inline Transaction Sections), not the transaction file (measured 2026-12-12: with ``_transactions/``
-    deleted, a 1.5 MB transaction appending 20,000 fragments was still read, on a held handle and on a fresh open), so only a
-    fault of the store at this read leaves it unread."""
+    pylance 15.0.0 reads it from the manifest, so it is found even after a cleanup deleted the transaction file.
+    """
     try:
         transaction = dataset.read_transaction(version)
-    except BaseException as exc:  # noqa: BLE001 — a Rust panic is no Exception; is_fault passes the rest
+    except BaseException as exc:
         if not is_fault(exc):
             raise
         log.warning("transaction_unread", extra={"uri": str(getattr(dataset, "uri", "")), "version": version, "error": str(exc)}, exc_info=exc)
@@ -129,10 +114,10 @@ def _transaction_uuid(dataset: lance.LanceDataset, version: int) -> str | None:
 
 
 def commit_time(dataset: lance.LanceDataset) -> str | None:
-    """When the version ``dataset`` is opened at was committed, ISO 8601 in UTC, off its manifest; ``None`` when unread."""
+    """When the open version was committed, ISO 8601 in UTC, or `None` when that could not be read."""
     try:
         when = manifest_bytes.commit_time(dataset._ds.serialized_manifest())  # noqa: SLF001 — pylance exposes the manifest only here
-    except BaseException as exc:  # noqa: BLE001 — a Rust panic is no Exception; is_fault passes the rest
+    except BaseException as exc:
         if not is_fault(exc):
             raise
         log.warning("commit_time_unread", extra={"uri": str(getattr(dataset, "uri", "")), "error": str(exc)}, exc_info=exc)
@@ -140,32 +125,16 @@ def commit_time(dataset: lance.LanceDataset) -> str | None:
     return when.isoformat() if when is not None else None
 
 
-#: How far below a branch's head :func:`committed_version` looks for a transaction. The commit being
-#: identified has just landed, so it sits at the head unless other writers committed after it; the bound
-#: keeps a lookup on a busy branch from walking its whole history.
+#: How many versions of a branch to search for a transaction, from the latest back. The one searched for has just committed.
 _TRANSACTION_SEARCH_DEPTH: Final = 64
 
 
 def committed_version(table: table_claims.DoorTable, so: StorageOptions, transaction_id: str | None, *, branch: str | None) -> int | None:
-    """The version the transaction ``transaction_id`` committed on ``branch`` of the door's ``table``, or ``None`` when it cannot be found.
+    """The version a transaction committed, for operations that return a transaction id and no version.
 
-    For the native ops whose response carries a ``transaction_id`` and no version (restore, schema
-    metadata, the index doors): the spec's ``DescribeTransaction`` answers ``properties.version``
-    (``spec.yaml`` ``/v1/transaction/{id}/describe``), the version that transaction made rather than the
-    one the table is at now: a commit event is built from its own transaction's context, never from a re-read,
-    because a re-read can see a later writer's version.
+    `None` when it is not found. A failure is logged and does not raise.
 
-    A BRANCH IS SEARCHED ON ITS OWN HANDLE, because the ``dir`` backend's ``describe_transaction`` reads
-    main's history only: measured on pylance 12.0.0, a restore on branch ``x`` answered a transaction id
-    that ``describe_transaction`` reports ``TransactionNotFound``, while ``read_transaction`` on the
-    branch's head returned that uuid. The walk starts at the head and stops at the bound or above the
-    branch point, the first version the branch did not commit.
-
-    Main's lookup names the table, which only that table's own history answers, since the transaction id is the
-    commit's; a branch's opens the location the door resolved. Read after the write, so neither asks whether the
-    name still resolves there.
-
-    Best-effort: ``None`` makes the event versionless, never the request a failure.
+    The backend's `describe_transaction` searches main only (pylance 12.0.0), so a branch's versions are searched here.
     """
     if not transaction_id:
         return None
@@ -177,10 +146,7 @@ def committed_version(table: table_claims.DoorTable, so: StorageOptions, transac
             return int(raw) if raw is not None else None
         dataset = open_resolved_dataset_unchecked(table.location, so, table_id, branch=branch)
         head = int(dataset.version)
-        # THE WALK STOPS ABOVE THE BRANCH POINT. A branch's first manifest carries the parent's version
-        # number and the `Clone` that made the branch, never a write's transaction (measured on pylance
-        # 13.0.0), and one version lower raises OSError (no manifest of the branch's own). Nothing at or
-        # below `parent_version` is this branch's commit, so neither is read.
+        # A branch's own commits start after `parent_version`. Reading a version before it raises OSError (pylance 13.0.0).
         listed = dataset.branches.list().get(cast(str, recorded_branch(branch))) or {}
         parent = listed.get("parent_version")
         floor = max(head - _TRANSACTION_SEARCH_DEPTH, int(parent) if isinstance(parent, int) else 0)
@@ -188,9 +154,8 @@ def committed_version(table: table_claims.DoorTable, so: StorageOptions, transac
             transaction = dataset.read_transaction(version)
             if transaction is not None and transaction.uuid == transaction_id:
                 return version
-    except BaseException as exc:  # noqa: BLE001 — a Rust panic is no Exception; is_fault passes the rest
-        # This runs after the write committed, so an escaped panic answers 500 for a commit that happened and skips the
-        # door's idempotency record, and a retry commits again.
+    except BaseException as exc:
+        # The write has committed. An error here would skip the request's idempotency record, and a retry would write twice.
         if not is_fault(exc):
             raise
         log.warning(
@@ -200,22 +165,16 @@ def committed_version(table: table_claims.DoorTable, so: StorageOptions, transac
 
 
 def branch_identifier(location: str, so: StorageOptions, table_id: list[str], *, branch: str | None) -> str | None:
-    """The identifier of the CURRENT incarnation of ``branch`` of the table at ``location``, or ``None`` for main or when unreadable.
+    """The identifier Lance gave the branch when it was created. A branch created again under the name has another.
 
-    pylance 12's ``branches.list()`` carries ``branch_identifier``, the version mapping stored in
-    ``_refs/branches/<b>.json``: a list of ``(parent version, uuid)`` pairs from the first branch off main
-    down to this one, whose LAST uuid is minted when this branch is created. Measured on 12.0.0: it
-    differs across a delete-and-recreate within the same second while ``parentVersion`` and ``createAt``
-    are identical, and a nested branch extends its parent's list by one pair.
-
-    Best-effort, like the rest of the lineage enrichment it feeds.
+    `None` for main, or when it could not be read. A failure is logged and does not raise.
     """
     name = recorded_branch(branch)
     if name is None:
         return None
     try:
         entry = open_resolved_dataset_unchecked(location, so, table_id).branches.list().get(name)
-    except BaseException as exc:  # noqa: BLE001 — a Rust panic is no Exception; is_fault passes the rest
+    except BaseException as exc:
         if not is_fault(exc):
             raise
         log.warning("branch_identifier_unreadable", extra={"table": table_id, "branch": name, "error": str(exc)}, exc_info=exc)
@@ -224,11 +183,10 @@ def branch_identifier(location: str, so: StorageOptions, table_id: list[str], *,
 
 
 def live_incarnation(location: str, so: StorageOptions, table_id: list[str], *, branch: str) -> str:
-    """The incarnation ``branch`` of the table at ``location`` has now, as :func:`branch_identifier` reads it, or ``""``
-    where its listing records none, as a commit's provenance keys it then. BLOCKING.
+    """The branch's identifier, or `""` when Lance lists none. Unlike `branch_identifier`, it raises. Blocking.
 
     Raises:
-        TableBranchNotFoundError: The table lists no branch of that name.
+        TableBranchNotFoundError: The table has no such branch.
         ServiceUnavailableError: The store did not answer the listing.
         InternalError: The listing could not be read for any other reason.
     """
@@ -241,18 +199,14 @@ def live_incarnation(location: str, so: StorageOptions, table_id: list[str], *, 
     return identifier_of(listed[branch]) or ""
 
 
-#: The key a branch's identifier is published under: in ``list_branches``' per-branch ``metadata`` and in
-#: the ``extra`` of the branch control events. pylance's own field name, so it reads the same everywhere.
+#: The key of a branch's identifier in branch listings and in events. Callers read it, so do not rename it.
 BRANCH_IDENTIFIER_KEY: Final = "branch_identifier"
 
 
 def tag_event_ref(location: str, so: StorageOptions, table_id: list[str], *, branch: str | None) -> dict[str, str]:
-    """The ref a tag pins on the table at ``location``, for a tag event's ``extra``: nothing for main, else the branch and
-    its identifier.
+    """The branch and its identifier, for the event of a tag on it. Each branch numbers its own versions.
 
-    A tag names a version WITHIN its branch's history, and branch histories are numbered independently, so ``version``
-    alone names a different snapshot on main. The identifier says which incarnation of the branch: a recreated branch
-    restarts its numbering. Absent for main, as the lineage event's ``ref`` is.
+    Empty for main. The identifier is left out when it could not be read.
     """
     ref = recorded_branch(branch)
     if ref is None:
@@ -262,15 +216,19 @@ def tag_event_ref(location: str, so: StorageOptions, table_id: list[str], *, bra
 
 
 def tag_incarnation(entry: object) -> str | None:
-    """The incarnation a listed tag is: its ``created_at``, which Lance stamps when the tag is created and keeps through
-    an update, so a tag deleted and created again under its name is another (measured on pylance 15.0.0, to the
-    microsecond; `lance_docs/lance/format/table/branch_tag.md`)."""
+    """When a listed tag was created, which tells it from one created later under the same name.
+
+    Lance keeps the time when the tag is moved (pylance 15.0.0).
+    """
     created = entry.get("created_at") if isinstance(entry, dict) else None
     return created.isoformat() if isinstance(created, datetime) else None
 
 
 def identifier_of(entry: object) -> str | None:
-    """The last uuid of a listed branch's ``branch_identifier`` chain: the one that names this incarnation."""
+    """The identifier of a listed branch, or `None` when it has none.
+
+    Lance lists one pair of version and uuid for each branch from main down to this one. The last uuid is this branch's.
+    """
     chain = entry.get("branch_identifier") if isinstance(entry, dict) else None
     if not isinstance(chain, list) or not chain:
         return None
@@ -279,18 +237,13 @@ def identifier_of(entry: object) -> str | None:
 
 
 def payload_schema_fields(schema: pa.Schema, table_id: list[str]) -> SchemaFields:
-    """Schema-facet fields read off the create payload's schema (no storage round trip).
+    """The columns of a new table for its event, taken from the data it was created with. Empty when that fails.
 
-    A create/Overwrite writes exactly this payload, so its schema — including the blob/vector field
-    metadata ``facet_fields`` keys on — IS the new table's schema; re-opening the just-written dataset
-    would cost a describe + object-store open for information already in memory. NOT valid for ExistOk
-    (which may keep an existing table the payload never touched) — that path reads back pinned instead.
-    ``table_id`` is logging context only. Best-effort (``[]`` on a failure): the schema facet is an
-    enrichment, never a reason to fail the write.
+    Do not use it for a create in mode `ExistOk`, which may keep a table with other columns.
     """
     try:
         return facet_fields(schema)
-    except BaseException as exc:  # noqa: BLE001 — a Rust panic is no Exception; is_fault passes the rest
+    except BaseException as exc:
         if not is_fault(exc):
             raise
         log.warning("schema_facet_parse_failed", extra={"table": table_id, "error": str(exc)}, exc_info=exc)
@@ -298,13 +251,11 @@ def payload_schema_fields(schema: pa.Schema, table_id: list[str]) -> SchemaField
 
 
 def commit_ref_key(location: str, so: StorageOptions, table_id: list[str], *, branch: str | None) -> str:
-    """The key the commit reconciler reads ``branch`` (``None`` = main) of the table at ``location`` by
-    (:func:`catalog.services.commit_rows.ref_key`): ``""`` for main, else the branch and its current incarnation, read off the table's
-    branch listing as a pass reads it.
+    """The key under which the catalog records commits to a branch: `""` for main, else its name and identifier.
 
     Raises:
-        ServiceUnavailableError: The object store did not answer listing the table's branches, so no record is keyed.
-        TableChangedError: The location holds no readable dataset any more: the table changed while the request was served.
+        ServiceUnavailableError: The store did not answer.
+        TableChangedError: There is no readable dataset at the location any more.
     """
     if branch is None:
         return ""
@@ -318,32 +269,7 @@ def commit_ref_key(location: str, so: StorageOptions, table_id: list[str], *, br
     return commit_rows.ref_key(branch, identifier_of(listed.get(branch)))
 
 
-#: Per-operation fields worth surfacing in a commit log, keyed by the pylance operation class name. Read
-#: off the real objects rather than guessed — probed against pylance 8.0.0 with a create → append → delete
-#: → update sequence, which is where the shape of each of these came from:
-#:
-#:   Overwrite  fragments, new_schema           (a create: "the table came into being with these columns")
-#:   Append     fragments                       ("N fragments arrived")
-#:   Delete     predicate, updated_fragments,   ("rows matching `id = 2` went away") — the predicate is the
-#:              deleted_fragment_ids             single most useful field in the whole log
-#:   Update     update_mode, fields_modified,   ("these fields were rewritten, this way")
-#:              updated_fragments, new_fragments
-#:
-#:   Restore    version                          ("this version's content is version N's") — see the rename
-#:              below; the field name collides with the row's own key
-#:   CreateIndex new_indices, removed_indices     ("an index was built/dropped here")
-#:   Rewrite    groups, rewritten_indices         (compaction: "14 groups were rewritten")
-#:   Project    schema                            (drop_columns)
-#:   Merge      fragments, schema                 (add_columns)
-#:
-#: Anything not listed but MODELLED still gets its operation NAME, so a Merge/Compact/CreateIndex commit
-#: appears in the log as itself rather than vanishing — an operation missing from this table is a gap in
-#: the table, never a gap in the history. An operation pylance models no subclass for cannot be named at
-#: all and reports a null operation, like a transaction that cannot be read.
-#:
-#: Verified against pylance 8.0.0 by reading ``__dataclass_fields__`` off each ``lance.LanceOperation``
-#: class rather than trusting the docs, because the whole value of this endpoint is reporting what Lance
-#: actually recorded.
+#: The fields of a `lance.LanceOperation` class that a history row shows when the operation has them.
 _TXN_DETAIL_FIELDS = (
     "predicate",
     "update_mode",
@@ -360,39 +286,30 @@ _TXN_DETAIL_FIELDS = (
 )
 
 
-#: Operation fields whose own name collides with a row key, or reads wrong out of context.
-#:
-#: ``Restore.version`` is the dangerous one and the reason this map exists. Restore mints a *fresh* version
-#: whose content equals an older one (``api/v1/endpoints/tables.py`` — restore commits rather than rewinds),
-#: so the log shows v12 with ``operation: "Restore"`` and, without this field, no clue what it restored. But
-#: copying it through under its own name would overwrite ``row["version"]`` — the log's primary key and the
-#: join key for the lineage actor — turning "v12 restored from v7" into a row claiming to *be* v7. The most
-#: valuable missing field and a silent corruption share one name, so it is renamed on the way out.
+#: A `Restore` has a `version` too, the one it restored. Under that name it would replace the row's own version.
 _TXN_FIELD_RENAMES: Final = frozendict({"version": "restored_from"})
 
 
 class HistoryPage(BaseModel):
-    """A page of a table's commit log, newest first, and the version the next page starts below (``None`` at the end)."""
+    """One page of a table's history, newest version first."""
 
     model_config = ConfigDict(frozen=True)
 
     rows: list[dict[str, Any]]
+    #: Pass it as `before` for the next page. `None` on the last page.
     before: int | None
 
 
 def table_history(table: table_claims.DoorTable, so: StorageOptions, limit: int = 50, *, before: int | None = None) -> HistoryPage:
-    """A page of the table's commit log: one row per version below ``before`` (every version where ``None``), newest
-    first, at most ``limit`` of them — what changed, and when.
+    """One page of the versions of main: when each was committed and what changed in it.
 
-    Lance is immutable and append-only at the manifest level, so the history is not something we have to
-    keep a side-table for: ``versions()`` supplies the WHEN and the transaction log supplies the WHAT
-    (operation kind, the delete predicate as the caller wrote it, which fields an update rewrote, fragment
-    deltas). This reads both and joins them by version. WHO made a version is the catalog's own record, not the
-    format's: the door joins its provenance rows to the page (ADR 0231).
+    Who committed a version is not here, since Lance does not record it.
 
-    ``limit`` bounds the transaction reads, not the versions list: a table with 10k versions should not
-    become 10k object-store round trips because a UI asked for a page. The page is keyed by the version, so a deeper
-    page is asked for with the last version served and costs the same.
+    Args:
+        table: The table.
+        so: The options that reach the store.
+        limit: The most rows to return. Each costs a read of the store, but every version is listed for each page.
+        before: Return only versions below this one.
     """
     dataset = table.open_unchecked(so)
     by_number = {int(entry["version"]): entry for entry in dataset.versions()}
@@ -409,23 +326,13 @@ def table_history(table: table_claims.DoorTable, so: StorageOptions, limit: int 
         try:
             txn = dataset.read_transaction(version)
         except Exception as exc:  # noqa: BLE001 — one version's failure is that version's row, never the door's
-            # Versions written before transaction files, or a GC'd txn, still belong in the log. Reporting
-            # the version with a null operation is honest; dropping it would make the history lie by omission.
-            # ONE VERSION, NOT THE DOOR: whatever kept this version's transaction from being read or converted (an
-            # ``OSError`` for a manifest gone, truncated or not one, measured on pylance 14.0.3; a namespace error for
-            # a store an open connection lost; an operation this binding cannot convert), the version is listed with
-            # a null operation and the failure logged by its type and text: one line per version per history request,
-            # so the version's row is the record, and a traceback would repeat the same frames for every one.
+            # The version is still listed, with a null operation. It is logged without a traceback, since many versions of
+            # one table can fail alike.
             log.info("txn_unreadable", extra={"table": table.segments, "version": version, "error": str(exc), "error_type": type(exc).__name__})
             out.append(row)
             continue
         op = getattr(txn, "operation", None)
-        # An operation this binding models no subclass for reaches here as the ABC itself, so
-        # `type(op).__name__` would answer `BaseOperation` — the name of an abstract base class, not of
-        # anything Lance recorded. One `compact_files()` commits such a version before its `Rewrite`
-        # (measured 2026-09-11), so every compacted table would carry a row naming an operation no Lance
-        # release defines. Null is the same answer the unreadable-transaction branch above already gives
-        # to the same question, and needs no vocabulary a client must learn.
+        # pylance gives an operation it has no class for as `BaseOperation`, which names nothing. `compact_files` commits one.
         if op is None or type(op) is lance.LanceOperation.BaseOperation:
             out.append(row)
             continue
@@ -434,13 +341,8 @@ def table_history(table: table_claims.DoorTable, so: StorageOptions, limit: int 
             if not hasattr(op, field):
                 continue
             value = getattr(op, field)
-            # Fragment and index lists are long and carry no meaning in a log — the COUNT is the signal.
             row[_TXN_FIELD_RENAMES.get(field, field)] = len(value) if isinstance(value, (list, tuple)) else value
-        # Did this version change the columns? Both attribute names must be tested: only ``Overwrite`` (a
-        # create) carries ``new_schema``, while ``drop_columns`` commits a ``Project`` and ``add_columns``
-        # commits a ``Merge`` — and both of those carry plain ``schema``. Testing only ``new_schema``
-        # reported ``schema_set: false`` for a column drop, which is the log denying the one kind of change
-        # a reader is most likely to be hunting for.
+        # An `Overwrite` has `new_schema`. `Project` and `Merge`, which drop and add columns, have `schema`.
         row["schema_set"] = any(getattr(op, name, None) is not None for name in ("new_schema", "schema"))
         out.append(row)
     return HistoryPage(rows=out, before=int(versions[-1]["version"]) if len(below) > limit else None)

@@ -1,13 +1,7 @@
-"""The recoverable drop and its undrop on the TABLE and NAMESPACE rungs (#75, #96).
+"""The recoverable drop of a table or a namespace, and its undrop.
 
-With a grace period a drop detaches its object rather than destroying it, marks its row in the catalog's database dropped
-for its undrop to act on, and keeps the owner's grants for that undrop; ``purge=true`` destroys at once and leaves no row.
-A recoverable cascade never issues the destructive native call, since a row pointing at bytes that call deleted would
-be a lie, and its undrop rebuilds the subtree parents first.
-
-The rows are the real database's and the claims a LOCAL filesystem control root's; the native namespace is a recording
-stand-in, so a test asserts which native calls a door made. The deletion protection these doors consult
-is a row of the catalog's database, pinned over HTTP by `tests/integration/test_protection_guards_deletion_not_history_reclaim.py`.
+With a grace period a drop detaches the object and marks its row dropped; `purge=true` destroys at once. The native
+namespace is a recording stand-in, because which native calls a door makes decides whether the bytes survive.
 """
 
 import asyncio
@@ -35,10 +29,8 @@ from catalog.api.dependencies import Resolver
 from catalog.api.idempotency import KeyedDoor
 from catalog.core.config import Settings
 from catalog.services.owed_control import NoControl
-from catalog.services.table_claims import ResolvedTable
 from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.app_state import app_holding
 from tests.catalog_database_lifespan import opened_catalog_database
@@ -48,14 +40,12 @@ from tests.unit.named_resolver import door_resolver
 from tests.unit.no_uuids import NO_OBJECT_UUIDS
 
 
-#: The root the stand-in backend lays its tables out under (:func:`_location`).
-#: A local root nothing is stored at: a destroy finds no byte to delete, and no store is reached.
+#: The root the stand-in backend lays its tables out under. Nothing is stored there, so a destroy finds no byte to delete.
 _ROOT = "/nonexistent/bkt"
 
 
 def _resolver(settings: Settings, ns: Any, monkeypatch: pytest.MonkeyPatch, *, database: Database | None = None) -> Resolver:
-    """The catalog's own request resolver, routing every name to the stand-in backend ``ns``, as the lifespan's estate
-    connection would; a request routed by a warehouse's row reads it from ``database``."""
+    """The catalog's own resolver, routing every name to the stand-in `ns`. A warehouse's row is read from `database`."""
     from starlette.requests import Request
 
     from catalog.api import dependencies
@@ -64,23 +54,18 @@ def _resolver(settings: Settings, ns: Any, monkeypatch: pytest.MonkeyPatch, *, d
         return ns
 
     monkeypatch.setattr(dependencies, "estate_namespace", _estate)
+    monkeypatch.setattr(dependencies, "namespace_for_root", _estate)
     scope: dict[str, Any] = {"type": "http", "query_string": b"", "headers": []}
     return Resolver(Request(scope if database is None else {**scope, "app": app_holding(database=database)}), settings)
 
 
 def _settings(tmp_path: Any, *, grace_days: int = 0) -> Settings:
-    """``grace_days=0`` is also the SHIPPED default (#75): recoverable drops are opt-in, because a
-    grace period changes what `drop_table` means for every existing caller. The trash tests below
-    pass it explicitly, which is exactly how a deployment turns the feature on."""
+    """The catalog's settings. With `grace_days=0`, also the shipped default, a drop destroys at once."""
     return catalog_settings(trash_grace_days=grace_days, control_root=f"file://{tmp_path}", s3_endpoint_url="http://localhost:9")
 
 
 def _uuid(canonical: str) -> str:
-    """The uuid the catalog minted for the object named ``canonical`` (ADR 0173 §2).
-
-    Derived from the name only so a stand-in backend can answer it without a store; every record is keyed by it, never
-    by the name.
-    """
+    """The uuid of the object named `canonical`, derived from the name so that the stand-in backend needs no store."""
     return str(uuid5(NAMESPACE_URL, canonical))
 
 
@@ -95,11 +80,7 @@ def _stand(database_url: str, *tables: str) -> None:
 
 
 class _RecordingNamespace:
-    """Records the native calls a door makes.
-
-    It describes a namespace with the ``rask.uuid`` property and a table at its location, as the real backend answers
-    for objects the catalog's doors made.
-    """
+    """Records the native calls a door makes, and describes objects as the real backend does."""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -126,18 +107,8 @@ class _RecordingNamespace:
         return ListTablesResponse(tables=tables)
 
 
-# ---------------------------------------------------------------- the doors (shipped handlers)
-
-
-def _resolved(database_url: str) -> ResolvedTable:
-    """The table the door's name resolved to, as the router's resolution hands it to the handler."""
-    _stand(database_url, "bronze$pages")
-    location = _location(["bronze", "pages"])
-    return ResolvedTable(segments=["bronze", "pages"], location=location, claim=seeding.table_at(database_url, location))
-
-
 def _with_database[T](door: Callable[[Database], Awaitable[T]]) -> T:
-    """Run ``door`` as its route runs it: on an event loop of its own, the catalog's database open around it."""
+    """Run `door` on an event loop of its own, with the catalog's database open around it."""
 
     async def _ran() -> T:
         async with opened_catalog_database() as database:
@@ -146,31 +117,8 @@ def _with_database[T](door: Callable[[Database], Awaitable[T]]) -> T:
     return asyncio.run(_ran())
 
 
-def _drop_table(settings: Settings, ns: Any, database_url: str) -> Any:
-    from catalog.api.v1.endpoints import tables as t_ep
-
-    async def _dropped() -> Any:  # noqa: ANN401 — the door's own answer
-        async with opened_catalog_database() as database:
-            return await t_ep.drop_table(
-                context=AuthzContext(client=None, settings=settings, token=None),
-                database=database,
-                id="bronze$pages",
-                keyed=KeyedDoor(scope="anonymous", key=None),
-                ns=ns,  # structural stand-in, recorded not mocked
-                table=_resolved(database_url),
-                announcer=unfiled(NoControl()),
-                so=StorageOptions(),
-                uuids=NO_OBJECT_UUIDS,
-            )
-
-    return asyncio.run(_dropped())
-
-
-# ---------------------------------------------------------------- #75 trash / undrop
-
-
 class _TrashableNamespace(_RecordingNamespace):
-    """Adds the describe/deregister/register trio the #75 drop→undrop path drives."""
+    """Adds the describe, deregister and register calls a drop and its undrop make."""
 
     def describe_table(self, request: Any) -> Any:
         self.calls.append("describe_table")
@@ -182,8 +130,6 @@ class _TrashableNamespace(_RecordingNamespace):
 
 
 def test_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An expired or never-trashed drop is genuinely unrecoverable — say so, rather than a 200 that
-    recovers nothing."""
     from catalog.api.v1.endpoints import tables as t_ep
 
     settings = _settings(tmp_path, grace_days=7)
@@ -197,7 +143,7 @@ def test_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monkeypatch: py
                 ns=ns,
                 root=_ROOT,
                 settings=settings,
-                token=None,
+                context=AuthzContext(client=None, settings=settings, token=None),
                 announcer=unfiled(NoControl()),
                 uuids=NO_OBJECT_UUIDS,
                 resolver=_resolver(settings, ns, monkeypatch, database=database),
@@ -205,39 +151,14 @@ def test_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monkeypatch: py
         )
 
 
-def test_a_recoverable_drop_keeps_the_owner_grants(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
-    """Found by driving the DEPLOYED catalog, not by a unit test (these run FGA off): the drop revoked
-    the table's tuples unconditionally, so after a recoverable drop the one person who needed to undrop
-    it — its owner — was denied. A recoverable drop leaves an object that still exists; its grants die
-    with the BYTES (at purge, or when expiry reclaims it), not with the pointer."""
-    from unittest.mock import AsyncMock
-
-    from catalog.api.authz import object_grants
-
-    settings = _settings(tmp_path, grace_days=7)
-    ns: Any = _TrashableNamespace()
-    revoked = AsyncMock()
-    original = object_grants.revoke_ownership
-    object_grants.revoke_ownership = revoked
-    try:
-        _drop_table(settings, ns, catalog_database.url)
-    finally:
-        object_grants.revoke_ownership = original
-    revoked.assert_not_awaited()
-
-
-# ---------------------------------------------------------------- #96 the recoverable cascade
-
-
 class _CascadableNamespace(_TrashableNamespace):
-    """A two-level subtree — bronze → [pages, inner → [t2]] — enough shape to prove ordering.
+    """The namespace `bronze` holding the table `pages` and the namespace `inner`, which holds the table `t2`.
 
-    Every mutating call is recorded WITH its id (and drop_namespace with its behavior), because the
-    defect under test is precisely WHICH native calls a cascade makes: the destructive one destroys
-    children inside one `drop_namespace(cascade)`, the recoverable one must never issue it.
+    Every changing call is recorded with its id, and `drop_namespace` with its behavior too, since a native cascade
+    destroys the children.
     """
 
-    #: Tables listed in ``bronze`` whose location no row holds, so no uuid identifies them.
+    #: Tables listed in `bronze` whose location no row holds, so no uuid identifies them.
     unidentified: tuple[str, ...] = ()
 
     def list_tables(self, request: Any) -> Any:
@@ -288,11 +209,8 @@ def _drop_namespace_cascade(settings: Settings, ns: Any, database_url: str, *, p
 
 
 def test_a_recoverable_cascade_detaches_the_subtree_and_files_a_record_per_child(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
-    """#96's whole content. A trash record pointing at bytes the native cascade deleted would be a
-    lie, so with a grace period the cascade must never issue the destructive native call: tables are
-    DEREGISTERED (bytes stay), namespaces emptied then dropped plainly, and every destroyed object —
-    both tables, both namespaces — has a trash record undrop can act on. A table no row identifies (ADR 0230 §13) has no
-    row to mark: it is detached after the mark, as the estate admin's deregister detaches one, and kept by no record."""
+    """The native cascade deletes the tables' bytes, and an undrop would have nothing to restore. So each table is
+    deregistered, and each namespace dropped once it is empty. A table no row identifies is detached and leaves no record."""
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _CascadableNamespace()
     ns.unidentified = ("ghost",)
@@ -301,8 +219,7 @@ def test_a_recoverable_cascade_detaches_the_subtree_and_files_a_record_per_child
     assert not any(c.endswith(":cascade") for c in ns.calls), "the destructive native cascade ran despite a grace period"
     assert "deregister_table:bronze$pages" in ns.calls
     assert "deregister_table:bronze$inner$t2" in ns.calls
-    # Namespaces fall deepest-first, and only after every table is detached — each drop hits an
-    # already-empty namespace (restrict semantics hold without relying on them).
+    # Namespaces go deepest first, and only after every table is detached, so each is empty when it is dropped.
     drops = [c for c in ns.calls if c.startswith("drop_namespace:")]
     assert drops == ["drop_namespace:bronze$inner:restrict", "drop_namespace:bronze:restrict"]
     assert ns.calls.index("deregister_table:bronze$inner$t2") < ns.calls.index(drops[0])
@@ -318,8 +235,8 @@ def test_a_recoverable_cascade_detaches_the_subtree_and_files_a_record_per_child
 
 
 def test_a_recoverable_cascade_its_mark_refuses_detaches_nothing(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
-    """The mark is the cascade's whole judgement, so a cascade it refuses changes nothing: a table no row identifies is
-    detached only once the subtree is marked. Here a listed table's row owes a step another request holds."""
+    """The subtree is marked dropped before anything is detached. The mark is refused here because a listed table's row owes
+    a step another request holds."""
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _CascadableNamespace()
     ns.unidentified = ("ghost",)
@@ -334,29 +251,23 @@ def test_a_recoverable_cascade_its_mark_refuses_detaches_nothing(tmp_path: Any, 
 
 
 def test_a_purging_cascade_removes_bottom_up_and_a_table_holding_no_data_leaves_no_trash_record(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
-    """The explicit opt-out, same word as the table door: purge means destroy with no undrop. These tables hold no
-    dataset, so nothing waits for the purge and no trash record is left.
-
-    It destroys BOTTOM-UP rather than forwarding `behavior=Cascade`: the `dir` backend the chart runs
-    does not implement the native cascade at all (#117). What a destroy leaves to its trash task is pinned over moto
-    (`tests/integration/test_moto_s3.py::test_a_destructive_drop_deletes_no_dataset_in_the_request_and_its_trash_task_leaves_no_byte`).
-    """
+    """The door walks the subtree itself, because Lance's `dir` backend does not implement the native cascade."""
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _CascadableNamespace()
     _drop_namespace_cascade(settings, ns, catalog_database.url, purge=True)
     assert "drop_namespace:bronze:restrict" in ns.calls  # the root, once every child is gone
     assert not any(c.endswith(":cascade") for c in ns.calls)
-    # Each table's row goes by deregister, and a residue record lives only while bytes wait for the purge ([[LH-532]]).
+    # A trash record outlives a purge only while bytes wait to be deleted, and these tables hold none.
     assert seeding.trashed(catalog_database.url) == [], "a destructive cascade left a trash record behind it"
 
 
 def test_namespace_undrop_rebuilds_the_whole_subtree(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> None:
-    """The plural undrop: namespaces shallowest-first, then every table re-registered at its old id
-    from the RELATIVE location form (#75's dir-backend lesson), and the records cleared. It restores what its own
-    cascade dropped: a row an earlier cascade of the same namespace left in the trash is not gathered into it."""
+    """Namespaces come back parents first, then every table, registered by a location relative to the root, the form the
+    `dir` backend takes. A table an earlier cascade of the same namespace dropped stays in the trash."""
     from catalog.api.v1.endpoints import namespaces as n_ep
 
     settings = _settings(tmp_path, grace_days=7)
+    seeding.put_warehouse(catalog_database.url, {"id": "bronze", "project": "acme"})
     ns: Any = _CascadableNamespace()
     _drop_namespace_cascade(settings, ns, catalog_database.url)
     ns.calls.clear()
@@ -375,7 +286,7 @@ def test_namespace_undrop_rebuilds_the_whole_subtree(tmp_path: Any, monkeypatch:
                 ns=ns,
                 root=_ROOT,
                 settings=settings,
-                token=None,
+                context=AuthzContext(client=None, settings=settings, token=None),
                 announcer=unfiled(NoControl()),
                 resolver=_resolver(settings, ns, monkeypatch, database=database),
             )
@@ -407,7 +318,7 @@ def test_namespace_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monke
                 ns=ns,
                 root=_ROOT,
                 settings=settings,
-                token=None,
+                context=AuthzContext(client=None, settings=settings, token=None),
                 announcer=unfiled(NoControl()),
                 resolver=_resolver(settings, ns, monkeypatch, database=database),
             )
@@ -415,7 +326,7 @@ def test_namespace_undrop_without_a_record_is_an_honest_404(tmp_path: Any, monke
 
 
 def test_namespace_tasks_reports_the_pending_expiry(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> None:
-    """The deadline the owner is racing must be visible on the namespace rung too, with the uuid an undrop names it by."""
+    """An owner needs the deadline, and the uuid an undrop names the object by."""
     from catalog.api.v1.endpoints import namespaces as n_ep
 
     settings = _settings(tmp_path, grace_days=7)

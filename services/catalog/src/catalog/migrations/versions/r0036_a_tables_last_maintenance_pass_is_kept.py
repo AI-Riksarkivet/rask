@@ -1,11 +1,7 @@
-"""The last outcome of each table's maintenance pass is a row maintenance keeps and the catalog's tasks door reads.
+"""How the last maintenance pass of each table ended.
 
-One row a table, under its row in ``rask.governed_objects``, so the table's ending deletes it with the table's other rows
-(`lakehouse.records.maintenance_outcomes`). It holds when the pass ran, whether it failed, the step that failed and the
-class of what failed it, and how many passes in a row have failed: never a message, which may name a location or a store's
-answer to whoever may describe the table.
-
-Expand only: a new table no previous image reads, so it declares no floor.
+It holds the class of an error and never its message, which could show a storage location to anyone who may describe the
+table.
 
 Revision ID: 0036
 """
@@ -43,9 +39,6 @@ def upgrade() -> None:
         sa.CheckConstraint("length(error_class) <= 128", name="maintenance_outcomes_class"),
         schema=SCHEMA,
     )
-    # Least privilege, reviewed with the table: maintenance writes each pass's outcome over the last (its ON CONFLICT
-    # reads the count it adds to) and deletes none, since the table's ending deletes the row; the catalog's tasks door
-    # reads it.
     grant("SELECT, INSERT, UPDATE", _OUTCOMES, to="maintenance")
     grant("SELECT", _OUTCOMES, to="catalog")
 

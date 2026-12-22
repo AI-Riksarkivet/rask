@@ -1,7 +1,7 @@
 """What the router reads off a request before it decides."""
 
 from collections.abc import Iterator, Mapping
-from typing import Annotated
+from typing import Annotated, Final
 
 from fastapi import Query, Request, params
 from fastapi.dependencies.utils import get_flat_params
@@ -10,7 +10,9 @@ from lance_namespace import InvalidInputError
 
 from catalog.api.authz.rungs import BATCH_PATHS, CREATE_ON_PARENT_SUFFIXES, MOST_TABLES_IN_A_BATCH, WAREHOUSE_NAME_SUFFIXES, resource_for, route_suffix
 from catalog.api.route_path import route_path
-from catalog.core.identifiers import parse_identifier, rename_destination, require_names
+from catalog.core.identifiers import parse_identifier, rename_destination, require_new_name
+from catalog.core.modes import DropMode
+from catalog.core.storable import why_not_storable
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CATALOG_DELIMITER
 
@@ -21,40 +23,58 @@ __all__ = [
     "json_body_or_400",
     "json_body_or_none",
     "rename_landing",
+    "require_rename_within_its_warehouse",
     "require_request_names",
+    "skips_what_is_absent",
 ]
 
 
 def _string_list(value: object) -> list[str] | None:
-    """``value`` when it is an identifier's segments (a list of strings), else ``None``."""
+    """`value` when it is a list of strings, else `None`."""
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) and all(isinstance(item, str) for item in value) else None
 
 
 async def json_body_or_none(request: Request) -> object:
-    """The request's JSON body, or ``None`` when it holds none: the door's own validation answers a body it cannot read."""
+    """The request's JSON body, or `None` when it cannot be read; the endpoint's own validation refuses such a body.
+
+    The parser raises `RecursionError` on values nested too deeply.
+    """
     try:
         return await request.json()
-    except ValueError:
+    except ValueError, RecursionError:
         return None
 
 
 async def json_body_or_400(request: Request) -> object:
-    """The request's JSON body, for a gate that must read it to decide: one that is not JSON is the caller's malformed
-    request, answered 400 before anything is decided, never the 500 an unread body would raise.
+    """The request's JSON body, for a check that cannot decide without it.
 
     Raises:
-        InvalidInputError: The body is not JSON.
+        InvalidInputError: The body is not JSON, or nests values deeper than the parser follows.
     """
     try:
         return await request.json()
     except ValueError as exc:
         raise InvalidInputError("the request body is not JSON") from exc
+    except RecursionError as exc:
+        raise InvalidInputError("the request body nests its values too deeply to be read") from exc
+
+
+async def skips_what_is_absent(request: Request) -> bool:
+    """Whether a namespace drop's body asks for success when the namespace does not exist; the endpoint refuses an unknown mode."""
+    body = await json_body_or_none(request)
+    mode = body.get("mode") if isinstance(body, dict) else None
+    try:
+        return isinstance(mode, str) and DropMode.parse(mode) is DropMode.SKIP
+    except InvalidInputError:
+        return False
 
 
 def batch_ids(body: Mapping[str, object]) -> Iterator[tuple[str | None, list[str]]]:
-    """Each table id a batch's body names, with the operation that names it: ``None`` for an entry of ``entries``, else
-    the operation's key in ``operations`` (``declare_table``, ``deregister_table``, ...). An item that is not an object,
-    or an id that is not a list of strings, names nothing here; the door's own model refuses it."""
+    """Each table id a batch's body names, with its operation.
+
+    The operation is `None` for an item of `entries`, else its key in `operations` (`declare_table`, `deregister_table`,
+    ...). A malformed item is skipped; the endpoint's own model refuses it.
+    """
     entries = body.get("entries")
     for entry in entries if isinstance(entries, list) else []:
         if isinstance(entry, dict) and (segments := _string_list(entry.get("id"))) is not None:
@@ -69,8 +89,7 @@ def batch_ids(body: Mapping[str, object]) -> Iterator[tuple[str | None, list[str
 
 
 def _renamed_to(body: object, source: list[str]) -> list[str] | None:
-    """The identifier a rename's body moves ``source`` to, by the door's own rule (``identifiers.rename_destination``), or
-    ``None`` when the body names no table name, which the door's own model refuses."""
+    """The identifier a rename's body moves `source` to, or `None` when the body gives no table name."""
     if not isinstance(body, dict):
         return None
     name = body.get("new_table_name")
@@ -80,37 +99,29 @@ def _renamed_to(body: object, source: list[str]) -> list[str] | None:
 
 
 async def rename_landing(request: Request, segments: list[str]) -> tuple[str, ...]:
-    """The table a rename lands in. A body naming no destination leaves the source standing in; the door answers the 400."""
+    """The identifier a rename moves the table to, or `segments` when the body names none, which the endpoint refuses with 400."""
     destination = _renamed_to(await json_body_or_none(request), segments)
     return tuple(segments if destination is None else destination)
 
 
-#: The spec's ``delimiter`` query parameter, declared on every route by the router's shape rung.
-DelimiterQuery = Annotated[str | None, Query(description="Identifier separator. Must match the server's, which is returned in the refusal when it does not.")]
+#: The spec's `delimiter` query parameter, which `require_request_names` declares on every route.
+DelimiterQuery = Annotated[str | None, Query(description="The separator used in the identifier. Must be `$`, the default; any other is refused with 400.")]
 
 
 async def require_request_names(request: Request, delimiter: DelimiterQuery = None) -> None:
-    """The router's shape rung: refuse, 400, a request whose identifiers no door can read (ADR 0173 §4, [[LH-526]]).
+    """Refuse a malformed request with 400, on every route, after authentication and before authorization.
 
-    Every door judges a request in one order: who is asking (401), whether the request is well formed (400, here), and
-    whether the caller may make it (403, :func:`authorize`). A malformed request is the caller's mistake whatever they
-    hold, and a 403 would send them to ask for a grant that no grant can give. Two shapes are judged:
-
-    - ``delimiter``, how the caller split its identifier. A request naming none uses ``$``
-      (``lance_docs/ns_catalog/spec.yaml:2314-2318``), the one the catalog splits on (``CATALOG_DELIMITER``), so a
-      request naming another is refused rather than split wrongly;
-    - every query parameter, which the door must define (:func:`_require_query_parameters_the_door_defines`);
-    - every identifier a door is asked to give an object, which must be made of names (``identifiers.require_names``):
-      the path id of a door that makes a table, namespace or view, a rename's destination and a batch's ids, of which
-      one request names a bounded number. Any other
-      door is addressed by a name that holds an object or not, and answers so.
-
-    Router-level, never per route: a per-route check is the one the next route added forgets.
+    A malformed request answered 403 would send its caller to ask for a grant that cannot help. An identifier is held to
+    the naming rule only where the request gives an object its name: a create, a rename's destination, a batch's ids.
 
     Raises:
-        InvalidInputError: ``delimiter`` is not ``$``, a query parameter is one the door does not define, an identifier names nothing or holds a segment that is not a name,
-            or a batch names more tables than :data:`MOST_TABLES_IN_A_BATCH`.
+        InvalidInputError: The request holds text, an integer or an id no store takes; `delimiter` is not `$`; the route
+            does not declare a query parameter; an identifier is empty or holds a segment that is not a name; the path id
+            is a warehouse's or lies outside a warehouse's namespace on a route that cannot take it; a rename names another
+            warehouse; or a batch names more than `MOST_TABLES_IN_A_BATCH` tables.
     """
+    await _require_what_the_stores_hold(request)
+    _require_an_id_openfga_takes(request)
     if delimiter is not None and delimiter != CATALOG_DELIMITER:
         raise InvalidInputError(
             f"this catalog splits identifiers with {CATALOG_DELIMITER!r}, not {delimiter!r}. "
@@ -120,20 +131,48 @@ async def require_request_names(request: Request, delimiter: DelimiterQuery = No
     for segments in await _identifiers_given(request):
         if not segments:
             raise InvalidInputError("an object is given a name: an empty identifier names the root namespace, which no door makes")
-        require_names(segments)
+        require_new_name(segments)
     _require_a_name_inside_a_warehouse(request)
+    await _require_a_rename_within_its_warehouse(request)
+
+
+async def _require_what_the_stores_hold(request: Request) -> None:
+    """Refuse a request whose path, query or JSON body holds text or an integer no store can keep.
+
+    A body is read only where the route declares one, so an Arrow stream is left unread. An integer in the query is still
+    text here, so its parameter must declare the bound itself (`MAX_INTEGER`).
+    """
+    route = request.scope.get("route")
+    body = await json_body_or_none(request) if isinstance(route, APIRoute) and route.body_field is not None else None
+    query = [text for pair in request.query_params.multi_items() for text in pair]
+    for part, held in (("path", list(request.path_params.values())), ("query", query), ("body", body)):
+        if (why := why_not_storable(held)) is not None:
+            raise InvalidInputError(f"the request's {part} cannot be stored: {why}")
+
+
+#: Management path segments followed by an id OpenFGA is asked about as written, with the object type of each.
+_ASKED_AS_WRITTEN: Final = frozendict(
+    {"project": "project", "projects": "project", "warehouse": "warehouse", "warehouses": "warehouse", "classification": "classification"}
+)
+
+
+def _require_an_id_openfga_takes(request: Request) -> None:
+    """Refuse the id of a project, warehouse or label that OpenFGA cannot hold.
+
+    OpenFGA answers a check on such an id with an error, which would otherwise be reported as an outage.
+    """
+    mount, _, rest = route_path(request.scope).removeprefix("/management/v1/").partition("/")
+    kind = _ASKED_AS_WRITTEN.get(mount)
+    identifier = rest.partition("/")[0]
+    if kind is not None and identifier and not fga_ids.is_object_id(f"{kind}:{identifier}"):
+        raise InvalidInputError(f"{identifier!r} is no {kind}'s id")
 
 
 def _require_query_parameters_the_door_defines(request: Request) -> None:
     """Refuse a query parameter the route does not declare (ADR 0232).
 
-    A parameter no door reads is dropped unread by the framework, so a version pin or a page size sent in the query of a
-    door that takes it in the body would be answered 200 for the latest version or the whole listing. The spec's
-    operations name their query parameters (``lance_docs/ns_catalog/spec.yaml``), and a rask door's are the ones its
-    route declares.
-
-    Raises:
-        InvalidInputError: The request carries a query parameter the route does not declare.
+    FastAPI ignores one, so a version sent in the query of a route that takes it in the body would be answered 200 for the
+    latest version.
     """
     route = request.scope.get("route")
     if not isinstance(route, APIRoute):
@@ -146,15 +185,10 @@ def _require_query_parameters_the_door_defines(request: Request) -> None:
 
 
 def _require_a_name_inside_a_warehouse(request: Request) -> None:
-    """Refuse a path id whose shape no warehouse holds ([[LH-593]], ADR 0206).
+    """Refuse a path id that is a warehouse's on a route that changes namespaces, or a table's with no namespace above it.
 
-    A name's first segment is its warehouse. So a namespace id of one segment names a warehouse, which is made, changed
-    and deleted at its own doors and only read here, and a table or view lies in a namespace of a warehouse, three
-    segments at least.
-
-    Raises:
-        InvalidInputError: The id is a warehouse's on a door that does not read one, or a table's or view's with no
-            namespace above it.
+    A name's first segment is its warehouse, so a namespace id of one segment names the warehouse itself, and a table or
+    view has at least three segments.
     """
     path = route_path(request.scope)
     object_id = request.path_params.get("id")
@@ -178,8 +212,33 @@ def _require_a_name_inside_a_warehouse(request: Request) -> None:
         )
 
 
+def require_rename_within_its_warehouse(source: list[str], destination: list[str]) -> None:
+    """Refuse a rename whose destination is not a table name in the source's own warehouse.
+
+    A rename changes a name and moves no bytes, and a table's bytes lie in its warehouse's bucket.
+
+    Raises:
+        InvalidInputError: `destination` is in another warehouse, or in no namespace.
+    """
+    if len(destination) < 3 or destination[0] != source[0]:
+        raise InvalidInputError(
+            f"table '{fga_ids.canonical_object_id(source)}' cannot be renamed to '{fga_ids.canonical_object_id(destination)}': a rename keeps a "
+            f"table in its warehouse, so the new name is {source[0]}{CATALOG_DELIMITER}<namespace>{CATALOG_DELIMITER}<table>"
+        )
+
+
+async def _require_a_rename_within_its_warehouse(request: Request) -> None:
+    """Refuse a rename into another warehouse, whatever its caller holds in either."""
+    path, object_id = route_path(request.scope), request.path_params.get("id")
+    if object_id is None or resource_for(path) != "table" or route_suffix(path, "table", object_id) != "rename":
+        return
+    source = parse_identifier(object_id)
+    if (destination := _renamed_to(await json_body_or_none(request), source)) is not None:
+        require_rename_within_its_warehouse(source, destination)
+
+
 async def _identifiers_given(request: Request) -> list[list[str]]:
-    """The identifiers ``request`` asks a door to give an object: a making door's path id, a rename's destination, a batch's ids."""
+    """The identifiers `request` gives to objects: a create's path id, a rename's destination, a batch's ids."""
     path = route_path(request.scope)
     if path.rstrip("/") in BATCH_PATHS:
         body = await json_body_or_none(request)

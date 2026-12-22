@@ -1,22 +1,6 @@
-"""A door that answers in the Lance taxonomy answers an IdP outage in it too: a 503 carrying the spec's `code` 17.
+"""When the identity provider is down, the catalog answers 503 with the code 17, which a Lance client reads.
 
-`lance_docs/ns_catalog/spec.yaml` requires `code` on `ErrorResponse`, which `ServiceUnavailableErrorResponse`
-references, and a generated Lance client dispatches on it. Every door here raises `lance_namespace` errors for its own
-refusals, so an outage answers in the same body, with the in-cluster URL the verifier could not use redacted as every
-5xx detail is.
-
-EVERY DOOR. Each door catches the verifier's `ProviderUnavailableError` by type, so every door meets an unreachable
-discovery document. The key-set fault runs at one door: its discovery document names no signing algorithms, so it
-walks the RFC 8414 fallback to the local allowlist.
-
-AND ITS LOG LINE. The Lance body redacts the message, so the warning each site logs is the only place an operator sees
-which fault it was. Each case asserts that event, which also proves the case reached the site it is named for.
-
-THE VERIFIER IS REAL, and so is the IdP: a loopback HTTP server serving the broken document, or a port nothing accepts
-on. Each door sits behind the problem handlers every app factory installs (`install_problem_handlers`), so the body
-asserted is the one a client receives. The
-catalog's door also has its own file, `services/catalog/tests/test_an_unreachable_idp_is_audited_as_ours.py`, because
-it also audits the refusal.
+The answer leaves out which address failed. Only the log tells an operator, so each case checks the log line too.
 """
 
 import json
@@ -31,6 +15,7 @@ from typing import Final
 import jwt
 import pytest
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.testclient import TestClient
 from lance_namespace import ErrorCode
@@ -70,7 +55,8 @@ def _credentials(bearer: str) -> HTTPAuthorizationCredentials:
 
 async def _catalog(request: Request, issuer: str, bearer: str) -> object:
     settings = CatalogSettings.model_validate({"LANCE_S3_ACCESS_KEY_ID": "x", "LANCE_S3_SECRET_ACCESS_KEY": "y", **DATABASE, **_oidc_on(issuer)})
-    return catalog_security.authenticate(request, settings, _credentials(bearer))
+    # On a thread, as FastAPI runs the door's dependency.
+    return await run_in_threadpool(catalog_security.authenticate, request, settings, _credentials(bearer))
 
 
 DOORS: Final[frozendict[str, _Door]] = frozendict(
@@ -81,13 +67,13 @@ DOORS: Final[frozendict[str, _Door]] = frozendict(
 
 
 class _Fault(StrEnum):
-    """A provider fault, named for the raise site in `oidc.py` it reaches."""
+    """What the provider fails to serve."""
 
     DISCOVERY_UNREACHABLE = "discovery-unreachable"
     KEY_SET_UNREACHABLE = "key-set-unreachable"
 
 
-#: The warning each fault's raise site logs.
+#: The warning logged for each fault.
 LOGGED_AS: Final[frozendict[_Fault, str]] = frozendict(
     {
         _Fault.DISCOVERY_UNREACHABLE: "oidc_discovery_unreachable",
@@ -97,7 +83,7 @@ LOGGED_AS: Final[frozendict[_Fault, str]] = frozendict(
 
 
 class _BrokenProvider(BaseModel):
-    """An issuer whose provider fails with `fault`, and the verifier that meets the failure."""
+    """A provider that fails with `fault`, and the verifier that asks it."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
@@ -107,19 +93,19 @@ class _BrokenProvider(BaseModel):
 
 
 def _refusing_port() -> socket.socket:
-    """A port bound and never listening, so a connect is refused at once and no other process can take it meanwhile."""
+    """A port that refuses connections. The socket stays bound so that no other process takes the port."""
     held = socket.socket()
     held.bind(("127.0.0.1", 0))
     return held
 
 
 def _discovery(idp_url: str, /, **overrides: object) -> bytes:
-    """A sound discovery document for the IdP at `idp_url`, with `overrides` replacing its fields."""
+    """A valid discovery document for `idp_url`, with the fields in `overrides` replaced."""
     return json.dumps({"issuer": idp_url, "jwks_uri": f"{idp_url}{JWKS_PATH}", **overrides}).encode()
 
 
 def _documents(fault: _Fault, issuer: str) -> dict[str, bytes]:
-    """What the IdP serves for `fault`, by path; a path absent here answers 404."""
+    """What the provider serves by path. Any other path is a 404."""
     match fault:
         case _Fault.KEY_SET_UNREACHABLE:
             return {DISCOVERY_PATH: _discovery(issuer)}
@@ -169,7 +155,7 @@ def _client(door: _Door, provider: _BrokenProvider) -> TestClient:
     app = FastAPI()
     install_problem_handlers(app, logging.getLogger(__name__))
     app.state.oidc = IdpVerifier(provider.verifier, [OidcProvider(issuer=provider.issuer, idp_id="dex", connectors={"local": "dex"})])
-    # Never verified: every fault is met before a signature is checked. The `kid` carries it to the key-set fetch.
+    # Nobody checks the signature, because the provider fails first. Without a `kid` the keys would not be fetched.
     claims = {"iss": provider.issuer, "sub": "gina", "aud": AUDIENCE, "iat": 0, "exp": 1 << 31}
     bearer = jwt.encode(claims, "a-signing-key-the-unreachable-idp-never-checks", algorithm="HS256", headers={"kid": "k1"})
 

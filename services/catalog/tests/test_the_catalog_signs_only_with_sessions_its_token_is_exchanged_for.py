@@ -1,23 +1,20 @@
-"""[[XC-083]] The catalog holds no store key: its own IO and every vend sign with sessions its ServiceAccount token is exchanged for.
+"""The catalog holds no store key. It signs its own requests, and vends, with sessions exchanged for its pod's token.
 
-The pod projects a token for the object store's audience, and STS `AssumeRoleWithWebIdentity` exchanges it for a
-temporary credential under the policy the store binds to the token's subject (ADR 0170). The store here is a moto server
-enforcing IAM policy (`conftest.two_stores`): a request signed with a session moto no longer holds is refused, which is how
-a session's expiry at the store is played. moto checks no token, so what each exchange asked for is read back from moto's
-STS backend in this process: the session's name, its policy and its expiry. The catalog's clock is its session cache's
-(`lakehouse.storage.store_session.SESSIONS`), moved forward, and the catalog's holder is asked whether its session is
-due, the call its background loop makes on every wake. The store's clock is moto's (`moto.sts.models.utcnow`), which
-dates the expiry STS answers, so a store whose clock disagrees with the catalog's is played by shifting it.
+moto stands in for the store and enforces IAM policy. It checks no token, so the tests read what each exchange asked for
+from moto itself. A session expires when moto forgets it, and the clocks of catalog and store are moved apart by hand.
 """
 
 import json
+import threading
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import httpx2
+import lance
 import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
@@ -26,16 +23,19 @@ from moto.sts import models as sts_models
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.governed.machine_identity import ServicePrincipal
 from lakehouse.storage import store_session
+from tests import seeding
 from tests.app_state import app_of
+from tests.postgres_server import PostgresDatabase
 
 
 #: The account moto files every role and session under.
 ACCOUNT = "123456789012"
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
 ROWS = pa.table({"id": pa.array([1, 2, 3], pa.int64()), "v": ["a", "b", "c"]})
-#: What the catalog asks for its own IO: an hour, so a session it renews at the half still has thirty minutes for a
-#: request already holding it.
+#: An hour, so that a session renewed at the half still has thirty minutes for a request holding it.
 SESSION_SECONDS = 3600
+#: In the estate bucket, a write policy naming such a location and one data directory is 2,048 characters, all STS takes.
+LONGEST_BESIDE_A_DATA_DIRECTORY = 96
 
 
 class _Clock:
@@ -47,7 +47,7 @@ class _Clock:
 
 
 class _Rig:
-    """The running catalog, the token file its pod projects, the role its token maps to, and moto's record of its sessions."""
+    """The running catalog, its token file, the role the token maps to, and moto's record of its sessions."""
 
     def __init__(self, *, catalog: TestClient, clock: _Clock, token: Path, role_arn: str, bucket: str, monkeypatch: pytest.MonkeyPatch) -> None:
         self.catalog = catalog
@@ -66,7 +66,7 @@ class _Rig:
         return [role for role in self.sessions() if role.session_name == "catalog"][-1]
 
     def expire(self, session: Any) -> None:  # noqa: ANN401 — moto's AssumedRole
-        """Drop ``session`` at the store, as its expiry would: a request it signs is refused from now on."""
+        """Drop `session` at the store, which refuses what it signs from now on."""
         sts_models.sts_backends[ACCOUNT]["aws"].assumed_roles.remove(session)
 
     def later(self, seconds: float) -> None:
@@ -75,7 +75,7 @@ class _Rig:
         app_of(self.catalog).state.store_session.refresh_if_due()
 
     def with_warehouses(self) -> None:
-        """Serve the warehouse doors, vending nothing: their scope probe asks for a session policy moto does not enforce."""
+        """Serve warehouses without vending: a new warehouse's probe needs a session policy, which moto does not enforce."""
         from catalog.api.dependencies import get_vendor
         from catalog.core.vending import ModeBVendor
 
@@ -84,7 +84,7 @@ class _Rig:
 
 @pytest.fixture
 def store_clock(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """How many seconds the store's clock runs ahead of the catalog's; none unless a case names it."""
+    """Run the store's clock ahead of the catalog's by the seconds a case names."""
     ahead = getattr(request, "param", 0)
     if ahead:
         moto_now = sts_models.utcnow
@@ -93,14 +93,14 @@ def store_clock(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 
 @pytest.fixture
 def encryption(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The encryption at rest a vend carries, as the chart's `vending.encryption` renders it; none unless a case names it."""
+    """Set the encryption at rest a vend carries, where a case names one."""
     for key, value in getattr(request, "param", {}).items():
         monkeypatch.setenv(key, value)
 
 
 @pytest.fixture
 def sessions(store_clock: None, encryption: None, two_stores: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Rig]:  # noqa: ANN401 — conftest.TwoStores
-    """The real catalog app with a projected token and no key pair anywhere: not in its environment, not in a store."""
+    """The catalog with a projected token and no key pair anywhere."""
     from catalog.core.config import get_settings
 
     clock = _Clock()
@@ -183,7 +183,6 @@ def test_the_catalogs_session_is_exchanged_again_before_it_expires_without_a_res
 
 
 def test_a_vend_is_a_session_of_its_own_named_for_the_caller(sessions: _Rig) -> None:
-    """What the session may reach is pinned per rung by `tests/integration/test_a_write_vend_reaches_only_what_its_rung_may_change.py`."""
     table = f"lance_catalog$ses{uuid.uuid4().hex[:10]}$t"
     assert sessions.catalog.post(f"/v1/namespace/{table.rpartition('$')[0]}/create", json={}).status_code == 200
     assert sessions.catalog.post(f"/v1/table/{table}/create", content=encode_arrow_stream(ROWS), headers=ARROW).status_code == 200
@@ -207,7 +206,11 @@ def test_a_vend_is_a_session_of_its_own_named_for_the_caller(sessions: _Rig) -> 
 KMS_KEY = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 
 
-@pytest.mark.parametrize("encryption", [{"LANCE_S3_SERVER_SIDE_ENCRYPTION": "aws:kms", "LANCE_S3_SSE_KMS_KEY_ID": KMS_KEY}], indirect=True)
+@pytest.mark.parametrize(
+    "encryption",
+    [{"LANCE_S3_SERVER_SIDE_ENCRYPTION": "aws:kms", "LANCE_S3_SSE_KMS_KEY_ID": KMS_KEY, "LANCE_S3_SSE_BUCKET_KEY_ENABLED": "true"}],
+    indirect=True,
+)
 @pytest.mark.parametrize(
     ("tier", "kms_actions"),
     [
@@ -217,11 +220,9 @@ KMS_KEY = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-123456
     ],
 )
 def test_a_vend_may_use_the_configured_kms_key_and_no_other(sessions: _Rig, tier: str, kms_actions: list[str]) -> None:
-    """A vend that tells its writer to encrypt with a KMS key grants the key's use, or every SSE-KMS read and write is refused.
+    """S3 asks `kms:Decrypt` of a GET, `kms:GenerateDataKey` of a PUT and both of a multipart upload.
 
-    S3 asks `kms:Decrypt` of a GET and `kms:GenerateDataKey` of a PUT (a multipart upload both), and a session's
-    policy can only narrow the catalog's own, so the session names exactly the configured key and, at every tier that
-    puts nothing (a reader, a maintainer), only decryption ([[LH-262]]).
+    Without them every read and write of a table encrypted with the key is refused. A tier that puts nothing only decrypts.
     """
     table = f"lance_catalog$ses{uuid.uuid4().hex[:10]}$t"
     assert sessions.catalog.post(f"/v1/namespace/{table.rpartition('$')[0]}/create", json={}).status_code == 200
@@ -231,7 +232,8 @@ def test_a_vend_may_use_the_configured_kms_key_and_no_other(sessions: _Rig, tier
 
     assert vended.status_code == 200, vended.text
     options = vended.json()["credentials"]["storage_options"]
-    assert (options["aws_server_side_encryption"], options["aws_sse_kms_key_id"]) == ("aws:kms", KMS_KEY)
+    encryption = {key: value for key, value in options.items() if "server_side_encryption" in key or "sse" in key}
+    assert encryption == {"aws_server_side_encryption": "aws:kms", "aws_sse_kms_key_id": KMS_KEY, "aws_sse_bucket_key_enabled": "true"}
     session = next(role for role in sessions.sessions() if role.access_key_id == options["aws_access_key_id"])
     assert session.policy == json.dumps(json.loads(session.policy), separators=(",", ":")), "sent padded, the policy fits less of the 2,048 STS takes"
     granted = [statement for statement in json.loads(session.policy)["Statement"] if any(action.startswith("kms:") for action in statement["Action"])]
@@ -241,10 +243,11 @@ def test_a_vend_may_use_the_configured_kms_key_and_no_other(sessions: _Rig, tier
 
 
 def test_a_vend_whose_policy_sts_would_refuse_is_refused_naming_why(sessions: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """STS takes an inline session policy of at most 2,048 characters (AWS counts the plaintext; RustFS the bytes it
-    re-serialises, `rustfs@1.0.3:rustfs/src/admin/service/session_policy.rs:34-39`), and a long location, several bases or a
-    KMS key carry a write policy past it. The catalog refuses before it asks, naming why in the problem's title and extension
-    members, since a 5xx's detail is redacted ([[LH-262]]). The limit is lowered so an ordinary table's policy is past it."""
+    """STS takes a session policy of at most 2,048 characters, which a long location, several bases or a KMS key can pass.
+
+    The reason is in the title and the extension members, since a 5xx's detail is redacted. The limit is lowered here so
+    that an ordinary table's policy is past it.
+    """
     from catalog.core import vending
 
     table = f"lance_catalog$ses{uuid.uuid4().hex[:10]}$t"
@@ -266,11 +269,85 @@ def test_a_vend_whose_policy_sts_would_refuse_is_refused_naming_why(sessions: _R
     assert len(sessions.sessions()) == exchanged, "the store was asked to take a policy the catalog knew it refuses"
 
 
-def test_a_session_the_catalog_cannot_renew_is_refused_once_it_expires(sessions: _Rig) -> None:
-    """Fail closed: once the projected token is gone, nothing can be exchanged, and past its expiry the session signs nothing.
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        pytest.param(403, b"<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>", id="the-store-refuses-the-token"),
+        pytest.param(403, b"RBAC: access denied", id="a-gateway-answers-for-the-store"),
+    ],
+)
+def test_a_vend_whose_exchange_issues_no_session_answers_unavailable(sessions: _Rig, status: int, body: bytes) -> None:
+    """The token is the catalog's own. A 401 would send the caller to sign in again, which cannot help."""
+    from catalog.api.dependencies import get_vendor
+    from catalog.core.vending import WebIdentityVendor
 
-    The door answers the spec's ServiceUnavailable (code 17, 503), which a client retries. A catalog holding the token
-    it read at boot would renew regardless and keep signing for an identity the kubelet no longer vouches for.
+    class _Sts(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002 — the name the base class gives it
+            """Quiet."""
+
+    table = f"lance_catalog$ses{uuid.uuid4().hex[:10]}$t"
+    assert sessions.catalog.post(f"/v1/namespace/{table.rpartition('$')[0]}/create", json={}).status_code == 200
+    assert sessions.catalog.post(f"/v1/table/{table}/create", content=encode_arrow_stream(ROWS), headers=ARROW).status_code == 200
+    with ThreadingHTTPServer(("127.0.0.1", 0), _Sts) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        identity = store_session.WebIdentity(
+            token_file=sessions.token, endpoint=f"http://127.0.0.1:{server.server_address[1]}", region="us-east-1", role_arn=sessions.role_arn
+        )
+        app_of(sessions.catalog).dependency_overrides[get_vendor] = lambda: WebIdentityVendor(identity=identity)
+        try:
+            response = sessions.catalog.post(f"/management/v1/table/{table}/credentials")
+        finally:
+            server.shutdown()
+
+    assert (response.status_code, response.headers["content-type"], response.json()["code"]) == (503, "application/problem+json", 17), response.text
+
+
+def test_a_location_is_registered_only_where_a_write_credential_can_name_it(
+    two_store_catalog: TestClient,
+    two_stores: Any,  # noqa: ANN401 — conftest.TwoStores
+    catalog_database: PostgresDatabase,
+) -> None:
+    """The table's data directory is in the policy too, so it takes from the room the location has."""
+
+    def register(name: str, location: str) -> httpx2.Response:
+        lance.write_dataset(
+            ROWS,
+            f"s3://{two_stores.estate_bucket}/{location}",
+            storage_options={"endpoint": two_stores.url, "allow_http": "true", "region": "us-east-1", **two_stores.estate.model_dump()},
+            data_storage_version="2.2",
+            enable_stable_row_ids=True,
+            initial_bases=[lance.DatasetBasePath(f"{two_stores.plain_base}/{uuid.uuid4().hex}", is_dataset_root=False, name="data")],
+        )
+        return two_store_catalog.post(f"/v1/table/lance_catalog$mb${name}/register", json={"location": location})
+
+    longest, past = "r" * LONGEST_BESIDE_A_DATA_DIRECTORY, "p" * (LONGEST_BESIDE_A_DATA_DIRECTORY + 1)
+    fits = register("fits", longest)
+    assert fits.status_code == 200, fits.text
+    vended = two_store_catalog.post("/management/v1/table/lance_catalog$mb$fits/credentials", params={"tier": "write"})
+    assert (vended.status_code, vended.json().get("mode")) == (200, "direct"), vended.text
+
+    refused = register("past", past)
+
+    assert (refused.status_code, refused.json().get("code")) == (400, 13), refused.text
+    assert refused.json()["detail"] == (
+        f"register location {past!r} is too long for a write credential to name: at most {LONGEST_BESIDE_A_DATA_DIRECTORY} characters fit here "
+        "beside the 1 data directory the dataset declares, and a character outside ASCII takes the room of six or more. Move the dataset to a "
+        "shorter path beneath the namespace root, then register that"
+    )
+    assert seeding.table_at(catalog_database.url, f"s3://{two_stores.estate_bucket}/{past}") is None, "a refused registration left a row"
+
+
+def test_a_session_the_catalog_cannot_renew_is_refused_once_it_expires(sessions: _Rig) -> None:
+    """The projected token is gone, so nothing can be exchanged.
+
+    A catalog that kept the token it read at boot would go on signing for an identity the kubelet has withdrawn.
     """
     call = _a_namespace_create(sessions)
     assert call().status_code == 200

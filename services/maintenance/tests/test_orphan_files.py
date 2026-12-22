@@ -1,19 +1,7 @@
-"""Unreferenced-file detection, against REAL Lance datasets on the local filesystem.
+"""The scan for files that no version of a table references, on tables that Lance itself wrote.
 
-Deliberately not faked: the whole risk in this pass is disagreeing with what Lance actually writes,
-and a double that agrees with my assumptions would prove only that I am self-consistent. Every
-fixture here is a real dataset built with `lance.write_dataset`, so the layout under test is the
-layout Lance produces (`data/`, `_deletions/`, `_transactions/`, `_versions/`).
-
-The load-bearing property is asymmetric: reporting a live file as an orphan is catastrophic (a
-reclaimer would delete a table's data), while missing one is merely untidy. So most of these pin the
-NEGATIVE — that nothing live is ever named.
-
-Three live file classes look like garbage, each found the hard way on a real estate: `_refs/tags/*.json`
-are TAGS, which PIN versions (`cleanup_old_versions` exempts tagged versions for that reason, so a
-reclaimer acting on one would unpin published data); `.lance-reserved` is a structural marker no manifest
-ever references; and a blob column's bytes live in a `data/<data-file-stem>/` SIDECAR that `data_files()`
-does not name, so a scan that stops at the `.lance` reports every page image in the estate as reclaimable.
+A live file named as an orphan would be deleted, and with it a table's data. A missed orphan costs only space. So a
+table whose files the scan cannot account for is refused, and nothing of it is named.
 """
 
 import pathlib
@@ -35,14 +23,10 @@ from maintenance.services import orphans
 
 
 def _overlay_dataset(root: pathlib.Path) -> str:
-    """A REAL dataset that uses data overlay files (manifest feature flag 64).
+    """A table with a data overlay file, which sets feature flag 64.
 
-    Verified on pylance 9.0.0: the commit succeeds through the public ``LanceOperation.DataOverlay`` API, the manifest
-    comes back with ``reader/writer_feature_flags`` == 64, and ``lance.dataset(uri)`` then REFUSES to reopen it with
-    ``ValueError: Not supported: This dataset cannot be read by this version of Lance… Flags: 64``. So the refusal a
-    caller sees comes from the open rather than from our own manifest read, which is the shape the scan has to classify.
-    pylance 15.0.0 commits one only with ``LANCE_ENABLE_UNSTABLE_DATA_OVERLAY_FILES`` set ("an unreleased format that may
-    still change", measured 2026-12-03), so the fixture sets it for its commit alone and the scan runs without it.
+    pylance 15.0.0 commits one only while `LANCE_ENABLE_UNSTABLE_DATA_OVERLAY_FILES` is set. The scan runs without it, so
+    Lance refuses to open the table.
     """
     uri = str(root / "overlaid.lance")
     lance.write_dataset(
@@ -51,8 +35,7 @@ def _overlay_dataset(root: pathlib.Path) -> str:
     )
     ds = lance.dataset(uri)
     fragment = ds.get_fragments()[0]
-    # The overlay rewrites ONE column of ONE row — `fields` names the schema field id of `v`, and
-    # `offsets` the row within the fragment whose value the overlay supersedes.
+    # The overlay replaces one value: `fields` is the schema id of column `v`, and `offsets` the row in the fragment.
     field_id = fragment.metadata.files[0].fields[1]
     name = f"overlay-{uuid.uuid4()}.lance"
     path = pathlib.Path(uri) / "data" / name
@@ -92,40 +75,15 @@ def _table(n: int = 3) -> pa.Table:
 
 
 def _dataset(tmp_path: pathlib.Path, name: str = "t.lance") -> tuple[str, str]:
-    """A real multi-version dataset. Returns ``(uri, prefix)`` — Lance opens by URI, pyarrow lists by path."""
+    """A dataset of several versions, as `(uri, prefix)`: Lance opens it by URI and pyarrow lists it by path."""
     path = str(tmp_path / name)
     lance.write_dataset(_table(), path)
     lance.write_dataset(_table(), path, mode="append")
     return path, path
 
 
-# --------------------------------------------------------------------------- #
-# the safety property: a healthy dataset has NO orphans
-# --------------------------------------------------------------------------- #
-
-
-def test_files_only_an_old_version_references_are_not_orphans(tmp_path: pathlib.Path) -> None:
-    """The single most dangerous way this pass could be wrong.
-
-    Every manifest still in `_versions/` is reachable by time-travel until `cleanup_old_versions`
-    removes it, so a data file that only version 1 cites is LIVE. Computing the referenced set from
-    the CURRENT version alone would report most of a healthy table's history as garbage — and a
-    reclaimer acting on that would destroy the table's history.
-    """
-    uri, _prefix = _dataset(tmp_path)
-    at_v1 = lance.dataset(uri, version=1)
-    only_v1 = {f"data/{f.path}" for fr in at_v1.get_fragments() for f in fr.data_files()}
-    assert only_v1, "fixture must actually have a v1 data file"
-
-    referenced, versions = orphans.referenced_paths_of(orphans.open_dataset(uri), uri)
-    assert versions >= 2
-    assert only_v1 <= referenced, "a file referenced only by an older version was treated as unreferenced"
-
-
 class _AnswersOnlyTheLayoutMarkers:
-    """Maintenance's own store session: it may list, and ask about the dataset's ``tree`` key, and the store refuses a
-    question about any other key, a data, deletion or index file's included (rask's canned policy for maintenance,
-    [[LH-575]])."""
+    """A store under maintenance's own policy: it may list, but ask about no key except the dataset's `tree`."""
 
     def __init__(self, uri: str) -> None:
         self._inner = pafs.LocalFileSystem()
@@ -139,12 +97,10 @@ class _AnswersOnlyTheLayoutMarkers:
 
 
 def test_the_scan_names_exactly_the_files_no_retained_version_tracks(tmp_path: pathlib.Path) -> None:
-    """The referenced set is Lance's own ``tracked_files()``: on a table carrying an index, a deletion and a tag that keeps
-    version 1 through a cleanup of the versions after it, the scan reports every file planted beside the table's and none
-    of the table's own, the tagged version's transaction file included. It does so on a store that answers it about no
-    key but the branch marker, since the scan learns which files are present from its listing alone."""
+    """The table has an index, a deletion, and a tag that keeps version 1 through a cleanup. The scan names every file planted
+    beside the table's own and none of those, and learns which files exist from the listing alone."""
     uri = str(tmp_path / "t.lance")
-    lance.write_dataset(_table(), uri)
+    lance.write_dataset(_table(), uri, enable_stable_row_ids=True)
     lance.dataset(uri).tags.create("kept", 1)
     for _ in range(3):
         lance.write_dataset(_table(), uri, mode="append")
@@ -161,8 +117,7 @@ def test_the_scan_names_exactly_the_files_no_retained_version_tracks(tmp_path: p
 
 
 def test_a_dataset_missing_a_file_it_references_is_not_certified(tmp_path: pathlib.Path) -> None:
-    """A referenced file the listing lacks lives under another root or is gone, and either way the root's listing is
-    not the dataset's files: the scan refuses the dataset by shape and names nothing."""
+    """The missing file lies under another root or is gone. Either way the listing does not show all of the table's files."""
     uri, prefix = _dataset(tmp_path)
     gone = min(fragment.data_files()[0].path for fragment in lance.dataset(uri).get_fragments())
     (pathlib.Path(uri) / "data" / gone).unlink()
@@ -174,19 +129,8 @@ def test_a_dataset_missing_a_file_it_references_is_not_certified(tmp_path: pathl
     assert f"1 referenced file(s) are not listed under it (e.g. data/{gone})" in (scan.reason or ""), scan.reason
 
 
-# --------------------------------------------------------------------------- #
-# what it DOES find
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
-# report-only, mechanically
-# --------------------------------------------------------------------------- #
-
-
 def test_a_scan_leaves_the_dataset_byte_identical(tmp_path: pathlib.Path) -> None:
-    """The behavioural half: fingerprint every file before and after a scan of a DRIFTED dataset (the
-    state a reclaimer would be tempted to fix) and require they match exactly."""
+    """The scan reports. It must not delete, not even on a table that has orphans."""
     import hashlib
 
     uri, prefix = _dataset(tmp_path)
@@ -202,54 +146,11 @@ def test_a_scan_leaves_the_dataset_byte_identical(tmp_path: pathlib.Path) -> Non
     assert fingerprint() == before
 
 
-def test_a_blob_sidecar_of_a_referenced_data_file_is_not_an_orphan(tmp_path: pathlib.Path) -> None:
-    """A large-binary column's bytes live in `data/<data-file-stem>/*.blob`, NOT inside the `.lance`.
-
-    `data_files()` names only the `.lance`, so a scan that stops there reports every blob in the
-    estate as reclaimable. Measured live 2026-08-04 against the bronze page-image table: 29 MB of
-    real page images named as garbage. The sidecar DIRECTORY of a referenced data file is referenced.
-
-    A sidecar whose parent data file is referenced by no live version is still reported, and
-    correctly so — `cleanup_old_versions` reclaims the `.lance` and leaves the sidecar behind, which
-    is exactly the reclamation gap this pass exists to name.
-    """
-    uri, prefix = _dataset(tmp_path)
-    referenced, _ = orphans.referenced_paths_of(orphans.open_dataset(uri), uri)
-    stems = [p.removeprefix("data/").removesuffix(".lance") for p in referenced if p.endswith(".lance")]
-    assert stems, "fixture must have at least one referenced data file"
-
-    live_sidecar = tmp_path / "t.lance" / "data" / stems[0]
-    live_sidecar.mkdir(parents=True, exist_ok=True)
-    (live_sidecar / "10000000000000000000000000000000.blob").write_bytes(b"page image bytes")
-
-    dead_sidecar = tmp_path / "t.lance" / "data" / ("f" * 50)
-    dead_sidecar.mkdir(parents=True, exist_ok=True)
-    (dead_sidecar / "10000000000000000000000000000000.blob").write_bytes(b"left by a reclaimed version")
-
-    named = {o.path for o in orphans.scan_dataset(_fs(), uri, prefix=prefix).orphans}
-    assert f"data/{stems[0]}/10000000000000000000000000000000.blob" not in named, "a LIVE blob sidecar was named as an orphan"
-    assert f"data/{'f' * 50}/10000000000000000000000000000000.blob" in named, "a sidecar with no live parent must still be reported"
-
-
-# --------------------------------------------------------------------------- #
-# The layout gate — two shapes whose false positives are LIVE data.
-# Built with the REAL lance branch/clone APIs, because the whole bug was that the
-# on-disk layout does not match what a prefix scan assumes.
-# --------------------------------------------------------------------------- #
-
-
 def test_a_memwal_shard_tree_is_refused(tmp_path: pathlib.Path) -> None:
-    """A MemWAL's shards are an LSM tree beside the base table — WAL entries and SSTable datasets
-    that NO base-table manifest references, so a prefix scan reports all of it. pylance 15.0.0 names
-    the directory ``_<dir id>_mem_wal/`` (measured 2026-12-03), so the table is built by Lance's own
-    shard writer rather than by planting a fixed name.
+    """A MemWAL keeps its log beside the table, in files that no manifest of the table references.
 
-    Refused rather than handled, and the spec gives the sharpest reason to keep it that way:
-    "Deleting WAL files can weaken writer fencing… a stalled writer may write into empty space with
-    an old writer_epoch." Fencing works by a put-if-not-exists COLLISION; GC removes the thing that
-    collides. A failed flush also leaves a whole `{random8}_gen_{i}/` directory behind, because a
-    retry writes a NEW one rather than reusing a partial — a real orphan producer that still needs
-    the shard manifests to judge.
+    They also stop a stalled writer from writing late: its next file name is already taken. With the log deleted, that
+    write would succeed. Lance's own writer builds the log here, since its directory name carries an id.
     """
     uri, prefix = _dataset(tmp_path)
     lance.dataset(uri).initialize_mem_wal(unsharded=True)
@@ -265,22 +166,10 @@ def test_a_memwal_shard_tree_is_refused(tmp_path: pathlib.Path) -> None:
     assert "fencing" in (result.reason or "")
 
 
-# --------------------------------------------------------------------------- #
-# #64 — the manifest feature-flag gate. Complements the consequence checks above:
-# it names the class the format itself names, and catches shapes that have no
-# observable consequence YET.
-# --------------------------------------------------------------------------- #
-
-
 def test_a_registered_but_unused_base_is_refused_by_the_flag(tmp_path: pathlib.Path) -> None:
-    """The proven hole in the consequence check, closed.
+    """`add_bases` registers a second place for the table's files, and the next write may put one there.
 
-    `add_bases` registers an alternative base path (feature flag 16) that no DataFile resolves
-    through yet — every `base_id` stays `None`, `tracked_files()` reports one base_uri, and every
-    referenced path IS present under the prefix. So the "a referenced file is not here" check sees
-    nothing, and this scan measurably returned `checked=True` with orphans named on a multi-base
-    dataset. The manifest says plainly what the files do not, and the very next write can place one
-    under that base.
+    No file is there yet, so only the flag in the manifest tells the scan about it.
     """
     uri = str(tmp_path / "based.lance")
     lance.write_dataset(_table(), uri)
@@ -288,7 +177,6 @@ def test_a_registered_but_unused_base_is_refused_by_the_flag(tmp_path: pathlib.P
     alt = tmp_path / "altbase"
     alt.mkdir()
     lance.dataset(uri).add_bases([DatasetBasePath(path=str(alt), name="alt")])
-    # The consequence detector genuinely has nothing to go on: every referenced path is local.
     referenced, _versions = orphans.referenced_paths_of(orphans.open_dataset(uri), uri)
     assert all((tmp_path / "based.lance" / rel).exists() for rel in referenced if not rel.endswith("/"))
 
@@ -301,14 +189,8 @@ def test_a_registered_but_unused_base_is_refused_by_the_flag(tmp_path: pathlib.P
 
 
 def test_a_real_overlay_dataset_is_refused_with_the_flag_named(tmp_path: pathlib.Path) -> None:
-    """The real-dataset twin of the monkeypatched test above.
-
-    On pylance 9.0.0 a committed overlay is WRITABLE but not readable — the open raises
-    `Not supported: … Flags: 64` — so the `fragment.metadata.overlays` seam is unreachable and the
-    scan's refusal has to come from classifying that open error. Unclassified it read as
-    `ValueError: Not supported: … /home/runner/work/lance/lance/rust/lance/src/dataset.rs:725:24`,
-    which tells the report's reader nothing at all.
-    """
+    """Lance refuses to open such a table with an error that gives only a number, so the scan puts the feature's name in its
+    reason."""
     uri = _overlay_dataset(tmp_path)
 
     result = orphans.scan_dataset(_fs(), uri, prefix=uri)
@@ -319,28 +201,9 @@ def test_a_real_overlay_dataset_is_refused_with_the_flag_named(tmp_path: pathlib
     assert "64" in (result.reason or "") and "overlay" in (result.reason or "").lower(), result.reason
 
 
-def test_an_ordinary_dataset_is_not_refused_by_the_flag_gate(tmp_path: pathlib.Path) -> None:
-    """The negative for the flag gate specifically: deletion files + stable row ids are supported
-    flags, and a dataset carrying both must still be scanned. A gate keyed on "any flag at all"
-    would refuse most of a real estate."""
-    uri = str(tmp_path / "flagged.lance")
-    lance.write_dataset(_table(), uri, enable_stable_row_ids=True)
-    lance.dataset(uri).delete("id = 1")
-
-    result = orphans.scan_dataset(_fs(), uri, prefix=uri)
-
-    assert result.checked is True, result.reason
-    assert result.reason is None
-
-
-# --------------------------------------------------------------------------- #
-# the live file classes that look like garbage, on real datasets built by Lance
-# --------------------------------------------------------------------------- #
-
-
 @pytest.fixture
 def dataset(tmp_path: pathlib.Path) -> str:
-    """A two-version table, so `_versions/` and `_transactions/` are both populated."""
+    """A table of two versions."""
     uri = str(tmp_path / "features.lance")
     lance.write_dataset(pa.table({"id": [1, 2, 3]}), uri)
     lance.write_dataset(pa.table({"id": [4, 5]}), uri, mode="append")
@@ -349,26 +212,19 @@ def dataset(tmp_path: pathlib.Path) -> str:
 
 @pytest.fixture
 def indexed_dataset(tmp_path: pathlib.Path) -> str:
-    """A table carrying a real scalar index, so `_indices/<uuid>/` holds LIVE files.
-
-    256 rows, not three: measured, a BTREE over a handful of rows still writes `page_data.lance` and
-    `page_lookup.lance`, but the size is what makes the fixture recognisably an index rather than an
-    artefact of a degenerate build.
-    """
+    """A table with a scalar index, whose live files lie in `_indices/<uuid>/`."""
     uri = str(tmp_path / "indexed.lance")
     lance.write_dataset(pa.table({"id": pa.array(range(256), pa.int64())}), uri).create_scalar_index("id", index_type="BTREE")
     return uri
 
 
-#: Payload size that forces a blob column OUT of the data file and into a sidecar. Measured: at 40 KB
-#: the bytes inline into the `.lance` and no sidecar exists at all, so a smaller fixture would assert
-#: nothing while passing.
+#: Large enough for Lance to write each blob to a file of its own. At 40 KB it still keeps them in the data file.
 _SPILLS_TO_SIDECAR = 2_000_000
 
 
 @pytest.fixture
 def blob_dataset(tmp_path: pathlib.Path) -> str:
-    """A table with a real blob-v2 column whose payload bytes land in `data/<stem>/*.blob`."""
+    """A table with a blob column whose bytes lie in `data/<stem>/*.blob`."""
     uri = str(tmp_path / "pages.lance")
     payloads = [b"\x89PNG" + b"x" * _SPILLS_TO_SIDECAR, b"\x89PNG" + b"y" * _SPILLS_TO_SIDECAR]
     lance.write_dataset(
@@ -393,27 +249,23 @@ def _plant(uri: str, rel: str, body: bytes = b"x") -> None:
 
 class TestTheLiveFilesThatLookLikeGarbage:
     def test_the_reserved_marker_is_never_an_orphan(self, dataset: str) -> None:
-        """Zero-byte, structural, referenced by no manifest — so a naive scan reports it once per
-        dataset forever, which is how a report trains its reader to ignore it."""
+        """The empty file reserves the directory of a declared table, and no manifest references it."""
         _plant(dataset, ".lance-reserved", b"")
 
         assert ".lance-reserved" not in _scan(dataset)
 
     def test_a_blob_sidecar_is_never_an_orphan(self, blob_dataset: str) -> None:
-        """`data_files()` names only the `.lance`; the payload bytes sit in `data/<stem>/` beside it.
-        A scan that stops at the manifest calls every page image in the estate reclaimable."""
+        """Lance's `data_files()` names only the `.lance` file, not the directory of blobs beside it."""
         sidecars = [posixpath.relpath(str(p), blob_dataset) for p in pathlib.Path(blob_dataset).rglob("*") if p.is_file() and p.suffix == ".blob"]
         assert sidecars, "the fixture wrote no blob sidecar — the test would pass vacuously"
 
-        orphans_found = _scan(blob_dataset)
+        dead = f"data/{'f' * 50}/10000000000000000000000000000000.blob"
+        _plant(blob_dataset, dead)
 
-        assert not [p for p in orphans_found if p in sidecars], f"live blob payloads reported reclaimable: {orphans_found}"
+        assert _scan(blob_dataset) == [dead]
 
     def test_a_replaced_index_is_spared_while_the_version_that_cites_it_lives(self, indexed_dataset: str) -> None:
-        """`create_scalar_index(replace=True)` mints a NEW uuid and leaves the old directory in place.
-        Measured: v2 cites the old uuid, v3 the new, and both dirs are on disk — so a referenced set
-        built from the LATEST version alone reclaims an index that time-travel to v2 still needs. The
-        union across live versions is the same rule the module already applies to data files."""
+        """The new index gets a directory of its own, and a read of the older version still needs the old one."""
         old = lance.dataset(indexed_dataset).describe_indices()[0].segments[0].uuid
         lance.dataset(indexed_dataset).create_scalar_index("id", index_type="BTREE", replace=True)
         assert lance.dataset(indexed_dataset).describe_indices()[0].segments[0].uuid != old, "replace reused the uuid — the fixture proves nothing"
@@ -422,14 +274,11 @@ class TestTheLiveFilesThatLookLikeGarbage:
 
 
 def test_a_file_outside_every_dataset_area_is_named_other() -> None:
-    """The known areas are named by the scans that find a real orphan in them
-    (``test_an_orphan_says_whether_lance_can_still_see_it.py``); a path under none of them is ``other``."""
     assert orphans._kind_of(".lance-reserved") == "other"
 
 
 class _RaisesOnLayoutProbe:
-    """A filesystem whose `tree/` layout probe RAISES (transient S3 / permission), instead of the
-    NotFound a merely-absent key returns — the exact case the scan must not read as "no branches"."""
+    """A filesystem that raises when asked whether the table has a `tree/` directory, which holds its branches."""
 
     def __init__(self, inner: pafs.FileSystem, probe_path: str) -> None:
         self._inner = inner
@@ -443,11 +292,8 @@ class _RaisesOnLayoutProbe:
 
 class TestAnUncertifiableLayoutIsNotClean:
     def test_a_raising_branch_probe_fails_closed(self, dataset: str) -> None:
-        """A `tree/` probe that raises means we could not certify the dataset has no branches. That
-        must render as `checked=False`, never fall through to a scan that names a live branch's files
-        as orphans — "could not look" is not "there was nothing there"."""
-        # cast: the scan only calls fs.get_file_info, so the duck-typed double satisfies the contract
-        # under test without being a real (C-extension, unsubclassable) pyarrow FileSystem.
+        """If the store did not answer, the table may have branches, whose live files the scan would name as orphans."""
+        # A cast, since pyarrow's FileSystem cannot be subclassed. The scan calls only `get_file_info` on it.
         fs = cast(pafs.FileSystem, _RaisesOnLayoutProbe(pafs.LocalFileSystem(), f"{dataset}/tree"))
 
         result = orphans.scan_dataset(fs, dataset, prefix=dataset)

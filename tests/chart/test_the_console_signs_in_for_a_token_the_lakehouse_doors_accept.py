@@ -1,17 +1,8 @@
 """The console's `/config.json` asks the lakehouse's issuer, as a public client its Dex declares, for a token the governed doors accept.
 
-The console is the lakehouse's own single-page app with no backend: the browser reads `/config.json` at boot and signs in
-with PKCE as the client it names (`frontend/console/src/lib/auth.svelte.ts`). The catalog accepts a token only when its
-`iss` is `auth.oidc.issuer` and its `aud` carries the lakehouse's audience, which Dex issues only for the cross-client
-scope. A person is the principal the issuer names ([[XC-214]]): by `sub` under `auth.oidc.idpId`, which any OpenID
-provider issues, read by the subject claims `auth.oidc.subjectClaims` names, or, under a Dex connector map (the
-development Dex's `local` by default), by the `federated_claims` Dex adds only for `federated:id`, so the console asks for
-that scope then and never otherwise. A client the dev Dex
-does not declare public could not complete the exchange without a secret the browser does not hold, and the Vite dev
-server (`make dev`, :5173) is an origin of its own, whose discovery, key and token reads at Dex are cross-origin.
-
-Read from the product chart's render and the dex fixture's, as `make k3s-up` installs them: the chart adds the scopes
-the doors require to whatever `console.oidc.scopes` names, so a value cannot drop them.
+The browser signs in with PKCE and holds no secret, so the client must be public. Dex puts the lakehouse's audience in a
+token only for the cross-client scope, and the `federated_claims` a connector map reads only for `federated:id`, so the
+chart adds those scopes to whatever `console.oidc.scopes` names. The Vite dev server on :5173 is an origin of its own.
 """
 
 import json
@@ -84,14 +75,12 @@ def test_the_console_config_names_the_issuer_a_public_client_and_the_scopes_the_
     assert (config["scopes"], naming_env) == (["openid", *federated, f"audience:server:client_id:{audience}"], person_env)
     assert (declared[config["clientId"]].get("public"), "secret" in declared[config["clientId"]]) == (True, False)
     assert dex_config["web"].get("allowedOrigins") == ["http://localhost:5173"]
-    # The fixture keeps a login session ([[XC-223]]), as a platform's issuer does: Dex then answers `prompt=none` from
-    # it and advertises an end-session endpoint, which refuses a redirect its client did not register. The console
-    # signs out to its own origin's root (`auth.svelte.ts`), so each origin it is served from is registered.
+    # With login sessions on, Dex's end-session endpoint refuses a redirect the client did not register, and the console
+    # signs out to the root of whichever origin serves it.
     [dex_env] = [env_of(container) for workload, name, container in containers(dex) if name == "dex"]
     assert (dex_env.get("DEX_SESSIONS_ENABLED"), dex_config["sessions"]) == ("true", {"absoluteLifetime": "24h", "validIfNotUsedFor": "1h"})
     assert declared[config["clientId"]]["postLogoutRedirectURIs"] == ["http://localhost:8080/", "http://localhost:5173/"]
-    # The console renews its session with a refresh token ([[FE-021]]), which the fixture serves and bounds as it bounds
-    # the login session: unbounded, an open tab would renew for ever.
+    # Unbounded, an open tab would renew its session with refresh tokens for ever.
     assert ("refresh_token" in dex_config["oauth2"]["grantTypes"], dex_config["expiry"]) == (
         True,
         {"idTokens": "2h", "refreshTokens": {"validIfNotUsedFor": "1h", "absoluteLifetime": "24h"}},

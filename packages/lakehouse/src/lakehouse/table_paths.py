@@ -1,13 +1,8 @@
-"""The two places a table recorded at a location keeps its objects: the key its location decodes to, and the location as
-spelled ([[LH-319]]).
+"""The two places where the objects of a table can be: at its location decoded, and at its location as it is written.
 
-``describe_table`` answers a location percent-encoding the table's name. pylance opens it at each segment decoded once
-(:func:`lakehouse.lancekit.base_refs.decoded_path`), and the ``dir`` namespace writes the table's reservation marker under the
-location as spelled: measured on pylance 13.0.0 through the catalog's create door over moto, ``räksmörgås`` keeps its
-versions, data and branches under ``…$räksmörgås/`` and the marker under ``…$r%C3%A4ksm%C3%B6rg%C3%A5s/``, and ``sp ace``
-keeps both under ``…$sp ace/``. The two are one place for a name that needs no escape.
-
-Every function that reads the store is BLOCKING IO; callers threadpool it.
+`describe_table` answers a location in which the table's name is percent-encoded. pylance decodes each segment once and
+keeps the dataset there, but the `dir` namespace writes the table's reservation marker under the location as written
+(pylance 13.0.0). The two are the same place for a name that needs no escaping.
 """
 
 from lakehouse.lancekit.base_refs import decoded_path, normalise, store_of
@@ -16,20 +11,23 @@ from lakehouse.storage.stored_objects import StoredObject, list_under
 
 
 def spellings(location: str) -> tuple[str, str]:
-    """``location`` as the key it decodes to, where its dataset is, and as spelled, where its reservation marker is: two
-    locations the store lists under, equal for a name that needs no escape. A ``file://`` location is a local path."""
+    """The place of the dataset, then the place of its reservation marker. A `file://` location becomes a local path."""
     scheme = store_of(location)
     if scheme == "file":
         return f"/{decoded_path(location)}", f"/{normalise(location)}"
     return f"{scheme}://{decoded_path(location)}", f"{scheme}://{normalise(location)}"
 
 
-def objects_at(location: str, storage_options: StorageOptions) -> list[StoredObject]:
-    """Every object the table recorded at ``location`` holds, under both of its :func:`spellings`.
+def store_place(location: str) -> str:
+    """Where the store keeps the dataset that pylance opens at `location`, for the functions of `lakehouse.storage`.
 
-    Listed by key and nothing else (:func:`lakehouse.storage.stored_objects.list_under`), what a session scoped to the location
-    may ask.
+    Never pass it a place it returned: the location would be decoded twice, and `a%2541` would end as `aA`.
     """
+    return spellings(location)[0]
+
+
+def objects_at(location: str, storage_options: StorageOptions) -> list[StoredObject]:
+    """Every object of the table, in both of its places. Blocks while the store answers."""
     found = {stored.path: stored for place in dict.fromkeys(spellings(location)) for stored in list_under(place, storage_options)}
     return list(found.values())
 
@@ -37,4 +35,5 @@ def objects_at(location: str, storage_options: StorageOptions) -> list[StoredObj
 __all__ = [
     "objects_at",
     "spellings",
+    "store_place",
 ]

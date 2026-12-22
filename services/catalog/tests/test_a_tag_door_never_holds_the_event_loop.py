@@ -1,12 +1,7 @@
-"""A tag door's store call runs off the event loop, so a slow store never stalls another request (XC-201, audit C4).
+"""A tag door's store call runs off the event loop, so a slow store never stalls another request.
 
-The three tag doors are `async def` and their store calls are blocking pylance calls. Run on the event loop, one slow
-call stalls every request the process holds, readiness and liveness included, so the kubelet takes a serving replica out
-of rotation for a slow table. The store call is held here while `/livez` is asked: a door that runs it on the loop holds
-the probe until the call returns, past the kubelet's one second.
-
-The store call is the one thing replaced: the door, its claim, its dependencies and the app are the catalog's own, on a
-`dir` root of the test's own.
+The tag doors are `async def` and pylance's calls block. On the loop, one slow table would hold the liveness probe too and
+Kubernetes would take a working replica out of service.
 """
 
 import threading
@@ -34,7 +29,7 @@ TABLE = "/v1/table/lance_catalog$db$t"
 
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    """The catalog on a `dir` root of its own, holding ``lance_catalog$db$t`` at version 1 with the tag ``kept`` on it."""
+    """The catalog on a `dir` root of its own, holding `lance_catalog$db$t` at version 2 with the tag `kept` on version 1."""
     for key, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": str(tmp_path),
@@ -49,12 +44,13 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
         assert made.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
         assert made.post(f"{TABLE}/create", content=ROWS, headers={"content-type": ARROW_STREAM_MEDIA_TYPE}).status_code == 200
         assert made.post(f"{TABLE}/tags/create", json={"tag": "kept", "version": 1}).status_code == 200
+        assert made.post(f"{TABLE}/insert", content=ROWS, headers={"content-type": ARROW_STREAM_MEDIA_TYPE}).status_code == 200
         yield made
     get_settings.cache_clear()
 
 
 def _held(real: Callable[..., Any], entered: threading.Event, release: threading.Event) -> Callable[..., Any]:
-    """``real``, made to wait for ``release`` once it has said it was entered, as a store that does not answer holds it."""
+    """`real`, made to wait for `release` once it has said it was entered."""
 
     def holding(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the store call's own arguments and answer
         entered.set()
@@ -68,7 +64,7 @@ def _held(real: Callable[..., Any], entered: threading.Event, release: threading
     ("store_call", "door", "body"),
     [
         pytest.param("create_tag", "tags/create", {"tag": "made", "version": 1}, id="create"),
-        pytest.param("update_tag", "tags/update", {"tag": "kept", "version": 1}, id="update"),
+        pytest.param("update_tag", "tags/update", {"tag": "kept", "version": 2}, id="update"),
         pytest.param("delete_tag", "tags/delete", {"tag": "kept"}, id="delete"),
     ],
 )

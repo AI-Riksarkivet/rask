@@ -1,22 +1,8 @@
-"""The two model verifiers ask whether the store the estate uses HOLDS this checkout's model.
+"""`scripts/fga-store-check.sh` tells whether the cluster's OpenFGA store holds this checkout's model, newest or not.
 
-[[LH-201]]. A service checks against the model its own image carries, found in the store's history by
-its canonical body, so the store's NEWEST model is not authoritative for anything: a body held below
-it (an older image, a revert, a writer that wrote since) is the one every pod built from this checkout
-resolves, and the hook writes only a body the store lacks. `scripts/fga-store-check.sh` and the
-deployed-model e2e check report whether the store took this checkout's model, so they ask exactly that
-of the store the estate uses: the one `RASK_FGA_STORE_ID` pins, else the newest named `lance-catalog`
-(`fga_provision.newest_store`). Held at any depth passes and says where; absent fails and names the relation diff
-against the newest.
-
-DRIVEN, NOT READ. Each verifier runs for real against a stub OpenFGA that serves one model per page, so
-a verifier that reads only the first page cannot find an older one. The stub lists the store the
-estate uses SECOND, behind an older `lance-catalog`: the boot-race double-create `scripts/e2e_stack.sh`
-records from CI, and the shape in which `stores[0]` is the wrong store.
-
-`fga-store-check.sh` runs with `kubectl` faked onto PATH, and the fake runs the in-pod half under an
-interpreter with no site-packages. The catalog image lags the checkout in exactly the state the check
-exists to report, so the pod half may rely on nothing but the stdlib.
+A service finds the model of its own image among all that the store holds, so an older one is as good. The store is the one
+`RASK_FGA_STORE_ID` names, or else the newest called `lance-catalog`. Part of the script runs inside the catalog's pod,
+whose image may be older than the checkout, so that part may use only the standard library.
 """
 
 import copy
@@ -50,7 +36,7 @@ _SCRATCH = {"id": "01J2SCRATCH00000000000000", "name": "fga-probe", "created_at"
 
 
 class _Estate(BaseModel):
-    """What the stub OpenFGA serves: the store listing, and each store's models newest first."""
+    """What the stub OpenFGA holds: its stores, and the models of each with the newest first."""
 
     stores: list[dict[str, Any]]
     histories: dict[str, list[dict[str, Any]]]
@@ -66,8 +52,7 @@ def _handler(estate: _Estate) -> type[BaseHTTPRequestHandler]:
             elif len(parts) == 3 and parts[0] == "stores" and parts[2] == "authorization-models" and parts[1] in estate.histories:
                 query = urllib.parse.parse_qs(url.query)
                 if query.get("page_size") != [str(MODEL_PAGE_SIZE)]:
-                    # Strict about the page size, so a verifier paging differently from the writers
-                    # (whose page bound is counted in pages of MODEL_PAGE_SIZE) goes red here.
+                    # The catalog reads a limited number of pages of this size, so the script must ask for the same size.
                     self.send_error(400)
                     return
                 token = int(query.get("continuation_token", ["0"])[0])
@@ -112,7 +97,7 @@ def _stored(model_id: str, model: dict[str, Any]) -> dict[str, Any]:
 
 
 def _drifted() -> tuple[dict[str, Any], str, str]:
-    """This checkout's model with one relation dropped and one it never had: ``(model, dropped, extra)``."""
+    """This checkout's model with one relation taken out and another added. Returns the model and both names."""
     model = model_document()
     kind = next(t for t in model["type_definitions"] if t.get("relations"))
     dropped = max(kind["relations"])
@@ -122,15 +107,12 @@ def _drifted() -> tuple[dict[str, Any], str, str]:
 
 
 def _rule_changed() -> dict[str, Any]:
-    """This checkout's model with one rule body replaced and every type and relation name kept."""
+    """This checkout's model with one rule changed and every name kept."""
     model = model_document()
     body = next(body for t in model["type_definitions"] for body in (t.get("relations") or {}).values() if body != {"this": {}})
     body.clear()
     body["this"] = {}
     return model
-
-
-# --------------------------------------------------------------------------- fga-store-check.sh
 
 
 _FAKE_KUBECTL = """#!/usr/bin/env bash
@@ -187,7 +169,7 @@ def _run(module: ModuleType, monkeypatch: pytest.MonkeyPatch, argv: list[str], s
 
 
 def _pages(*models: dict[str, Any]) -> str:
-    """Each model on its own page, one JSON page per line, as the pod half streams them."""
+    """What the part in the pod prints: one page of JSON a line, with one model on each."""
     return "".join(json.dumps({"authorization_models": [m], "continuation_token": "more" if i + 1 < len(models) else ""}) + "\n" for i, m in enumerate(models))
 
 
@@ -234,7 +216,7 @@ def test_the_store_check_names_the_relation_diff_against_the_newest_when_the_mod
 def test_the_store_check_does_not_read_an_empty_name_diff_as_a_match(
     store_check: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A rule narrowed under unchanged names leaves the relation diff empty, and the model is still absent."""
+    """Only a rule differs and no name does, so there is no difference in names to show."""
     assert _run(store_check, monkeypatch, ["compare", _ESTATE["id"]], _pages(_stored("model-NEWER", _rule_changed()))) == 1
     assert "a rule differs under an unchanged name" in capsys.readouterr().out
 

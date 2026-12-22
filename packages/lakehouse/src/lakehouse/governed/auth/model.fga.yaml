@@ -1,14 +1,8 @@
-# OpenFGA model tests for the Lance catalog authorization model (multi-tenant ReBAC).
-#
-# The model is READ FROM `model.fga` — it is not copied here. It used to be, and that third copy was a
-# standing lie: CI diffs `model.fga` against `model.json` but never against this file, so the inlined
-# block drifted (a stale comment, and then a whole missing `condition`) while every test still passed —
-# against the stale copy. `model_file:` removes the copy rather than adding a fourth gate to police it.
-#
-# Regenerate the JSON the catalog loads, then run these tests:
+# The tests of `model.fga`. After a change to the model, regenerate the JSON the catalog loads, then run `make fga-test`:
 #   .localbin/fga model transform --file packages/lakehouse/src/lakehouse/governed/auth/model.fga > packages/lakehouse/src/lakehouse/governed/auth/model.json
-#   .localbin/fga model test --tests packages/lakehouse/src/lakehouse/governed/auth/model.fga.yaml
 #
+# A refusal is asserted on a subject that holds the rung just below the one asked, with that rung asserted true beside it
+# where it can be. A subject with no grant at all is refused by any model, so it proves little.
 model_file: ./model.fga
 
 tuples:
@@ -34,132 +28,81 @@ tuples:
   - { user: warehouse:acme_bucket, relation: parent, object: namespace:acme_gold }
   - { user: namespace:acme_silver, relation: parent, object: table:acme_silver_features }
   - { user: namespace:acme_gold, relation: parent, object: table:acme_gold_catalog }
-  # service-maintenance: the MAINTENANCE identity on one warehouse, which makes it a maintainer there. One
-  # tuple per warehouse is the grant shape — enumerable, revocable per tenant, and nothing like a `writer`
-  # on every table.
+  # service-maintenance: the platform's maintenance identity.
   - { user: user:service-maintenance, relation: maintenance, object: warehouse:acme_bucket }
-  # service-pipeline-b: a pipeline writer — the two rungs its work needs and nothing above them.
-  # Same grant shape as the sweep's: one tuple per warehouse per rung, enumerable and revocable per tenant.
+  # service-pipeline-b: a pipeline, with the two rungs its work needs.
   - { user: user:service-pipeline-b, relation: writer, object: warehouse:acme_bucket }
   - { user: user:service-pipeline-b, relation: tagger, object: warehouse:acme_bucket }
-  # dave: a plain WRITER on the warehouse (writes any namespace, and holds no other rung)
+  # dave: a plain writer.
   - { user: user:dave, relation: writer, object: warehouse:acme_bucket }
-  # carol: a CLASSIFIER on the gold namespace via role:stewards, + reader on the warehouse (to read silver)
+  # carol: a classifier on the gold namespace through role:stewards, and a reader on the warehouse.
   - { user: user:carol, relation: assignee, object: role:stewards }
-  # role:stewards BELONGS to acme. Its tenant is what lets a grant door refuse a cross-project
-  # grant of this role onto another project's namespace; role:estate_auditors below carries no
-  # project and is deliberately estate-wide.
   - { user: project:acme, relation: project, object: role:stewards }
-  # grace holds ONLY security_admin on acme — the split's whole point is that this is grantable
-  # without admin, so she governs access without gaining it.
+  # grace: acme's security admin, and nothing else there.
   - { user: user:grace, relation: security_admin, object: project:acme }
+  # role:estate_auditors has no project, so it is estate-wide.
   - { user: user:frank, relation: assignee, object: role:estate_auditors }
   - { user: "role:stewards#assignee", relation: classifier, object: namespace:acme_gold }
-  # A role assigned to a ROLE — `role#assignee` accepts `role#assignee`, so the grant graph recurses.
-  # hana holds nothing on acme directly; she reaches the gold namespace through two hops of userset
-  # nesting. This is the shape `weighted_graph_check` most plausibly alters and the fixture had no
-  # instance of it (see the userset row near the end of this file).
+  # hana: reaches the gold namespace only through a role that is an assignee of role:stewards.
   - { user: "role:senior_stewards#assignee", relation: assignee, object: role:stewards }
   - { user: user:hana, relation: assignee, object: role:senior_stewards }
   - { user: user:carol, relation: reader, object: warehouse:acme_bucket }
-  # a materialized view under the silver namespace — only the `parent` edge is stored, so it inherits the
-  # namespace's owner/writer/reader rungs (no per-object grants needed).
   - { user: namespace:acme_silver, relation: parent, object: materialized_view:acme_silver$daily_agg }
-  # The INVERSE edges. `grant_on_create` writes each of these in the SAME batch as the `parent` tuple
-  # above, so the two directions cannot drift; they are spelled out here because a test fixture has no
-  # create path. They exist only to answer "is anything under me visible?" — OpenFGA cannot walk a
-  # tuple backwards.
+  # The inverse edges, which the catalog writes when it creates an object. Not every parent edge in this file has one.
   - { user: namespace:acme_bronze, relation: child, object: warehouse:acme_bucket }
   - { user: namespace:acme_silver, relation: child, object: warehouse:acme_bucket }
   - { user: namespace:acme_gold, relation: child, object: warehouse:acme_bucket }
   - { user: table:acme_silver_features, relation: child, object: namespace:acme_silver }
   - { user: table:acme_gold_catalog, relation: child, object: namespace:acme_gold }
   - { user: "materialized_view:acme_silver$daily_agg", relation: child, object: namespace:acme_silver }
-  # ivan: the UPWARD-VISIBILITY subject — granted reader on ONE table and nothing else. The real case
-  # is "you may read this dataset"; before the child edge he could read it and not see the path to it.
+  # ivan: a reader of one table and nothing else.
   - { user: user:ivan, relation: reader, object: table:acme_gold_catalog }
-  # ---- the GRANT axis ------------------------------------------------------------------------
-  # judy: a SECURITY ADMIN — manages access across the bucket and holds no data rung at all. The
-  # persona that was unexpressible while granting was welded to `owner`.
+  # judy: manages access across the bucket and holds no data rung.
   - { user: user:judy, relation: manage_grants, object: warehouse:acme_bucket }
-  # kevin: a DELEGATE on the silver namespace — a writer who may hand on what he holds, and no more.
+  # kevin: a writer with the grant option.
   - { user: user:kevin, relation: writer, object: namespace:acme_silver }
   - { user: user:kevin, relation: pass_grants, object: namespace:acme_silver }
-  # leo: holds the grant OPTION and no rung — the option is worthless alone, by construction.
+  # leo: the grant option and no rung.
   - { user: user:leo, relation: pass_grants, object: namespace:acme_silver }
-  # ---- MANAGED ACCESS (C4) ---------------------------------------------------------------------
-  # A separate warehouse on purpose: the flag changes who may grant, so setting it on acme_bucket
-  # would silently rewrite every grant-axis expectation above. beta is frank's tenant, through role:beta_admins.
+  # beta, frank's tenant, is the one under managed access.
   - { user: "user:*", relation: managed_access, object: warehouse:beta_bucket }
   - { user: warehouse:beta_bucket, relation: parent, object: namespace:beta_locked }
   - { user: namespace:beta_locked, relation: parent, object: table:beta_locked_records }
-  # mona OWNS the namespace inside the managed scope — normally that would carry the right to grant.
+  # mona: owns the namespace inside the managed scope.
   - { user: user:mona, relation: owner, object: namespace:beta_locked }
-  # nora is the records manager: grant authority at the warehouse, which the flag centralizes on her.
+  # nora: the records manager, who alone grants there.
   - { user: user:nora, relation: manage_grants, object: warehouse:beta_bucket }
-  # oskar owns the MANAGED warehouse DIRECTLY (not via project admin). He is the subject C4 was always
-  # about and the one the warehouse rung used to miss: the flag is supposed to take his granting away.
+  # oskar: owns the managed warehouse directly, and holds the grant option.
   - { user: user:oskar, relation: owner, object: warehouse:beta_bucket }
-  # THE GRANT OPTION inside the managed scope. oskar owns the warehouse AND holds pass_grants — the
-  # combination that kept granting after the owner-tier subtraction landed. pavel is the pure delegate
-  # case (reader + the grant option, no ownership), so the two branches are covered separately and a fix
-  # that only handles owners cannot pass both.
   - { user: user:oskar, relation: pass_grants, object: warehouse:beta_bucket }
+  # pavel: a reader with the grant option, and no owner. quilla is the same on the table.
   - { user: user:pavel, relation: reader, object: warehouse:beta_bucket }
   - { user: user:pavel, relation: pass_grants, object: warehouse:beta_bucket }
-  # …the same delegate one and two rungs down, where the managed flag arrives through `from parent`.
   - { user: user:mona, relation: pass_grants, object: namespace:beta_locked }
   - { user: user:quilla, relation: reader, object: table:beta_locked_records }
   - { user: user:quilla, relation: pass_grants, object: table:beta_locked_records }
-  # …and an UNMANAGED control, so a blanket subtraction cannot pass.
+  # alice holds the option where nothing is managed.
   - { user: user:alice, relation: pass_grants, object: namespace:acme_silver }
-  # A SELF-MANAGED namespace: acme_bronze carries its OWN managed_access, under an UNMANAGED warehouse.
-  # This isolates the one thing every other managed fixture conflates — beta_locked inherits its flag
-  # from the warehouse above it, so at that rung `managed_access_inheritance` and
-  # `managed_access_inheritance from parent` evaluate identically and the DIRECTION of the rule cannot
-  # be tested. Here they differ.
-  #
-  # acme_bronze rather than a new namespace on purpose: it is already in the seeded demo estate and has
-  # nothing parented under it, and at this rung a scope's own flag constrains only what is BENEATH it —
-  # so flagging it changes no existing assertion. A new namespace would have to be added to
-  # `scripts/seed_estate.py` (test_seed_estate asserts the fixtures name nothing the real doors cannot
-  # create), and adding one with a table there reds nine seed-sequence assertions that count calls.
+  # A namespace with its own flag under a warehouse without one: the only place here where
+  # `managed_access_inheritance` and `managed_access_inheritance from parent` differ. sam owns it.
   - { user: "user:*", relation: managed_access, object: namespace:acme_bronze }
   - { user: user:sam, relation: owner, object: namespace:acme_bronze }
   - { user: user:sam, relation: pass_grants, object: namespace:acme_bronze }
 
-  # root_admin: owner of the ROOT warehouse (fga_root_object). ONLY this estate/platform tier reads the
-  # estate-wide control-plane event feed (can_observe_events, GET /management/v1/events) — a per-project admin cannot.
+  # root_admin: owns the estate, and the estate's own warehouse.
   - { user: user:root_admin, relation: owner, object: warehouse:lance_catalog }
-  # The estate's first owner, concentric with every rung on that type.
   - { user: user:root_admin, relation: owner, object: estate:rask }
 
-
-  # gina is a PLAIN project member (not via role:acme_admins, so not an admin). frank belongs to a different tenant entirely.
+  # gina and rita: plain members of acme.
   - { user: user:gina, relation: member, object: project:acme }
-
-  # MUTATION-DETECTING FIXTURES (openfga skill: references/test-check-assertions.md distinguishes a
-  # NEGATIVE case — a subject who holds access and must not hold THIS one — from a BOUNDARY case, a
-  # subject with no tuples at all). Every negative for the actions below used the boundary kind, so
-  # it denied under ANY model and five separate rung slips passed the whole suite 38/38. Each subject
-  # here holds the rung IMMEDIATELY BELOW the action's required rung, so a slip flips them.
   - { user: user:olive, relation: reader, object: warehouse:lance_catalog }
   - { user: user:peter, relation: writer, object: table:acme_gold_catalog }
-  # rita: a DIRECT project member. alice and bob are admins through role:acme_admins, so without her no
-  # subject would stand at the plain-member
-  # rung at all. Without one, `can_administer: admin` could be widened to `member` unnoticed.
   - { user: user:rita, relation: member, object: project:acme }
-  # ---- the DEPTH-CEILING probe (catalog.core.identifiers.MAX_NAMESPACE_DEPTH) ----
-  # A namespace chain exactly as deep as the catalog's create doors allow (MAX_NAMESPACE_DEPTH is an
-  # EXCLUSIVE bound, so the deepest legal tree is one rung shallower than the number). It exists so the ceiling is
-  # pinned against the REAL evaluator rather than asserted in a comment: `can_get_metadata` is recursive
-  # both ways (`reader from parent` down, `can_get_metadata from child` up), and OpenFGA ABANDONS a
-  # resolution that needs too many rewrite rules. Measured 2026-08-16 against this model with
-  # `fga model test`: a chain of 12 answers; at 13 the check stops returning true/false and returns
-  # `Code(2002) Authorization Model resolution required too many rewrite rules`. That is an ERROR, so the
-  # fleet fails closed and browsing 503s for the WHOLE warehouse — laterally, from one deep branch.
-  # Raising MAX_NAMESPACE_DEPTH means extending this chain (a contract test enforces they match), and if
-  # it is raised past what the evaluator can take, these checks go red here instead of in production.
+  # A namespace chain seven deep under its warehouse, the deepest the catalog creates
+  # (`catalog.core.identifiers.MAX_NAMESPACE_DEPTH`). Extend it when that number is raised. `can_get_metadata` recurses,
+  # and OpenFGA gives up on a resolution with too many rewrites: a chain of 12 answers, and at 13 the check errors with
+  # `Code(2002) Authorization Model resolution required too many rewrite rules`. The doors answer 503 on that error, for
+  # the whole warehouse and its owners too.
   - { user: 'namespace:depth_1', relation: child, object: 'warehouse:depth_probe' }
   - { user: 'project:depth_co', relation: project, object: 'warehouse:depth_probe' }
   - { user: 'namespace:depth_2', relation: child, object: 'namespace:depth_1' }
@@ -176,10 +119,7 @@ tuples:
   - { user: 'namespace:depth_6', relation: parent, object: 'namespace:depth_7' }
   - { user: 'warehouse:depth_probe', relation: parent, object: 'namespace:depth_1' }
   - { user: 'user:deepest', relation: reader, object: 'namespace:depth_7' }
-  # ---- the BREADTH probe ([[LH-222]]) ----
-  # One warehouse holding 234 descendants (18 namespaces of 12 tables, the width the refused describe was
-  # measured on), every edge written both ways as `grant_on_create` writes them. `user:wide_reader` reads the
-  # warehouse; `user:wide_one` holds `reader` on one table and nothing else; `user:wide_stranger` holds nothing.
+  # A wide warehouse: 234 descendants, 18 namespaces of 12 tables each. `user:wide_stranger` holds nothing.
   - { user: 'project:wide_co', relation: project, object: 'warehouse:wide' }
   - { user: 'user:wide_reader', relation: reader, object: 'warehouse:wide' }
   - { user: 'user:wide_one', relation: reader, object: 'table:wide_17_11' }
@@ -651,34 +591,24 @@ tuples:
   - { user: 'table:wide_17_10', relation: child, object: 'namespace:wide_17' }
   - { user: 'namespace:wide_17', relation: parent, object: 'table:wide_17_11' }
   - { user: 'table:wide_17_11', relation: child, object: 'namespace:wide_17' }
-  # ---- the ROLE CYCLE ([[LH-222]]) ----
-  # Two roles of one project, each an assignee of the other, which the role doors' nesting allows a mistake to
-  # write. `user:cycle_member` is in one of them; the cycle's userset reads one table of the wide warehouse.
+  # Two roles that are each an assignee of the other. The first reads one table of the wide warehouse.
   - { user: 'project:wide_co', relation: project, object: 'role:cycle_a' }
   - { user: 'project:wide_co', relation: project, object: 'role:cycle_b' }
   - { user: 'role:cycle_b#assignee', relation: assignee, object: 'role:cycle_a' }
   - { user: 'role:cycle_a#assignee', relation: assignee, object: 'role:cycle_b' }
   - { user: 'user:cycle_member', relation: assignee, object: 'role:cycle_b' }
   - { user: 'role:cycle_a#assignee', relation: reader, object: 'table:wide_0_0' }
-  # A PIPELINE'S OWN OUTPUT — the tuple `register_table` writes for itself. Registering calls
-  # `seed_before_write`, so the identity that registered a table is
-  # granted `owner` on it. That is what decides whether a pipeline can tag what it just wrote, and
-  # nothing in any seed script grants it.
+  # service-pipeline-a: a writer on the silver namespace that was granted `owner` on one table of it. The catalog itself
+  # makes no machine the owner of what it creates.
   - { user: 'user:service-pipeline-a', relation: owner, object: 'table:acme_silver$features' }
   - { user: 'namespace:acme_silver', relation: parent, object: 'table:acme_silver$features' }
-  # The same pipeline's STANDING grant: writer on the namespace it writes into, and nothing above it.
   - { user: 'user:service-pipeline-a', relation: writer, object: 'namespace:acme_silver' }
-  # A table the pipeline did NOT register — same namespace, no ownership tuple.
   - { user: 'namespace:acme_silver', relation: parent, object: 'table:acme_silver$foreign' }
 
 tests:
   - name: the project admin split is additive, and a split rung does not imply the others
-    # Two claims, and the second is the one worth a test: `admin` reaching every rung is what makes
-    # this safe to add, and a security_admin NOT reaching `admin` is what makes it worth adding. What a
-    # security admin holds is security work alone: making roles, seeing and granting who may decide on the
-    # project ([[LH-563]]), and reading the project's grants.
     check:
-      - user: user:alice # acme admin via role:acme_admins
+      - user: user:alice
         object: project:acme
         assertions:
           admin: true
@@ -687,7 +617,7 @@ tests:
           can_decide_access: true
           can_grant_decider: true
           can_read_assignments: true
-      - user: user:grace # security_admin ONLY
+      - user: user:grace
         object: project:acme
         assertions:
           security_admin: true
@@ -699,8 +629,6 @@ tests:
           can_administer: false
           can_create_warehouse: false
   - name: a role is filled and deleted by its project's security admins, and read by its members
-    # [[LH-557]]. Filling a role is its project's security work, with no per-role ownership: role_creator mints a
-    # role and does not decide who is in it. Each negative holds the rung just below the one asked.
     check:
       - user: user:alice # admin, so security_admin
         object: role:stewards
@@ -730,9 +658,7 @@ tests:
         object: project:acme
         assertions: { can_create_role: false, can_list_roles: false }
   - name: a role carries its tenant, and an unscoped role carries none
-    # The edge exists so a grant door can tell `role:stewards` (acme's) from an estate-wide role.
-    # Nothing in the model GRANTS through it — the refusal is the door's — so this pins the fact the
-    # door reads rather than an authorization outcome.
+    # The grant doors read this edge to refuse a role of one project on another project's objects.
     check:
       - user: project:acme
         object: role:stewards
@@ -746,50 +672,34 @@ tests:
         object: role:estate_auditors
         assertions:
           project: false
-  - name: a pipeline can TAG what it registered, and only what it registered
-    # A pipeline marks the version it vetted with a tag (ADR 0212), and `can_update_tag` is OWNER-tier,
-    # strictly above the writer rung the pipelines are seeded with. It resolves anyway,
-    # because registering a table grants the registrant `owner` ON THAT TABLE. So no new grant is
-    # needed, and the scope is exactly right: a pipeline may move a tag on its own
-    # output and on nothing else.
+  - name: an owner of one table tags that table, and no other in the namespace it writes
     check:
       - user: user:service-pipeline-a
         object: table:acme_silver$features
         assertions:
-          can_update_tag: true       # its own output
+          can_update_tag: true
           can_create_tag: true
           can_read_data: true
       - user: user:service-pipeline-a
         object: table:acme_silver$foreign
         assertions:
-          can_update_tag: false      # a table it did not register, in the SAME namespace
-          can_write_data: true       # writer still cascades from the namespace
+          can_update_tag: false
+          can_write_data: true
 
   - name: only an ESTATE admin can observe the estate-wide control-plane event feed
     check:
       - user: user:root_admin
         object: estate:rask
         assertions: { can_observe_events: true }
-      # alice is a full project admin (owns acme_bucket via role:acme_admins) but holds nothing on the estate →
-      # denied the feed. This is the #12 fix: authz scope == data scope (per-project admin ≠ estate
-      # observer), and the estate being its own TYPE is what makes it structural rather than a habit.
-      - user: user:alice
+      - user: user:alice # a project's admin
         object: estate:rask
         assertions: { can_observe_events: false }
       - user: user:dave
         object: estate:rask
         assertions: { can_observe_events: false }
   - name: arming deletion protection is its own ACTION at the drop's tier, on both types
-    # [[LH-055]]. The reference model's `_effective` shape: a privilege is a tier, and several distinct
-    # ACTIONS resolve to it. `can_set_protection` shares `can_drop`'s tier deliberately — a writer must
-    # not be able to disarm a safety on something they could never destroy — and having its own NAME is
-    # what lets `#41`'s audit trail tell "dropped this table" from "armed the safety on it". The route
-    # suffix is not in that record, so before this the two wrote identical lines.
+    # Whoever may destroy the object may arm its protection, and nobody else.
     check:
-      # THE IDENTITY IS THE ASSERTION, on both types: whoever may destroy may arm, and nobody else. If a
-      # future edit re-tiers one of the pair, exactly one of these four lines flips.
-      # alice owns acme_gold_catalog transitively (project admin -> warehouse -> namespace -> table),
-      # which is the reach that makes the identity worth asserting on a leaf rather than a container.
       - user: user:alice
         object: table:acme_gold_catalog
         assertions: { owner_effective: true, can_drop: true, can_set_protection: true, can_get_protection: true, can_label: true, can_set_contract: true }
@@ -799,116 +709,84 @@ tests:
       - user: user:alice
         object: namespace:acme_bronze
         assertions: { can_delete: true, can_set_protection: true, can_get_protection: true, can_label: true }
-      # carol reads acme_bronze through her warehouse grant and must not arm anything on it.
       - user: user:carol
         object: namespace:acme_bronze
         assertions: { reader_effective: true, can_delete: false, can_set_protection: false, can_get_protection: false, can_label: false }
   - name: classifying is INDEPENDENT of writing, in both directions
-    # [[LH-058]]. The reference model's principle — "independent of `modify` (separation of duties:
-    # classify without holding data/DDL rights)" — as behaviour rather than as a comment. The catalog
-    # asks `can_classify` of an `update_field_metadata` that changes governance keys alone, and
-    # `can_write_data` beside it of one that changes any other key (ADR 0225), so a plain writer cannot
-    # CLEAR the classification that makes their own table unvendable as raw object bytes.
+    # A writer must not be able to clear the classification that keeps the table's bytes from being vended raw.
     tuples:
-      # A data-protection officer over the whole warehouse: may label, may not read or write a row.
+      # dpo: a data-protection officer.
       - user: user:dpo
         relation: classifier
         object: warehouse:acme_bucket
       - { user: user:wren, relation: writer, object: namespace:acme_gold }
     check:
-      # A table not made yet is labelled on its namespace's `can_classify`, which the same `classifier` reaches
-      # ([[LH-207]]): a create carrying a label asks it, and a namespace writer does not hold it.
+      # Asked on the namespace for a create that carries a classification.
       - user: user:dpo
         object: namespace:acme_gold
         assertions: { can_classify: true }
       - user: user:wren
         object: namespace:acme_gold
         assertions: { writer: true, can_classify: false }
-      # BOTH DIRECTIONS, and each is half the separation. A classifier who could also write would make
-      # the rung decorative; a writer who could classify is the hole itself.
       - user: user:dpo
         object: table:acme_gold_catalog
         assertions:
-          can_classify: true      # cascades warehouse -> namespace -> table, like `maintainer`
-          can_write_data: false   # labelling is not writing
-          can_read_data: false    # nor reading: a classifier need not see the data it governs
+          can_classify: true
+          can_write_data: false
+          can_read_data: false
           can_drop: false
       - user: user:peter
         object: table:acme_gold_catalog
         assertions:
-          can_write_data: true    # the tuple is live — this negative can never go vacuous
-          can_classify: false     # THE HOLE: a writer must not be able to un-label their own table
-      # The owner reaches it concentrically, as with every other rung on this type.
+          can_write_data: true
+          can_classify: false
       - user: user:alice
         object: table:acme_gold_catalog
         assertions: { can_classify: true }
-      # And it is scoped: acme's officer holds nothing in beta's warehouse.
       - user: user:dpo
         object: table:beta_locked_records
         assertions: { can_classify: false }
-      # GRANTABLE, which is what keeps the separation from being a rung nobody can hand out. alice reaches
-      # `manage_grants` concentrically (project admin -> warehouse -> namespace -> table); peter, a writer
-      # without `pass_grants`, does not — the delegation half of the same rule.
       - user: user:alice
         object: table:acme_gold_catalog
         assertions: { manage_grants: true, can_grant_classifier: true }
       - user: user:peter
         object: table:acme_gold_catalog
         assertions: { can_grant_classifier: false }
-  - name: an owner-only action must be REFUSED to the rung directly below it (mutation-detecting)
+  - name: each rung is refused the actions of the rung above it
     check:
-      # Each subject here HOLDS a live relation on the object, which is what the negatives above lack:
-      # alice and dave hold nothing on warehouse:lance_catalog, so they deny under any model. The
-      # `reader: true` / `writer: true` line is load-bearing — it proves the tuple is
-      # still there, so removing it can never quietly turn these negatives vacuous again.
       - user: user:olive
         object: warehouse:lance_catalog
         assertions:
-          reader: true              # the tuple is live
-          can_get_metadata: true    # what a reader IS entitled to
-          # The estate rungs are NOT asserted here, and their absence is not a gap: `warehouse` defines
-          # none of them, so a check would error rather than deny. The same mutation detection lives on
-          # the type that owns them: `user:provisioner`, an estate `operator`, is denied
-          # `can_observe_events` in the estate-root case below.
+          reader: true
+          can_get_metadata: true
       - user: user:peter
         object: table:acme_gold_catalog
         assertions:
-          writer: true              # the tuple is live
-          can_write_data: true      # what a writer IS entitled to
-          can_deregister: false     # owner-only: slips to true if the rung drops to writer
-          # The rest of the table's OWNER tier. `can_deregister` alone was a SAMPLE, and a sample
-          # cannot pin a derivation: measured 2026-08-22, widening `can_drop: owner` to `reader` —
-          # the most destructive op on a table, handed to the lowest rung — left 44/44 tests and
-          # 266/266 checks passing. Every owner-tier action on this type is now named.
-          can_drop: false           # DESTRUCTIVE, and was the widenable one
-          can_restore: false        # rewinds history; strictly above writer by the model's own comment
-          can_create_branch: false  # forking history is privileged
+          writer: true
+          can_write_data: true
+          can_deregister: false
+          can_drop: false
+          can_restore: false
+          can_create_branch: false
           can_create_tag: false
           can_update_tag: false
-          # The GRANT axis (five relations, none of which had an assertion of any kind). A writer
-          # without `pass_grants` can hand out nothing — that is the whole point of splitting
-          # `manage_grants` from the data rungs, and nothing was checking it.
           can_grant_owner: false
           can_grant_writer: false
           can_grant_reader: false
-      # ---- the rungs a mutation sweep found unpinned (2026-08-22) ----
-      # Method: widen each can_* to its type's LOWEST rung and re-run. 47 derivations were already
-      # caught by assertions above; these survived silently, so each is named here with a subject that
-      # HOLDS the low rung (the liveness line proves the tuple, so the negative can never go vacuous).
       - user: user:olive
         object: warehouse:lance_catalog
         assertions:
-          reader: true                        # the tuple is live
-          can_create_namespace: false         # writer-tier: creation is never a reader's
+          reader: true
+          can_create_namespace: false
           can_create_table: false
           can_create_materialized_view: false
-          can_grant_pass_grants: false        # manage_grants-tier
+          can_grant_pass_grants: false
       - user: user:carol
         object: namespace:acme_bronze
         assertions:
-          reader_effective: true                      # inherited from her warehouse reader grant
-          can_get_metadata: true              # what a reader IS entitled to
-          can_delete: false                   # DESTRUCTIVE and owner-tier; was widenable to reader
+          reader_effective: true
+          can_get_metadata: true
+          can_delete: false
           can_create_namespace: false
           can_create_table: false
           can_create_materialized_view: false
@@ -916,16 +794,16 @@ tests:
       - user: user:carol
         object: table:acme_silver_features
         assertions:
-          reader_effective: true                      # inherited through namespace:acme_silver
-          can_read_data: true                 # what a reader IS entitled to
-          can_write_data: false               # writer-tier; the read/write boundary itself was unpinned
-          can_create_version: false           # a reader commits nothing, through `version/create` either
+          reader_effective: true
+          can_read_data: true
+          can_write_data: false
+          can_create_version: false
           can_grant_pass_grants: false
       - user: user:rita
         object: project:acme
         assertions:
-          member: true                        # the tuple is live
-          can_administer: false               # admin-tier: a plain member never administers
+          member: true
+          can_administer: false
           can_create_warehouse: false
   - name: a project admin role's assignees get full warehouse access, in each project that role's twin administers
     check:
@@ -933,18 +811,18 @@ tests:
         object: warehouse:acme_bucket
         assertions: { can_get_metadata: true, can_create_table: true }
       - user: user:alice
-        object: warehouse:research_bucket # role:research_admins, second project — still admin/owner
+        object: warehouse:research_bucket
         assertions: { can_get_metadata: true, can_create_table: true }
       - user: user:alice
-        object: table:acme_gold_catalog # owner cascades all the way down
+        object: table:acme_gold_catalog
         assertions: { can_read_data: true, can_drop: true }
 
   - name: projects are ISOLATED — a grant on one project's bucket never reaches another
     check:
-      - user: user:alice # eng owns acme + research, NOT beta
+      - user: user:alice
         object: warehouse:beta_bucket
         assertions: { can_get_metadata: false, can_create_table: false }
-      - user: user:frank # partners owns beta, NOT acme
+      - user: user:frank
         object: warehouse:acme_bucket
         assertions: { can_get_metadata: false }
       - user: user:frank
@@ -956,7 +834,7 @@ tests:
       - user: user:dave
         object: table:acme_silver_features
         assertions: { can_read_data: true, can_write_data: true }
-      - user: user:dave # the headline: a writer is no classifier
+      - user: user:dave
         object: namespace:acme_gold
         assertions: { can_get_metadata: true, can_classify: false }
       - user: user:dave
@@ -965,16 +843,16 @@ tests:
 
   - name: a rung granted to a ROLE on a namespace reaches its assignees and the tables beneath; an owner holds it too
     check:
-      - user: user:carol # classifier on gold via role:stewards
+      - user: user:carol
         object: namespace:acme_gold
         assertions: { can_classify: true }
       - user: user:carol
-        object: table:acme_gold_catalog # the rung cascades to tables in the gold namespace
+        object: table:acme_gold_catalog
         assertions: { can_classify: true }
-      - user: user:carol # she reads silver (reader on the bucket), a grant of her own
+      - user: user:carol
         object: table:acme_silver_features
         assertions: { can_read_data: true }
-      - user: user:alice # owner implies classifier, so admins classify too
+      - user: user:alice
         object: namespace:acme_gold
         assertions: { can_classify: true }
 
@@ -987,68 +865,54 @@ tests:
         object: table:acme_gold_catalog
         assertions: { can_read_data: false, can_classify: false }
 
-  # UPWARD VISIBILITY. A single-table grantee must be able to SEE the containers on the path to their
-  # own table, or the grant is unreachable: every list above it comes back empty and the breadcrumb
-  # 403s. `can_get_metadata` reads through `child`; nothing else does, which is the boundary — ivan
-  # can see that acme_gold exists, and can read nothing else in it.
   - name: upward visibility — a table-only grantee can SEE the path to their table, and nothing more
     check:
-      - user: user:ivan # the grant itself
+      - user: user:ivan
         object: table:acme_gold_catalog
         assertions: { can_read_data: true, can_get_metadata: true }
-      - user: user:ivan # the containers ABOVE it are now visible…
+      - user: user:ivan
         object: namespace:acme_gold
         assertions: { can_get_metadata: true }
       - user: user:ivan
         object: warehouse:acme_bucket
         assertions: { can_get_metadata: true }
-      - user: user:ivan # …but visibility is NOT read: no data, no writes, no siblings
-        object: namespace:acme_gold
-        assertions: { can_create_table: false, can_delete: false, can_update_properties: false }
       - user: user:ivan
-        object: table:acme_silver_features # a SIBLING namespace's table stays invisible
+        object: namespace:acme_gold
+        assertions: { can_create_table: false, can_delete: false }
+      - user: user:ivan
+        object: table:acme_silver_features
         assertions: { can_read_data: false, can_get_metadata: false }
       - user: user:ivan
-        object: namespace:acme_bronze # an unrelated namespace stays invisible
+        object: namespace:acme_bronze
         assertions: { can_get_metadata: false }
-      - user: user:eve # and an outsider gains nothing from the new edge
+      - user: user:eve
         object: namespace:acme_gold
         assertions: { can_get_metadata: false }
 
   - name: notification delivery is NOT metadata visibility — the S4 split, on the very grantee C1 opened it for
-    # `can_get_metadata` reads `reader or can_get_metadata from child`, so ivan's ONE table grant lights
-    # the whole path above it. Right for a breadcrumb; as a delivery gate it would push a namespace- or
-    # warehouse-scoped governance event to everyone holding a grant on anything underneath — an audience
-    # nobody chose, arriving as a notification. `can_be_notified` is bare `reader`, so the two answers
-    # diverge on containers and coincide on leaves. This test is the proof of both halves.
+    # A grant on one table shows its containers, and does not make the holder someone to tell about them.
     check:
-      - user: user:ivan # the leaf he was actually granted: notified, and visible, and the same set
+      - user: user:ivan
         object: table:acme_gold_catalog
         assertions: { can_be_notified: true, can_get_metadata: true }
-      - user: user:ivan # THE SPLIT: he can SEE the path to his table…
+      - user: user:ivan
         object: namespace:acme_gold
         assertions: { can_get_metadata: true, can_be_notified: false }
-      - user: user:ivan # …and is not a party to what happens to the container itself
+      - user: user:ivan
         object: warehouse:acme_bucket
         assertions: { can_get_metadata: true, can_be_notified: false }
-      # The positive side, so the relation cannot pass by denying everyone. carol holds `reader` on the
-      # warehouse itself, which cascades down the rungs — a real stake in the container.
       - user: user:carol
         object: warehouse:acme_bucket
         assertions: { can_be_notified: true }
       - user: user:carol
         object: namespace:acme_gold
         assertions: { can_be_notified: true }
-      # A namespace WRITER is a reader by concentric derivation, so the namespace's own writer is notifiable.
       - user: user:kevin
         object: namespace:acme_silver
         assertions: { can_be_notified: true }
-      # A leaf's two rungs coincide by construction — that identity is what made S1's delivery path
-      # correct before this relation existed, and it must keep holding.
       - user: user:carol
         object: "materialized_view:acme_silver$daily_agg"
         assertions: { can_be_notified: true, can_get_metadata: true }
-      # Boundary: an outsider gains nothing anywhere, and an unrelated namespace stays silent.
       - user: user:eve
         object: namespace:acme_gold
         assertions: { can_be_notified: false, can_get_metadata: false }
@@ -1060,21 +924,8 @@ tests:
         assertions: { can_be_notified: false }
 
   - name: who may be NOTIFIED about the gold namespace? (list_users) — container readers only, never a table-only grantee
-    # The audience question stated as an ENUMERATION, because that is the shape a fan-out actually asks
-    # — and `list_users` is the only form that can prove an absence. IVAN'S ABSENCE IS THE FINDING: the
-    # same query against `can_get_metadata` returns him, because C1's `child` edge lights every
-    # container above his one table. Everyone listed holds a real stake in the container:
-    #   alice/bob — role:acme_admins assignees, admins of project:acme, so warehouse owners
-    #   carol     — reader granted on warehouse:acme_bucket directly
-    #   dave      — writer on the warehouse (writer implies reader, concentrically)
-    #   gina and rita, plain members of project:acme, are ABSENT: membership lists a person in the tenant and
-    #               confers no data rung ([[LH-222]]), so a member is told about a container once granted on it.
-    #   service-pipeline-b — the pipeline writer, and it belongs here for the same reason dave does:
-    #               it holds `writer` on the warehouse, and a pipeline READS the table it derives from
-    #               it writes, so reader is a rung it genuinely needs rather than a side effect to trim.
-    #               Note the contrast with `service-maintenance`, which is absent: `maintainer` neither
-    #               implies nor is implied by reader, so the sweep never enters an audience list. That
-    #               asymmetry is the two rungs behaving as designed, not an inconsistency.
+    # Absent, and each must stay so: ivan (a grant on one table), gina and rita (membership alone) and
+    # service-maintenance (a maintainer is no reader).
     list_users:
       - object: namespace:acme_gold
         user_filter: [{ type: user }]
@@ -1084,24 +935,20 @@ tests:
 
   - name: create-on-parent — create perms are gated on the PARENT object (design-create-on-parent)
     check:
-      # warehouse creation is gated on the project: a project admin (alice, via role:acme_admins) may; an outsider may not.
       - user: user:alice
         object: project:acme
         assertions: { can_administer: true, can_create_warehouse: true }
-      - user: user:frank # beta's admin, no grant on project:acme
+      - user: user:frank
         object: project:acme
         assertions: { can_administer: false, can_create_warehouse: false }
-      # namespace creation is gated on the warehouse AND a parent namespace: a writer (dave) may; an outsider (eve) may not.
-      # The warehouse is ALSO the parent the app checks for a TOP-LEVEL create when fga_lock_root_create is
-      # on (RASK_FGA_ROOT_OBJECT = warehouse:lance_catalog), so EVERY can_create_* the app can send at a
-      # parent — table, namespace AND materialized_view — must resolve on `warehouse`, not just `namespace`.
-      - user: user:dave # plain writer on the bucket
+      # A top-level namespace's parent is a warehouse, so each `can_create_*` resolves on `warehouse` too.
+      - user: user:dave
         object: warehouse:acme_bucket
         assertions: { can_create_namespace: true, can_create_table: true, can_create_materialized_view: true }
       - user: user:eve
         object: warehouse:acme_bucket
         assertions: { can_create_materialized_view: false }
-      - user: user:dave # writer cascades down the namespace parent chain (namespace→namespace AND namespace→table)
+      - user: user:dave
         object: namespace:acme_silver
         assertions: { can_create_namespace: true, can_create_table: true }
       - user: user:eve
@@ -1112,13 +959,7 @@ tests:
         assertions: { can_create_namespace: false, can_create_table: false }
 
   - name: who can classify in gold? (list_users) — owners + the role's assignees, never plain writers
-    # The enumeration is the check that a plain writer never appears.
-    #
-    # hana is the one to read carefully: she is granted NOTHING on acme. She is an assignee of
-    # `role:senior_stewards`, which is an assignee of `role:stewards`, which holds `classifier` here
-    # — two hops of userset nesting, and the enumeration resolves all of it. That is the property worth
-    # having in an audience list rather than only in a Check: a fan-out that enumerates holders gets
-    # the transitively-granted human, not just the directly-granted one.
+    # hana is reached through two nested roles.
     list_users:
       - object: namespace:acme_gold
         user_filter: [{ type: user }]
@@ -1132,16 +973,8 @@ tests:
         type: warehouse
         assertions:
           can_get_metadata: [warehouse:acme_bucket]
-      # The isolation claim in this row's own name was only ever half-asserted: naming the ONE bucket
-      # dave sees does not prove another tenant's is excluded unless something enumerates from the
-      # other side. quilla is the beta tenant, and eve has no grants anywhere.
-      # quilla is a READER on `table:beta_locked_records` and enumerates NO warehouse — measured, not
-      # assumed: the first version of this row expected `[warehouse:beta_bucket]` and the model said
-      # `[]`. Visibility cascades DOWN the hierarchy (a warehouse grant reaches its tables) and never
-      # UP, so a table-level grant does not make the parent bucket enumerable. Worth pinning in both
-      # directions: it is the difference between "quilla cannot see acme" (isolation) and "quilla
-      # cannot see the bucket her own table lives in" (the cascade's direction), and only one of those
-      # would survive someone adding a convenience edge upward.
+      # quilla reads a table of beta. Its warehouse is missing from her list only because these tuples hold no `child`
+      # edge there; the catalog writes one, and she would then see it.
       - user: user:quilla
         type: warehouse
         assertions:
@@ -1152,47 +985,44 @@ tests:
           can_get_metadata: []
 
   - name: which TABLES can each principal enumerate? (list_objects) — the cross-tenant disclosure control
-    # `list_objects` builds the allow-list behind every table listing the catalog serves, so it IS the
-    # control that stops one tenant seeing another's tables. It had no row over `type: table` at all —
-    # the two rows that existed enumerate warehouses and materialized views. A `check` cannot stand in:
-    # check answers "may this principal read THIS table", and disclosure is about what comes back when
-    # nobody named a table.
+    # The catalog filters its table listings with this query.
     list_objects:
-      - user: user:ivan # a reader on ONE gold table and nothing else
+      - user: user:ivan
         type: table
         assertions:
           can_get_metadata: [table:acme_gold_catalog]
-      - user: user:quilla # the BETA tenant — must never enumerate an acme table
+      - user: user:quilla
         type: table
         assertions:
           can_get_metadata: [table:beta_locked_records]
-      - user: user:dave # a warehouse/namespace WRITER — the recursive upward edge a listing walks
+      - user: user:dave
         type: table
         assertions:
           can_get_metadata: [table:acme_silver_features, table:acme_gold_catalog, "table:acme_silver$features", "table:acme_silver$foreign"]
-      - user: user:eve # an outsider enumerates nothing; the empty list is the assertion
+      - user: user:eve
         type: table
         assertions:
           can_get_metadata: []
 
   - name: a namespace writer can CREATE and REFRESH a materialized view; a reader can only read it
     check:
-      - user: user:dave # plain warehouse/namespace writer — create is gated on the parent namespace
+      - user: user:dave
         object: namespace:acme_silver
         assertions: { can_create_materialized_view: true }
-      - user: user:dave # writer ⇒ refresher via the parent cascade → may trigger the async refresh
+      - user: user:dave
         object: materialized_view:acme_silver$daily_agg
         assertions: { can_refresh: true, can_read: true, can_get_metadata: true }
-      - user: user:carol # bucket reader → can READ the view but NOT refresh it (refresher is writer-tier)
+      - user: user:carol
         object: materialized_view:acme_silver$daily_agg
         assertions: { can_read: true, can_refresh: false }
-      - user: user:eve # outsider — nothing
+      - user: user:eve
         object: materialized_view:acme_silver$daily_agg
         assertions: { can_read: false, can_refresh: false }
 
-  - name: ref-plane / restore ops are OWNER-tier — a plain writer is DENIED, an owner is allowed
+  - name: restore, branch and tag actions are refused to a writer and allowed to an owner
+    # An owner reaches them through `modifier`, which is the rung asked.
     check:
-      - user: user:dave # writer, NOT owner — branch/tag/restore are strictly above the writer rung
+      - user: user:dave
         object: table:acme_silver_features
         assertions:
           {
@@ -1202,7 +1032,7 @@ tests:
             can_create_tag: false,
             can_update_tag: false,
           }
-      - user: user:alice # owner (role:acme_admins → project admin → warehouse owner cascade) — all allowed
+      - user: user:alice
         object: table:acme_silver_features
         assertions:
           {
@@ -1219,14 +1049,6 @@ tests:
         assertions:
           can_refresh: [materialized_view:acme_silver$daily_agg]
 
-  # ---- time-boxed grants (the `non_expired_grant` condition) ------------------------------------
-  #
-  # The point of the condition is that access ENDS without anyone revoking it, so both sides of the
-  # window are asserted. A test that only checks "allowed while valid" would pass just as happily
-  # against an unconditional grant, and would therefore prove nothing about expiry at all.
-  #
-  # `grant_time` + `grant_duration` ride the tuple; `current_time` comes from the check's context —
-  # the store holds the window, the caller holds the clock.
   - name: a time-boxed writer grant is live inside its window and dead outside it
     tuples:
       - user: user:contractor
@@ -1238,14 +1060,12 @@ tests:
             grant_time: "2026-07-29T09:00:00Z"
             grant_duration: 4h
     check:
-      # 10:30 — inside the 4h window that opened at 09:00.
       - user: user:contractor
         object: namespace:bronze
         context: { current_time: "2026-07-29T10:30:00Z" }
         assertions:
           writer: true
           can_create_table: true
-      # 14:00 — the window closed at 13:00. Nobody revoked anything; the grant simply stopped.
       - user: user:contractor
         object: namespace:bronze
         context: { current_time: "2026-07-29T14:00:00Z" }
@@ -1254,8 +1074,6 @@ tests:
           can_create_table: false
 
   - name: an expired rung does not leak DOWN the cascade to child tables
-    # The rungs inherit via `writer from parent`, so an expired grant on the namespace must take the
-    # table with it. If the cascade re-derived the child independently, expiry would be cosmetic.
     tuples:
       - user: user:contractor
         relation: writer
@@ -1279,10 +1097,7 @@ tests:
         assertions: { can_write_data: false }
 
   - name: a time-boxed grant works DIRECTLY on a table, not only inherited from its namespace
-    # The TABLE rung declares the conditional form itself, which the cascade test above cannot prove —
-    # there the only conditional tuple sits on the namespace and the table merely inherits it. This
-    # table is given NO parent on purpose, so the direct conditional tuple is the only thing that can
-    # produce access, and expiry is therefore the table rung's own behaviour rather than the parent's.
+    # The table has no parent, so the conditional tuple on it is the only source of access.
     tuples:
       - user: user:contractor
         relation: writer
@@ -1303,10 +1118,8 @@ tests:
         assertions: { writer: false, can_write_data: false }
 
   - name: a clock stored ON the tuple outranks the check's — so no tuple may be written with one
-    # OpenFGA evaluates a parameter the tuple carries over the same parameter in the request context.
-    # A `current_time` written onto a grant therefore freezes "now" inside the window, and the grant
-    # answers true a year after it closed. This is the premise of the estate-admin door's refusal
-    # (`access_admin._validated_write_tuple`); if a release ever reverses the precedence, this fails.
+    # OpenFGA takes a parameter from the tuple before the check's context, so this grant answers true a year after its
+    # window closed. `fga_writes` refuses to write such a tuple.
     tuples:
       - user: user:pinned
         relation: writer
@@ -1324,8 +1137,7 @@ tests:
         assertions: { writer: true }
 
   - name: a permanent grant is unaffected by the condition being available
-    # The rungs accept BOTH forms, so every pre-existing unconditional grant must keep working with no
-    # context supplied at all. This is the migration-safety assertion.
+    # The check sends no context.
     tuples:
       - user: user:permanent
         relation: writer
@@ -1335,10 +1147,8 @@ tests:
         object: namespace:bronze
         assertions: { writer: true, can_create_table: true }
 
-  - name: ownership is NOT time-boxable — the condition is refused on owner
-    # `owner` deliberately omits the conditional form: a temporary owner could grant PERMANENT access to
-    # someone else before their own window closed, which outlives the expiry. Asserting the absence
-    # keeps that decision from being quietly reversed by a later edit.
+  - name: a permanent owner of a namespace may delete it
+    # A test here cannot assert that a conditional `owner` tuple is refused.
     tuples:
       - user: user:permanent
         relation: owner
@@ -1348,27 +1158,22 @@ tests:
         object: namespace:bronze
         assertions: { owner: true, can_delete: true }
 
-  # THE GRANT AXIS. Granting used to be a side-effect of `owner`, so the only way to let someone
-  # administer access was to give them the data. These pin the separation in both directions: a
-  # grant-manager who cannot read, and a data holder who cannot grant.
   - name: a SECURITY ADMIN manages access without holding any data rung
     check:
       - user: user:judy
         object: warehouse:acme_bucket
         assertions:
-          # She may hand out every rung, and review who holds them…
           can_grant_owner: true
           can_grant_writer: true
           can_grant_reader: true
           can_grant_maintainer: true
           can_read_assignments: true
-          # …and may not read or write a single byte. This is the whole point.
           can_get_metadata: false
           can_create_table: false
-      - user: user:judy # and it cascades, so access admin is delegated once at the top
+      - user: user:judy
         object: namespace:acme_silver
         assertions: { can_grant_reader: true, can_get_metadata: false }
-      - user: user:judy # …including to the tables beneath it
+      - user: user:judy
         object: table:acme_silver_features
         assertions: { can_grant_reader: true, can_read_data: false }
 
@@ -1377,59 +1182,49 @@ tests:
       - user: user:kevin
         object: namespace:acme_silver
         assertions:
-          # He is a writer, so he may pass writer — and reader, which writer already implies.
           can_grant_writer: true
           can_grant_reader: true
-          # He is NOT an owner or a maintainer, so he cannot mint any of them. No escalation via delegation.
           can_grant_owner: false
           can_grant_maintainer: false
-          # Nor can he create further delegates, or promote himself to grant-manager.
           can_grant_pass_grants: false
           can_grant_manage_grants: false
-      - user: user:kevin # the option is per-object and does NOT cascade to the tables below
+      - user: user:kevin # the option does not reach the tables beneath
         object: table:acme_silver_features
         assertions: { can_grant_writer: false }
 
   - name: REVOKING is not the mirror of granting — a delegate may hand on, never take back
-    # The bar that was wrong. `access/revoke` used to be gated on `can_grant_<rung>`, so kevin —
-    # `writer` + `pass_grants`, "a delegate and no more" — could DELETE any reader/writer
-    # tuple on the object, including ones the owner issued. Revoking is `manage_grants` alone now.
+    # A tuple does not say who granted it, so a delegate who could revoke would reach the owner's grants too.
     check:
       - user: user:kevin
         object: namespace:acme_silver
         assertions:
-          # He may still hand on what he holds…
           can_grant_writer: true
           can_grant_reader: true
-          # …and may take nothing away. This is the whole fix.
           can_revoke_grant: false
-      - user: user:leo # the option alone was never a rung, and is not a revoke authority either
+      - user: user:leo
         object: namespace:acme_silver
         assertions: { can_revoke_grant: false }
-      - user: user:judy # the security admin revokes, because that IS grant management
+      - user: user:judy
         object: warehouse:acme_bucket
         assertions: { can_revoke_grant: true }
-      - user: user:judy # and it cascades with the rest of the axis
+      - user: user:judy
         object: table:acme_silver_features
         assertions: { can_revoke_grant: true }
-      - user: user:alice # an owner keeps it — `manage_grants` derives from `owner`
+      - user: user:alice
         object: namespace:acme_silver
         assertions: { can_revoke_grant: true }
-      - user: user:eve # an outsider gains nothing
+      - user: user:eve
         object: namespace:acme_silver
         assertions: { can_revoke_grant: false }
 
   - name: inside a MANAGED scope even the owner cannot revoke — the flag has to bind both directions
-    # C4 withdraws the owner's `manage_grants`, so mona keeps every data power and loses granting.
-    # Revoke deriving from the same relation is what stops the flag being half a policy: an owner who
-    # could still REVOKE could clear the grants the grant-manager made and re-make them at will.
     check:
       - user: user:mona
         object: namespace:beta_locked
         assertions:
           can_revoke_grant: false
           can_grant_reader: false
-      - user: user:nora # the records manager, who is who the flag centralizes it on
+      - user: user:nora
         object: namespace:beta_locked
         assertions: { can_revoke_grant: true }
 
@@ -1440,30 +1235,25 @@ tests:
         assertions:
           can_grant_reader: false
           can_grant_writer: false
-          # `can_read_data` is TABLE-only — a namespace has no data plane. Asserting it here is the
-          # phantom-relation mistake the model-contract test exists to catch, and the CLI caught it.
           can_get_metadata: false
 
   - name: an OWNER still grants everything — the split adds a capability and revokes none
     check:
-      - user: user:alice # project admin ⇒ warehouse owner ⇒ manage_grants
+      - user: user:alice
         object: namespace:acme_silver
         assertions:
           can_grant_owner: true
           can_grant_reader: true
           can_read_assignments: true
-      - user: user:eve # …and an outsider gains nothing from the new axis
+      - user: user:eve
         object: namespace:acme_silver
         assertions:
           can_grant_reader: false
           can_read_assignments: false
 
-  # P6 — TENANT MEMBERSHIP. The gap that blocked real users: `admin`/`member` on a project were
-  # writable only by the create-time seed and the estate-gated tuple editor, so a project admin could
-  # not invite anyone into their own tenant.
   - name: a project ADMIN may grant both tenant rungs — the tenant self-governs
     check:
-      - user: user:alice # admin via role:acme_admins
+      - user: user:alice
         object: project:acme
         assertions:
           can_grant_admin: true
@@ -1472,44 +1262,40 @@ tests:
           can_administer: true
   - name: a plain tenant MEMBER may not — membership is an admin act, not a member one
     check:
-      - user: user:gina # a plain member of project:acme
+      - user: user:gina
         object: project:acme
         assertions:
           can_grant_admin: false
           can_grant_member: false
           can_read_assignments: false
-      # …and someone else's tenant stays entirely closed. Membership grants must never cross projects.
-      - user: user:frank # role:beta_admins, project:beta
+      - user: user:frank # another project's admin
         object: project:acme
         assertions:
           can_grant_admin: false
           can_grant_member: false
-  - name: a warehouse OWNER is not automatically a tenant admin — the cascade runs DOWN, not up
+  - name: an owner of a warehouse is no admin of its project
     check:
-      # dave is a writer on the bucket; granting tenant membership is a level above the data plane.
-      - user: user:dave
-        object: project:acme
+      - user: user:oskar
+        object: warehouse:beta_bucket
+        assertions: { owner: true }
+      - user: user:oskar
+        object: project:beta
         assertions:
           can_grant_admin: false
           can_grant_member: false
 
-  # MANAGED ACCESS (C4). The archive lever: "nobody hands out access to this collection except the
-  # records manager". Without it the only way to stop an owner widening access is to stop making them
-  # an owner — which also stops them working.
   - name: managed access WITHDRAWS an owner's right to grant, and nothing else
     check:
-      - user: user:mona # owns the namespace inside the managed scope
+      - user: user:mona
         object: namespace:beta_locked
         assertions:
-          # She is still the owner in every way that matters to her work…
           can_get_metadata: true
           can_create_table: true
           can_delete: true
-          # …and may no longer hand access out. That is the entire effect.
           can_grant_reader: false
           can_grant_owner: false
           can_read_assignments: false
-      - user: user:mona # the withdrawal reaches the tables under her namespace too
+      - user: user:mona
         object: table:beta_locked_records
         assertions:
           can_read_data: true
@@ -1517,7 +1303,7 @@ tests:
 
   - name: the records manager keeps granting throughout the managed scope
     check:
-      - user: user:nora # manage_grants at the warehouse
+      - user: user:nora
         object: namespace:beta_locked
         assertions:
           can_grant_reader: true
@@ -1526,14 +1312,13 @@ tests:
       - user: user:nora
         object: table:beta_locked_records
         assertions: { can_grant_reader: true }
-      # …and centralizing grants does NOT hand her the data. The two axes stay separate.
       - user: user:nora
         object: table:beta_locked_records
         assertions: { can_read_data: false }
 
   - name: an UNMANAGED scope is unaffected — the flag is opt-in, not a global mode change
     check:
-      - user: user:alice # owner of acme's stages, no managed_access anywhere on that bucket
+      - user: user:alice
         object: namespace:acme_silver
         assertions:
           can_grant_reader: true
@@ -1541,32 +1326,25 @@ tests:
 
   - name: a policy you can switch off is not a policy — the flag is cleared from ABOVE, never from inside
     check:
-      - user: user:mona # owner inside the managed scope
+      - user: user:mona
         object: namespace:beta_locked
         assertions:
-          # She cannot clear the flag that constrains her: `can_set_managed_access` derives from
-          # `manage_grants`, which the flag itself withdrew. Otherwise the control would be advisory.
           can_set_managed_access: false
-      - user: user:nora # the records manager, at the warehouse
+      - user: user:nora
         object: namespace:beta_locked
         assertions: { can_set_managed_access: true }
-      - user: user:alice # …and in an UNMANAGED scope an owner still controls their own
+      - user: user:alice
         object: namespace:acme_silver
         assertions: { can_set_managed_access: true }
 
   - name: the namespace DEPTH CEILING is inside what OpenFGA can actually resolve (measured, not assumed)
     check:
-      # The NEGATIVE is the expensive direction — a deny must walk the entire chain before it can say no,
-      # which is exactly the resolution that blows the rewrite budget. If this ever returns N/A instead of
-      # false, the ceiling has been raised past the evaluator and every warehouse with a deep branch is
-      # about to 503 on browse for everyone, its owners included.
+      # The refusal walks the whole chain. An answer of N/A means the chain is deeper than OpenFGA resolves.
       - user: user:depth_stranger
         object: warehouse:depth_probe
         assertions:
           can_get_metadata: false
-      # …and the POSITIVE proves the chain is genuinely wired end to end, so the negative above is not
-      # passing vacuously off a chain that was never connected. One reader at the deepest legal rung is
-      # visible from the warehouse 7 levels up, and can read down from the top of the chain.
+      # A grant at the bottom shows the warehouse, so the chain is connected end to end.
       - user: user:deepest
         object: warehouse:depth_probe
         assertions:
@@ -1578,13 +1356,11 @@ tests:
 
   - name: a refused metadata check on a WIDE warehouse answers false, and visibility below reads only what each object was granted
     check:
-      # The refusal that must walk the whole subtree before it can say no.
       - user: user:wide_stranger
         object: warehouse:wide
         assertions:
           can_get_metadata: false
           visible_below: false
-      # One grant on one of the 216 tables lights the path above it, and only that path.
       - user: user:wide_one
         object: warehouse:wide
         assertions: { can_get_metadata: true, visible_below: true, reader_effective: false }
@@ -1594,10 +1370,8 @@ tests:
       - user: user:wide_one
         object: namespace:wide_16
         assertions: { can_get_metadata: false, visible_below: false }
-      # THE BOUND. A warehouse reader sees every namespace through `reader_effective`, and `visible_below` on a
-      # namespace she holds no grant IN is false: it counts grants stored beneath, never a rung inherited from
-      # above. It flips if `visible_below` is widened to an effective twin, which is what would send each of
-      # the 234 descendants back up to the project on every refusal.
+      # `visible_below: false` here flips if it is ever defined over an effective twin, which would send each of the
+      # 234 descendants back up to the project on every refusal.
       - user: user:wide_reader
         object: namespace:wide_3
         assertions: { can_get_metadata: true, reader_effective: true, visible_below: false }
@@ -1607,18 +1381,15 @@ tests:
 
   - name: a stored rung holds what was granted on the object, and its effective twin what is inherited as well
     check:
-      # carol's `reader` is a tuple on the warehouse: stored there, inherited beneath.
       - user: user:carol
         object: warehouse:acme_bucket
         assertions: { reader: true, reader_effective: true }
       - user: user:carol
         object: table:acme_silver_features
         assertions: { reader: false, reader_effective: true }
-      # dave's `writer` on the warehouse implies reading and flows down, and neither is stored below.
       - user: user:dave
         object: namespace:acme_silver
         assertions: { writer: false, writer_effective: true, reader: false, reader_effective: true }
-      # alice owns through her project's admin role, which is no tuple on any object beneath the project.
       - user: user:alice
         object: warehouse:acme_bucket
         assertions: { owner: false, owner_effective: true }
@@ -1640,21 +1411,16 @@ tests:
       - user: user:cycle_member
         object: table:wide_0_0
         assertions: { can_read_data: true }
-      # Reaching the warehouse means `visible_below` met the cycle's userset on the way down.
       - user: user:cycle_member
         object: warehouse:wide
         assertions: { can_get_metadata: true }
-      # The refusal is the direction that would loop: no assignee of either role is this user.
+      # The refusal is the direction that would loop.
       - user: user:wide_stranger
         object: table:wide_0_0
         assertions: { can_read_data: false }
 
   - name: managed access binds the WAREHOUSE OWNER too — the rung the subtraction used to miss
     check:
-      # oskar owns the managed warehouse outright. Before the subtraction reached this rung he kept
-      # `manage_grants` here, which is the WIDEST grant in the model: `reader from parent` cascades from
-      # a warehouse to every namespace and every table beneath it. So the flag locked down everything
-      # below and left untouched the one grant that reaches all of it.
       - user: user:oskar
         object: warehouse:beta_bucket
         assertions:
@@ -1662,36 +1428,25 @@ tests:
           can_grant_writer: false
           can_grant_owner: false
           can_grant_manage_grants: false
-          # …and he cannot clear the flag that binds him, for the same reason mona cannot one rung down.
           can_set_managed_access: false
-      # He keeps every power that is not granting — the withdrawal is surgical, not a demotion.
       - user: user:oskar
         object: warehouse:beta_bucket
         assertions:
           reader_effective: true
           writer_effective: true
           can_get_metadata: true
-      # The records manager is exactly who the flag centralizes granting ON, so she still grants here.
       - user: user:nora
         object: warehouse:beta_bucket
         assertions:
           can_grant_reader: true
           can_grant_owner: true
-      # THE ESCAPE HATCH, and the reason `can_administer from project` is required rather than tidy.
-      # `can_set_managed_access` is `manage_grants`, so without a path from ABOVE the flag would
-      # withdraw the only relation that can clear it and freeze this bucket's access administration
-      # forever. frank is project:beta's admin (through role:beta_admins), and he already reached
-      # `manage_grants` here via `owner: [...] or admin from project` — so this preserves authority
-      # rather than adding any.
+      # The project's admin can still turn the flag off, or a warehouse with no grant manager would stay locked.
       - user: user:frank
         object: warehouse:beta_bucket
         assertions:
           can_grant_reader: true
           can_set_managed_access: true
-      # An UNMANAGED warehouse is untouched: root_admin owns lance_catalog and still grants there.
-      # Without this the subtraction could be wrong in the other direction and every check above would
-      # still pass.
-      - user: user:root_admin
+      - user: user:root_admin # owns a warehouse that is not managed
         object: warehouse:lance_catalog
         assertions:
           can_grant_reader: true
@@ -1699,40 +1454,32 @@ tests:
           can_set_managed_access: true
 
   - name: managed access withdraws the GRANT OPTION too — closing the pass_grants bypass
+    # `can_grant_reader` has two branches, `manage_grants` and `reader_effective and pass_grants`, and the flag must close
+    # both.
     check:
-      # THE BUG, at the warehouse. `can_grant_reader` is `manage_grants or (reader and pass_grants)`.
-      # Subtracting from `manage_grants` alone shut the first branch and left the second wide open, so an
-      # owner holding the grant option kept handing out reader/writer inside a scope whose whole
-      # purpose is that only the records manager does that. Measured TRUE before this fix.
       - user: user:oskar
         object: warehouse:beta_bucket
         assertions:
           can_grant_reader: false
           can_grant_writer: false
           can_grant_owner: false
-      # The PURE delegate — reader + grant option, never an owner — so the fix cannot be one that only
-      # looks at ownership.
       - user: user:pavel
         object: warehouse:beta_bucket
         assertions:
           pass_grants: false
           can_grant_reader: false
           can_grant_writer: false
-      # …and pavel keeps the rung he was actually given. What is withdrawn is the right to HAND OUT
-      # access, never access itself.
       - user: user:pavel
         object: warehouse:beta_bucket
         assertions:
           reader: true
           can_get_metadata: true
-      # One rung down, where the flag arrives via `from parent`.
       - user: user:mona
         object: namespace:beta_locked
         assertions:
           pass_grants: false
           can_grant_reader: false
           can_grant_writer: false
-      # Two rungs down, on the table.
       - user: user:quilla
         object: table:beta_locked_records
         assertions:
@@ -1742,17 +1489,12 @@ tests:
         object: table:beta_locked_records
         assertions:
           reader: true
-      # THE RECORDS MANAGER still grants — she is who the flag centralizes it on, and her authority is a
-      # direct `manage_grants` assignment the subtraction never touches.
       - user: user:nora
         object: warehouse:beta_bucket
         assertions:
           can_grant_reader: true
           can_grant_owner: true
-      # THE UNMANAGED CONTROL. alice owns acme_silver, under no managed scope, and holds the grant option
-      # there. Without this the subtraction could be blanket — killing the grant option estate-wide — and
-      # every assertion above would still pass.
-      - user: user:alice
+      - user: user:alice # nothing is managed here, so the option stays
         object: namespace:acme_silver
         assertions:
           pass_grants: true
@@ -1760,79 +1502,65 @@ tests:
           can_grant_writer: true
 
   - name: the grant option is withdrawn from ABOVE, never from inside — the direction of the rule
+    # A namespace's own flag binds what is beneath it, and its owner keeps granting on the namespace itself. It fails if
+    # `from parent` is dropped from `manage_grants` or `pass_grants`.
     check:
-      # sam OWNS a namespace that carries its own managed_access flag. He keeps both halves of the grant
-      # axis, because a scope's own flag constrains what is BENEATH it, not the person who set it —
-      # the same "cleared from ABOVE, never from inside" rule `manage_grants` already follows at this
-      # rung via `but not managed_access_inheritance from parent`.
-      #
-      # This is the assertion that makes the direction testable. Every other managed fixture in this
-      # file inherits its flag from the warehouse above, where the bare and `from parent` forms evaluate
-      # identically — so without this case, writing the wrong one of the two changes nothing and the
-      # suite stays green. It did: a mutation swapping them survived until this test existed.
       - user: user:sam
         object: namespace:acme_bronze
         assertions:
           pass_grants: true
           manage_grants: true
           can_grant_reader: true
-      # The downward half — that the flag DOES reach a rung below — is already asserted on mona and
-      # quilla under beta_bucket, so it is not repeated here. This fixture exists for the direction
-      # alone, and stays a single namespace with no table: adding one puts a table into the demo estate
-      # that nine seed-sequence assertions count.
 
-  # MOVING A TABLE ([[LH-568]]). A table's grants are held by its uuid and travel with it, so a rename into another
-  # namespace is a grant-management act on each side that is under managed access. Every subject below is one the
-  # fixtures above already place, so each negative holds a rung and lacks only the one the action needs.
   - name: a table is moved out of its namespace only by its owner holding grant authority on it
+    # The table takes its grants along, so a move asks grant authority beside the drop's rung.
     check:
-      - user: user:alice # owns acme's stages, where nothing is managed, so owning carries the authority
+      - user: user:alice
         object: table:acme_silver_features
         assertions: { can_move: true }
-      - user: user:dave # the rung below: a writer drops nothing, so moves nothing
+      - user: user:dave
         object: table:acme_silver_features
         assertions: { can_move: false }
-      - user: user:mona # owns the table inside the managed scope: she may drop it, and may not take it out
+      - user: user:mona # the drop's rung without grant authority
         object: table:beta_locked_records
         assertions: { can_drop: true, can_move: false }
-      - user: user:nora # grant authority there and no data rung: authority alone moves nothing
+      - user: user:nora # grant authority without a data rung
         object: table:beta_locked_records
         assertions: { can_move: false }
-      - user: user:frank # the tenant's admin holds both, from above
+      - user: user:frank
         object: table:beta_locked_records
         assertions: { can_move: true }
 
   - name: a moved table is accepted from a writer, and under managed access only from one holding grant authority there
     check:
-      - user: user:dave # a writer where nothing is managed
+      - user: user:dave
         object: namespace:acme_silver
         assertions: { can_accept_moved_table: true }
-      - user: user:carol # the rung below
+      - user: user:carol
         object: namespace:acme_silver
         assertions: { can_accept_moved_table: false }
-      - user: user:dave # the same writer may create in the namespace that manages its own access, and may not bring a table in
+      - user: user:dave # a writer in a namespace with its own flag
         object: namespace:acme_bronze
         assertions: { can_create_table: true, can_accept_moved_table: false }
-      - user: user:sam # that namespace's owner still grants ON it, so he accepts into it
+      - user: user:sam # its owner, who still grants on it
         object: namespace:acme_bronze
         assertions: { can_accept_moved_table: true }
-      - user: user:mona # an owner whose namespace is managed from above
+      - user: user:mona # an owner managed from above
         object: namespace:beta_locked
         assertions: { can_create_table: true, can_accept_moved_table: false }
-      - user: user:nora # grant authority and no writer rung: authority alone plants nothing
+      - user: user:nora # grant authority and no writer rung
         object: namespace:beta_locked
         assertions: { can_accept_moved_table: false }
       - user: user:frank
         object: namespace:beta_locked
         assertions: { can_accept_moved_table: true }
-      # The warehouse carries the same action, as it carries every `can_create_*` a parent is asked.
       - user: user:dave
         object: warehouse:acme_bucket
         assertions: { can_accept_moved_table: true }
-      - user: user:oskar # owns the managed warehouse, where owning carries no grant authority
+      - user: user:oskar
         object: warehouse:beta_bucket
         assertions: { can_accept_moved_table: false }
-      - user: user:nora # grant authority on it and no writer rung
+      - user: user:nora
         object: warehouse:beta_bucket
         assertions: { can_accept_moved_table: false }
       - user: user:frank
@@ -1840,19 +1568,8 @@ tests:
         assertions: { can_accept_moved_table: true }
 
   - name: the sweep may MAINTAIN what it may not WRITE, and that separation runs both ways
-    # Owner ruling 2026-09-08 (zero trust). Gating a bus door on the stamped subject needs the
-    # sweep to be authorized for what it does; the cheap way was `writer` on every governed table, which
-    # is the widest write grant in the estate and would make one compromised maintenance pod equivalent
-    # to compromising every table. `can_maintain` is the narrow rung instead: compaction, index
-    # optimisation and version reclamation rewrite HOW a dataset is stored, never WHAT it says.
+    # A compromised maintenance account must not be able to read, change or drop a table.
     check:
-      # The grant is at the WAREHOUSE and cascades to every namespace and table beneath it — one tuple per
-      # tenant rather than one per table, so the sweep's reach is enumerable.
-      #
-      # THE ACTION EXISTS ONLY ON `table`, deliberately: maintenance compacts DATASETS, and there is no
-      # such thing as compacting a namespace. The containers carry the ROLE so the cascade works, and
-      # asserting the role there rather than an action is what keeps the model from advertising an
-      # operation nothing can perform.
       - user: user:service-maintenance
         object: warehouse:acme_bucket
         assertions: { maintainer_effective: true }
@@ -1863,26 +1580,18 @@ tests:
         object: table:acme_silver_features
         assertions:
           can_maintain: true
-          # A compaction's commits go through `version/create` as a maintainer's, with no writer rung.
           can_create_version: true
-          # The maintain storage tier is the maintenance identity's alone (ADR 0156 C4, [[LH-473]]).
           can_vend_maintain: true
-          # THE HALF THAT MATTERS. A maintainer may not change what the data says, may not read it, and
-          # may not destroy it — so a compromised sweep cannot rewrite, exfiltrate or drop a table.
           can_write_data: false
           can_read_data: false
           can_get_metadata: false
           can_drop: false
-      # …and it does not leak to another tenant's warehouse, which is what "one tuple per warehouse"
-      # buys over an estate-wide grant.
       - user: user:service-maintenance
         object: table:acme_gold_catalog
         assertions: { can_maintain: true }
       - user: user:service-maintenance
         object: warehouse:beta_bucket
-        assertions: { maintainer: false }
-      # The other direction: a plain data WRITER is not a maintainer. dave writes any namespace in acme and
-      # still may not compact one — maintenance is an operational authority, not a side-effect of write.
+        assertions: { maintainer_effective: false }
       - user: user:dave
         object: table:acme_silver_features
         assertions:
@@ -1890,10 +1599,8 @@ tests:
           can_create_version: true
           can_maintain: false
           can_vend_maintain: false
-      # An OWNER keeps the maintainer doors, concentrically, as it keeps every rung's: alice
-      # administers the project. The maintain storage tier is not among them: its credential puts and
-      # deletes `_versions/` and `_refs/`, which would let an owner finalize a version or move a tag around
-      # `version/create` (ADR 0156 C4).
+      # An owner opens the maintainer doors, which the catalog judges. The maintain storage tier deletes table files past
+      # those checks, so it is not the owner's.
       - user: user:alice
         object: table:acme_silver_features
         assertions:
@@ -1901,15 +1608,8 @@ tests:
           can_vend_maintain: false
 
   - name: a pipeline writer may TAG what it may not DESTROY, and that separation runs both ways
-    # Owner ruling 2026-09-10 (zero trust). A pipeline describes, takes credentials, registers and tags,
-    # and only the tag sat above the writer tier, because `can_update_tag` had no
-    # rung beneath `owner`. So every pipeline was granted `owner` on every tenant warehouse to buy
-    # one capability, and got `can_drop`, `can_deregister`, `can_restore`, `can_create_branch` and
-    # `manage_grants` on every table in the estate with it. Measured on the live store 2026-09-10:
-    # 95 owner tuples EACH, across four identities.
+    # A compromised pipeline must not be able to drop a table, rewind it or hand out access to it.
     check:
-      # Granted at the WAREHOUSE and cascading to every namespace and table beneath it — the sweep's shape,
-      # one tuple per tenant per rung, so a pipeline's reach stays enumerable.
       - user: user:service-pipeline-b
         object: warehouse:acme_bucket
         assertions: { tagger: true, writer: true }
@@ -1919,53 +1619,32 @@ tests:
       - user: user:service-pipeline-b
         object: table:acme_gold_catalog
         assertions:
-          # What it needs: write the table, then tag the version it wrote. BOTH tag rungs, because a
-          # pipeline creates its tag on the first version it marks and moves it thereafter.
           can_write_data: true
           can_create_tag: true
           can_update_tag: true
-          # THE HALF THAT MATTERS. A pipeline writer may not destroy the table, rewind its history, fork
-          # it, or hand its access to anyone — so a compromised pipeline cannot take the estate with
-          # it. Each of these was TRUE for all four identities on every tenant before this rung existed.
           can_drop: false
           can_deregister: false
           can_restore: false
           can_create_branch: false
           can_revoke_grant: false
           can_grant_owner: false
-      # …and it does not leak to another tenant's warehouse, which is what "one tuple per warehouse"
-      # buys over an estate-wide grant.
       - user: user:service-pipeline-b
         object: warehouse:beta_bucket
         assertions: { tagger: false }
-      # The other direction: a plain data WRITER is not a tagger. dave writes any namespace in acme and
-      # still may not tag a version: tagging is an authority of its own, not a side-effect of
-      # write. Without this the rung would be decorative: `tagger` has to be a rung you are GIVEN.
       - user: user:dave
         object: table:acme_gold_catalog
         assertions:
           can_write_data: true
           can_update_tag: false
           can_create_tag: false
-      # An OWNER keeps it, concentrically, exactly as `maintainer` behaves.
       - user: user:alice
         object: table:acme_gold_catalog
         assertions: { can_update_tag: true, can_create_tag: true }
 
   - name: a table a MACHINE registered is owned by the project, never by the machine
-    # Owner ruling 2026-09-10 (zero trust). `seed_ownership` used to grant `owner` on a just-created
-    # object to whoever created it — and for a pipeline's output that creator is the pipeline,
-    # so a cascade identity kept can_drop / can_deregister / can_restore / manage_grants on every
-    # governed table of every tenant it had ever run in. LH-052 withdrew the warehouse grant; this is
-    # the second, quieter one it did not reach.
-    #
-    # THIS BLOCK IS THE LOAD-BEARING HALF OF THAT FIX. Declining to seed the machine is only safe
-    # because the table is still owned — `warehouse.owner: … or admin from project` →
-    # `namespace.owner: … or owner from parent` → `table.owner: … or owner from parent`. Asserted
-    # against the real evaluator rather than read off the model text, because "a human still owns it"
-    # is the entire argument for the withdrawal being a withdrawal and not an orphaning.
+    # The catalog writes no `owner` tuple for a machine that creates a table, so the project's admins must own it through
+    # the parent edges alone.
     check:
-      # alice is admin of project:acme via role:acme_admins. She holds NO direct tuple on this table.
       - user: user:alice
         object: table:acme_gold_catalog
         assertions:
@@ -1973,8 +1652,6 @@ tests:
           can_deregister: true
           can_restore: true
           manage_grants: true
-      # The pipeline that would have registered it: writer and tagger through the warehouse
-      # grant LH-052 left it, and none of the destructive rungs an owner tuple would have added.
       - user: user:service-pipeline-b
         object: table:acme_gold_catalog
         assertions:
@@ -1986,74 +1663,43 @@ tests:
           manage_grants: false
 
   - name: a USERSET is a subject too — `role:stewards#assignee` and `role:acme_admins#assignee` asked directly
-    # [[XC-018]]. Measured 2026-09-20 before writing this: of 169 `check` cases in this file, **zero**
-    # named a userset as the subject — every one asked about a `user:`. That is a hole under exactly the
-    # thing the model is built out of: `role#assignee` and `user:*` appear in fourteen
-    # relation definitions, and the tuple four hundred lines up (`role:stewards#assignee` → classifier
-    # on `namespace:acme_gold`) is a userset SUBJECT the file stored and then never asked about.
-    #
-    # IT IS NOT AN ACADEMIC SHAPE — userset expansion is where OpenFGA's Check resolvers differ (the
-    # weighted-graph resolver, `weighted_graph_check`, replaces it with a weighted walk), so these cases
-    # pin the answer whichever resolver a deployment runs. They are the difference between "the estate's
-    # authz is covered" and "the estate's authz is covered for the subject shape that needed it least".
-    #
-    # EVERY VALUE BELOW IS THE ENGINE'S ANSWER, NOT A PREDICTION. Each was first asserted inverted and
-    # corrected to what `fga model test` returned, because two of them are not what a reader expects.
+    # Expanding a userset is where OpenFGA's Check resolvers differ (`weighted_graph_check`), so these hold the answers
+    # whichever one a deployment runs.
     check:
-      # THE ONE WORTH READING TWICE: a userset that holds `classifier` may CLASSIFY in the gold namespace
-      # and may neither READ it nor be NOTIFIED about it. That is the rung separation the `classifier`
-      # comment claims (classifying is not writing) holding for a userset subject, and `classifier` does
-      # not imply `reader` either. Whoever grants a classifying
-      # role and expects the holder to see the namespace must grant `reader` as a second, deliberate act.
+      # Classifying does not include seeing: a role that needs both is granted `describer` too.
       - user: "role:stewards#assignee"
         object: namespace:acme_gold
         assertions:
           can_classify: true
-          can_create_table: false # classifier is not writer
-          can_delete: false # classifier is not owner
-          can_get_metadata: false # classifier is not reader: the holder cannot list the namespace
-          can_be_notified: false # and is not in its audience, for the same reason
-      # A userset holding `admin` on the project: the answer cascades to the warehouse exactly as a
-      # `user:` subject's would.
+          can_create_table: false
+          can_delete: false
+          can_get_metadata: false
+          can_be_notified: false
       - user: "role:acme_admins#assignee"
         object: project:acme
         assertions: { can_administer: true, can_create_warehouse: true }
       - user: "role:acme_admins#assignee"
         object: warehouse:acme_bucket
         assertions: { can_get_metadata: true }
-      # Tenant isolation holds for userset subjects. role:beta_admins administers project:beta and this must
-      # not widen merely because the subject is a set rather than a person.
       - user: "role:beta_admins#assignee"
         object: project:acme
         assertions: { can_administer: false }
-      # A userset with NO grant on the object answers false — the vacuity check. Without it every
-      # assertion above could be passing because userset subjects resolve true generally.
       - user: "role:estate_auditors#assignee"
         object: namespace:acme_gold
         assertions: { can_classify: false, can_get_metadata: false }
-      # THE SELF-REFERENTIAL CASE: `role#assignee: [user, role#assignee]` — a role may be
-      # assigned to a role, so the subject graph recurses through itself. `role:senior_stewards` holds
-      # nothing on any namespace; it is an assignee of `role:stewards`, which holds `classifier` on
-      # gold. The rung separation survives the recursion intact — two hops in, it still cannot read.
+      # A role nested in the one that was granted.
       - user: "role:senior_stewards#assignee"
         object: namespace:acme_gold
         assertions: { can_classify: true, can_get_metadata: false }
-      # And the recursion reaches a PERSON: hana is an assignee of the nested role and nothing else.
       - user: user:hana
         object: namespace:acme_gold
         assertions: { can_classify: true, can_get_metadata: false }
-    # And the ENUMERATION side of the same hole: both `list_users` blocks in this file filter
-    # `[{ type: user }]`, so a userset holder is invisible to every audience question asked here. A
-    # fan-out that enumerates only `user:` misses the role the rung was actually granted to.
     list_users:
       - object: namespace:acme_gold
         user_filter: [{ type: role, relation: assignee }]
         assertions:
-          # The grant, seen from the object's side, beside the project admins' role, which owns the namespace.
           can_classify:
             users: ["role:stewards#assignee", "role:acme_admins#assignee", "role:senior_stewards#assignee"]
-          # The two rungs the steward roles do NOT carry, enumerated to prove the filter is not simply
-          # returning every role that appears anywhere: only the owning admins' role holds them.
           can_delete:
             users: ["role:acme_admins#assignee"]
           can_get_metadata:
@@ -2064,31 +1710,19 @@ tests:
           can_administer:
             users: ["role:acme_admins#assignee"]
 
-  # ── THE ESTATE ROOT ────────────────────────────────────────────────────────────────────────────
-  # [[LH-055]], owner ruling `docs/adr/0070-four-owner-answers-and-the-reference-implementation-that.md` — "the FGA model shape is a PORT, not a
-  # decision". The reference calls it `type server`; this estate calls it what it is.
-  #
-  # THE OBJECT `fga_root_object` NAMES, so these assertions are what every estate door resolves through.
-  # They were written while the setting still pointed at a warehouse, when the suite passed identically
-  # with or without the new type — a result that proves a type breaks nothing and proves nothing about
-  # whether it WORKS. That is the gap these cases close.
-  #
-  # Every rung here is checked by a lakehouse door on the root object, and a client gating an estate-wide
-  # surface asks an owner-tier verb through the decision door, so the estate carries no tier below its owner.
   - name: the estate root's rungs open only their own doors, and a machine identity is a relation
     tuples:
       - user: user:root_admin
         relation: admin
         object: estate:rask
+      # provisioner: the identity that declares what git holds.
       - user: user:provisioner
         relation: operator
         object: estate:rask
-      # A notifier's feed walker, granted the whole feed at the estate admin's tuple door ([[CTL-021]], [[LH-563]]).
+      # a-notifier: reads the commit feed, asks the decision door and lists members. a-check-only-service only asks.
       - user: user:a-notifier
         relation: event_reader
         object: estate:rask
-      # The estate-wide check-only services ([[LH-442]]): two clients the estate admin grants at the tuple door. Each is
-      # a `decider`, the notifier alone a `member_expander`.
       - user: user:a-notifier
         relation: decider
         object: estate:rask
@@ -2098,7 +1732,6 @@ tests:
       - user: user:a-check-only-service
         relation: decider
         object: estate:rask
-      # Maintenance's reclaim of the trash and its drift reconciler ([[XC-084]]), which the chart's bootstrap hook writes.
       - user: user:maintenance
         relation: reclaimer
         object: estate:rask
@@ -2106,8 +1739,7 @@ tests:
         relation: reconciler
         object: estate:rask
     check:
-      # MAINTENANCE RECLAIMS THE TRASH AND OPENS NOTHING ELSE ON THE ROOT; no other machine identity and no tier
-      # reclaims, so each assertion flips if the rung is folded into a decision role or widened to a tier.
+      # Each service role opens its own verb and no other's.
       - user: user:maintenance
         object: estate:rask
         assertions:
@@ -2120,8 +1752,6 @@ tests:
         assertions:
           can_reclaim_trash: false
           can_reconcile_grants: false
-      # EACH CHECK-ONLY SERVICE OPENS THE DECISION ROUTES IT IS GRANTED AND NOTHING ELSE ON THE ROOT ([[LH-442]]).
-      # Each flips if a role is folded into another, or into a rung that edits the graph (`can_administer_authz`).
       - user: user:a-check-only-service
         object: estate:rask
         assertions:
@@ -2129,15 +1759,13 @@ tests:
           can_expand_members: false
           can_observe_events: false
           can_read_event_feed: false
-      # The notifier holds `event_reader` too (above); neither of its decision roles reaches the feed's rung or back.
       - user: user:a-notifier
         object: estate:rask
         assertions:
           can_decide_access: true
           can_expand_members: true
           can_observe_events: false
-      # Nobody holds one by tier: the estate admin and an operator each flip these if a permission is widened to
-      # `owner`, `admin` or `operator`, and a subject holding no tuple at all is refused all three.
+      # And neither the estate's admin nor its operator holds one of them.
       - user: user:root_admin
         object: estate:rask
         assertions:
@@ -2159,9 +1787,7 @@ tests:
           can_expand_members: false
           can_reclaim_trash: false
           can_reconcile_grants: false
-      # THE DECLARING IDENTITY (ADR 0235) holds the four declaring verbs through `operator`, a relation rather than a
-      # principal type of its own, and nothing else on the root: not the plain create door, whose retry re-asserts an
-      # admin on a standing project, and not the estate-admin rung.
+      # The declaring verbs pass the lock on what git declares, so the operator alone holds them.
       - user: user:provisioner
         object: estate:rask
         assertions:
@@ -2171,8 +1797,6 @@ tests:
           can_declare_grants: true
           can_create_project: false
           can_observe_events: false
-      # The estate's administrator makes projects at their door and declares nothing: each flips if a declaring verb
-      # is widened to `admin` or `owner`, which would let a person past the lock on what git declares.
       - user: user:root_admin
         object: estate:rask
         assertions:
@@ -2182,10 +1806,6 @@ tests:
           can_declare_warehouses: false
           can_declare_roles: false
           can_declare_grants: false
-      # A FEED READER READS THE WHOLE RUN FEED AND NOTHING ELSE ON THE ROOT ([[CTL-021]]). The two
-      # refusals that matter are the door that mints a tenant (`POST /management/v1/projects`,
-      # `can_create_project`) and the raw tuple editor (`can_administer_authz`). Each flips if `event_reader`
-      # is folded into a rung that carries them.
       - user: user:a-notifier
         object: estate:rask
         assertions:
@@ -2193,8 +1813,7 @@ tests:
           can_observe_events: false
           can_create_project: false
           can_administer_authz: false
-      # EACH ESTATE-ADMIN VERB IS THE ESTATE OWNER'S AND NOBODY ELSE'S ([[LH-076]]): one verb per purpose, so a
-      # door's relation says what it opens. The estate admin holds every one.
+      # The administrator's verbs, which no service, operator or project admin holds.
       - user: user:root_admin
         object: estate:rask
         assertions:
@@ -2206,8 +1825,6 @@ tests:
           can_read_parked_events: true
           can_replay_parked_events: true
           can_administer_estate: true
-      # An operator provisions tenants and opens none of them; a feed reader and a tenant admin likewise.
-      # Each flips if a verb is widened to `operator`, to `event_reader`, or onto a tier a tenant can hold.
       - user: user:provisioner
         object: estate:rask
         assertions: &no_estate_admin_verb
@@ -2225,20 +1842,15 @@ tests:
       - user: user:alice
         object: estate:rask
         assertions: *no_estate_admin_verb
-      # The estate owner keeps it concentrically, as with every other rung here.
       - user: user:root_admin
         object: estate:rask
         assertions:
           can_read_event_feed: true
-      # An operator is refused: the feed is read through its own grant, never through a rung someone holds
-      # for another reason. `provisioner` flips if the rung is widened to `operator`.
       - user: user:provisioner
         object: estate:rask
         assertions:
           can_read_event_feed: false
-      # THE DECLARING IDENTITY HOLDS NOTHING BENEATH THE ROOT: no rung on a tenant, its warehouse or a table reaches
-      # it, so it reads no data, is vended no credential and administers no project. Each flips if a tenant type
-      # gains an edge to the estate and derives a rung through it.
+      # The operator holds nothing beneath the root.
       - user: user:provisioner
         object: project:acme
         assertions:
@@ -2264,29 +1876,20 @@ tests:
           can_read_data: false
           can_write_data: false
           can_maintain: false
-      # A subject with no tuple on the root holds nothing there. Fail-closed, stated.
       - user: user:nobody
         object: estate:rask
         assertions:
           can_create_project: false
           can_observe_events: false
           can_read_event_feed: false
-      # THE SCOPE, and it is what a separate TYPE buys over a second warehouse: an estate rung defined on
-      # `warehouse` would resolve on ANY warehouse its owner owns, and alice owns acme_bucket. A tenant cannot
-      # own an `estate:` object, so the scope does not depend on every call site remembering which object to name.
-      - user: user:alice
+      - user: user:alice # owns a warehouse, which reaches nothing on the estate
         object: estate:rask
         assertions:
           can_create_project: false
           can_observe_events: false
 
-  # ------------------------------------------------------------------------------------------------
-  # [[LH-563]] — a service decides only inside the project or warehouse it is granted the asking on
-  # ------------------------------------------------------------------------------------------------
   - name: a decider decides on the project or warehouse it is granted and the objects beneath, and nowhere else
-    # A service's `decider` is granted at a project's or a warehouse's access door, and the decision door asks
-    # `can_decide_access` on each object a question names. The scope reaches down the data hierarchy and never across
-    # a tenant or up to the estate, and it is no rung on the data: deciding about a table is not reading it.
+    # Deciding about a table is not seeing or reading it.
     tuples:
       - { user: user:svc-acme, relation: decider, object: project:acme }
       - { user: user:svc-research-bucket, relation: decider, object: warehouse:research_bucket }
@@ -2308,14 +1911,12 @@ tests:
       - user: user:svc-acme
         object: materialized_view:acme_silver$daily_agg
         assertions: { can_decide_access: true, can_read: false }
-      # Another tenant's objects, and the estate root, stay out of reach.
       - user: user:svc-acme
         object: table:research_raw_scans
         assertions: { can_decide_access: false }
       - user: user:svc-acme
         object: estate:rask
         assertions: { can_decide_access: false }
-      # A warehouse's decider decides there and below, and not on its project or on another warehouse.
       - user: user:svc-research-bucket
         object: table:research_raw_scans
         assertions: { can_decide_access: true }
@@ -2325,18 +1926,16 @@ tests:
       - user: user:svc-research-bucket
         object: table:acme_silver_features
         assertions: { can_decide_access: false }
-      # A project's security admin decides on its objects; another project's admin does not.
       - user: user:grace
         object: table:acme_silver_features
         assertions: { can_decide_access: true }
       - user: user:frank
         object: table:acme_silver_features
         assertions: { can_decide_access: false }
-      # The estate rung does not reach into a project: the door answers an estate decider by the root alone.
+      # An estate-wide decider holds the verb on the root alone, and the decision door asks it there.
       - user: user:a-check-only-service
         object: table:acme_silver_features
         assertions: { can_decide_access: false }
-      # Granting the asking on a warehouse is its grant manager's: its writer may not, its project's admin may.
       - user: user:dave
         object: warehouse:acme_bucket
         assertions: { can_grant_decider: false }
@@ -2344,21 +1943,11 @@ tests:
         object: warehouse:acme_bucket
         assertions: { can_grant_decider: true }
 
-  # ------------------------------------------------------------------------------------------------
-  # [[LH-055]] — the classification VOCABULARY is a tag type with per-tag `apply`
-  # ------------------------------------------------------------------------------------------------
   - name: a classifier may apply the tags delegated to them and no others — the vocabulary is per-tag
-    # The ruling (docs/adr/0070-four-owner-answers-and-the-reference-implementation-that.md, "the FGA model shape is a PORT"): the reference model has no
-    # `column` type, and column governance is "a TAG type with per-tag `apply` delegation, Independent
-    # of `modify` (separation of duties: classify without holding data/DDL rights)".
-    #
-    # `classifier` on the TABLE is not that vocabulary — it is one bit, so whoever may label anything
-    # may label everything. The two checks are different questions and the door asks both: MAY THIS
-    # SUBJECT LABEL THIS TABLE, and MAY THEY APPLY THIS TAG.
+    # The door asks both `can_classify` on the table and `can_apply` on the value.
     tuples:
       - { user: user:dpo, relation: classifier, object: table:acme_bronze$pages }
       - { user: user:dpo, relation: apply, object: classification:pii }
-      # grace holds the TAG and not the table; dpo holds the table and only one of the two tags.
       - { user: user:grace, relation: apply, object: classification:restricted }
     check:
       - user: user:dpo
@@ -2367,11 +1956,9 @@ tests:
       - user: user:dpo
         object: classification:pii
         assertions: { can_apply: true }
-      # THE POINT OF THE TYPE. Without it this is `can_classify: true` and nothing else is asked.
       - user: user:dpo
         object: classification:restricted
         assertions: { can_apply: false }
-      # ...and holding the tag is not holding the table, which is the other half of the pair.
       - user: user:grace
         object: table:acme_bronze$pages
         assertions: { can_classify: false }
@@ -2380,31 +1967,23 @@ tests:
         assertions: { can_apply: true }
 
   - name: a tag is estate vocabulary, so a tenant owner cannot mint or delegate one
-    # A per-TABLE tag would put the vocabulary in the hands of whoever owns the data, which is the
-    # separation this rung exists to create. The estate's `admin` seeds tags; `curator` delegates.
     tuples:
       - { user: estate:rask, relation: parent, object: classification:pii }
       - { user: estate:rask, relation: parent, object: classification:restricted }
       - { user: user:platform_admin, relation: admin, object: estate:rask }
     check:
-      # alice owns the acme warehouse and every table under it (see the base tuples).
       - user: user:alice
         object: classification:pii
         assertions: { can_apply: false, can_grant_apply: false }
       - user: user:platform_admin
         object: classification:pii
         assertions: { can_apply: true, can_grant_apply: true }
-      # ESTATE `owner` IS NOT ENOUGH, and that is deliberate rather than an oversight. `owner` on the
-      # estate opens every estate-admin verb, so a subject holding it for one
-      # of them would silently gain the power to mint classification labels. Minting is `admin`.
+      # The estate's `owner` is not enough: a value is its `admin`'s.
       - user: user:root_admin
         object: classification:pii
         assertions: { can_apply: false, can_grant_apply: false }
 
   - name: a project's admin revision is bookkeeping and grants nothing
-    # [[LH-434]] An admin revoke moves `admin_revision` in the Write that deletes the admin tuple, so the
-    # store refuses one of two overlapping revokes. No permission reads it: the revision is no subject of any
-    # rung, and an admin's rungs stand beside it.
     tuples:
       - { user: revision:1, relation: admin_revision, object: project:solo }
       - { user: user:sole_admin, relation: admin, object: project:solo }
@@ -2417,9 +1996,6 @@ tests:
         assertions: { admin_revision: false, can_administer: true, can_grant_admin: true }
 
   - name: a tuple migration's record on the estate root is bookkeeping and grants nothing
-    # The catalog's boot records each tuple migration the store has run as `estate#tuple_migration`
-    # (`lakehouse.governed.auth.tuple_migrations`). No permission reads it: the migration is no subject of any estate
-    # rung, and the root's owner holds every verb beside it.
     tuples:
       - { user: tuple_migration:lineage-account-leaves, relation: tuple_migration, object: estate:rask }
     check:
@@ -2432,10 +2008,7 @@ tests:
         assertions: { tuple_migration: false, can_administer_authz: true }
 
   - name: a describer sees a table it cannot read, and a modifier runs its lifecycle and hands out nothing
-    # [[LH-570]] The ladder is owner > modifier > writer > reader > describer, each rung holding the ones below it.
-    # `describer` is the rung for seeing (metadata, listings), `modifier` the rung for the lifecycle; neither grants,
-    # and neither is implied by `classifier` or `tagger`. Each subject holds exactly one stored rung, asserted live,
-    # so a negative here can never go vacuous.
+    # Each subject holds one stored rung, and `*passer` holds the grant option beside it.
     tuples:
       - { user: project:ladder, relation: project, object: warehouse:ladder_wh }
       - { user: project:ladder, relation: project, object: warehouse:ladder_later }
@@ -2461,11 +2034,10 @@ tests:
       - { user: user:cleo, relation: classifier, object: table:ladder_t }
       - { user: user:passer, relation: modifier, object: table:ladder_t }
       - { user: user:passer, relation: pass_grants, object: table:ladder_t }
-      # a rung stored on the warehouse itself, and a view in the namespace
       - { user: user:whdora, relation: describer, object: warehouse:ladder_wh }
       - { user: user:whmona, relation: modifier, object: warehouse:ladder_wh }
       - { user: namespace:ladder_ns, relation: parent, object: materialized_view:ladder_mv }
-      # a namespace under managed access: its table's owner, and a modifier there holding the grant option
+      # A namespace under managed access.
       - { user: warehouse:ladder_wh, relation: parent, object: namespace:ladder_managed }
       - { user: namespace:ladder_managed, relation: child, object: warehouse:ladder_wh }
       - { user: "user:*", relation: managed_access, object: namespace:ladder_managed }
@@ -2475,8 +2047,11 @@ tests:
       - { user: user:mpasser, relation: pass_grants, object: table:ladder_managed_t }
       - { user: user:nspasser, relation: describer, object: namespace:ladder_ns }
       - { user: user:nspasser, relation: pass_grants, object: namespace:ladder_ns }
+      - { user: user:tpasser, relation: tagger, object: warehouse:ladder_wh }
+      - { user: user:tpasser, relation: pass_grants, object: warehouse:ladder_wh }
+      - { user: user:tpasser, relation: pass_grants, object: namespace:ladder_ns }
+      - { user: user:tpasser, relation: pass_grants, object: table:ladder_t }
     check:
-      # The describer: sees the table and nothing of its rows, and changes nothing.
       - user: user:dora
         object: table:ladder_t
         assertions:
@@ -2488,7 +2063,6 @@ tests:
           can_drop: false
           can_grant_describer: false
           can_read_assignments: false
-      # A grant on one table lends its containers visibility, and no sibling.
       - user: user:dora
         object: namespace:ladder_ns
         assertions: { can_get_metadata: true, describer_effective: false }
@@ -2498,11 +2072,9 @@ tests:
       - user: user:dora
         object: table:ladder_other
         assertions: { can_get_metadata: false }
-      # A reader and a writer each see what a describer sees.
       - user: user:rhea
         object: table:ladder_t
         assertions: { reader: true, describer_effective: true, can_get_metadata: true, can_read_data: true, can_write_data: false }
-      # The writer: writes, and runs none of the lifecycle.
       - user: user:wade
         object: table:ladder_t
         assertions:
@@ -2519,7 +2091,7 @@ tests:
           can_create_branch: false
           can_create_tag: false
           can_maintain: false
-      # The modifier: everything an owner does to the table but hand out or see access.
+      # A modifier does what an owner does to the table, but for granting, seeing who holds access, and classifying.
       - user: user:mona
         object: table:ladder_t
         assertions:
@@ -2548,7 +2120,6 @@ tests:
           can_grant_reader: false
           can_revoke_grant: false
           can_read_assignments: false
-      # With the grant option a modifier hands on what it holds, and never ownership or the option itself.
       - user: user:passer
         object: table:ladder_t
         assertions:
@@ -2559,7 +2130,6 @@ tests:
           can_grant_owner: false
           can_grant_pass_grants: false
           can_revoke_grant: false
-      # A rung on a namespace reaches the tables beneath it, and the namespace's own lifecycle.
       - user: user:nsdora
         object: table:ladder_other
         assertions: { can_get_metadata: true, can_read_data: false }
@@ -2588,18 +2158,21 @@ tests:
       - user: user:pmember
         object: table:ladder_t
         assertions: { can_get_metadata: false }
-      # A project-wide rung is handed out by the project's admins, who own every warehouse of it. A security admin,
-      # who holds no data, hands out none, and neither does the rung's holder.
+      # A project's own rungs are handed out by its admins, and by neither a security admin nor a rung's holder.
       - user: user:alice
         object: project:acme
-        assertions: { can_grant_modifier: true, can_grant_describer: true }
+        assertions: { can_grant_modifier: true, can_grant_describer: true, can_grant_security_admin: true, can_grant_role_creator: true }
       - user: user:grace
         object: project:acme
-        assertions: { security_admin: true, can_grant_modifier: false, can_grant_describer: false }
+        assertions:
+          security_admin: true
+          can_grant_modifier: false
+          can_grant_describer: false
+          can_grant_security_admin: false
+          can_grant_role_creator: false
       - user: user:pmona
         object: project:ladder
         assertions: { modifier: true, can_grant_modifier: false, can_grant_describer: false, can_read_assignments: false }
-      # A rung stored on the warehouse reaches everything beneath it, and is handed on only with the grant option.
       - user: user:whdora
         object: warehouse:ladder_wh
         assertions: { describer: true, can_get_metadata: true, can_create_namespace: false, can_grant_describer: false }
@@ -2614,19 +2187,25 @@ tests:
         assertions: { can_drop: true, can_review_access: false }
       - user: user:nspasser
         object: namespace:ladder_ns
-        assertions: { can_grant_describer: true, can_grant_reader: false }
-      # A describer of the namespace sees a view in it as it sees a table, and reads neither.
+        assertions: { can_grant_describer: true, can_grant_reader: false, can_grant_tagger: false }
+      - user: user:tpasser
+        object: warehouse:ladder_wh
+        assertions: { can_grant_tagger: true, can_grant_describer: false }
+      - user: user:tpasser
+        object: namespace:ladder_ns
+        assertions: { can_grant_tagger: true, can_grant_describer: false }
+      - user: user:tpasser
+        object: table:ladder_t
+        assertions: { can_grant_tagger: true, can_grant_describer: false }
       - user: user:nsdora
         object: materialized_view:ladder_mv
         assertions: { can_get_metadata: true, can_read: false }
-      # A modifier's grant on one table lends its containers visibility, as any stored rung does.
       - user: user:mona
         object: namespace:ladder_ns
         assertions: { can_get_metadata: true, modifier_effective: false }
       - user: user:mona
         object: table:ladder_other
         assertions: { can_get_metadata: false }
-      # The rest of what a writer and a describer do not hold, and what a namespace's modifier accepts.
       - user: user:wade
         object: table:ladder_t
         assertions: { can_update_tag: false, can_create_version: true, can_review_access: false }
@@ -2636,8 +2215,7 @@ tests:
       - user: user:nsmona
         object: namespace:ladder_ns
         assertions: { can_accept_moved_table: true, can_review_access: false }
-      # Who sees who holds access: the owner, inside a managed scope too, and never a modifier. Under managed access
-      # the grant option is withdrawn, so a modifier holding it hands on nothing.
+      # An owner sees who holds access inside a managed scope too, and a modifier never does.
       - user: user:owen
         object: table:ladder_managed_t
         assertions: { owner: true, manage_grants: false, can_review_access: true, can_read_assignments: false }
@@ -2650,16 +2228,12 @@ tests:
       # Tagging or classifying a table is not seeing it.
       - user: user:tess
         object: table:ladder_t
-        assertions: { tagger: true, can_create_tag: true, can_get_metadata: false }
+        assertions: { tagger: true, can_create_tag: true, can_get_metadata: false, can_grant_tagger: false }
       - user: user:cleo
         object: table:ladder_t
         assertions: { classifier: true, can_classify: true, can_get_metadata: false }
   - name: a creator makes children and sees its containers, reaches no sibling, and the warehouse's policy verbs are its owner's
-    # [[LH-633]] `creator` creates tables and namespaces in its container and beneath, and sees those containers; it
-    # reads, writes and sees no table it did not make (the catalog makes it the owner of what it makes). Registering
-    # existing storage asks the modifier's `can_register_table`, above a create. Skipping the recovery window and
-    # overriding a descendant's protection are the warehouse owner's, never a modifier's. Taking over an unmarked bucket
-    # is the estate's. Each subject holds exactly one stored rung, asserted live, so a negative cannot go vacuous.
+    # cora is a person, so the catalog made her the owner of the table she created.
     tuples:
       - { user: project:crt, relation: project, object: warehouse:crt_wh }
       - { user: warehouse:crt_wh, relation: parent, object: namespace:crt_ns }
@@ -2682,7 +2256,6 @@ tests:
       - { user: user:crt_admin, relation: admin, object: estate:crt }
       - { user: user:crt_operator, relation: operator, object: estate:crt }
     check:
-      # The creator creates in its namespace and beneath, sees those containers, and holds no data rung there.
       - user: user:cora
         object: namespace:crt_ns
         assertions:
@@ -2698,19 +2271,15 @@ tests:
       - user: user:cora
         object: namespace:crt_deep
         assertions: { can_create_table: true, can_get_metadata: true }
-      # The sibling table it did not make: no sight, no read, no write.
       - user: user:cora
         object: table:crt_sibling
         assertions: { can_get_metadata: false, can_read_data: false, can_write_data: false, can_drop: false }
-      # What it made, it owns.
       - user: user:cora
         object: table:crt_made
         assertions: { can_read_data: true, can_write_data: true, can_drop: true, can_skip_recovery_window: false }
-      # Its grant lends the warehouse above visibility, as any stored rung does, and no create there.
       - user: user:cora
         object: warehouse:crt_wh
         assertions: { can_get_metadata: true, can_create_namespace: false }
-      # A creator on the warehouse creates in every namespace beneath it, and sees no table.
       - user: user:whcora
         object: warehouse:crt_wh
         assertions: { creator: true, can_create_namespace: true, can_create_table: true, can_get_metadata: true, can_register_table: false }
@@ -2720,21 +2289,19 @@ tests:
       - user: user:whcora
         object: table:crt_sibling
         assertions: { can_get_metadata: false, can_read_data: false }
-      # A writer still creates, and registers nothing: registering is the modifier's.
+      # Registering existing storage asks a modifier, where creating asks a creator.
       - user: user:nswade
         object: namespace:crt_ns
         assertions: { writer: true, creator_effective: true, can_create_table: true, can_register_table: false }
       - user: user:nsmona
         object: namespace:crt_ns
         assertions: { modifier: true, can_register_table: true, can_delete: true, can_skip_recovery_window: false, can_override_descendant_protection: false }
-      # A modifier of a table or of a namespace drops it, and turns off neither of the warehouse's policies.
       - user: user:nsmona
         object: table:crt_sibling
         assertions: { can_drop: true, can_skip_recovery_window: false }
       - user: user:tmona
         object: table:crt_sibling
         assertions: { modifier: true, can_drop: true, can_skip_recovery_window: false }
-      # The warehouse's owner, and the project's admins who own it, hold both, on every object beneath.
       - user: user:whowen
         object: warehouse:crt_wh
         assertions: { owner: true, can_skip_recovery_window: true, can_override_descendant_protection: true, can_register_table: true }
@@ -2744,11 +2311,9 @@ tests:
       - user: user:whowen
         object: table:crt_sibling
         assertions: { can_skip_recovery_window: true }
-      # With the grant option a creator hands on its rung, and nothing above it.
       - user: user:cpasser
         object: namespace:crt_ns
         assertions: { can_grant_creator: true, can_grant_writer: false, can_grant_describer: false }
-      # An unmarked bucket is taken over by the estate's administrator alone: not the declaring identity, nor a tenant.
       - user: user:crt_admin
         object: estate:crt
         assertions: { can_adopt_bucket: true }

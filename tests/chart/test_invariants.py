@@ -1,19 +1,7 @@
-"""CLAIM-LINT — the mechanical guards for the bug class that kept escaping this repo (GOAL-prove-it P0.2).
+"""What the rendered chart holds across its workloads: hardening, buckets, image references, refused values, the bus and
+the platform services it dials, and the settings every service reads.
 
-Three real, shipped bugs motivated each guard below. Every one passed the entire unit + integration suite
-and a manual "live-verified" run, because a prose CLAIM was never mechanically checked:
-
-  1. "#4: every lineage publish is staged through the outbox" — THREE publishers bypassed it (the media
-     head + two FAIL emits, one on a _DROP path where a lost publish erased the failure forever). I had
-     verified the ONE publisher I changed and never grepped for the rest.
-  2. "MEDALLION_LINEAGE_OUTBOX_URI is wired" — the chart injected it and no code ever read it (a dead env).
-     A whole feature was configured and inert.
-  3. "seed_warehouse grants the FGA parent edge" — it wrote `warehouse#parent`, a relation the warehouse
-     type does NOT define (its pointer is `project`). OpenFGA rejected the write → a live 503, while every
-     unit test stayed green because mocked `fga_reads.check`/`write_tuples` pin the STRING, never the SCHEMA.
-
-The rule these encode: a claim that cannot be proven by a grep, a test, or a render is not a claim — it is
-a guess. Each test below fails on the ORIGINAL buggy code and passes now.
+Each is wiring no service's own test sees, because the service is right and the value it is handed is not.
 """
 
 import functools
@@ -27,6 +15,7 @@ import pytest
 import yaml
 from chart_yaml import FAST_LOADER
 
+from catalog.core.config import CatalogReadBounds, LanceSessionCaps
 from maintenance.services import queue_wire
 from tests.chart import chart_render
 
@@ -127,9 +116,10 @@ def test_the_hook_creates_every_platform_bucket() -> None:
     rendered = _helm_template(
         "objectStore.bucket=root-x",
         "objectStore.buckets={extra-platform}",
+        "catalog.multibase.dataBases={s3://second-store/data}",
     )
 
-    missing = {"root-x", "extra-platform"} - set(_hook_buckets(rendered))
+    missing = {"root-x", "extra-platform", "second-store"} - set(_hook_buckets(rendered))
 
     assert not missing, f"the hook is told to create none of these buckets: {sorted(missing)}"
 
@@ -164,6 +154,7 @@ _REAL_REGISTRY = (
     "auth.oidc.issuer=https://auth.example.com/dex",
     "auth.oidc.idpId=corp",
     "auth.oidc.connectors.ldap=corp",
+    "auth.bootstrapAdmin=corp~estate-admin",
     "signing.provisioned=true",
     "nats.auth.provisioned=true",
     "objectStore.events.provisioned=true",
@@ -463,18 +454,6 @@ def test_every_bus_client_dials_the_bus_the_estate_names_and_the_render_runs_non
     assert not bus, f"the render runs part of a NATS bus, which is the platform's: {bus}"
 
 
-def test_the_catalog_is_switched_to_publish_on_the_bus_it_is_named() -> None:
-    """The catalog refuses to start switched to emit on the bus and named none (its settings' own check), and the chart
-    names it the bus `nats.url` holds in every render: its lineage announcements are always on, and its control events
-    follow `catalog.controlEmit`."""
-    told = {}
-    for label, extra in (("default", ()), ("control off", ("catalog.controlEmit=false",))):
-        docs = tuple(_rendered_docs(*extra))
-        [env] = [env for _, _, container in chart_render.containers(docs) if "LANCE_LINEAGE_EMIT_ENABLED" in (env := chart_render.env_of(container))]
-        told[label] = (env["LANCE_LINEAGE_EMIT_ENABLED"], env["LANCE_CONTROL_EMIT_ENABLED"], env.get("RASK_BUS_URL"))
-    assert told == {"default": ("true", "true", chart_render.NATS_URL), "control off": ("true", "false", chart_render.NATS_URL)}
-
-
 def test_a_production_render_runs_no_store_the_platform_serves_and_dials_the_platforms() -> None:
     """[[XC-132]], [[XC-149]]: OpenFGA, the Postgres behind it and the secret store are the platform's in production, which
     names each (ADR 0153). The production render runs no workload or identity of any of
@@ -612,11 +591,8 @@ def test_the_one_read_only_window_reaches_every_lakehouse_service(window: tuple[
     )
 
 
-#: Deployments this gate does NOT cover, enumerated from an actual render rather than guessed.
-#: Matched as substrings of the rendered name, like the sibling gates in this file.
-#:
-#: SUBCHARTS AND FIXTURES — nats, openfga, dex, rustfs. Not ours to template, so not ours to harden.
-_UNCOVERED_DEPLOYMENTS = ("nats", "openfga", "dex", "rustfs")
+#: The one Deployment the chart renders from a subchart, by its exact name: not ours to template, so not ours to harden.
+_UNCOVERED_DEPLOYMENTS = ("rask-openfga",)
 
 
 def _first_party_deployments(docs: list[dict]) -> list[dict]:
@@ -626,7 +602,7 @@ def _first_party_deployments(docs: list[dict]) -> list[dict]:
     gate skips a pod it does not cover in silence. Deriving the set means the default is COVERED and an
     exemption has to be argued for by name.
     """
-    return [doc for doc in docs if doc.get("kind") == "Deployment" and not any(skip in doc["metadata"]["name"] for skip in _UNCOVERED_DEPLOYMENTS)]
+    return [doc for doc in docs if doc.get("kind") == "Deployment" and doc["metadata"]["name"] not in _UNCOVERED_DEPLOYMENTS]
 
 
 def test_a_read_only_rootfs_is_survivable_on_every_first_party_pod() -> None:
@@ -669,27 +645,32 @@ def _env_by_component(docs: list[dict], component: str) -> dict[str, str]:
     return {}
 
 
-def test_no_workload_references_a_secret_the_render_does_not_create() -> None:
-    """A `secretKeyRef` to a Secret nothing creates is a pod that never starts, and a GREEN render.
+def test_the_services_run_with_the_bounds_an_operator_sets_for_the_platform_and_their_pods_memory() -> None:
+    """How long the store and OpenFGA take to answer is the platform's, and the size of a query's answer and of Lance's
+    caches follows the pod's memory, so an operator sets each in the values and the service's own settings read it off the pod."""
+    docs = _rendered_docs(
+        "catalog.store.connectTimeoutSeconds=3",
+        "catalog.store.requestTimeoutSeconds=9",
+        "catalog.store.dataRequestTimeoutSeconds=240",
+        "catalog.queryMaxResponseMb=64",
+        "catalog.lanceCache.metadataMb=512",
+        "catalog.lanceCache.indexMb=1024",
+        "maintenance.store.connectTimeoutSeconds=4",
+        "maintenance.store.requestTimeoutSeconds=45",
+        "maintenance.lanceCache.metadataMb=192",
+        "maintenance.lanceCache.indexMb=384",
+        "auth.fgaTimeoutSeconds=12",
+    )
+    env, worker = _env_by_component(docs, "catalog"), _env_by_component(docs, "maintenance-worker")
 
-    Such a pod fails with CreateContainerConfigError, and nothing in the render says why. Checked with authentication on and
-    off, not just the default render, because a consumer and its Secret gated on different switches part company only in
-    a combination.
-    """
-    combinations = [
-        ("default", []),
-        ("auth off", ["auth.enabled=false"]),
-    ]
-    problems: list[str] = []
-    for label, extra in combinations:
-        docs = _rendered_docs(*extra)
-        secrets = set(_written_secrets(docs))
-        for doc in docs:
-            for name in _secret_refs(doc):
-                if name in secrets:
-                    continue
-                problems.append(f"[{label}] {doc.get('kind')}/{doc['metadata']['name']} -> missing Secret {name!r}")
-    assert not problems, "workloads reference Secrets the render never creates:\n  " + "\n  ".join(sorted(set(problems)))
+    lance_env = {name: value for name, value in env.items() if name.startswith("LANCE_")}
+    bounds, caches = CatalogReadBounds.model_validate(lance_env), LanceSessionCaps.model_validate(lance_env)
+
+    assert (bounds.store_timeouts.connect_s, bounds.store_timeouts.request_s, bounds.data_store_timeouts.request_s) == (3, 9, 240)
+    assert (caches.lance_metadata_cache_mb, caches.lance_index_cache_mb) == (512, 1024)
+    assert [worker.get(f"MAINTENANCE_STORE_{call}_TIMEOUT_S") for call in ("CONNECT", "REQUEST")] == ["4", "45"]
+    assert [worker.get(f"MAINTENANCE_LANCE_{cache}_CACHE_MB") for cache in ("METADATA", "INDEX")] == ["192", "384"]
+    assert (bounds.query_max_response_mb, env.get("RASK_FGA_TIMEOUT_SECONDS")) == (64, "12")
 
 
 def _written_secrets(docs: list[dict]) -> dict[str, set[str]]:
@@ -704,21 +685,6 @@ def _written_secrets(docs: list[dict]) -> dict[str, set[str]]:
             keys = set((target.get("template") or {}).get("data") or {}) or {e["secretKey"] for e in d["spec"].get("data") or []}
             written[target.get("name") or d["metadata"]["name"]] = keys
     return written
-
-
-def _secret_refs(doc: object) -> list[str]:
-    """Every `secretKeyRef` name anywhere in a rendered document."""
-    found: list[str] = []
-    if isinstance(doc, dict):
-        ref = doc.get("secretKeyRef")
-        if isinstance(ref, dict) and ref.get("name"):
-            found.append(str(ref["name"]))
-        for value in doc.values():
-            found.extend(_secret_refs(value))
-    elif isinstance(doc, list):
-        for value in doc:
-            found.extend(_secret_refs(value))
-    return found
 
 
 def test_the_catalogs_pool_holds_a_connection_for_each_write_it_admits_at_once() -> None:

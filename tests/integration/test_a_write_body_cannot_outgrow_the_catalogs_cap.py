@@ -1,11 +1,8 @@
-"""XC-104: no catalog write door lets a body become more than the catalog's body cap, and both insert arms agree.
+"""A small write body that would grow past `LANCE_MAX_BODY_BYTES` in the catalog's memory is refused, nothing written.
 
-The middleware counts the bytes sent; `LANCE_MAX_BODY_BYTES` is what the write load-shed assumes each write
-holds. A body can outgrow that three ways after it is counted: by declaring values no byte backs, by
-compressed buffers inflating as they are read, and by the insert coercion's cast decoding a dictionary once
-per row (measured on pyarrow 25.0.0: a 656-byte insert cast to 1,004,000,296 bytes). Each is refused 400
-code 13 before it is held, at every door and on both arms, with nothing written. Driven over HTTP against a
-real `dir` backend with the cap at 1 MiB, which the middleware (sized at import) does not see.
+The bytes sent say little: a body can declare values it does not carry, hold compressed buffers, or repeat one dictionary
+value in every row (656 bytes became 1 GB). The cap is 1 MiB here, which the middleware does not see, since it read its
+own at import.
 """
 
 from typing import TYPE_CHECKING
@@ -36,7 +33,7 @@ def _stream(table: pa.Table, compression: str | None = None) -> bytes:
 
 @pytest.fixture
 def capped(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> TestClient:
-    """The real-backend client, with the catalog's cap set before its settings are first read."""
+    """A client on the real backend. The cap is set before the catalog first reads its settings."""
     monkeypatch.setenv("LANCE_MAX_BODY_BYTES", str(_CAP))
     client: TestClient = request.getfixturevalue("real_ns_client")
     assert client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
@@ -54,7 +51,7 @@ def _rows(client: TestClient, table: str, branch: str | None) -> int:
     return int(counted.text)
 
 
-#: The table's own column names, so nothing but the bound can refuse it: cast to them, a million nulls are 16 MB.
+#: It has the table's own column names, so only the cap can refuse it. A million nulls are 16 MB as the table's types.
 _DECLARING = _stream(pa.table({"id": pa.nulls(10**6), "s": pa.nulls(10**6)}))
 _INFLATING = _stream(pa.table({"id": pa.array([4, 5], pa.int64()), "s": ["x" * (2 * _CAP), "y" * (2 * _CAP)]}), "lz4")
 
@@ -90,8 +87,7 @@ def test_a_body_the_catalog_cannot_hold_is_refused_at_every_write_door(capped: T
 
 @pytest.mark.parametrize(("rows", "fits"), [pytest.param(50_000, True, id="widening-within-the-cap"), pytest.param(200_000, False, id="widening-past-the-cap")])
 def test_a_widened_insert_answers_the_same_on_both_arms(capped: TestClient, rows: int, fits: bool) -> None:  # noqa: FBT001 — parametrized
-    """int32 rows into an int64 column double as the table's types. The coercion holds that to the cap once,
-    before either arm, so a branch cannot refuse what main accepts, nor main lose the count it reports."""
+    """Rows of int32 double in size as the table's int64. Main and a branch must refuse, or accept and count, alike."""
     assert (
         capped.post("/v1/table/lance_catalog$db$w/create", content=_stream(pa.table({"id": pa.array([0], pa.int64())})), headers=ARROW_STREAM).status_code
         == 200
@@ -110,16 +106,15 @@ def test_a_widened_insert_answers_the_same_on_both_arms(capped: TestClient, rows
         assert (_rows(capped, "lance_catalog$db$w", None), _rows(capped, "lance_catalog$db$w", "work")) == (1, 1)
 
 
-@pytest.mark.parametrize("branch", [None], ids=["main"])
-def test_a_dictionary_is_refused_before_the_cast_expands_it(capped: TestClient, branch: str | None) -> None:
-    """5,000 rows referencing one 10 KiB value are ~60 KB sent and ~50 MB as the table's `string` column.
-    Refused before the cast, the request allocates next to nothing: measured on a pool of its own."""
+def test_a_dictionary_is_refused_before_the_cast_expands_it(capped: TestClient) -> None:
+    """5,000 rows that share one 10 KiB value are 60 KB sent and 50 MB in the table. The refusal must come before that
+    memory is taken."""
     label = pa.DictionaryArray.from_arrays(pa.array([0] * 5000, pa.int8()), pa.array(["x" * 10240]))
     body = _stream(pa.table({"id": pa.array(range(10, 5010), pa.int64()), "s": label}))
     with measured_pool() as pool:
-        refused = capped.post(f"/v1/table/lance_catalog$db$t/insert{'?branch=' + branch if branch else ''}", content=body, headers=ARROW_STREAM)
+        refused = capped.post("/v1/table/lance_catalog$db$t/insert", content=body, headers=ARROW_STREAM)
 
     assert refused.status_code == 400, refused.text[:300]
     assert "as the table's column types" in refused.json()["detail"], refused.json()
     assert pool.max_memory() < 8 * 1024 * 1024, f"the refusal allocated {pool.max_memory():,} bytes: the cast ran first"
-    assert _rows(capped, "lance_catalog$db$t", branch) == 3
+    assert _rows(capped, "lance_catalog$db$t", None) == 3

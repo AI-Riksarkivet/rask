@@ -1,4 +1,4 @@
-"""The principals the estate admin offboarded: one row each, written once, never updated or deleted.
+"""The principals the estate admin offboarded.
 
 Revision ID: 0001
 """
@@ -31,8 +31,7 @@ def upgrade() -> None:
     )
     quote = op.get_bind().dialect.identifier_preparer.quote_identifier
     catalog, maintenance = quote(roles.catalog), quote(roles.maintenance)
-    # Least privilege, reviewed with the table: the catalog reads the revision at its start, and writes a record once
-    # and reads it, so it holds no UPDATE or DELETE; maintenance reads only the revision until a table it reads exists.
+    # No UPDATE or DELETE on principals: an offboarding is never taken back.
     op.execute(f"GRANT USAGE ON SCHEMA {SCHEMA} TO {catalog}, {maintenance}")
     op.execute(f"GRANT SELECT ON {SCHEMA}.alembic_version TO {catalog}, {maintenance}")
     op.execute(f"GRANT SELECT, INSERT ON {SCHEMA}.principals TO {catalog}")

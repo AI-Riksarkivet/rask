@@ -1,10 +1,6 @@
-"""A write's event stamps the physical Lance URI its read-back opened, and only one it opened.
+"""A write's event names the physical Lance URI only when the read-back after the commit opened it.
 
-`emit_measured_write`, the trailer every catalog write door goes through, reads the committed version and schema back in
-one open, and the location is an attribute of that same handle, so the `dataSource` facet cannot disagree with the
-version stamped beside it. A reader of the event (reconcile, maintenance's event lane) resolves the table by that URI.
-What the insert door stamps is pinned end to end by
-`tests/integration/test_a_write_event_names_the_table_its_request_proved.py`; this module holds the trailer's other branch.
+A reader of the event finds the table by that URI, so one nobody opened could send it to the wrong object.
 """
 
 import asyncio
@@ -23,7 +19,7 @@ from tests.lineage_emitter_double import LineageEmitterDouble
 
 
 class _NoUuids:
-    """`UuidReader`'s whole signature: a table resolves to the uuid a door passes in, else none."""
+    """A `UuidReader` that knows no table's uuid but the one a door passes in."""
 
     async def table(self, segments: list[str], *, location: str | None = None, uuid: str | None = None) -> DatasetUuids:
         return DatasetUuids(table_uuid=uuid)
@@ -33,9 +29,10 @@ class _NoUuids:
 
 
 def test_a_readback_that_could_not_open_the_dataset_stamps_no_uri(tmp_path: Path, catalog_pool: Database) -> None:
-    """The write is already committed when the trailer runs, so a failed read-back weakens the event rather than failing
-    the request, and a `dataSource` facet naming a path nobody opened would send a reader to the wrong object. The
-    location holds no dataset, so the real read-back's open fails."""
+    """The write is already committed, so a failed read-back must not fail the request.
+
+    The location holds no dataset, so the read-back's open fails.
+    """
 
     from catalog.api import lineage_deps
 
@@ -47,6 +44,7 @@ def test_a_readback_that_could_not_open_the_dataset_stamps_no_uri(tmp_path: Path
         judge=record_judge(catalog_pool),
         file_commit=None,
         database=catalog_pool,
+        originator=None,
     )
     recorder = LineageEmitterDouble()
     asyncio.run(
@@ -63,4 +61,4 @@ def test_a_readback_that_could_not_open_the_dataset_stamps_no_uri(tmp_path: Path
         )
     )
 
-    assert [write["source_uri"] for write in recorder.writes] == [None]
+    assert [(write["version"], write["source_uri"]) for write in recorder.writes] == [(4, None)]

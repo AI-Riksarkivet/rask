@@ -1,26 +1,27 @@
-"""A table's objects on the store: the key a location decodes to, the files a commit names, and a delete by key.
+"""Reads and deletes a table's own objects on the store.
 
-Every catalog read and write of a table's own objects resolves a location the way pylance opens it: ``describe_table``
-answers a registered location percent-encoded, and the store keeps the key it decodes to once
-(``lakehouse.lancekit.base_refs.decoded_path``). The doors that ask whether a table is only declared, verify the data
-files a commit names, re-attach a table under its namespace root, or delete one object of a table's layout ask here.
+`describe_table` answers a location percent-encoded, and the store's key is that location decoded once. Every function
+here takes the encoded form.
 """
 
 import logging
 from collections.abc import Sequence
 from typing import Any, Final
 
+import lance
 import pyarrow.fs as pafs
 from lance_namespace import (
     InternalError,
     InvalidInputError,
 )
 
+from catalog.core.config import shared_lance_session
+from catalog.core.run_context import CREATE_ATTEMPT_PROPERTY
 from lakehouse.lancekit import manifest_names
 from lakehouse.lancekit.base_refs import decoded_path, decoded_segments
+from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions, on_s3, s3_filesystem
-from lakehouse.storage.uri import s3_object
 
 
 __all__ = [
@@ -34,28 +35,28 @@ __all__ = [
     "object_store_path",
     "relative_location",
     "verify_fragment_data_files",
+    "written_by_create",
 ]
 
 log = logging.getLogger(__name__)
 
 
-#: The marker the `dir` catalog's DeclareTable writes at a table's location, so that a declared table's directory holds
-#: an object before any data lands (`lance_docs/ns_catalog/namespace/supported-catalogs/lance-dir.md:143`).
+#: The marker DeclareTable writes at a table's location, so that its directory exists before any data does.
 RESERVED_MARKER: Final = ".lance-reserved"
 
 
 def relative_location(location: str, *, root: str) -> str:
-    """The key ``location`` decodes to under ``root``: what RegisterTable takes to re-attach the table there.
+    """The decoded key of `location` under `root`, as RegisterTable takes it to attach the table again.
 
-    Every re-registration makes this conversion, a rename's and both undrops'. The ``dir`` backend refuses an absolute
-    location and keeps a relative one as the literal key it is given, while ``describe_table`` answers an absolute URL
-    that percent-encodes a registered table's name (``…/r%C3%A4ksm%C3%B6rg%C3%A5s``). The store holds the table's bytes
-    under the key that decodes to once (``…/räksmörgås``), so that key, whole, is what the table re-attaches at
-    ([[LH-517]]). ``root`` is the root the namespace's connection is rooted at, its warehouse's
-    ([[LH-528]]): a location under another root has no key the backend resolves to it.
+    The backend refuses an absolute location and takes a relative one literally, so an encoded one would name a place
+    where the table is not.
+
+    Args:
+        location: The table's absolute location, as `describe_table` answers it.
+        root: The root the namespace is connected at, which is its warehouse's.
 
     Raises:
-        InternalError: ``location`` names no place under ``root``, which no door attaches a table at.
+        InternalError: `location` is not under `root`.
     """
     under, base = decoded_segments(location), decoded_segments(root)
     if under is None or base is None or len(under) <= len(base) or under[: len(base)] != base:
@@ -64,17 +65,7 @@ def relative_location(location: str, *, root: str) -> str:
 
 
 def dataset_fs(uri: str, so: StorageOptions) -> tuple[pafs.FileSystem, str]:
-    """Resolve ``uri`` to a ``(filesystem, path)`` pair for a dataset relocation.
-
-    A local ``file://`` / bare-path location (the ``dir`` backend default) needs no credentials; an
-    ``s3://`` location builds an ``S3FileSystem`` from the SAME storage options the datasets are opened
-    with (path-style, http-ok endpoint) — mirroring the media head's filesystem so RustFS works.
-
-    The path is the key pylance opens: ``describe_table`` answers a registered location holding a non-ASCII character
-    or a ``%`` percent-encoded (``…/r%C3%A4ksm%C3%B6rg%C3%A5s``), the store keeps the key it decodes to once
-    (``base_refs.decoded_path``), and pyarrow's S3 filesystem takes a path literally ([[LH-520]]). A local URI pyarrow
-    decodes itself.
-    """
+    """The filesystem that holds `uri`, and the decoded path of `uri` on it. pyarrow takes an S3 path literally."""
     if on_s3(uri):
         return s3_filesystem(so), decoded_path(uri)
     resolved, path = pafs.FileSystem.from_uri(uri)
@@ -82,43 +73,50 @@ def dataset_fs(uri: str, so: StorageOptions) -> tuple[pafs.FileSystem, str]:
 
 
 def holds_a_version(location: str, so: StorageOptions) -> bool:
-    """Does the table at ``location`` hold a committed version, as the store keeps it? A table that does not is only declared.
+    """Whether the table at `location` has a committed version. One that has none is only declared.
 
-    The catalog's own judgment ([[LH-528]]), at the key the location decodes to (:func:`dataset_fs`), for every door that
-    asks whether a table is only declared. The `dir` backend probes ``base_path.join(location)``, and object_store's
-    ``Path::join`` appends one segment, percent-encoding ``/`` and every non-ASCII byte, so for a table registered at
-    ``outside/held`` or ``räksmörgås`` it probes a key that does not exist and answers that the table has no storage
-    (``rust/lance-namespace-impls/src/dir/manifest.rs:2272`` at lance v13.0.0; measured on pylance 13.0.0 on a local root
-    and on S3). The backend also counts any object under ``_versions/`` as storage, so it answers that a declared table
-    whose first commit was staged and never finalized has storage; only a committed manifest's name counts here.
+    Ask here and never the `dir` backend, whose own answer is wrong in two cases (pylance 13): it finds no storage for a
+    table at a nested or non-ASCII path, and it counts a staged manifest that was never committed.
     """
     fs, path = dataset_fs(location, so)
     listed = fs.get_file_info(pafs.FileSelector(f"{path.rstrip('/')}/_versions", allow_not_found=True))
     return any(info.type == pafs.FileType.File and manifest_names.committed_version(info.base_name) is not None for info in listed)
 
 
+def written_by_create(location: str, so: StorageOptions, attempt: str) -> lance.LanceDataset | None:
+    """The table at `location` if the create `attempt` wrote its first version, or `None`.
+
+    Raises:
+        OSError: The store did not answer, or the first version was cleaned up.
+        ValueError: No dataset is at `location`.
+    """
+    opened = open_dataset(location, storage_options=so.in_clear(), session=shared_lance_session())
+    transaction = opened.read_transaction(1)
+    written = transaction is not None and (transaction.transaction_properties or {}).get(CREATE_ATTEMPT_PROPERTY) == attempt
+    return opened if written else None
+
+
 def verify_fragment_data_files(location: str, so: StorageOptions, fragments: list[dict[str, Any]]) -> None:
-    """Reject a commit that references data files ABSENT under ``<location>/data/`` (audit HIGH fix).
+    """Refuse a commit whose data files are missing from the store or have another size than it declares.
 
-    ``location`` is the ref's own directory (:func:`_ref_location`): a branch's appended files live under
-    ``tree/<branch>/data/``.
+    Either would make the new version unreadable: Lance finds a file's footer by the declared size. A file that declares
+    no size is accepted.
 
-    Each fragment's ``files[].path`` is a bare filename under the dataset's ``data/`` dir: a file naming a
-    base was already refused by :func:`_refuse_based_data_files`. A missing file means the client's direct
-    write targeted the wrong prefix — committing it would publish an unreadable version, so raise 400 and
-    leave the table as-is. A declared ``file_size_bytes`` must be the object's size: Lance reads the footer
-    at the declared size, so a larger one failed every read of the table (measured, [[LH-211]]). An absent
-    size is legitimate, and Lance asks the store.
+    Args:
+        location: The directory of the branch committed to, which for main is the table's root.
+        so: The storage options to read with.
+        fragments: The commit's fragments as JSON, none of whose files names a base.
+
+    Raises:
+        InvalidInputError: A file is absent under `<location>/data/`, or its size differs.
     """
     fs, base = dataset_fs(location, so)
     prefix = base.rstrip("/") + "/data/"
-    # Collect every root-relative data file first, then resolve them in ONE batched lookup: pyarrow's
-    # list overload runs the object-store lookups concurrently, so an N-fragment commit costs one round
-    # trip instead of N serial HEADs on the commit hot path.
+    # Given a list, pyarrow looks the objects up concurrently.
     declared = [
         (str(rel), data_file.get("file_size_bytes"))
         for frag in fragments
-        for data_file in (frag.get("files") if isinstance(frag, dict) else None) or []
+        for data_file in frag.get("files") or []
         if isinstance(data_file, dict) and (rel := data_file.get("path"))
     ]
     infos = fs.get_file_info([prefix + rel for rel, _ in declared]) if declared else []
@@ -135,7 +133,7 @@ def verify_fragment_data_files(location: str, so: StorageOptions, fragments: lis
 
 
 def object_sizes(uris: Sequence[str], *, so: StorageOptions) -> list[int | None]:
-    """Each object's size, ``None`` for one that is absent: one batched lookup per filesystem, as :func:`verify_fragment_data_files` does."""
+    """The size of each object, or `None` for one that is absent."""
     if uris and all(on_s3(uri) for uri in uris):
         infos = s3_filesystem(so).get_file_info([uri.removeprefix("s3://") for uri in uris])
     else:
@@ -148,9 +146,9 @@ def _file_sizes(infos: Sequence[pafs.FileInfo]) -> list[int | None]:
 
 
 def data_object_sizes(location: str, relative: Sequence[str], *, so: StorageOptions) -> list[int | None]:
-    """Each object's size under ``<location>/data/``, ``None`` for one that is absent, in one batched lookup.
+    """The size of each object under `<location>/data/`, or `None` for one that is absent.
 
-    ``location`` is the ref's own directory, resolved as :func:`verify_fragment_data_files` resolves it.
+    `location` is the directory of the branch, which for main is the table's root.
     """
     fs, base = dataset_fs(location, so)
     prefix = base.rstrip("/") + "/data/"
@@ -158,32 +156,24 @@ def data_object_sizes(location: str, relative: Sequence[str], *, so: StorageOpti
 
 
 def object_store_path(location: str) -> str:
-    """``location`` as Lance's object store names it: no scheme, no bucket, no leading slash, decoded once as pylance opens it."""
+    """`location` as Lance's object store names it: decoded, with no scheme and no bucket."""
     decoded = decoded_path(location)
     return decoded.partition("/")[2] if on_s3(location) else decoded
 
 
 def discard_detached_manifest(location: str, so: StorageOptions, version: int) -> None:
-    """Delete ``_versions/d<version>.manifest``, writing nothing else; the ``d`` prefix keeps the name apart from every
-    manifest on the version line."""
+    """Delete the manifest of a detached version, if it can. A failure is logged and never raised."""
     delete_table_object(location, so, f"_versions/{manifest_names.detached_name(version)}")
 
 
 def delete_table_object(location: str, so: StorageOptions, relative: str) -> None:
-    """Delete ``<location>/<relative>``, writing nothing else.
+    """Delete the object at `<location>/<relative>`.
 
-    It deletes by key through :func:`lakehouse.storage.stored_objects.delete_objects`, which records the delete ([[LH-232]]):
-    pyarrow's ``S3FileSystem.delete_file`` PUTs the parent's directory marker after the delete, which left a
-    ``_versions/`` object beside the table's manifests (measured on moto). A delete that fails leaves an inert object,
-    never a wrong table, so it is logged rather than raised.
+    A failure is logged and never raised, so pass only an object that does no harm if it stays. pyarrow's own delete is
+    not used: it writes a marker object for the parent directory.
     """
     try:
-        if on_s3(location):
-            bucket, key = s3_object(location, relative)
-            path = f"{bucket}/{key}"
-        else:
-            _, base = dataset_fs(location, so)
-            path = f"{base.rstrip('/')}/{relative}"
-        stored_objects.delete_objects(location, so, [path])
+        base = decoded_path(location) if on_s3(location) else dataset_fs(location, so)[1]
+        stored_objects.delete_objects(location, so, [f"{base.rstrip('/')}/{relative}"])
     except Exception:
         log.warning("catalog_table_object_left", extra={"location": location, "object": relative}, exc_info=True)

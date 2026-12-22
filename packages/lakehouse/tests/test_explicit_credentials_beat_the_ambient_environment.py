@@ -1,21 +1,7 @@
-"""The storage options a service signs with must win over any process's ambient AWS_* environment, in every process ([[LH-238]]).
+"""A service reads the store its options name, with the credential they hold, whatever AWS_* variables its process has.
 
-Lance reads ``AWS_*`` variables into a dataset's options under their canonical names, ``aws_endpoint``, ``aws_region``
-and the rest, but only where the options do not already hold that name (`lance_docs/lance/guide/object_store.md` § S3
-Configuration: each key "can be used as both environment variables or keys in the storage_options parameter"). A bare
-spelling (``endpoint``, ``region``, ``virtual_hosted_style_request``) is a second name for the same setting, so both
-land in the map and the one applied last wins, in hash order. Measured 2026-11-08 on pylance 13.0.0, ten fresh
-processes per spelling under ``AWS_ENDPOINT_URL``, ``AWS_REGION`` and ``AWS_VIRTUAL_HOSTED_STYLE_REQUEST``: with the
-bare spellings 5 of 10 reached the ambient endpoint and half the requests were signed for the ambient region or
-addressed virtual-hosted; with the canonical ones 10 of 10 reached the store the options named, path-style, in its
-region. One process cannot show the race, so this test runs ten.
-
-pylance 15.0.0 adds a named profile as an ambient source (``aws_profile``, defaulting to ``AWS_PROFILE``): measured
-2026-12-03, a process naming no store under ``AWS_PROFILE`` alone listed at the profile's endpoint, signed with its keys
-for its region. The same profile beside the variables above reaches none of the ten processes.
-
-The credential keys are canonical too: with the bare ones object_store blended an ambient ``AWS_ACCESS_KEY_ID`` with the
-options' secret and signed as neither identity (``403 SignatureDoesNotMatch``, measured in-cluster 2026-09-03).
+pylance adds the variables to the options under their canonical names (`aws_endpoint`). An option spelled `endpoint`
+is a second name for the same setting, and which one wins changes from process to process, so the test starts ten.
 """
 
 import os
@@ -98,7 +84,7 @@ def test_every_fresh_process_sends_the_explicit_credential_to_the_explicit_store
 ) -> None:
     ambient, explicit = stores
     # pylance 15.0.0 reads a named profile's region, endpoint and keys from the shared config (`aws_profile`, defaulting
-    # to ``AWS_PROFILE``), where the options name none.
+    # to `AWS_PROFILE`), where the options name none.
     config = tmp_path / "config"
     config.write_text(
         f"[profile ambient]\nregion = eu-north-1\nendpoint_url = {ambient.url}\naws_access_key_id = PROFILE\naws_secret_access_key = profile-secret\n"

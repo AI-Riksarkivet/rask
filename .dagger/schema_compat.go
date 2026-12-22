@@ -11,12 +11,6 @@ import (
 	"dagger/rask/internal/dagger"
 )
 
-// THE SCHEMA-COMPATIBILITY LANE (ADR 0230 § 11). The release's migration Job and its Deployments are applied together,
-// so the previous release's catalog pods keep serving against the schema this tree's Job applies until they are
-// replaced, and a previous-release pod that restarts during the roll starts against it when the schema's floor allows.
-// The lane proves both on real services: the previous release's own image and its own lifecycle e2e module, against
-// this tree's schema, with the bytes on RustFS and the records in a database provisioned as the fixture provisions it.
-
 // upgradeFromPin is the committed pin naming the previous release's commit.
 const upgradeFromPin = "deploy/upgrade-from.yaml"
 
@@ -27,32 +21,19 @@ const floorRevision = "0033"
 // upgradeFromSHA reads the pin's `sha:` line: a full commit id, which a git repository resolves offline.
 var upgradeFromSHA = regexp.MustCompile(`(?m)^[ \t]+sha:[ \t]*([0-9a-f]{40})[ \t]*$`)
 
-// listRevisions prints an image's revision chain, from its own installed revisions, in any image of the catalog:
-// Alembic and the `catalog.migrations` package are all it reads.
+// listRevisions prints the revision chain an image carries, its head first.
 const listRevisions = `from alembic.config import Config
 from alembic.script import ScriptDirectory
 config = Config()
 config.set_main_option("script_location", "catalog:migrations")
 print(" ".join(script.revision for script in ScriptDirectory.from_config(config).walk_revisions()))`
 
-// SchemaCompat upgrades a database from the previous release to this tree with the previous release's catalog serving
-// throughout, and fails when this tree's schema breaks what the previous release's lifecycle e2e module drives through
-// that catalog (namespace and table create, insert, read, update, tag, drop, with authentication off). A break outside
-// those doors, a closed value set a new pod writes and an old one reads, and the maintenance image are not driven here;
-// they stay with the author and review until the upgrade lane of XC-243's second criterion drives them. The lane:
+// SchemaCompat migrates a database to this tree's schema while the previous release's catalog serves on it, as an upgrade
+// does, and runs that release's own lifecycle e2e through it. It then restarts the previous image, which must start
+// exactly when the floor the schema records allows it (`catalog.core.schema`).
 //
-//  1. builds the previous release's catalog image from the commit `deploy/upgrade-from.yaml` pins, read from the
-//     repository's own history, with the same dockerfile driver as every image (`Image`);
-//  2. provisions the catalog's database as the fixture does, migrates it to the previous release's head with that image,
-//     and starts that image's catalog on it with its tables on RustFS;
-//  3. applies this tree's migration with this tree's image while that catalog keeps serving;
-//  4. runs the previous release's own lifecycle e2e module through that still-running catalog;
-//  5. stops it and starts the previous image again: its init step (`catalog.schema wait`) must start exactly when the
-//     floor the schema records says it may, and when it starts, the lifecycle module runs through the new instance too.
-//
-// The verdict in step 5 is read from the schema, not assumed: the previous image starts when its chain holds the floor
-// revision and the recorded floor, and refuses otherwise, which is the start rule of `catalog.core.schema` and the
-// refusal of every image built before the floor existed.
+// The lifecycle e2e covers namespace and table create, insert, read, update, tag and drop, with authentication off.
+// UpgradeFromPrevious covers the other records and the maintenance image.
 func (m *Rask) SchemaCompat(
 	ctx context.Context,
 	// +ignore=["**/.venv", ".git", "**/node_modules", "**/.svelte-kit", "**/.turbo",
@@ -190,7 +171,7 @@ func (m *Rask) previousLifecycle(ctx context.Context, before *dagger.Directory, 
 	return m.base(before).
 		WithServiceBinding("catalog", catalog).
 		WithEnvVariable("LANCE_REST_E2E_URL", "http://catalog:2333").
-		// `--require-live`: a skip in a lane that stood its stack up is a test that ran nowhere, so it fails the lane.
+		// `--require-live` fails the lane on a skipped test.
 		WithExec([]string{"uv", "run", "--no-sync", "pytest", "tests/e2e-py/test_e2e.py", "-q", "-rs", "--require-live"}).
 		Stdout(ctx)
 }
@@ -233,8 +214,7 @@ func (v verdict) String() string {
 }
 
 // restartVerdict is what the start rule predicts for an image whose revisions are `chain` against the schema `held`,
-// which this tree's migration applied: at or ahead of that image's head, never behind it, since this tree's chain extends
-// the previous release's. A refusal the lane accepts is therefore always the ahead refusal.
+// which is never behind that image's head, since this tree's chain extends the previous release's.
 func restartVerdict(chain []string, held schemaHeld) verdict {
 	switch {
 	case held.revision == chain[0]:

@@ -1,9 +1,7 @@
-"""Control-root records and rows of the catalog's database a test puts in place before the door it drives runs, and one
-it reads back.
+"""Rows of the catalog's database a test writes before the door it drives runs, and reads back after.
 
-Each write is whole and unconditional, which no door's is: a door creates a record on its absence and changes it on
-its ETag, and a row in a transaction that locks it, so these stand for the state an earlier request left, never for a
-request.
+Every `database_url` is the superuser's. A write replaces the whole row with no lock and no check, so it stands for state
+an earlier request left, never for a request.
 """
 
 from collections.abc import Mapping
@@ -26,9 +24,9 @@ from lakehouse.records.table_rows import TableRow, claimed_path
 from lakehouse.records.warehouse_records import WarehouseRecord, WarehouseRow, warehouse_record
 
 
-#: Every column of a project's row, with what a seed that names none of it holds.
+#: A project's columns and what each holds when a test does not name it.
 _PROJECT_DEFAULTS: Final[Mapping[str, Any]] = {"created_by": None, "protected": False, "protected_by": None, "managed_by": None, "deleting_by": None}
-#: Every column of a warehouse's row but its id, project and bucket, with what a seed that names none of it holds.
+#: The same for a warehouse, whose id, project and bucket are filled in by `_warehouse_fields`.
 _WAREHOUSE_DEFAULTS: Final[Mapping[str, Any]] = {
     "endpoint": None,
     "delete_mode": None,
@@ -37,7 +35,6 @@ _WAREHOUSE_DEFAULTS: Final[Mapping[str, Any]] = {
     "protected": False,
     "protected_by": None,
     "managed_by": None,
-    "primary": False,
     "deleted_at": None,
     "deleting_by": None,
     "claim_attempt": None,
@@ -48,11 +45,10 @@ _WAREHOUSE_DEFAULTS: Final[Mapping[str, Any]] = {
 
 
 def _warehouse_fields(record: Mapping[str, Any], *, project: str | None = None) -> dict[str, Any]:
-    """``record`` as every field of a warehouse's row: a bucket named as the warehouse where it names none, its delete
-    profile as the mode and grace it holds, ``project`` where it names none, and now as its creation.
+    """`record` as every field of a warehouse's row. A bucket it does not name is called after the warehouse.
 
     Raises:
-        ValueError: ``record`` names a root other than its bucket's, or a field no warehouse row holds.
+        ValueError: `record` names a root other than its bucket's, or a field no warehouse row holds.
     """
     fields = dict(record)
     root = fields.pop("root_uri", None)
@@ -70,7 +66,7 @@ def _warehouse_fields(record: Mapping[str, Any], *, project: str | None = None) 
 
 
 def _upsert(connection: psycopg.Connection, table: str, row: Mapping[str, Any]) -> None:
-    """Hold ``row`` whole as the row of ``table`` its id names, every column it names replaced."""
+    """Write `row` to `table`, replacing the columns it names where a row with its id exists."""
     columns = [sql.Identifier(name) for name in row]
     connection.execute(
         sql.SQL("INSERT INTO {table} ({columns}) VALUES ({values}) ON CONFLICT (id) DO UPDATE SET {replaced}").format(
@@ -84,41 +80,36 @@ def _upsert(connection: psycopg.Connection, table: str, row: Mapping[str, Any]) 
 
 
 def put_warehouse(database_url: str, record: Mapping[str, Any]) -> None:
-    """Hold ``record`` as the warehouse ``record["id"]``'s row in the catalog's database at ``database_url``, replacing
-    any, with its project's row put first where none stands: a warehouse names a project that stands, as the door that
-    registers one checks.
+    """Write a warehouse's row, and its project's where that project has none.
 
     Raises:
-        ValueError: ``record`` names no project, a root other than its bucket's, or a field no warehouse row holds.
+        ValueError: `record` names no project, a root other than its bucket's, or a field no warehouse row holds.
     """
     fields = _warehouse_fields(record)
     if "project" not in fields:
         raise ValueError(f"the warehouse {fields['id']} names no project")
-    row = {**{name: value for name, value in fields.items() if name != "primary"}, "is_primary": fields["primary"]}
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(sql.SQL("INSERT INTO {} (id) VALUES (%s) ON CONFLICT DO NOTHING").format(sql.Identifier(SCHEMA, "projects")), (fields["project"],))
-        _upsert(connection, "warehouses", row)
+        _upsert(connection, "warehouses", fields)
 
 
 def read_warehouse(database_url: str, warehouse_id: str) -> WarehouseRecord | None:
-    """The warehouse ``warehouse_id``'s row in the catalog's database at ``database_url``, standing or deleted with its
-    bucket kept, or ``None`` where none is held."""
+    """A warehouse's row, or None. A deleted warehouse whose bucket was kept still has one."""
     with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
         row = cursor.execute(sql.SQL("SELECT * FROM {} WHERE id = %s").format(sql.Identifier(SCHEMA, "warehouses")), (warehouse_id,)).fetchone()
     return None if row is None else warehouse_record(WarehouseRow(**row))
 
 
 def warehouse(record: Mapping[str, Any]) -> WarehouseRecord:
-    """``record`` as the warehouse record its row reads as, with what a test did not name filled in: a bucket named as the
-    warehouse and the project ``acme``."""
+    """`record` as the warehouse record its row reads as, in the project `acme` unless it names another."""
     return WarehouseRecord.model_validate(_warehouse_fields(record, project="acme"))
 
 
 def put_project(database_url: str, record: Mapping[str, Any]) -> None:
-    """Hold ``record`` as the project ``record["id"]``'s row in the catalog's database at ``database_url``, replacing any.
+    """Write a project's row.
 
     Raises:
-        ValueError: ``record`` names a field no project row holds.
+        ValueError: `record` names a field no project row holds.
     """
     if unknown := set(record) - {"id", "created_at", *_PROJECT_DEFAULTS}:
         raise ValueError(f"no project row holds {sorted(unknown)}")
@@ -127,11 +118,12 @@ def put_project(database_url: str, record: Mapping[str, Any]) -> None:
 
 
 def project_being_created(database_url: str, record: Mapping[str, Any]) -> psycopg.Connection:
-    """A connection whose open transaction holds ``record`` as the project ``record["id"]``'s row, as a create's
-    transaction holds it while the project's grants are written; the caller commits it, or closes it to roll it back.
+    """A connection whose open transaction has written a project's row, as a create under way holds it.
+
+    The caller commits it, or closes it to roll it back.
 
     Raises:
-        ValueError: ``record`` names a field no project row holds.
+        ValueError: `record` names a field no project row holds.
     """
     if unknown := set(record) - {"id", "created_at", *_PROJECT_DEFAULTS}:
         raise ValueError(f"no project row holds {sorted(unknown)}")
@@ -141,21 +133,19 @@ def project_being_created(database_url: str, record: Mapping[str, Any]) -> psyco
 
 
 def read_project(database_url: str, project_id: str) -> ProjectRecord | None:
-    """The project ``project_id``'s row in the catalog's database at ``database_url``, a delete of it started or not, or
-    ``None`` where none stands."""
+    """A project's row, or None. A project whose delete has started still has one."""
     with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
         row = cursor.execute(sql.SQL("SELECT * FROM {} WHERE id = %s").format(sql.Identifier(SCHEMA, "projects")), (project_id,)).fetchone()
     return None if row is None else project_record(ProjectRow(**row))
 
 
 def policy(record: dict[str, Any] | maintenance_policies.PolicyRecord) -> maintenance_policies.PolicyRecord:
-    """``record`` as the policy every reader reads."""
+    """`record` validated as a maintenance policy."""
     return record if isinstance(record, maintenance_policies.PolicyRecord) else maintenance_policies.PolicyRecord.model_validate(record)
 
 
 def put_policy(database_url: str, record: dict[str, Any] | maintenance_policies.PolicyRecord, *, set_by: str | None = None) -> None:
-    """Hold ``record`` as the maintenance policy of the object it names, the row the catalog's database at
-    ``database_url`` keeps for it, replacing any."""
+    """Write the maintenance policy of the object `record` names."""
     held = policy(record)
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
@@ -176,15 +166,16 @@ def put_policy(database_url: str, record: dict[str, Any] | maintenance_policies.
 
 
 def put_protection(database_url: str, object_uuid: str, *, kind: Literal["table", "namespace"], armed_by: str) -> None:
-    """Hold the ``kind`` object ``object_uuid`` names as protected, armed by ``armed_by``, the row the catalog's database at
-    ``database_url`` keeps for it. A table's row a door made keeps the location it holds; one seeded here holds a place
-    of its own, under its uuid, laid out by the catalog."""
+    """Protect the object `object_uuid` from deletion, as `armed_by`.
+
+    A table that has a row keeps its location; one that has none gets a row at a location made up from its uuid.
+    """
     held = {"name": object_uuid, "claimed_path": claimed_path(f"s3://seeded/{object_uuid}"), "catalog_laid_out": True} if kind == "table" else {}
     _put_row(database_url, object_uuid, {"kind": kind, "protected": True, "protected_by": armed_by}, inserted_only=held)
 
 
 def read_policy(database_url: str, kind: str, key: str) -> maintenance_policies.PolicyRecord | None:
-    """The maintenance policy the catalog's database at ``database_url`` keeps for the ``kind`` object ``key``, or ``None``."""
+    """The maintenance policy of the `kind` object `key`, or None."""
     with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
         row = cursor.execute(
             f"SELECT kind, key, name, location, buckets, settings, set_by, set_at FROM {SCHEMA}.maintenance_policies"  # noqa: S608 — the schema is a constant
@@ -195,8 +186,7 @@ def read_policy(database_url: str, kind: str, key: str) -> maintenance_policies.
 
 
 def put_cadence_stamp(database_url: str, record: dict[str, Any] | maintenance_policies.PolicyRecord, *, table_uuid: str, uri: str, at: datetime) -> None:
-    """Hold ``at`` as the cadence stamp of the dataset ``uri`` of the table ``table_uuid`` under the policy ``record``,
-    the row the catalog's database at ``database_url`` keeps for it, replacing any."""
+    """Record that the dataset `uri` of a table was last maintained `at`, under the policy `record`."""
     held = policy(record)
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
@@ -207,8 +197,7 @@ def put_cadence_stamp(database_url: str, record: dict[str, Any] | maintenance_po
 
 
 def read_cadence_stamp(database_url: str, *, table_uuid: str, uri: str) -> tuple[str, datetime] | None:
-    """The policy and the time of the cadence stamp the catalog's database at ``database_url`` keeps for the dataset
-    ``uri`` of the table ``table_uuid``, or ``None``."""
+    """The policy and time a table's dataset `uri` was last maintained under, or None."""
     with psycopg.connect(database_url) as connection:
         row = connection.execute(
             f"SELECT policy, maintained_at FROM {SCHEMA}.cadence_stamps WHERE object_uuid = %s AND dataset = %s",  # noqa: S608 — the schema is a constant
@@ -218,11 +207,11 @@ def read_cadence_stamp(database_url: str, *, table_uuid: str, uri: str) -> tuple
 
 
 def put_trash(database_url: str, object_uuid: str, *, name: str, kind: Literal["table", "namespace"] = "table", **columns: Any) -> None:  # noqa: ANN401 — a column's value
-    """Hold the ``kind`` object ``object_uuid`` names as dropped under ``name``, the row the catalog's database at
-    ``database_url`` keeps for it, replacing any: dropped now and restorable for a week, unless ``columns`` (the row's
-    own, such as ``deadline``, ``location``, ``released_at`` or ``residue``) say otherwise. A table's row a door made keeps
-    the location it holds; one seeded here holds its ``location``, under the name it was dropped as, laid out by the
-    catalog."""
+    """Put the object `object_uuid` in the trash under `name`, dropped now and restorable for a week.
+
+    `columns` sets the row's own columns over that, such as `deadline`, `location`, `released_at` or `residue`. A table
+    that has a row keeps its name and location unless `columns` names a `location`.
+    """
     now = datetime.now(UTC)
     row = {"kind": kind, "dropped_as": name, "dropped_at": now, "deadline": now + timedelta(days=7), "dropped_by": "dex~alice"} | columns
     held: dict[str, Any] = {}
@@ -235,23 +224,22 @@ def put_trash(database_url: str, object_uuid: str, *, name: str, kind: Literal["
 
 
 def refile_trash(database_url: str, object_uuid: str, *, location: str) -> None:
-    """Point the trash record ``object_uuid`` names at ``location``, the place its row holds left as it is: a record no
-    door writes, which names a place its own row does not hold."""
+    """Make a trashed object's `location` differ from the place its row claims, which no door does."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(f"UPDATE {SCHEMA}.governed_objects SET location = %s WHERE object_uuid = %s", (location, object_uuid))  # noqa: S608 — the schema is a constant
 
 
 def put_table(database_url: str, table_uuid: str, *, name: str, location: str, laid_out: bool = True, **columns: Any) -> None:  # noqa: ANN401 — a column's value
-    """Hold ``location`` for the live table ``table_uuid`` under the canonical ``name``, the row a create (``laid_out``)
-    or a register leaves in the catalog's database at ``database_url``, replacing any; ``columns`` are the row's own,
-    such as ``owed_step``."""
+    """Write a live table's row, as a create leaves it, or a register when `laid_out` is False.
+
+    `columns` sets the row's other columns, such as `owed_step`.
+    """
     row = {"kind": "table", "name": name, "claimed_path": claimed_path(location), "catalog_laid_out": laid_out} | columns
     _put_row(database_url, table_uuid, row)
 
 
 def put_data_directory(database_url: str, table_uuid: str, directory: str) -> None:
-    """Hold the data ``directory`` for the table ``table_uuid``, whose row the catalog's database at ``database_url``
-    already keeps, as a write registering it there leaves it."""
+    """Register the data `directory` for a table that has a row, as a write does."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
             f"INSERT INTO {SCHEMA}.data_directories (path, object_uuid) VALUES (%s, %s)",  # noqa: S608 — the schema is a constant
@@ -260,16 +248,15 @@ def put_data_directory(database_url: str, table_uuid: str, directory: str) -> No
 
 
 def put_base_record(database_url: str, location: str, entries: list[RecordedBase]) -> None:
-    """Keep ``entries`` in the base record of the table rooted at ``location``, as a write registering them leaves it,
-    writing the record first where none stands."""
+    """Add `entries` to the base record of the table at `location`, making the record where there is none."""
     key = claimed_path(location)
     with psycopg.connect(database_url, autocommit=True) as connection, connection.transaction():
         connection.execute(f"INSERT INTO {SCHEMA}.base_records (location) VALUES (%s) ON CONFLICT DO NOTHING", (key,))  # noqa: S608 — the schema is a constant
         for entry in entries:
             row = entry.model_dump(mode="json")
             connection.execute(
-                f"INSERT INTO {SCHEMA}.base_entries (location, path, store, is_dataset_root, role, name, origin, source_table, tag, version, branch) "  # noqa: S608 — the schema is a constant
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                f"INSERT INTO {SCHEMA}.base_entries (location, path, store, is_dataset_root, role, name, origin, source_table, version, branch) "  # noqa: S608 — the schema is a constant
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (
                     key,
                     row["path"],
@@ -279,7 +266,6 @@ def put_base_record(database_url: str, location: str, entries: list[RecordedBase
                     row["name"],
                     row["origin"],
                     row["source_table"],
-                    row["tag"],
                     row["version"],
                     row["branch"],
                 ),
@@ -287,19 +273,19 @@ def put_base_record(database_url: str, location: str, entries: list[RecordedBase
 
 
 def end_base_record(database_url: str, location: str) -> None:
-    """Delete the base record of the table rooted at ``location``, its entries with it."""
+    """Delete the base record of the table at `location` with its entries."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(f"DELETE FROM {SCHEMA}.base_records WHERE location = %s", (claimed_path(location),))  # noqa: S608 — the schema is a constant
 
 
 def base_record_locations(database_url: str) -> list[str]:
-    """The locations the catalog's database at ``database_url`` keeps a base record for, in order."""
+    """The locations that have a base record, in order."""
     with psycopg.connect(database_url) as connection:
         return [str(found[0]) for found in connection.execute(f"SELECT location FROM {SCHEMA}.base_records ORDER BY location").fetchall()]  # noqa: S608 — the schema is a constant
 
 
 def data_directory_holder(database_url: str, directory: str) -> str | None:
-    """The uuid of the table the catalog's database at ``database_url`` holds the data ``directory`` for, or ``None``."""
+    """The uuid of the table the data `directory` is registered for, or None."""
     with psycopg.connect(database_url) as connection:
         found = connection.execute(
             f"SELECT object_uuid FROM {SCHEMA}.data_directories WHERE path = %s",  # noqa: S608 — the schema is a constant
@@ -309,8 +295,7 @@ def data_directory_holder(database_url: str, directory: str) -> str | None:
 
 
 def _put_row(database_url: str, object_uuid: str, row: dict[str, Any], *, inserted_only: dict[str, Any] | None = None) -> None:
-    """Write ``row`` as the object's row, replacing those of its columns a row already holds; ``inserted_only`` are
-    columns written only where no row stands yet."""
+    """Write `row` over the object's row; the columns of `inserted_only` are written only when there is none yet."""
     written = {key: Jsonb(value) if isinstance(value, dict) else value for key, value in ({**(inserted_only or {}), **row}).items()}
     names = [sql.Identifier(each) for each in written]
     statement = sql.SQL("INSERT INTO {table} (object_uuid, {names}) VALUES (%s, {values}) ON CONFLICT (object_uuid) DO UPDATE SET {updates}").format(
@@ -340,28 +325,28 @@ def _table_row(found: dict[str, Any] | None) -> TableRow | None:
 
 
 def read_table(database_url: str, table_uuid: str) -> TableRow | None:
-    """The row the catalog's database at ``database_url`` keeps for the table ``table_uuid``, or ``None``."""
+    """A table's row, dropped or not, or None."""
     with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
         found = cursor.execute(f"SELECT * FROM {SCHEMA}.governed_objects WHERE object_uuid = %s AND kind = 'table'", (table_uuid,)).fetchone()  # noqa: S608 — the schema is a constant
     return _table_row(found)
 
 
 def table_at(database_url: str, location: str) -> TableRow | None:
-    """The row of the table holding ``location`` in the catalog's database at ``database_url``, or ``None``."""
+    """The row of the table that holds `location`, or None."""
     with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
         found = cursor.execute(f"SELECT * FROM {SCHEMA}.governed_objects WHERE claimed_path = %s", (claimed_path(location),)).fetchone()  # noqa: S608 — the schema is a constant
     return _table_row(found)
 
 
 def tables(database_url: str) -> list[TableRow]:
-    """Every table's row the catalog's database at ``database_url`` keeps, dropped or not, ordered by its uuid."""
+    """Every table's row, dropped or not, ordered by uuid."""
     with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
         found = cursor.execute(f"SELECT * FROM {SCHEMA}.governed_objects WHERE kind = 'table' ORDER BY object_uuid").fetchall()  # noqa: S608 — the schema is a constant
     return [row for row in map(_table_row, found) if row is not None]
 
 
 def owed_tables(database_url: str) -> list[str]:
-    """The uuids of the live tables a change of their name is owed on, in the catalog's database at ``database_url``."""
+    """The uuids of the live tables whose change of name is still owed."""
     with psycopg.connect(database_url) as connection:
         found = connection.execute(
             f"SELECT object_uuid FROM {SCHEMA}.governed_objects WHERE kind = 'table' AND owed_step IS NOT NULL AND dropped_at IS NULL"  # noqa: S608 — the schema is a constant
@@ -370,7 +355,7 @@ def owed_tables(database_url: str) -> list[str]:
 
 
 def owe_table_step(database_url: str, table_uuid: str, *, step: str, by: str) -> None:
-    """Owe ``step`` on the live table ``table_uuid``'s row for the request ``by``, as a door under way leaves it."""
+    """Mark `step` as owed on a live table by the request `by`, as a door under way does."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
             f"UPDATE {SCHEMA}.governed_objects SET owed_step = %s, owed_by = %s, owed_since = clock_timestamp(), revision = revision + 1"  # noqa: S608 — the schema is a constant
@@ -380,14 +365,13 @@ def owe_table_step(database_url: str, table_uuid: str, *, step: str, by: str) ->
 
 
 def age_table_step(database_url: str, table_uuid: str, *, by: timedelta) -> None:
-    """Move the step owed on the live table ``table_uuid`` ``by`` into the past, past the lease a stopped request is given."""
+    """Move the step owed on a table `by` into the past, to end the lease of the request that owes it."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(f"UPDATE {SCHEMA}.governed_objects SET owed_since = owed_since - %s WHERE object_uuid = %s", (by, table_uuid))  # noqa: S608 — the schema is a constant
 
 
 def age_trash(database_url: str, object_uuid: str, *, by: timedelta) -> None:
-    """Move the drop of the object ``object_uuid`` names ``by`` into the past, its deadline and any owed step with it: the
-    row a drop made that long ago holds, where a test cannot wait a grace period or a lease out."""
+    """Move an object's drop `by` into the past, its deadline and any owed step with it."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
             f"UPDATE {SCHEMA}.governed_objects SET dropped_at = dropped_at - %(by)s, deadline = deadline - %(by)s,"  # noqa: S608 — the schema is a constant
@@ -397,20 +381,19 @@ def age_trash(database_url: str, object_uuid: str, *, by: timedelta) -> None:
 
 
 def end_trash(database_url: str, object_uuid: str) -> None:
-    """Delete the row of the object ``object_uuid`` names, as the catalog's ending of a trashed object does last."""
+    """Delete an object's row, the last step of ending a trashed object."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(f"DELETE FROM {SCHEMA}.governed_objects WHERE object_uuid = %s", (object_uuid,))  # noqa: S608 — the schema is a constant
 
 
 def object_row(database_url: str, object_uuid: str) -> dict[str, Any] | None:
-    """The row the catalog's database at ``database_url`` keeps for the object ``object_uuid`` names, or ``None``."""
+    """A table's or a namespace's row, dropped or not, or None."""
     with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(f"SELECT * FROM {SCHEMA}.governed_objects WHERE object_uuid = %s", (object_uuid,)).fetchone()  # noqa: S608 — the schema is a constant
 
 
 def read_trash(database_url: str, object_uuid: str) -> dict[str, Any] | None:
-    """The row the catalog's database at ``database_url`` keeps for the object ``object_uuid`` names while the trash holds
-    it, or ``None``."""
+    """An object's row while it is in the trash, or None."""
     with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(
             f"SELECT * FROM {SCHEMA}.governed_objects WHERE object_uuid = %s AND dropped_at IS NOT NULL",  # noqa: S608 — the schema is a constant
@@ -419,7 +402,7 @@ def read_trash(database_url: str, object_uuid: str) -> dict[str, Any] | None:
 
 
 def trashed(database_url: str) -> list[dict[str, Any]]:
-    """Every row of an object the trash holds, in the order of the names they were dropped under."""
+    """The row of every object in the trash, ordered by the name it was dropped under."""
     with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(
             f"SELECT * FROM {SCHEMA}.governed_objects WHERE dropped_at IS NOT NULL ORDER BY dropped_as, object_uuid"  # noqa: S608 — the schema is a constant
@@ -427,22 +410,21 @@ def trashed(database_url: str) -> list[dict[str, Any]]:
 
 
 def clone_endings(database_url: str) -> list[tuple[str, str]]:
-    """Each clone's ending standing in the catalog's database at ``database_url``, as the finish door addresses it (its
-    location's digest and its filing token), oldest first."""
+    """Every unfinished clone ending, as the location digest and filing token the finish door takes, oldest first."""
     with psycopg.connect(database_url) as connection:
         found = connection.execute(f"SELECT digest, filing FROM {SCHEMA}.clone_endings ORDER BY filed_at, digest, filing").fetchall()  # noqa: S608 — the schema is a constant
     return [(digest, filing) for digest, filing in found]
 
 
 def clone_ending_stands_at(database_url: str, location: str) -> bool:
-    """Whether a clone's ending stands at ``location`` in the catalog's database at ``database_url``."""
+    """Whether the clone at `location` has an unfinished ending."""
     with psycopg.connect(database_url) as connection:
         found = connection.execute(f"SELECT 1 FROM {SCHEMA}.clone_endings WHERE digest = %s", (location_digest(location),)).fetchone()  # noqa: S608 — the schema is a constant
     return found is not None
 
 
 def age_clone_ending(database_url: str, *, by: timedelta) -> None:
-    """Move every clone ending's filing, and the instant a finish took it over, ``by`` into the past."""
+    """Move every clone ending's filing, and the time a finish took it over, `by` into the past."""
     with psycopg.connect(database_url) as connection:
         connection.execute(
             f"UPDATE {SCHEMA}.clone_endings SET filed_at = filed_at - %s, finishing_since = finishing_since - %s",  # noqa: S608 — the schema is a constant
@@ -451,16 +433,17 @@ def age_clone_ending(database_url: str, *, by: timedelta) -> None:
 
 
 def label_definitions(database_url: str, project: str) -> list[str]:
-    """The names of the labels ``project`` defines in the catalog's database at ``database_url``, ordered."""
+    """The names of the labels `project` defines, ordered."""
     with psycopg.connect(database_url) as connection:
         found = connection.execute(f"SELECT name FROM {SCHEMA}.label_definitions WHERE project = %s ORDER BY name", (project,)).fetchall()  # noqa: S608 — the schema is a constant
     return [name for (name,) in found]
 
 
 def put_label(database_url: str, object_uuid: str, *, project: str, name: str, kind: Literal["table", "namespace"], object_name: str) -> None:
-    """Attach the marker ``name`` of ``project`` to the object ``object_uuid`` in the catalog's database at
-    ``database_url``, as no door would: the definition is written where the project defines none, and a namespace's row
-    where it holds none, as a bare one; a table's row stands already."""
+    """Attach the marker label `name` to an object, defining it in `project` first if needed.
+
+    A namespace without a row gets one; a table must have its row already.
+    """
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
             f"INSERT INTO {SCHEMA}.label_definitions (id, project, name, scope, kind) VALUES (gen_random_uuid(), %s, %s, ARRAY['namespace', 'table'], 'marker') "  # noqa: S608 — the schema is a constant
@@ -477,8 +460,7 @@ def put_label(database_url: str, object_uuid: str, *, project: str, name: str, k
 
 
 def labels(database_url: str) -> list[tuple[str, str | None, str | None]]:
-    """Every label row in the catalog's database at ``database_url``: its object's uuid, its definition's name (``None``
-    for a row no definition holds) and its value, ordered."""
+    """Every attached label as its object's uuid, its name (None where its definition is gone) and its value, ordered."""
     with psycopg.connect(database_url) as connection:
         found = connection.execute(
             f"SELECT l.object_uuid::text, d.name, l.value FROM {SCHEMA}.labels l LEFT JOIN {SCHEMA}.label_definitions d ON d.id = l.definition ORDER BY 1, 2"  # noqa: S608 — the schema is a constant
@@ -487,8 +469,7 @@ def labels(database_url: str) -> list[tuple[str, str | None, str | None]]:
 
 
 def put_erasure_obligation(database_url: str, obligation_id: str, *, table_uuid: str, table_name: str, location: str, deadline: datetime) -> None:
-    """Record the open obligation ``obligation_id`` on the table ``table_uuid`` at ``location``, named ``table_name`` and
-    due at ``deadline``, in the catalog's database at ``database_url``, as the erasure door records one."""
+    """Record an open erasure obligation on a table, due at `deadline`, as the erasure door does."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
             f"INSERT INTO {SCHEMA}.erasure_obligations (id, table_uuid, table_name, location, predicate_digest, retain_days, refs, requested_by, "  # noqa: S608 — the schema is a constant
@@ -507,9 +488,10 @@ def put_erasure_release(
     due_at: datetime,
     claimed_by: str | None = None,
 ) -> None:
-    """Schedule the release ``release_id`` of ``refs`` on the table ``table_uuid`` at ``location``, due at ``due_at``, in
-    the catalog's database at ``database_url``, with the released obligation it is kept under, as a verification leaves
-    them; ``claimed_by`` holds it for a tick since now on the database's clock."""
+    """Schedule an erasure's release of `refs`, due at `due_at`, with the obligation it belongs to.
+
+    `claimed_by` names a tick that has just claimed it.
+    """
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
             f"INSERT INTO {SCHEMA}.erasure_obligations (id, table_uuid, table_name, location, retain_days, refs, requested_by, requested_at, "  # noqa: S608 — the schema is a constant
@@ -525,25 +507,25 @@ def put_erasure_release(
 
 
 def erasure_release(database_url: str, release_id: str) -> dict[str, Any] | None:
-    """The release ``release_id`` as its row holds it in the catalog's database at ``database_url``, or ``None``."""
+    """An erasure release's row, or None."""
     with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(f"SELECT * FROM {SCHEMA}.erasure_releases WHERE obligation = %s", (release_id,)).fetchone()  # noqa: S608 — the schema is a constant
 
 
 def age_erasure_release_claim(database_url: str, release_id: str, *, by: timedelta) -> None:
-    """Move the instant the tick holding the release ``release_id`` claimed it ``by`` into the past."""
+    """Move the time a tick claimed an erasure release `by` into the past."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(f"UPDATE {SCHEMA}.erasure_releases SET claimed_since = claimed_since - %s WHERE obligation = %s", (by, release_id))  # noqa: S608 — the schema is a constant
 
 
 def erasure_obligation(database_url: str, obligation_id: str) -> dict[str, Any] | None:
-    """The obligation ``obligation_id`` as its row holds it in the catalog's database at ``database_url``, or ``None``."""
+    """An erasure obligation's row, or None."""
     with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(f"SELECT * FROM {SCHEMA}.erasure_obligations WHERE id = %s", (obligation_id,)).fetchone()  # noqa: S608 — the schema is a constant
 
 
 def put_due(database_url: str, record: DueRecord) -> None:
-    """Hold ``record`` as its table's due row in the catalog's database at ``database_url``, replacing any."""
+    """Write a table's row in maintenance's due list."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
             f"INSERT INTO {SCHEMA}.maintenance_due (object_uuid, due) VALUES (%s, %s)"  # noqa: S608 — the schema is a constant
@@ -553,15 +535,17 @@ def put_due(database_url: str, record: DueRecord) -> None:
 
 
 def read_due(database_url: str, table_uuid: str) -> DueRecord | None:
-    """The due record the catalog's database at ``database_url`` keeps for the table ``table_uuid``, or ``None``."""
+    """A table's record in maintenance's due list, or None."""
     with psycopg.connect(database_url) as connection:
         row = connection.execute(f"SELECT due FROM {SCHEMA}.maintenance_due WHERE object_uuid = %s", (table_uuid,)).fetchone()  # noqa: S608 — the schema is a constant
     return None if row is None else DueRecord.model_validate(row[0])
 
 
 def take_away(database_url: str) -> None:
-    """Have the database at ``database_url`` refuse every new connection, as a database taken away does, its sessions
-    ended. Asked from the server's own database, since the server refuses it on a session of the database it takes away."""
+    """End every session of the database and refuse new ones, until `give_back`.
+
+    It runs from the `postgres` database, because Postgres refuses it from a session of the database itself.
+    """
     name = str(conninfo_to_dict(database_url)["dbname"])
     with psycopg.connect(make_conninfo(database_url, dbname="postgres"), autocommit=True) as owner:
         owner.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS false").format(sql.Identifier(name)))
@@ -569,15 +553,14 @@ def take_away(database_url: str) -> None:
 
 
 def give_back(database_url: str) -> None:
-    """Have the database at ``database_url`` take connections again, after :func:`take_away`."""
+    """Let the database take connections again after `take_away`."""
     name = str(conninfo_to_dict(database_url)["dbname"])
     with psycopg.connect(make_conninfo(database_url, dbname="postgres"), autocommit=True) as owner:
         owner.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS true").format(sql.Identifier(name)))
 
 
 def put_commit_author(database_url: str, table_uuid: str, *, transaction_uuid: str, version: int, author: str, manifest: str | None, ref: str = "") -> None:
-    """Hold ``author`` as the caller the commit of ``transaction_uuid`` at ``version`` was recorded for, in the catalog's
-    database at ``database_url``, as a door before its finalize records one."""
+    """Record `author` as the caller of a commit, as a door does before it finalizes the commit."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
             f"INSERT INTO {SCHEMA}.commit_authors (table_uuid, transaction_uuid, version, ref, author, manifest)"  # noqa: S608 — the schema is a constant
@@ -587,15 +570,14 @@ def put_commit_author(database_url: str, table_uuid: str, *, transaction_uuid: s
 
 
 def commit_marks(database_url: str, table_uuid: str) -> dict[str, int]:
-    """The table ``table_uuid``'s commit marks, by ref, as the catalog's database at ``database_url`` holds them."""
+    """A table's commit marks: the version recorded for each ref."""
     with psycopg.connect(database_url) as connection:
         found = connection.execute(f"SELECT ref, version FROM {SCHEMA}.commit_marks WHERE table_uuid = %s", (table_uuid,)).fetchall()  # noqa: S608 — the schema is a constant
     return {ref: int(version) for ref, version in found}
 
 
 def put_commit_mark(database_url: str, table_uuid: str, *, ref: str, version: int) -> None:
-    """Hold ``version`` as the table ``table_uuid``'s mark of ``ref``, replacing any, in the catalog's database at
-    ``database_url``."""
+    """Set a table's commit mark of `ref` to `version`."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
             f"INSERT INTO {SCHEMA}.commit_marks (table_uuid, ref, version) VALUES (%s, %s, %s)"  # noqa: S608 — the schema is a constant
@@ -605,14 +587,14 @@ def put_commit_mark(database_url: str, table_uuid: str, *, ref: str, version: in
 
 
 def commit_filings(database_url: str) -> list[tuple[str, str]]:
-    """Every door's filing of a commit it was about to make, as its table's uuid and the location it names, oldest first."""
+    """Every commit a door has filed and not settled, as its table's uuid and location, oldest first."""
     with psycopg.connect(database_url) as connection:
         found = connection.execute(f"SELECT table_uuid, location FROM {SCHEMA}.commit_pending ORDER BY filed_at, filing").fetchall()  # noqa: S608 — the schema is a constant
     return [(str(table_uuid), location) for table_uuid, location in found]
 
 
 def committed_file_transactions(database_url: str, table_uuid: str) -> list[str]:
-    """The transactions whose added files the catalog's database at ``database_url`` records for the table ``table_uuid``."""
+    """The transactions of a table whose added files are recorded."""
     with psycopg.connect(database_url) as connection:
         found = connection.execute(
             f"SELECT DISTINCT transaction_uuid FROM {SCHEMA}.committed_files WHERE table_uuid = %s ORDER BY 1",  # noqa: S608 — the schema is a constant
@@ -622,8 +604,7 @@ def committed_file_transactions(database_url: str, table_uuid: str) -> list[str]
 
 
 def commit_author(database_url: str, table_uuid: str, *, transaction_uuid: str, version: int) -> dict[str, Any] | None:
-    """The author row of the commit of ``transaction_uuid`` at ``version`` of the table ``table_uuid`` (its ``author``,
-    ``ref`` and ``manifest``), as the catalog's database at ``database_url`` holds it, or ``None``."""
+    """The `author`, `ref` and `manifest` recorded for a commit, or None."""
     with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(
             f"SELECT author, ref, manifest FROM {SCHEMA}.commit_authors WHERE table_uuid = %s AND transaction_uuid = %s AND version = %s",  # noqa: S608 — the schema is a constant
@@ -632,7 +613,7 @@ def commit_author(database_url: str, table_uuid: str, *, transaction_uuid: str, 
 
 
 def commit_authors_of(database_url: str, table_uuid: str) -> list[tuple[str, int]]:
-    """Every author row the table ``table_uuid`` holds, as its transaction's uuid and version, in version order."""
+    """The transaction uuid and version of every commit of a table with a recorded author, in version order."""
     with psycopg.connect(database_url) as connection:
         found = connection.execute(
             f"SELECT transaction_uuid, version FROM {SCHEMA}.commit_authors WHERE table_uuid = %s ORDER BY version, transaction_uuid",  # noqa: S608 — the schema is a constant
@@ -642,8 +623,7 @@ def commit_authors_of(database_url: str, table_uuid: str) -> list[tuple[str, int
 
 
 def live_commit_turn(database_url: str, table_uuid: str, *, ref: str = "") -> str | None:
-    """The token of the turn the ref ``ref`` (``""`` for main) of the table ``table_uuid`` holds now, judged on the
-    database's clock, or ``None`` where none is live."""
+    """The token of the commit turn now held on a table's `ref` ("" for main), or None. The database's clock decides."""
     with psycopg.connect(database_url) as connection:
         found = connection.execute(
             f"SELECT token FROM {SCHEMA}.commit_turns WHERE table_uuid = %s AND ref = %s AND expires_at > clock_timestamp()",  # noqa: S608 — the schema is a constant
@@ -653,8 +633,7 @@ def live_commit_turn(database_url: str, table_uuid: str, *, ref: str = "") -> st
 
 
 def put_history_hold(database_url: str, table_uuid: str, *, work: str) -> None:
-    """Hold the history of the table ``table_uuid``, whose row the catalog's database at ``database_url`` keeps, for
-    ``work`` for fifteen minutes from the database's clock, as another request's live take leaves it."""
+    """Hold a table's history for `work` for fifteen minutes, as another request would. The table must have a row."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
             f"INSERT INTO {SCHEMA}.history_holds (token, table_uuid, work, held_by, expires_at)"  # noqa: S608 — the schema is a constant
@@ -664,13 +643,13 @@ def put_history_hold(database_url: str, table_uuid: str, *, work: str) -> None:
 
 
 def end_history_holds(database_url: str, table_uuid: str) -> None:
-    """End every hold of the table ``table_uuid``'s history, as each holder's release does."""
+    """End every hold of a table's history."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(f"DELETE FROM {SCHEMA}.history_holds WHERE table_uuid = %s", (table_uuid,))  # noqa: S608 — the schema is a constant
 
 
 def history_holds(database_url: str, table_uuid: str) -> list[tuple[str, timedelta]]:
-    """Each hold of the table ``table_uuid``'s history, as its work and how long it is held from its take, oldest first."""
+    """Each hold of a table's history, as its work and its length, oldest first."""
     with psycopg.connect(database_url) as connection:
         found = connection.execute(
             f"SELECT work, expires_at - taken_at FROM {SCHEMA}.history_holds WHERE table_uuid = %s ORDER BY taken_at, token",  # noqa: S608 — the schema is a constant

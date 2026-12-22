@@ -1,23 +1,12 @@
-"""diff2 F6(d) — maintenance must not maintain a table that is IN THE TRASH.
+"""Maintenance leaves a table in the trash alone, so that an undrop gives back the version history the table had.
 
-A recoverable drop deregisters the table's ``__manifest`` row and files a trash record. It moves no byte: the dataset
-directory keeps its ``_versions/`` child, and its location's claim stays held for the trashed table's uuid
-([[LH-204]]). The consequence of maintaining it is not a wasted cycle, it is silent irreversible mutation of data the
-owner was told is frozen:
-
-    Karin drops `silver$readings_2019` on a Friday. Grace is 7 days, so the UI tells her she can undrop until next
-    Friday. A pass over the weekend runs `cleanup_old_versions` on that dataset. Monday she undrops and gets a table
-    back — but not the one she dropped: the version history she was trying to recover to has been pruned.
-
-A table's task is keyed by its uuid, and so is its trash record ([[LH-525]]), so the pass asks the record by the uuid
-before it opens anything (`maintenance.services.table_pass.run_table_pass`): the table and every branch of it, which are
-passed only within their table's pass, are left alone. A passed deadline is permission for the PURGE to reclaim, never
-for a pass to expire: `undrop` deliberately does not consult the clock, so a record past its deadline that nothing has
-reclaimed still describes recoverable bytes.
+The dropped table's files stay where they were, and a cleanup of them could not be undone.
 """
 
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import lance
@@ -37,7 +26,7 @@ from tests import seeding
 
 
 def _dataset(path: Path) -> str:
-    """A two-version Lance dataset, enough for expiry to have something to do."""
+    """A dataset of two versions, so that a pass would have one to reclaim."""
     uri = str(path)
     table = pa.table({"n": pa.array([1, 2], pa.int64())})
     lance.write_dataset(table, uri, mode="overwrite")
@@ -53,8 +42,7 @@ def settings(tmp_path: Path) -> MaintenanceSettings:
 
 
 def _governed(uri: str, table: str, database_url: str, monkeypatch: pytest.MonkeyPatch) -> TableTask:
-    """The task of the table ``uri`` holds, its row in the catalog's database as a catalog door leaves one and its name in
-    the ``__manifest`` the pass reads."""
+    """Records the dataset at `uri` as the catalog's table `table`, and returns that table's task."""
     uuid = str(uuid4())
     seeding.put_table(database_url, uuid, name=table, location=normalise(uri))
     named = TableIds(by_location={normalise(uri): table}, namespace_uuids={"db": str(uuid4())})
@@ -64,13 +52,13 @@ def _governed(uri: str, table: str, database_url: str, monkeypatch: pytest.Monke
 
 @pytest.fixture
 def reached(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Every dataset a pass reached its reclamation decision on: the probe before any vend counts what it could reclaim."""
+    """Every dataset, a branch included, whose reclaimable versions a pass counted. It does so before it deletes any."""
     seen: list[str] = []
     real = table_pass.count_reclaimable
 
-    def _spy(ds: lance.LanceDataset, policy: ExpiryPolicy) -> int:
+    def _spy(ds: lance.LanceDataset, policy: ExpiryPolicy, versions: Sequence[Mapping[str, Any]], *, now: datetime, at: datetime | None = None) -> int:
         seen.append(ds.uri)
-        return real(ds, policy)
+        return real(ds, policy, versions, now=now, at=at)
 
     monkeypatch.setattr(table_pass, "count_reclaimable", _spy)
     return seen
@@ -86,7 +74,7 @@ def test_a_trashed_tables_task_touches_nothing(
     maintenance_database: Database,
     catalog_database: PostgresDatabase,
 ) -> None:
-    """THE ACCEPTANCE CRITERION: the dropped table, and its branch, are left alone."""
+    """Past its deadline the table may be purged, and until it is an undrop still brings it back."""
     dropped = _dataset(tmp_path / "dropped.lance")
     lance.dataset(dropped).create_branch("backfill")
     trashed = _governed(dropped, "db$dropped", catalog_database.url, monkeypatch)
@@ -103,8 +91,8 @@ def test_a_trashed_tables_task_touches_nothing(
 def test_a_task_naming_a_table_at_anothers_location_leaves_that_tables_due_record(
     tmp_path: Path, settings: MaintenanceSettings, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database, catalog_database: PostgresDatabase
 ) -> None:
-    """A task's location is its announcer's word: one that names a table at a place another table holds says nothing of
-    whether that table is gone, so its due record stands for its own pass to refresh."""
+    """The location in a task may be wrong. Another table there does not show that the named table is gone, so its due
+    record stays."""
     standing = _governed(_dataset(tmp_path / "standing.lance"), "db$standing", catalog_database.url, monkeypatch)
     elsewhere = _governed(_dataset(tmp_path / "elsewhere.lance"), "db$elsewhere", catalog_database.url, monkeypatch)
     due = maintenance_due.DueRecord(table="db$standing", uuid=standing.uuid, location=standing.location, version=2, evaluated_at=datetime.now(UTC))

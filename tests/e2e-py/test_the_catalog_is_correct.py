@@ -1,61 +1,8 @@
-"""Criterion 2, the catalog correct for Lance Namespace and for authorization, on the shared tenant (XC-092).
+"""Every Lance Namespace operation and rask's own admin operations, called on the deployed catalog by six kinds of user.
 
-The catalog serves the Lance Namespace spec (`lance_docs/ns_catalog/spec.yaml`, 54 operations) behind rask's
-governance. This module holds both halves on the deployed catalog, through the clients an outside user holds.
-
-1. Each spec operation, sent as a stock client's typed request, round-trips, its answer showing what the request asked
-   for, or answers the spec's code 0 (Unsupported) where the catalog declines it: the two batch doors, since the
-   catalog judges one table's commit at a time, the two index builds, which the caller's own compute does instead, and
-   a materialized view's create and a backfill, which the backend does not implement. The client is pylance's
-   (`lance_namespace.connect("rest", ...)`), and for the three operations it does not implement (UpdateFieldMetadata,
-   BatchCreateTableVersions, BatchCommitTables) the spec's generated one (`lance_namespace_urllib3_client`), until a
-   pylance carrying https://github.com/lance-format/lance/pull/12093 forwards them. A
-   refusal reaches the client as the spec's typed error, a hierarchy refusal included. lancedb opens and reads a table
-   through the same namespace.
-2. Who may do what, as a matrix of six principals against every spec door, the vend, grant and revoke doors, a
-   classification label's revoke door, and the warehouse and project admin doors. On the matrix namespace the owner,
-   the writer and the reader each hold one rung of model.fga's ladder, each rung holding the ones below it, and on the
-   matrix label the label's ladder: the owner is its curator, the writer a delegate holding `apply` and `pass_grants`,
-   and the reader holds `apply`. The outsider holds none, the tenant-B admin administers
-   another tenant, and the service identity is a fleet service account no tuple names. A cell's verdict is read off
-   that ladder and the rung each door's gate asks for, never off the model, so a loosened relation or a deleted route
-   answers a cell it must not, and that cell goes red. A refused cell answers its code, leaves what the door could
-   change as it was, and names nothing the caller did not send.
-3. A caller who clears a door's gate still meets the rules rask's hierarchy and the closed rows LH-037, LH-203,
-   LH-204, LH-205, LH-208 and LH-209 made: no table outside a namespace of a warehouse and no warehouse made at a
-   namespace door, a namespace Overwrite only over an empty namespace, a branch only in its own directory, one holder per
-   dataset location, no warehouse in another object store, no writer's hand on the platform's `rask.*` provenance, and
-   an external blob base only inside an approved one. Each answers its spec code, or the request's success, and leaves
-   what it acts on as it was.
-
-A door's rung is what `catalog.api.authz` asks for there, reduced to the ladder by model.fga: the reads ask
-`can_get_metadata` or `can_read_data` (reader), the writes `can_write_data` or a create on the parent (writer), a
-register `can_register_table` on the parent (modifier, which the owner holds and the writer does not), and the
-lifecycle, ref-plane and grant doors `can_drop`, `can_deregister`, `can_restore`, `can_create_branch`, a tag rung or a
-grant rung, each of which ownership carries (owner). The label's revoke door asks `can_revoke_grant`, which only the
-label's curator holds (owner): a delegate may hand a label on and may not take one back. The warehouse's and the
-project's doors ask for a rung on the warehouse or the project, which no matrix principal holds. Those cells are each
-principal's refusal, and the tenant-B admin's own warehouse, which that admin makes, shows its refusals here are not
-those of a caller who can do nothing.
-
-THE MATRIX NAMESPACE lives in the shared tenant's warehouse (`byo_scenario.Tenant`), beside the scenario's raw and
-cleaned rather than in them, so the scenario's tables, and the events criteria 1 and 4 capture by those namespaces, stay
-exactly what the scenario made. The warehouse's cascade removes it with the tenant.
-
-THE MATRIX LABEL is a classification label of the scene's own. A label is estate vocabulary, which no tenant's cascade
-reaches, so the scene removes the label's tuples when the module ends. The estate admin names its curator through the
-raw tuple editor, the only door that writes `curator`; the curator grants the delegate through the label's grant door,
-and the delegate hands `apply` on through the same door.
-
-WHAT IS NOT CLAIMED, and why. Each operation is driven in the shape its round trip and its gate need, not in every mode
-and edge path a request may take: LH-258 (#185) lists the edge paths left, after launch. LH-037's Skip drop finishes the
-trailer of a namespace whose native drop died, which no outside caller can stage: an absent id holds no rung, so its drop
-answers 403. The audit corpus (LH-231), the governance lifecycle (LH-228) and the in-process tier's per-test OpenFGA
-(LH-235) are rows of their own, after launch; this module is the deployed tier, and the e2e-stack lane runs it against a
-real OpenFGA on every push.
-
-Run with `bash scripts/e2e_live.sh -m phase1 --require-live` against the deployed estate, `make e2e-phase1` with the
-addresses set, or the e2e-stack lane, which runs it on every push.
+Each call must do what it asked, be declined with the spec's code 0, or be refused without changing or revealing
+anything. The access each operation needs is written here by hand and never read from `model.fga`, so that a rule loosened
+there turns a case red.
 """
 
 import contextlib
@@ -91,18 +38,17 @@ from lakehouse.naming import UUID_PROPERTY
 from lakehouse.storage.options import ENDPOINT
 
 
-#: The spec the catalog serves: the doors this module drives, and the oracle for each one's request and answer.
+#: The spec that lists the operations the catalog must serve.
 SPEC = Path(__file__).resolve().parents[2] / "lance_docs" / "ns_catalog" / "spec.yaml"
 WRITER_USER = os.environ.get("LANCE_E2E_WRITER_USER", "carol@example.com")
 READER_USER = os.environ.get("LANCE_E2E_READER_USER", "dave@example.com")
 OUTSIDER_USER = os.environ.get("LANCE_E2E_OUTSIDER_USER", "erin@example.com")
-#: Tenant B's admin holds nothing in the shared tenant, so it is nobody the scenario grants there: a caller who reads
-#: any namespace of a warehouse is answered a hidden sibling's 404, where this role is owed the 403.
+#: This must be somebody with no access at all in the shared tenant. The catalog answers 404 in place of 403 to a caller who
+#: can read another namespace of the same warehouse.
 TENANT_B_ADMIN_USER = os.environ.get("LANCE_E2E_TENANT_B_ADMIN_USER", "bob@example.com")
-#: A token a fleet service account no tuple names (`<release>-sa-console`) holds for the catalog's audience, minted by
-#: the launcher.
+#: The token of a service account that has been granted nothing.
 SERVICE_TOKEN = credential(Credential.SERVICE_TOKEN)
-#: The spec's error codes this module reads (spec.yaml, `ErrorResponse.code`).
+#: Error codes from the spec's `ErrorResponse.code`.
 UNSUPPORTED, NAMESPACE_NOT_FOUND, NAMESPACE_NOT_EMPTY, TABLE_TAG_NOT_FOUND, INVALID_INPUT, PERMISSION_DENIED, INVALID_TABLE_STATE = 0, 1, 3, 8, 13, 15, 19
 
 pytestmark = [
@@ -115,10 +61,10 @@ pytestmark = [
 
 
 class Rung(IntEnum):
-    """The rungs of model.fga's ladder a principal can hold on the matrix namespace, lowest first. MODIFIER is held by
-    the owner through the ladder and by no other matrix principal, so a door asking it splits the cells as OWNER does
-    and is named for the rung its gate asks. ABOVE is any rung no matrix principal holds: the warehouse's, the
-    project's, and a view's, which no view exists to grant."""
+    """The levels of access to the test namespace, lowest first. Each level includes the ones below it.
+
+    `ABOVE` is access that no user here has, such as a right on the warehouse or the project.
+    """
 
     NONE = 0
     READER = 1
@@ -129,7 +75,7 @@ class Rung(IntEnum):
 
 
 class Role(StrEnum):
-    """The principals of the matrix."""
+    """The users who call each operation."""
 
     OWNER = "owner"
     WRITER = "writer"
@@ -139,8 +85,7 @@ class Role(StrEnum):
     SERVICE = "service"
 
 
-#: The rung each principal holds on the matrix namespace and on everything in it, and the matching rung of the matrix
-#: label's ladder, as the scene grants them.
+#: The access that `Scene.build` gives each user, on the test namespace and on the test label.
 HOLDS: Final[frozendict[Role, Rung]] = frozendict(
     {
         Role.OWNER: Rung.OWNER,
@@ -154,7 +99,7 @@ HOLDS: Final[frozendict[Role, Rung]] = frozendict(
 
 
 class Target(BaseModel):
-    """What one call acts on: a table or a namespace, and the name, location, row or staged commit it names."""
+    """What one call acts on. Only the fields that the operation needs are set."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -167,7 +112,7 @@ class Target(BaseModel):
 
 
 class Answer(BaseModel):
-    """What a door answered: its value, or the error a caller reads, with its spec code and an HTTP door's status."""
+    """What a call returned, or its error. `status` stays empty for pylance's client, whose errors carry none."""
 
     value: Any = None
     status: int | None = None
@@ -176,8 +121,7 @@ class Answer(BaseModel):
 
 
 def attempt(call: Callable[[], Any]) -> Answer:
-    """Call a door. pylance's client raises the spec's typed error, the generated client an ApiException carrying the
-    problem+json body, and a management door answers HTTP."""
+    """Make a call and return its result or its error, whichever of the three clients made it."""
     try:
         value = call()
     except ln.LanceNamespaceError as error:
@@ -194,7 +138,7 @@ def attempt(call: Callable[[], Any]) -> Answer:
 
 
 def eventually(holds: Callable[[], bool], failure: str) -> None:
-    """Poll ``holds`` until it is true, failing with ``failure`` once the settle window is spent."""
+    """Wait until `holds` is true, and fail with `failure` when it takes too long."""
     deadline = time.monotonic() + scenario.SETTLE_SECONDS
     while not holds():
         assert time.monotonic() < deadline, f"{failure} within {scenario.SETTLE_SECONDS:.0f} s"
@@ -202,22 +146,20 @@ def eventually(holds: Callable[[], bool], failure: str) -> None:
 
 
 class Stager(lance.namespace.RestNamespace):
-    """The stock client, except that a commit pylance stages is kept rather than sent: the version/create request
-    pylance built, with the manifest it staged for it. The manifest stays staged until a caller sends the request."""
+    """The normal client, but it keeps the request that would commit a write, so that a test can send it later."""
 
     staged: list[dict[str, Any]]
 
     def create_table_version(self, request: ln.CreateTableVersionRequest | Mapping[str, Any]) -> NoReturn:
-        # pylance 15.0.0 hands the request as the model; it is kept as the mapping a caller sends.
         self.staged.append(dict(request))
         raise ln.UnsupportedOperationError("kept, not sent")
 
 
 class Scene:
-    """The matrix's tenant: the matrix namespace and its standing objects, and a caller for each principal.
+    """A namespace and a label with something for every operation to act on, and a client for each user.
 
-    Built once per module by the tenant's admin and the namespace's owner. Every read here is the owner's, through the
-    stock client and pylance a pipeline uses.
+    The namespace is separate from those of the shared scenario, whose tables and events other modules count. An object
+    named `keep` or `keep-...` is what refused calls aim at, so no allowed call may use it up.
     """
 
     def __init__(self, tenant: Tenant, callers: dict[Role, Identity], tenant_b: str) -> None:
@@ -227,34 +169,32 @@ class Scene:
         self.clients = {role: caller.namespace() for role, caller in callers.items()}
         self.owner = self.clients[Role.OWNER]
         self.suffix = uuid.uuid4().hex[:8]
-        #: The matrix namespace in the tenant's warehouse, as segments and as the id a door's path names.
+        #: The test namespace, as a list of names and as the id used in a URL.
         self.path = [tenant.project, f"c2-{self.suffix}"]
         self.namespace = "$".join(self.path)
         self.table = [*self.path, "t"]
         self.schema = [*self.path, "schema"]
         self.keep = [*self.path, "keep"]
         self.txn = [*self.path, "txn"]
-        #: A child namespace holding a table, and an empty one: what LH-037's Overwrite refuses and replaces.
+        #: A child namespace that holds a table, and one that holds nothing.
         self.full = [*self.path, "full"]
         self.empty = [*self.path, "empty"]
-        #: A principal no matrix role is, in the idp the people's principals name: whom the grant doors grant to.
+        #: Somebody who is none of the callers, for the owner to grant access to.
         self.grantee = f"{callers[Role.OUTSIDER].principal.split('~', 1)[0]}~c2-grantee-{uuid.uuid4().hex[:8]}"
-        #: The matrix label: a classification label of the scene's own, its ladder held by the owner, writer and reader.
         self.label = f"c2-label-{self.suffix}"
         self.location = ""
-        #: The uuid the namespace's create minted for it ([[LH-519]]), which every reader's describe answers.
         self.namespace_uuid = ""
-        #: A dataset written outside the catalog's doors, relative to the namespace root, which a refused register names.
+        #: The location of a dataset that was written straight to the store and that no table is registered at.
         self.loose = ""
-        #: A table registered at a location written outside the catalog's doors, whose claim a held-location register meets.
+        #: The location of such a dataset that a table is registered at.
         self.held = ""
-        #: A commit staged on the matrix table, which a refused version/create names.
+        #: A commit to `table` that was prepared and never sent.
         self.staged: dict[str, Any] = {}
-        #: The transaction a restore of the matrix's transaction table answered.
+        #: The id of a finished transaction on `txn`.
         self.transaction = ""
 
     def build(self) -> None:
-        """Make the matrix namespace, grant each rung, and make the standing objects every refused call shares."""
+        """Create the namespace, give each user their access, and create the objects."""
         admin = self.tenant.admin
         created = scenario.ok(admin.http.post(f"{CATALOG}/v1/namespace/{self.namespace}/create", json={}, timeout=60))
         self.namespace_uuid = str(created["properties"][UUID_PROPERTY])
@@ -291,9 +231,10 @@ class Scene:
         self.make_label()
 
     def make_label(self) -> None:
-        """Hold the matrix label's ladder: the owner its curator, named through the estate admin's tuple editor; the
-        writer a delegate, granted `apply` and `pass_grants` by the curator; and the reader and the grantee `apply`,
-        which the delegate hands on."""
+        """Make the owner the label's curator, let the writer grant it to others, and grant it to the reader and the grantee.
+
+        Only the estate admin can name a curator, by writing the OpenFGA tuple.
+        """
         curator = {"user": self.callers[Role.OWNER].principal, "relation": "curator", "object": f"classification:{self.label}"}
         scenario.ok(self.tenant.admin.http.post(f"{CATALOG}/management/v1/access/tuples", json=curator, timeout=60))
         eventually(lambda: self.label_permission(Role.OWNER, "can_grant_pass_grants"), "the owner's curator was not seen")
@@ -304,36 +245,30 @@ class Scene:
             self.label_grant(Role.WRITER, grantee, "apply")
 
     def remove_label(self) -> list[str]:
-        """Delete every tuple the matrix label holds, as the estate admin; the ones still held after."""
+        """Delete every grant on the label, since deleting the tenant leaves them. Returns those that are still there."""
         for held in self.label_tuples():
             self.tenant.admin.http.delete(f"{CATALOG}/management/v1/access/tuples", json=held, timeout=60)
         return [f"{held['user']} {held['relation']}" for held in self.label_tuples()]
 
-    # What a principal is, to a client.
-
     def properties(self, role: Role) -> dict[str, str]:
-        """The connect properties of a stock client acting as ``role``, each request on its own connection
-        (`byo_scenario.CLOSE_EACH_REQUEST`)."""
+        """The connection settings of a normal client acting as `role`."""
         return {"uri": CATALOG, "headers.Authorization": f"Bearer {self.callers[role].bearer}", "headers.Connection": scenario.CLOSE_EACH_REQUEST}
 
     def generated(self, role: Role) -> TableApi:
-        """The spec's generated client acting as ``role``, for the operations pylance's client does not implement."""
+        """The client generated from the spec, for the three operations that pylance 15.0.0's client lacks."""
         return TableApi(ApiClient(Configuration(host=CATALOG), header_name="Authorization", header_value=f"Bearer {self.callers[role].bearer}"))
 
     def sees_namespace(self, role: Role) -> bool:
-        """Whether ``role`` may describe the matrix namespace: a grant written to the store is not yet one every check reads."""
+        """Whether `role` can read the namespace yet. A new grant takes a moment to apply everywhere."""
         return attempt(lambda: self.clients[role].describe_namespace(ln.DescribeNamespaceRequest(id=self.path))).code is None
 
     def http(self, role: Role) -> requests.Session:
         return self.callers[role].http
 
     def foreign(self, role: Role, *, names_tenant: bool) -> set[str]:
-        """What a refusal of ``role`` must not name: where the table's bytes live, the tenant's project and bucket unless
-        the door's path names them, the other tenant, and every other principal."""
+        """The names that a refusal of `role` must not reveal. The project is one unless `names_tenant` says the URL has it."""
         tenant = set() if names_tenant else {self.tenant.project}
         return {self.location, self.tenant_b, *tenant, *(caller.principal for other, caller in self.callers.items() if other is not role)}
-
-    # Reads, as the owner.
 
     def dataset(self, table: list[str]) -> lance.LanceDataset:
         return lance.dataset(namespace_client=self.owner, table_id=table)
@@ -352,7 +287,7 @@ class Scene:
         return self.versions(table)[-1]
 
     def manifest(self, table: list[str], version: int) -> str:
-        """The manifest path the owner's version listing names for ``version``."""
+        """The manifest path of `version`, as the version listing gives it."""
         listed = self.owner.list_table_versions(ln.ListTableVersionsRequest(id=table))
         return next(str(entry.manifest_path) for entry in listed.versions if entry.version == version)
 
@@ -388,25 +323,24 @@ class Scene:
         return sorted(self.owner.list_tables(ln.ListTablesRequest(id=self.path, include_declared=declared)).tables)
 
     def access(self, namespace: list[str]) -> dict[str, list[str]]:
-        """Who holds each `can_*` on ``namespace``, as its owner reviews it."""
+        """The users that hold each permission on `namespace`."""
         body = scenario.ok(self.http(Role.OWNER).post(f"{CATALOG}/management/v1/namespace/{'$'.join(namespace)}/access/list", json={}, timeout=60))
         return {grant["relation"]: sorted(grant["users"]) for grant in body["grants"]}
 
     def granted(self, namespace: list[str], relation: str) -> bool:
-        """Whether the grantee holds ``relation``'s `can_*` on ``namespace``: `can_create_table` for a writer, else `can_get_metadata`."""
+        """Whether the grantee can do on `namespace` what `relation` allows."""
         door = "can_create_table" if relation == "writer" else "can_get_metadata"
         return any(self.grantee in user for user in self.access(namespace).get(door, []))
 
     def label_permission(self, role: Role, permission: str) -> bool:
-        """Whether ``role`` holds ``permission`` on the matrix label, as its own permission self-view answers. A refused
-        self-view is a holder the store does not show yet."""
+        """Whether `role` holds `permission` on the label yet. A 403 means that the grant does not apply yet."""
         answer = self.http(role).post(f"{CATALOG}/management/v1/classification/{self.label}/access/my-permissions", timeout=60)
         if answer.status_code == 403:
             return False
         return bool(scenario.ok(answer)["permissions"].get(permission))
 
     def label_tuples(self) -> list[dict[str, Any]]:
-        """Every tuple the store holds on the matrix label, as the estate admin reads it, page by page."""
+        """Every grant on the label."""
         found: list[dict[str, Any]] = []
         params = {"object": f"classification:{self.label}"}
         while True:
@@ -417,14 +351,14 @@ class Scene:
             params["continuation"] = page["continuation"]
 
     def label_holders(self, relation: str) -> list[str]:
-        """The users the store holds ``relation`` for on the matrix label."""
+        """The users that hold `relation` on the label."""
         return sorted(held["user"] for held in self.label_tuples() if held["relation"] == relation)
 
     def as_admin(self, path: str) -> requests.Response:
         return self.tenant.admin.http.get(f"{CATALOG}{path}", timeout=60)
 
     def warehouses_of(self, project: str) -> list[str]:
-        """The ids of ``project``'s warehouses, as the estate admin who made both tenants lists them, every page read."""
+        """The ids of `project`'s warehouses."""
         ids: list[str] = []
         token: str | None = None
         while True:
@@ -434,8 +368,6 @@ class Scene:
             token = page.get("page_token")
             if not token:
                 return sorted(ids)
-
-    # Makes, as the owner.
 
     def make_table(self, name: str, ids: range = range(3)) -> list[str]:
         table = [*self.path, name]
@@ -458,14 +390,15 @@ class Scene:
         scenario.ok(self.http(Role.OWNER).post(f"{CATALOG}/management/v1/namespace/{'$'.join(namespace)}/access/grant", json=body, timeout=60))
 
     def label_grant(self, role: Role, grantee: str, relation: str) -> None:
-        """``role`` grants ``grantee`` ``relation`` on the matrix label through the label's grant door."""
+        """As `role`, grant `grantee` the `relation` on the label."""
         body = {"user": grantee, "relation": relation}
         scenario.ok(self.http(role).post(f"{CATALOG}/management/v1/classification/{self.label}/access/grant", json=body, timeout=60))
 
     def written_outside(self, name: str) -> str:
-        """A dataset a pipeline wrote outside the catalog's doors, beside the matrix's tables in their bucket; its location
-        relative to the namespace root, as a register names it. A table the catalog made is not registrable again: its
-        directory is the catalog's layout ([[LH-520]])."""
+        """Write a dataset straight to the bucket, for a call to register as a table. Returns its location.
+
+        A table that the catalog created cannot be used, since the catalog refuses to register its own directories.
+        """
         bucket = self.location.removeprefix("s3://").split("/", 1)[0]
         relative = f"{self.path[-1]}-outside/{name}"
         rows = scenario.rows_of(range(3))
@@ -475,17 +408,17 @@ class Scene:
         return relative
 
     def stage(self, table: list[str]) -> dict[str, Any]:
-        """A two-row append pylance staged as the owner, and the version/create request it built for it."""
+        """Prepare an append of two rows without sending it. Returns the request that would commit it."""
         stager = Stager(**self.properties(Role.OWNER))
         stager.staged = []
-        # pylance wraps the client's refusal to send in an OSError, the commit's outcome unknown to it.
+        # pylance turns the error that `Stager` raises into an `OSError`.
         with contextlib.suppress(OSError):
             lance.write_dataset(scenario.rows_of(range(4000, 4002)), namespace_client=stager, table_id=table, mode="append")
         assert len(stager.staged) == 1, f"pylance staged {len(stager.staged)} commits for one append"
         return stager.staged[0]
 
     def query(self) -> ln.QueryTableRequest:
-        """The matrix table's first three ids, as a scan: a query naming no vector."""
+        """A query for the ids 0, 1 and 2. The empty vector makes it a plain scan."""
         return ln.QueryTableRequest(
             id=self.table,
             k=10,
@@ -496,17 +429,17 @@ class Scene:
 
 
 def _slug(role: Role) -> str:
-    """``role`` as a column name takes it."""
+    """`role` in a form that a column name allows."""
     return str(role).replace("-", "_")
 
 
 def _queried_ids(data: bytes) -> list[int]:
-    """The ids an Arrow IPC answer of a query carries."""
+    """The ids in a query's Arrow answer."""
     return sorted(pa.ipc.open_file(pa.BufferReader(data)).read_all().column("id").to_pylist())
 
 
 def _all_tables(client: ln.LanceNamespace) -> list[str]:
-    """Every table ListAllTables shows the caller, page by page."""
+    """Every table that `ListAllTables` shows the caller."""
     found: list[str] = []
     token: str | None = None
     while True:
@@ -518,12 +451,12 @@ def _all_tables(client: ln.LanceNamespace) -> list[str]:
 
 
 def _tag_code(scene: Scene, tag: str) -> int | None:
-    """The spec code reading ``tag`` answers: None while it names a version."""
+    """The error code of reading `tag`, or `None` when it exists."""
     return attempt(lambda: scene.owner.get_table_tag_version(ln.GetTableTagVersionRequest(id=scene.table, tag=tag))).code
 
 
 def _nothing(scene: Scene, target: Target) -> None:
-    """A read changes nothing a later read could tell apart."""
+    """Used for a read, which has no change to look for."""
 
 
 def _unshown(scene: Scene, role: Role, target: Target, value: object, before: object) -> tuple[object, object]:
@@ -547,18 +480,17 @@ def _version_and_rows(scene: Scene, target: Target) -> tuple[int, int]:
 
 
 class Door(BaseModel):
-    """One door and the gate in front of it.
+    """One operation, the access it needs, and how to call and check it.
 
-    ``rung`` is the least rung of the ladder that clears the gate. Past the gate, a ``declined`` door answers the spec's
-    code 0. A refused caller reads ``refused``: the HTTP status of a door a client reaches over plain HTTP (pylance's
-    typed error carries none) and the spec code. ``names_tenant`` marks a door whose path names the tenant's project or
-    warehouse, which its refusal may therefore repeat: every door but the label's, since a table's or namespace's id
-    begins with its warehouse, whose id is the tenant's project's.
-
-    ``aim`` picks what a call acts on: a fresh object where an allowed call would consume one, else the scene's standing
-    one, which every refused call shares. ``send`` makes the call as a principal. ``watch`` reads, as the owner, what the
-    call could change. ``shows`` holds an answered call to what it asked for, as ``(observed, expected)``, given its
-    value and what ``watch`` read before it.
+    Attributes:
+        rung: The lowest access that allows the call.
+        declined: Whether the catalog answers an allowed caller with the spec's code 0.
+        refused: The HTTP status and the spec code that a refused caller gets.
+        names_tenant: Whether the URL contains the project's name, which a refusal may then repeat.
+        aim: Picks what to act on. An allowed call that uses up its object gets one of its own.
+        send: Makes the call as a user.
+        watch: Reads what the call could change.
+        shows: Returns what an allowed call did and what it should have done, given its result and what `watch` read before.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -575,7 +507,7 @@ class Door(BaseModel):
 
 
 def _fresh_table(prefix: str, standing: str) -> Callable[[Scene, Role, bool], Target]:
-    """A table of its own for an allowed call, which consumes it; the standing ``standing`` for a refused one."""
+    """A new table for an allowed call, and `standing` for a refused one."""
 
     def aim(scene: Scene, role: Role, allowed: bool) -> Target:
         return Target(table=scene.make_table(f"{prefix}-{role}") if allowed else [*scene.path, standing], name=f"{prefix}-{role}-renamed")
@@ -584,9 +516,10 @@ def _fresh_table(prefix: str, standing: str) -> Callable[[Scene, Role, bool], Ta
 
 
 def _fresh_child(prefix: str, *, granted: str = "") -> Callable[[Scene, Role, bool], Target]:
-    """A child namespace of its own for an allowed call, the grantee holding ``granted`` there; the standing `keep`
-    child, where the grantee holds `reader`, for a refused one. A namespace and a table share the `dir` backend's object
-    ids, so each door's namespaces carry a prefix no table's name does."""
+    """A new child namespace for an allowed call, and `keep` for a refused one.
+
+    `prefix` must differ from every table's name here, since a namespace and a table cannot share one.
+    """
 
     def aim(scene: Scene, role: Role, allowed: bool) -> Target:
         if not allowed:
@@ -600,7 +533,7 @@ def _fresh_child(prefix: str, *, granted: str = "") -> Callable[[Scene, Role, bo
 
 
 def _fresh_column(prefix: str) -> Callable[[Scene, Role, bool], Target]:
-    """A column of its own on the schema table for an allowed call; the standing `keep_<prefix>` for a refused one."""
+    """A new column for an allowed call, and `keep_<prefix>` for a refused one."""
 
     def aim(scene: Scene, role: Role, allowed: bool) -> Target:
         if not allowed:
@@ -613,7 +546,7 @@ def _fresh_column(prefix: str) -> Callable[[Scene, Role, bool], Target]:
 
 
 def _fresh_tag(prefix: str) -> Callable[[Scene, Role, bool], Target]:
-    """A tag of its own at version 1 for an allowed call; the standing `keep` tag for a refused one."""
+    """A new tag at version 1 for an allowed call, and `keep` for a refused one."""
 
     def aim(scene: Scene, role: Role, allowed: bool) -> Target:
         if not allowed:
@@ -625,7 +558,7 @@ def _fresh_tag(prefix: str) -> Callable[[Scene, Role, bool], Target]:
 
 
 def _fresh_branch(scene: Scene, role: Role, allowed: bool) -> Target:
-    """A branch of its own for an allowed delete; the standing `keep` branch for a refused one."""
+    """A new branch for an allowed delete, and `keep` for a refused one."""
     if not allowed:
         return Target(table=scene.table, name="keep")
     scene.owner.create_table_branch(ln.CreateTableBranchRequest(id=scene.table, name=f"gone-{role}"))
@@ -633,14 +566,14 @@ def _fresh_branch(scene: Scene, role: Role, allowed: bool) -> Target:
 
 
 def _fresh_registration(scene: Scene, role: Role, allowed: bool) -> Target:
-    """A deregistered location of its own for an allowed register; the standing loose one for a refused one."""
+    """A new unregistered dataset for an allowed call, and the shared one for a refused one."""
     if not allowed:
         return Target(table=[*scene.path, "registered-refused"], location=scene.loose)
     return Target(table=[*scene.path, f"registered-{role}"], location=scene.written_outside(f"loose-{role}"))
 
 
 def _fresh_versions(scene: Scene, role: Role, allowed: bool) -> Target:
-    """A table of its own with three versions for an allowed delete of version 2; the standing one for a refused one."""
+    """A new table with three versions for an allowed delete, and `keep-versions` for a refused one."""
     if not allowed:
         return Target(table=[*scene.path, "keep-versions"])
     table = scene.make_table(f"versions-{role}")
@@ -650,7 +583,7 @@ def _fresh_versions(scene: Scene, role: Role, allowed: bool) -> Target:
 
 
 def _fresh_index(scene: Scene, role: Role, allowed: bool) -> Target:
-    """A table of its own with an `id` index for an allowed drop; the matrix table's index for a refused one."""
+    """A new table with an index for an allowed drop, and the shared table for a refused one."""
     if not allowed:
         return Target(table=scene.table)
     table = scene.make_table(f"index-{role}")
@@ -659,7 +592,7 @@ def _fresh_index(scene: Scene, role: Role, allowed: bool) -> Target:
 
 
 def _fresh_row(scene: Scene, role: Role, allowed: bool) -> Target:
-    """A row of its own for an allowed delete; a base row no cell deletes for a refused one."""
+    """A new row for an allowed delete, and a row that must stay for a refused one."""
     if not allowed:
         return Target(table=scene.table, row=7)
     row = 3000 + list(Role).index(role)
@@ -668,7 +601,7 @@ def _fresh_row(scene: Scene, role: Role, allowed: bool) -> Target:
 
 
 def _fresh_stage(scene: Scene, role: Role, allowed: bool) -> Target:
-    """A commit pylance staged for an allowed version/create; the standing staged one for a refused one."""
+    """A newly prepared commit for an allowed call, and the shared one for a refused one."""
     return Target(table=scene.table, staged=scene.stage(scene.table) if allowed else scene.staged)
 
 
@@ -694,8 +627,10 @@ def _access_door(verb: str, relation: str) -> Callable[[Scene, Role, Target], re
 
 
 def _fresh_label_holder(scene: Scene, role: Role, allowed: bool) -> Target:
-    """A grantee of its own, handed `apply` on the matrix label by the delegate, for an allowed revoke; the standing
-    grantee, which the delegate handed `apply` at the scene's making, for a refused one."""
+    """Somebody newly granted the label for an allowed revoke, and the shared grantee for a refused one.
+
+    The writer makes the grant, though a writer may not take one back.
+    """
     if not allowed:
         return Target(name=scene.grantee)
     holder = f"{scene.grantee.split('~', 1)[0]}~c2-apply-{uuid.uuid4().hex[:8]}"
@@ -759,20 +694,17 @@ SPEC_DOORS: tuple[Door, ...] = (
         rung=Rung.READER,
         aim=_at_namespace,
         send=lambda s, role, t: s.clients[role].list_tables(ln.ListTablesRequest(id=t.namespace)),
-        # The request sends the spec's default, `include_declared` true (spec.yaml:2356-2367), so it is read against the
-        # same listing.
+        # The spec's default includes tables that are declared and hold no data yet.
         shows=lambda s, role, t, value, before: (sorted(value.tables), s.tables(declared=True)),
     ),
-    # Open to every signed-in caller, and filtered: each sees the tables it may read, so the matrix table is in the
-    # listing exactly for the principals that hold the reader rung.
+    # Everybody who is signed in may call this, and gets only the tables they may read.
     Door(
         operation="ListAllTables",
         rung=Rung.NONE,
         send=lambda s, role, t: _all_tables(s.clients[role]),
         shows=lambda s, role, t, value, before: ("$".join(t.table) in value, HOLDS[role] >= Rung.READER),
     ),
-    # Registering attaches bytes already in the store, which the caller may have no right to, so the gate asks
-    # `can_register_table` on the parent, the modifier's, where a create asks the writer's.
+    # Registering needs more access than creating, since it gives a name to data that the caller may have no right to.
     Door(
         operation="RegisterTable",
         rung=Rung.MODIFIER,
@@ -809,7 +741,7 @@ SPEC_DOORS: tuple[Door, ...] = (
         watch=lambda s, t: s.exists(t.table),
         shows=lambda s, role, t, value, before: (s.exists(t.table), False),
     ),
-    # Restoring adds a version holding the restored one's rows, so the standing table serves every cell.
+    # A restore only adds a version, so allowed calls can use the shared table too.
     Door(
         operation="RestoreTable",
         rung=Rung.OWNER,
@@ -841,8 +773,6 @@ SPEC_DOORS: tuple[Door, ...] = (
         send=lambda s, role, t: s.clients[role].list_table_versions(ln.ListTableVersionsRequest(id=t.table)),
         shows=lambda s, role, t, value, before: (sorted(int(version.version) for version in value.versions), s.versions(t.table)),
     ),
-    # pylance's client takes version/create's request as the dict pylance builds for it when it stages a commit, so
-    # each principal sends the request a stock writer sends, naming a manifest the stock writer staged.
     Door(
         operation="CreateTableVersion",
         rung=Rung.WRITER,
@@ -851,7 +781,6 @@ SPEC_DOORS: tuple[Door, ...] = (
         watch=lambda s, t: s.latest(t.table),
         shows=lambda s, role, t, value, before: (s.latest(t.table), t.staged["version"]),
     ),
-    # pylance 15.0.0's client takes the typed request and answers the response model.
     Door(
         operation="DescribeTableVersion",
         rung=Rung.READER,
@@ -871,8 +800,8 @@ SPEC_DOORS: tuple[Door, ...] = (
         watch=lambda s, t: s.versions(t.table),
         shows=lambda s, role, t, value, before: (s.versions(t.table), [1, 3]),
     ),
-    # The catalog judges each commit per table at version/create (LH-206), so both batch doors decline once past their
-    # gate, which is each named table's rung at its own door.
+    # The catalog checks one table's commit at a time, so it declines both batch operations. The caller still needs the
+    # access that each named table's own operation needs.
     Door(
         operation="BatchCreateTableVersions",
         rung=Rung.WRITER,
@@ -1022,8 +951,8 @@ SPEC_DOORS: tuple[Door, ...] = (
         send=lambda s, role, t: s.clients[role].alter_table_backfill_columns(ln.AlterTableBackfillColumnsRequest(id=t.table, column="payload")),
         watch=lambda s, t: s.latest(t.table),
     ),
-    # A refresh needs `can_refresh` on the view, which a view's creation grants. CreateMaterializedView is declined, so
-    # no view exists to hold it, and a refresh is no read: the catalog answers an absent object a refusal, never a 404.
+    # No view can exist, since creating one is declined. The catalog refuses a write to something absent with a 403, so
+    # that the answer does not tell whether it exists.
     Door(
         operation="RefreshMaterializedView",
         rung=Rung.ABOVE,
@@ -1041,7 +970,7 @@ SPEC_DOORS: tuple[Door, ...] = (
         ),
         watch=lambda s, t: s.tables(),
     ),
-    # The lakehouse builds no index (ADR 0162): the caller's own compute builds it and commits through version/create.
+    # The lakehouse builds no index. Users build one on their own compute and commit it.
     Door(
         operation="CreateTableIndex",
         rung=Rung.WRITER,
@@ -1107,7 +1036,6 @@ SPEC_DOORS: tuple[Door, ...] = (
         watch=lambda s, t: s.tags(t.table),
         shows=lambda s, role, t, value, before: (s.tags(t.table).get(t.name), 1),
     ),
-    # A deleted tag reaches the stock client as the spec's typed TableTagNotFound, code 8.
     Door(
         operation="DeleteTableTag",
         rung=Rung.OWNER,
@@ -1146,9 +1074,7 @@ SPEC_DOORS: tuple[Door, ...] = (
         watch=lambda s, t: s.branches(t.table),
         shows=lambda s, role, t, value, before: (t.name in s.branches(t.table), False),
     ),
-    # A table's transaction is `<table id>$<transaction id>` on the dir backend. Describing it is a read of the table
-    # (can_get_metadata), and the backend applies no alteration, so alter is declined past the table's writer rung
-    # (LH-221's How). A committed restore's transaction has succeeded: the spec's TransactionStatus is case-insensitive.
+    # A transaction's id is its table's id followed by its own. The spec's transaction status ignores case.
     Door(
         operation="DescribeTransaction",
         rung=Rung.READER,
@@ -1171,10 +1097,8 @@ SPEC_DOORS: tuple[Door, ...] = (
     ),
 )
 
-#: rask's own doors around the spec's: the vend, the grant and revoke of a namespace rung, the revoke of a label's
-#: `apply`, and the warehouse's and the project's admin doors. A delete of the warehouse or the project answers a
-#: refused caller the spec's not-found, so it
-#: tells nobody whether the object exists; it names no cascade, so a wrongly allowed one stops at what the tenant holds.
+#: rask's own operations beside the spec's. A refused delete of a warehouse or project answers 404, so that it does not tell
+#: whether the thing exists. Those deletes do not ask for a cascade, so one that is wrongly allowed fails on what is inside.
 MANAGEMENT_DOORS: tuple[Door, ...] = (
     Door(
         operation="VendReadCredentials",
@@ -1254,7 +1178,7 @@ MANAGEMENT_DOORS: tuple[Door, ...] = (
 
 DOORS: Final[frozendict[str, Door]] = frozendict({door.operation: door for door in (*SPEC_DOORS, *MANAGEMENT_DOORS)})
 
-#: Every operation the spec defines, in its order: each is a row of the matrix, and one without a door is a red row.
+#: Every operation in the spec. One that is missing from `DOORS` fails its cases.
 OPERATIONS: list[str] = [
     operation["operationId"]
     for path in yaml.safe_load(SPEC.read_text(encoding="utf-8"))["paths"].values()
@@ -1274,9 +1198,10 @@ def tenant_b_admin() -> Identity:
 
 @pytest.fixture(scope="module")
 def tenant_b(byo_tenant: Tenant, tenant_b_admin: Identity) -> Iterator[str]:
-    """A second tenant, administered by bob: the estate admin makes the project and bob its admin, and bob makes its
-    warehouse, which only an admin of that project may do. The estate admin, signed in again, ends it with its warehouse
-    and bucket, and a step that fails fails the module."""
+    """A second tenant with an admin of its own, who creates its warehouse. It is removed afterwards.
+
+    That shows the admin has real rights in another tenant, which must not help them in the shared one.
+    """
     admin, bob = byo_tenant.admin, tenant_b_admin
     project = tenants.stamped("c2b")
     tenants.record(project)
@@ -1296,8 +1221,7 @@ def tenant_b(byo_tenant: Tenant, tenant_b_admin: Identity) -> Iterator[str]:
 
 @pytest.fixture(scope="module")
 def scene(byo_tenant: Tenant, tenant_b: str, tenant_b_admin: Identity) -> Iterator[Scene]:
-    """The matrix's scene on the shared tenant, its owner the scenario's pipeline and its tenant-B admin bob. The
-    tenant's cascade removes what the scene made in its warehouse; the matrix label it removes itself."""
+    """The scene in the shared tenant. Deleting the tenant removes the scene's namespace, but not its label."""
     service = Identity(SERVICE_TOKEN)
     assert service.principal.startswith("kubernetes~system:serviceaccount:"), f"the service token proves {service.principal}, which is no service account"
     callers = {
@@ -1319,8 +1243,10 @@ def scene(byo_tenant: Tenant, tenant_b: str, tenant_b_admin: Identity) -> Iterat
 
 @pytest.mark.parametrize(("operation", "role"), CELLS)
 def test_each_door_answers_each_principal_what_its_rung_owes(scene: Scene, operation: str, role: Role) -> None:
-    """An allowed call round-trips, or a declined door answers the spec's code 0. A refused call answers the door's
-    refusal, leaves what the door could change as it was, and names nothing the caller did not send."""
+    """A user with enough access gets what they asked for, or the spec's code 0 where the catalog declines the operation.
+
+    Anybody else is refused. The refusal changes nothing and names nothing that the caller did not send.
+    """
     door = DOORS[operation]
     allowed = HOLDS[role] >= door.rung
     target = door.aim(scene, role, allowed)
@@ -1342,12 +1268,14 @@ def test_each_door_answers_each_principal_what_its_rung_owes(scene: Scene, opera
 
 
 def _unchanged(scene: Scene) -> None:
-    """A rule whose answer changes nothing a later read could tell apart."""
+    """Used where the test checks the answer alone."""
 
 
 class Rule(BaseModel):
-    """A governance rule a caller who clears a door's gate still meets: the request as its caller sends it, the spec code
-    it answers (None where the rule's answer is the request's success), and what it must leave as it was."""
+    """A request by somebody with enough access, the error code it must get, and what must stay as it was.
+
+    `code` is `None` where the request must succeed.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -1357,8 +1285,10 @@ class Rule(BaseModel):
 
 
 def _unapproved_blob_base(scene: Scene) -> requests.Response:
-    """A create naming an external blob base outside every approved one, for a table with a blob-v2 column. The base is
-    rask's own query parameter, which the spec's request model does not carry, so the request is plain HTTP."""
+    """Create a table whose blobs may live in a bucket that nobody approved.
+
+    `external_blob_base` is rask's own parameter and not in the Lance client's request, so the call is plain HTTP.
+    """
     rows = pa.table({"id": pa.array([0], pa.int64()), "image": lance.blob_array([b"bytes"])})
     return scene.http(Role.OWNER).post(
         f"{CATALOG}/v1/table/{scene.namespace}$blob-refused/create",
@@ -1369,9 +1299,7 @@ def _unapproved_blob_base(scene: Scene) -> requests.Response:
     )
 
 
-#: The rules rask's hierarchy and the closed rows made, each met by a caller who clears the door's gate: the tenant's
-#: admin at the hierarchy's doors, the matrix namespace's owner, its writer at the provenance guard, and the tenant-B
-#: admin, in its own project, at the warehouse door.
+#: Each request is sent by somebody whose access allows it, so that only the rule can refuse it.
 RULES: dict[str, Rule] = {
     "hierarchy-a-table-directly-in-a-warehouse": Rule(
         send=lambda s: s.tenant.admin.namespace().create_table(
@@ -1388,7 +1316,7 @@ RULES: dict[str, Rule] = {
         code=NAMESPACE_NOT_EMPTY,
         watch=lambda s: s.tables(),
     ),
-    # spec.yaml CreateNamespaceRequest.mode: an Overwrite replaces the namespace, which rask holds to Restrict.
+    # The spec lets `Overwrite` replace a namespace. rask allows that only for an empty one.
     "LH-037-overwrite-of-a-populated-namespace": Rule(
         send=lambda s: s.owner.create_namespace(ln.CreateNamespaceRequest(id=s.full, mode="Overwrite")),
         code=NAMESPACE_NOT_EMPTY,
@@ -1414,7 +1342,7 @@ RULES: dict[str, Rule] = {
         code=INVALID_INPUT,
         watch=lambda s: s.exists([*s.path, "alias"]),
     ),
-    # A table the catalog makes lives in a uuid directory directly under the root, which no registrar may name ([[LH-520]]).
+    # The last part of a table's location is the directory that the catalog made for it.
     "LH-520-a-register-in-the-catalogs-layout": Rule(
         send=lambda s: s.owner.register_table(ln.RegisterTableRequest(id=[*s.path, "layout"], location=s.location.rstrip("/").rsplit("/", 1)[-1])),
         code=INVALID_INPUT,
@@ -1444,8 +1372,7 @@ RULES: dict[str, Rule] = {
 
 @pytest.mark.parametrize("case", list(RULES))
 def test_a_governance_rule_answers_a_caller_who_clears_the_gate(scene: Scene, case: str) -> None:
-    """A refusal reaches the caller as the spec's typed error, carrying the code a client dispatches on, and changes
-    nothing; a rule whose answer is the request's success leaves what it acts on standing."""
+    """Having enough access does not get a request past rask's own rules. A refusal carries the spec's code."""
     rule = RULES[case]
     before = rule.watch(scene)
 
@@ -1455,8 +1382,7 @@ def test_a_governance_rule_answers_a_caller_who_clears_the_gate(scene: Scene, ca
 
 
 def test_lancedb_opens_a_table_through_the_namespace_and_reads_its_rows(scene: Scene) -> None:
-    """The reader opens the matrix table with lancedb's namespace connection, which resolves the table and its
-    credential through the catalog, and reads the rows the owner's pylance reads."""
+    """A reader who uses lancedb gets the table's location and a credential from the catalog, and every row."""
     import lancedb
 
     database = lancedb.namespace.connect_namespace("rest", scene.properties(Role.READER))

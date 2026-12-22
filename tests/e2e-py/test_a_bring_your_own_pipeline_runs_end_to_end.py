@@ -1,20 +1,7 @@
-"""A bring-your-own pipeline, end to end on the live estate ([[LH-478]], ADRs 0154 to 0158 and 0161).
+"""A user's own pipeline runs end to end on the live estate, through the catalog's doors with a stock client.
 
-The lakehouse runs no pipeline. A user's job, on its own compute, writes every tier through the catalog's Lance
-Namespace doors with a stock client, follows the commit feed to learn what to do next, and marks the version it vetted
-with a tag of its own (ADR 0212). That job is `byo_scenario.drive`, run once per session on a scratch tenant (`conftest.py`'s `byo_run`), so
-this module and every `phase1` criterion module read one run of it. This module holds the scenario's own claims: a
-reader of the pipeline's tag keeps the version it names while a newer one lands on main, until the pipeline moves the
-tag; the insert's feed row names the raw input and the job the pipeline named in the spec
-Context; and a follower reads cleaned's rows in seq order up to a cursor that answers itself. What each commit carries
-and the edges the catalog records for it are criterion 1's claims (`test_provenance_is_correct.py`); which commits the feed
-holds, and whom each event names, are criterion 4's (`test_events_are_correct.py`).
-
-A second leg holds the write tier's vended credential and tries to forge a tag in the store itself.
-
-The scenario's own claims are part of Phase 1's acceptance (`phase1`, XC-090), beside the criteria that read its drive.
-Run with `bash scripts/e2e_live.sh tests/e2e-py/test_a_bring_your_own_pipeline_runs_end_to_end.py`, which discovers
-every address from the release, or `make e2e-byo-pipeline` with the addresses set.
+It writes a raw and a cleaned table, follows the commit feed, and marks the version it vetted with a tag of its own
+(`byo_scenario.drive`). The session drives it once, and every `phase1` module reads that one run.
 """
 
 import json
@@ -43,16 +30,14 @@ def test_a_pipeline_seeds_raw_derives_cleaned_and_readers_of_its_tag_keep_the_ve
         [run.raw_table],
         {"namespace": "byo-pipeline", "name": "byo-cleaned"},
     ), insert
-    # No cleaned row follows the last commit. The cursor may move past messages of other tables that landed meanwhile,
-    # which the table filter hides and `cursor` still covers (`docs/COMMIT-EVENTS.md`), so it is held only to never
-    # moving backwards: an equal cursor holds only on an estate where nothing else commits.
+    # The cursor also moves past other tables' commits, which the feed's table filter hides, so it is only held not to go
+    # back.
     assert (run.caught_up["events"], run.caught_up["cursor"] >= (run.cursor or 0), run.caught_up["reset"]) == ([], True, False), run.caught_up
 
 
 def test_the_write_tier_credential_cannot_forge_a_tag(byo_tenant: Tenant) -> None:
-    """The pipeline owns its table, so `DescribeTable` vends it the write tier. That credential reads the table's
-    prefix and puts under `data/`, and the store refuses its PUT of `_refs/tags/stable.json`: a tag is written only
-    through the catalog's tag doors, which ask `can_create_tag`."""
+    """A table's owner is vended a store credential that writes data files. A tag written straight to the store with it
+    would bypass the permission check of the catalog's tag door."""
     table_id = [*byo_tenant.raw.split("$"), "forge"]
     stock = byo_tenant.pipeline.namespace()
     lance.write_dataset(
@@ -61,7 +46,7 @@ def test_the_write_tier_credential_cannot_forge_a_tag(byo_tenant: Tenant) -> Non
     byo_tenant.tables.append("$".join(table_id))
     store, bucket, prefix = scenario.vended_store(byo_tenant.pipeline, table_id)
     listed = store.list_objects_v2(Bucket=bucket, Prefix=f"{prefix}/_versions/")
-    # The write tier's own allowance, so the refusal below is that tier's Deny on `_refs/`, not a read-only credential.
+    # Shows the credential can write, so the refusal below is about `_refs/`.
     store.put_object(Bucket=bucket, Key=f"{prefix}/data/forge-control-{uuid.uuid4().hex}.bin", Body=b"control")
 
     with pytest.raises(ClientError) as refused:

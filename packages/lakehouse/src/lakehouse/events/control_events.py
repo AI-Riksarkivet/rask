@@ -1,19 +1,7 @@
-"""The catalog control-plane change-event — a typed governance/metadata mutation notice.
+"""The catalog's control event: a notice that a grant, project, warehouse, policy, namespace, table, role or label changed.
 
-Distinct from the OpenLineage **data** events (`catalog/core/lineage_emit.py`, which describe table
-*writes*): this is the **control-plane** stream — a grant changed, a warehouse was deactivated, a policy
-was set, a namespace/table was created/dropped/renamed. Those mutations already land in the durable audit
-trail (#41, GreptimeDB); this is the real-time **subscribable** layer on top, so internal consumers (cache
-invalidation, an in-estate reaction worker) and the admin console get a live feed (comparable catalogs ship
-the same).
-
-Defined here, in the library, so the producers (the catalog, maintenance) and the lakehouse's own consumers import ONE
-model; a client reads the same event by its published contract (`docs/COMMIT-EVENTS.md`). The event is a
-plain pointer payload (claim-check invariant — no data), published onto the bus by `lakehouse.events.control_emit` in the
-CloudEvents envelope `lakehouse.events.cloud_events.control_envelope` derives from it, as its `data`. An event is a
-**refresh hint**, never authoritative data: a consumer
-re-reads state through the normal FGA-governed path, so a dropped/duplicated/late event only costs a
-redundant re-read. `event_id` is the client-side dedupe key.
+An event tells a consumer to read again. It is never the state itself, since one may be dropped, repeated or late.
+Clients read it by its published contract, `docs/COMMIT-EVENTS.md`.
 """
 
 from datetime import UTC, datetime
@@ -23,28 +11,24 @@ from uuid import uuid7
 from pydantic import BaseModel, ConfigDict, Field
 
 
-#: The topic control-plane events are published on. Versioned (a breaking schema change → a new `.vN`),
-#: mirroring `lineage.events.v1`. Each catalog replica follows it by reading its stream by sequence
-#: (`catalog.api.control_lane`), and the events poll reads the same stream (ADR 0216).
+#: The topic control events are published on. A breaking schema change takes a new version.
 CONTROL_TOPIC = "catalog.control.v1"
 
-#: The mutation that occurred. A `Literal` union (house style — no runtime enum) whose members double as the
-#: wire values. Grouped by object: projects, grants, warehouses, policies, namespaces, tables.
-#: `table_renamed` matters most to the UI — it invalidates every open view of that table; `project_deleted`
-#: matters most to the shell, which must drop a tenant that no longer exists from every picker.
+#: What happened; each member is its wire value. An event is targeted, naming a person in `extra.subject`, when it changes
+#: what that person may or must do. An event that only changes an object names nobody.
 type ControlAction = Literal[
     "grant_added",
     "grant_revoked",
     "project_created",
     "project_deleted",
-    # Deletion protection on a project ([[LH-549]]), the project twin of the warehouse pair below.
     "project_protected",
     "project_unprotected",
     "warehouse_created",
+    # `extra` holds the settings that changed, as they were (`before`) and as they are (`after`).
+    "warehouse_updated",
     "warehouse_activated",
     "warehouse_deactivated",
     "warehouse_deleted",
-    # Deletion protection on a warehouse ([[LH-548]]), the warehouse twin of the table and namespace pair below.
     "warehouse_protected",
     "warehouse_unprotected",
     "policy_set",
@@ -57,115 +41,79 @@ type ControlAction = Literal[
     "table_registered",
     "table_deregistered",
     "table_declared",
-    # #73 deletion protection on the table/namespace rungs — the same Decision-5 flag warehouses
-    # carry, emitted so the console can show WHO armed or disarmed the safety on an object.
     "table_protected",
     "table_unprotected",
     "namespace_protected",
     "namespace_unprotected",
-    # #75 the drop→undrop path: a recoverable drop and its recovery are both governance events.
     "table_undropped",
-    # #96 the recoverable CASCADE: recovering a whole subtree is one governance event on its root.
+    # One event for the whole recovered subtree, on its root.
     "namespace_undropped",
-    # The trash's expiry: maintenance reclaimed a dropped object once its grace period ran out. Its own actions, apart
-    # from `table_dropped` / `namespace_dropped`, because "someone decided to remove this" and "the grace period ran out
-    # and the sweep collected it" differ in cause and finality: no person acted, nothing appeals it, and it is the LAST
-    # event an object ever produces. A consumer tells an expiry from a person's drop by the action alone; `extra` carries
-    # `expires_at` (the deadline that ran out), `bytes_deleted` and `tuples_revoked`.
+    # A dropped object's grace period ran out and maintenance deleted it: the last event the object produces. `extra`
+    # holds `expires_at` and `bytes_deleted`.
     "table_purged",
     "namespace_purged",
-    # THE REF PLANE ([[LH-056]]), and UNTARGETED for the reason the rule states: a control event is
-    # targeted when it changes what a specific person may do or must do, not when it changes an object.
-    # Creating or deleting a branch, and creating, moving or deleting a tag, change an OBJECT -- nobody's
-    # standing moves -- so they belong with the other object-lifecycle members and name no person a notifier
-    # could address. A tag is how a pipeline marks a version ready (ADR 0212), so a tag's move is what a reader of
-    # "which version is ready" follows.
     "table_branch_created",
     "table_branch_deleted",
     "table_tag_created",
     "table_tag_updated",
     "table_tag_deleted",
-    # An erasure's residual is pinned by a tag or a branch, and its release is scheduled (ADR 0138, [[LH-178]]).
-    # TARGETED: one event per person it costs, the requester and each table owner in `extra.subject`, because the
-    # release deletes the tags and recreates the branches at the deadline in `extra.due_at`, and a branch's own
-    # commits are lost with it. Being told is the only window to copy work out; there is no door that defers it.
+    # Targeted, one event per person: the requester and each table owner. At `extra.due_at` the release deletes the tags
+    # and recreates the branches that pin the erased rows, and a branch's own commits are lost.
     "erasure_release_scheduled",
-    # A principal removed from every grant by the estate admin's offboarding door ([[LH-233]]). `object_id` and
-    # `extra.subject` are the OpenFGA user it was (`fga_ids.user_object`). Not a delivery: a notifier erases what it keeps
-    # for the person on it (an inbox, preferences, watches), since nobody is left to tell (CTL-022).
+    # `object_id` and `extra.subject` are the OpenFGA user removed. A notifier erases what it keeps for that person.
     "principal_deleted",
-    # A project's role minted or ended through its role doors ([[LH-557]]). `object_id` is the role's OpenFGA object
-    # (`role:<uuid>`), `extra` its `project` and `name`. Untargeted: what an assignee gains or loses rides
-    # `grant_added` / `grant_revoked` naming them, the role's `deleted` the tuples it took along.
+    # `object_id` is `role:<uuid>`; `extra` holds its `project` and `name`.
     "role_created",
     "role_deleted",
-    # A project's label vocabulary and the labels attached to its tables and namespaces (ADR 0211). Untargeted: a label
-    # classifies an object and changes nobody's standing, as a policy does. `label_defined` and `label_deleted` name the
-    # definition (`object_id` `label:<uuid>`, `extra.project`, `extra.name`); the attachment pair names the object
-    # (`extra.label`, and `extra.value` where the label carries one).
+    # The first pair names the definition (`label:<uuid>`, `extra.project`, `extra.name`), the others the object it is
+    # attached to (`extra.label`, and `extra.value` where the label carries one).
     "label_defined",
     "label_deleted",
     "table_labelled",
     "table_unlabelled",
     "namespace_labelled",
     "namespace_unlabelled",
-    # A table's data contract set or deleted by its owner (ADR 0212). `object_id` is the table; `extra.version` is the
-    # contract's own version. Untargeted: it changes what the table's commits may do to its schema, nobody's standing.
+    # `extra.version` is the contract's own version.
     "table_contract_set",
     "table_contract_deleted",
 ]
 
-#: The kind of governed object the action targets — drives which console view invalidates. `project` is the
-#: top of rask's hierarchy (project > warehouse > namespace > table), a control object because its registry record is
-#: where a tenant exists. Every member is a lakehouse object: a tool that works on the lakehouse keeps its own objects
-#: and its own channel for them (ADR 0171).
+#: The kind of object the action is about.
 type ControlObjectType = Literal["project", "grant", "warehouse", "policy", "namespace", "table", "principal", "role", "label"]
 
 
 class CatalogControlEvent(BaseModel):
-    """One control-plane mutation notice, published AFTER the mutation it announces succeeds.
+    """One control-plane change, published after it succeeded.
 
-    `actor` is the caller the emitting service authenticated, as the OpenFGA user its grants name (`user:` and the
-    principal key, percent-encoded), or a service's own name or None when a service acts for itself. Several services
-    publish on this topic (`control_signer_role` names the one that signs each action), so to a consumer the actor is a
-    claim until the envelope's `rask_signature` proves who stamped it (`lakehouse.events.signing.verify_control_signature`).
-    The model ignores that member, so a signed and an unsigned envelope parse alike.
+    `actor` is only a claim until the event's `rask_signature` is verified. The model ignores that member, so a signed
+    and an unsigned event parse alike.
     """
 
-    #: Client-side dedupe key (a redelivery carries the same id). Time-ordered (UUIDv7), so a reader listing events by it
-    #: lists events of one moment in the order they were made.
+    #: The same on every redelivery. Time-ordered (UUIDv7).
     event_id: str = Field(default_factory=lambda: uuid7().hex)
-    #: When the mutation happened (UTC).
+    #: UTC.
     occurred_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     action: ControlAction
     object_type: ControlObjectType
-    #: The mutated object as OpenFGA holds it (e.g. `warehouse:acme`, `table:<uuid>`, `namespace:<uuid>`, or the
-    #: `table:<uuid>` a grant/policy is scoped to). A table's or namespace's is its uuid, never its name ([[LH-524]]),
-    #: so a consumer checking a person's access asks about this. What a consumer keys its invalidation off. A table no
-    #: uuid identifies holds no grant, and its deregister names it `table:<name>`, with no `object_uuid` ([[LH-534]]).
+    #: The object as OpenFGA holds it: `warehouse:acme`, `table:<uuid>`, `namespace:<uuid>`. For a grant or a policy, the
+    #: object it is scoped to. A table that has no uuid is named `table:<name>`, with no `object_uuid`.
     object_id: str
-    #: The table's or namespace's name when the event was emitted (`db1$t`), beside `object_id`'s uuid: what a person
-    #: is shown, and what a consumer keyed by name reads. `None` for any other object.
+    #: The table's or namespace's name when the event was emitted (`db1$t`); `None` for any other object.
     object_name: str | None = None
-    #: The uuid the catalog minted for the object when it is a table or a namespace (ADR 0173 §10), or for the table or
-    #: namespace a grant or policy is scoped to: its identity across a rename, which a name is not.
+    #: The uuid of the table or namespace, or of the one a grant or policy is scoped to. A rename keeps it.
     object_uuid: str | None = None
-    #: The uuid of the namespace that table or namespace is in; `None` for a top-level namespace.
+    #: The uuid of the namespace that object is in; `None` for a top-level namespace.
     namespace_uuid: str | None = None
-    #: The verified principal that made the change as the OpenFGA user every tuple naming it holds (`fga_ids.user_object`:
-    #: `user:` and the principal key, percent-encoded, as a `subject` below is; `user:dex~<user id>`, [[LH-063]],
-    #: [[LH-608]]); a service's own name (`system:declaration`) or `None` when a service acts for itself; `None` on an
-    #: unauthenticated mutation (auth-off dev).
+    #: Who made the change, as an OpenFGA user (`user:` and the percent-encoded principal key), or a service's own name
+    #: such as `system:declaration`. `None` when a service acted for itself or nobody was authenticated.
     actor: str | None = None
-    #: Action-specific detail — kept small (claim-check: pointers, never data). E.g. a grant's
-    #: `{relation, subject}`, a rename's `{from, to}`, a warehouse bind's `{namespace}`. A `subject` is the OpenFGA
-    #: user the change names (`fga_ids.user_object`: the principal key percent-encoded, or a userset), which a notifier
-    #: decodes back to the principal it addresses (`fga_ids.subject_of`).
+    #: Detail of the action, kept small: a grant's `{relation, subject}`, a rename's `{from, to}`. A `subject` is an
+    #: OpenFGA user, spelled as `actor` is, or a userset.
     extra: dict[str, Any] = Field(default_factory=dict)
 
 
 class ControlUuids(BaseModel):
-    """A table's or namespace's own uuid and its namespace's: the pair a control event names its object by (ADR 0173 §10)."""
+    """The uuids a control event names its object by: a table's or namespace's own, and its namespace's."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -173,19 +121,16 @@ class ControlUuids(BaseModel):
     namespace_uuid: str | None = None
 
 
-#: A service whose own signing identity signs the control actions it emits ([[XC-078]]), and so a key of
-#: `RASK_CONTROL_SIGNER_ROLES`, which the chart renders as each role's signing identities. Every action has one: the
-#: lane carries only the lakehouse's own signed events (ADR 0171).
+#: A service that signs the control actions it emits. Also a key of `RASK_CONTROL_SIGNER_ROLES`, which lists each role's
+#: signing identities.
 type ControlSigner = Literal["catalog", "maintenance"]
 
 
 def control_signer_role(action: ControlAction) -> ControlSigner:
-    """The role whose signature ``action`` needs before a door acts on it.
+    """The role that must have signed `action`: the service whose code emits it.
 
-    The role is the service whose code emits the action, so a door verifies against that role's identities in
-    `RASK_CONTROL_SIGNER_ROLES` and never against every signer the estate lists: a valid signature from another
-    service is no authority over the action. Total under ty: an action added to `ControlAction` without a case
-    here fails the `assert_never`.
+    A door verifies against that role's identities alone. A valid signature from another service has no authority over the
+    action.
     """
     match action:
         case (
@@ -196,6 +141,7 @@ def control_signer_role(action: ControlAction) -> ControlSigner:
             | "project_protected"
             | "project_unprotected"
             | "warehouse_created"
+            | "warehouse_updated"
             | "warehouse_activated"
             | "warehouse_deactivated"
             | "warehouse_deleted"
@@ -237,7 +183,6 @@ def control_signer_role(action: ControlAction) -> ControlSigner:
         ):
             return "catalog"
         case "table_purged" | "namespace_purged":
-            # The expiry purge: maintenance's sweep emits both under `maintenance.controlEmit`.
             return "maintenance"
         case _:
             assert_never(action)

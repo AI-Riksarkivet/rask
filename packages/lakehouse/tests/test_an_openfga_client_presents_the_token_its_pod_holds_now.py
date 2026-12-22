@@ -1,13 +1,7 @@
-"""Every service's OpenFGA client presents its pod's projected token, as the file holds it at each request ([[XC-077]]).
+"""A service presents its pod's token to OpenFGA as the file holds it at each request, since the kubelet rotates it.
 
-OpenFGA authenticates its clients by OIDC against the cluster ServiceAccount issuer, so a request without a
-bearer, or with one read before the kubelet rotated the file (~515 s into a 600 s token), answers 401 and the
-governed door it serves fails closed. RUN through the hop every service builds its client with,
-`auth_lifespan.build_fga_client`, from settings read off the environment the chart renders
-(`RASK_FGA_TOKEN_FILE`), against `openfga_stub`, which admits only the bearer the token file holds at that
-moment: the boot lookup (`provision` for the model owner, `resolve` for everyone else), then two checks on the
-client, the file rotated between them. A refused credential is not an outage, so the build raises whatever the
-service's `on_failure` posture: a pod that kept serving with no client would stay Ready with every door failing closed.
+The stub server admits only the token in the file at that moment. A service whose token is refused at start does not
+come up: it would report ready and refuse every request.
 """
 
 from contextlib import nullcontext

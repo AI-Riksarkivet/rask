@@ -1,4 +1,4 @@
-{{- if and .Values.auth.issuerMirror.enabled (or .Values.openfga.enabled .Values.objectStore.enabled) }}
+{{- if include "lance.issuerMirrored" . }}
 {{- $name := printf "%s-issuer-mirror" .Release.Name }}
 apiVersion: apps/v1
 kind: Deployment
@@ -33,6 +33,7 @@ spec:
             - "--host=0.0.0.0"
             - "--port=8080"
             {{- include "rask.shutdownArg" . | nindent 12 }}
+            {{- include "rask.headerLimitArgs" . | nindent 12 }}
           env:
             {{- include "lance.logLevelEnv" (list .) | nindent 12 }}
             - { name: RASK_ISSUER_MIRROR_ISSUER, value: {{ .Values.auth.serviceAccountIssuer | quote }} }

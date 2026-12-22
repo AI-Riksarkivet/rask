@@ -1,15 +1,8 @@
-"""The grants the converge wrote on a tenant pass to the declaring identity (ADR 0235 §3).
+"""Every `converge` grant on a project or on a warehouse with a row becomes an `identity` grant.
 
-The estate declaration the catalog converges names the estate's own grants alone: its administrators and its
-services' roles, on the estate root and the estate's own warehouse. A tenant (a project, a warehouse) is declared as a
-lakehouse resource, which the rask operator reconciles at the grant doors as the declaring identity. A ``converge``
-row on a tenant's object is a grant the chart once declared, and the resource that now declares it is the identity's.
-
-Each such row becomes the identity's: an ``identity`` row is written for its tuple where none stands, and the
-``converge`` row deleted. The tuple stays held throughout, so a grant the operator adopts is one its resource's
-removal revokes, as the identity takes back only a rung it recorded; deleted, the converge's next tick would revoke
-every one of them, and the operator would write them again. A tenant's object is a project's, or a warehouse's that
-has a row: the estate's own warehouse has none.
+Such a grant is declared through the API by the declaring identity, and the catalog would revoke it if it kept its old
+source. An `identity` row is written for each, where there is none, and the `converge` row is deleted. The grants
+themselves stay in force. The estate's own warehouse has no row, so its grants are left as they are.
 
 Revision ID: 0026
 """

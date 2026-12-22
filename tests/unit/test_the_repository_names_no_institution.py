@@ -1,9 +1,7 @@
-"""The repository names no institution: the lint refuses the name anywhere but inside an address (owner, 2026-12-14).
+"""The lint that keeps an institution's name out of this repository finds it however it is spelled.
 
-Driven on a tree of the test's own with no `.git`, as `dagger call lint` sees the source: the name in prose, a chart
-value, a package name and an identifier is refused, in any case and in every spelling that would hide it from a plain
-match; the same name inside a repository address, the Pages host and the image registry is not, and neither is a
-vendored subchart or upstream's Lance docs. This file names the institution to plant it, so the lint leaves it out.
+The name may stand in an address (a repository, the Pages host, the image registry) and in vendored files. So may it in
+this file, which the lint skips. The test's tree has no `.git`, as in CI.
 """
 
 from pathlib import Path

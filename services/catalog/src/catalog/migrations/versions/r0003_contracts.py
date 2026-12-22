@@ -1,4 +1,4 @@
-"""The data contract each table holds: one row a table, its document as set and the version a set compares.
+"""The data contract of each table, and the version a set compares.
 
 Revision ID: 0003
 """
@@ -29,8 +29,6 @@ def upgrade() -> None:
         sa.CheckConstraint("version >= 1", name="contracts_version_counted"),
         schema=SCHEMA,
     )
-    # Least privilege, reviewed with the table: the catalog reads a table's contract where a commit is judged and at its
-    # describe door, sets it (a first set inserts, a later one replaces) and deletes it; maintenance reads no contract.
     grant("SELECT, INSERT, UPDATE, DELETE", "contracts", to="catalog")
 
 

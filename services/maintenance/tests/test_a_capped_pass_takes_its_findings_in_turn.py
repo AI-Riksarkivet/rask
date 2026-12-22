@@ -1,12 +1,12 @@
-"""What a capped pass takes in one window of the audit's schedule (`maintenance.services.drain.share_of`): the next share
-of an order no run chooses, so a set that stays as it is is taken whole in as many windows as it has shares."""
+"""An audit that may repair only so many findings a run takes the next share of them each time, so that every one has its
+turn."""
 
 import math
 
 from maintenance.services import drain
 
 
-#: The sweep's measured backlog and its default cap (989 orphaned trash records, 50 a run).
+#: The cap is the default one, and the number of findings is no multiple of it.
 FINDINGS = [f"record-{n}" for n in range(989)]
 CAP = 50
 #: An hourly window of late 2026, where the position has wrapped many times over.

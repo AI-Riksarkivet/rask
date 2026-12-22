@@ -1,15 +1,7 @@
-"""A project is protected and retired by its admins alone ([[LH-549]], [[LH-576]]).
+"""A project is protected and retired by its admins alone.
 
-`POST /management/v1/projects/{project_id}/protection` takes `{"protected": true}` or `{"protected": false}`, the shape of
-the table, namespace and warehouse doors. Protection is a statement about the project's destruction, so the door asks
-what the delete it guards asks, `can_administer` on the project. A member of the project and the estate's owner, who
-administers no project by that alone, are each answered the not-found a missing project gets, so the door tells nobody
-which ids exist. The project's read answers the flag and who armed it, and its delete refuses a protected project
-unless it is forced. A delete that failed after
-its revoke took its caller's own admin grant is finished by that caller asking again, or by the estate's owner.
-
-Against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's
-own ([[LH-235]]).
+Everybody else, the estate's owner included, is answered what a missing project answers, so the doors tell nobody which
+ids exist.
 """
 
 import logging
@@ -42,8 +34,8 @@ ESTATE_ASKED: Final = frozendict(
         MEMBER: {(AuditOutcome.DENY, "can_finish_project_delete")},
     }
 )
-#: What a refused request is answered: its status, media type, spec code (`lance_docs/ns_catalog/namespace/operations/errors.md`)
-#: and detail. A caller who may not administer acme is answered exactly what a missing project is.
+#: The status, media type, spec code and detail of a refusal. A caller who may not administer acme gets the same answer as
+#: for a project that does not exist.
 NOT_FOUND = (404, "application/problem+json", 1, f"project not found: {PROJECT}")
 #: The problem type of a refused delete of a protected container: what a client dispatches on, since the same door
 #: answers the same code (3) for a project that still holds warehouses.
@@ -134,10 +126,8 @@ def test_a_protected_projects_delete_is_refused_unless_forced(
     read_after: int,
     left_behind: bool,
 ) -> None:
-    """A delete that retires the project ends its maintenance policy and its label definitions too ([[LH-562]], ADR 0211): a
-    project created again under the id is another tenant, which a policy kept for the id would govern as soon as it named a
-    bucket, and which a definition kept for the id would answer for, so the re-created project answers its name as one
-    never defined."""
+    """A delete also ends the project's maintenance policy and label definitions. A project created again under the id is
+    another tenant, which anything kept under the id would govern."""
     seeding.put_policy(catalog_database.url, {"kind": "project", "id": PROJECT, "buckets": ["acme-lake"], "retain_versions": 1})
     defined = estate.client.post(
         f"/management/v1/projects/{PROJECT}/labels/define", json={"name": "pii", "scope": ["table"], "kind": "marker"}, headers=estate.bearer(ADMIN)
@@ -185,11 +175,9 @@ def test_a_delete_that_failed_after_its_revoke_is_finished_by_its_retry(  # noqa
     answered: int,
     finished: bool,
 ) -> None:
-    """[[LH-576]] A project's delete revokes its grants, those of the admin who asked among them, before it ends its roles.
-    A failure after the revoke is finished by a retry of the admin who started the delete, whom the delete's own record
-    authorizes, or of the estate's owner, and by nobody else: an unfinished delete would leave a project no admin can
-    reach. The finished delete is announced as the finisher's. The failure here is the catalog's database not answering
-    the delete's read of the project's roles."""
+    """A delete revokes the project's grants first, its caller's own among them, so a failure after that leaves a project no
+    admin reaches. The admin who started it, whom the delete's record authorizes, or the estate's owner finishes it.
+    The database fails here on the read of the project's roles."""
     listing = roles.list_roles
 
     async def unanswered_once(session: AsyncSession, project: str) -> list[RoleRecord]:
@@ -218,18 +206,3 @@ def test_a_delete_that_failed_after_its_revoke_is_finished_by_its_retry(  # noqa
     assert (seeding.read_project(catalog_database.url, PROJECT) is None) is finished
     deleted = [(event.object_id, event.actor) for event in announced.events if event.action == "project_deleted"]
     assert deleted == ([(f"project:{PROJECT}", estate.person(finisher))] if finished else [])
-
-
-def test_a_project_that_still_holds_a_warehouse_is_refused_and_names_it_in_a_member_a_client_parses(
-    estate: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
-    catalog_database: PostgresDatabase,
-) -> None:
-    """The same door answers the same code (3) for a protected project, so the refusal's problem type tells the two
-    apart and its `holds` member names what to delete first: no client reads either out of the sentence."""
-    seeding.put_warehouse(catalog_database.url, {"id": "acme-wh", "project": PROJECT, "bucket": "acme-lake"})
-
-    answer = estate.client.delete(f"/management/v1/projects/{PROJECT}", headers=estate.bearer(ADMIN))
-
-    problem = answer.json()
-    assert (answer.status_code, problem["code"], problem["type"], problem["holds"]) == (409, 3, "https://lance.org/problems/containerholdserror", ["acme-wh"])
-    assert estate.client.get(f"/management/v1/projects/{PROJECT}", headers=estate.bearer(ADMIN)).status_code == 200

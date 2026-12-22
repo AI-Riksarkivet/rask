@@ -1,5 +1,4 @@
-"""Maintenance policies: one row a table's, namespace's or project's policy, keyed by its kind and its key, its settings
-as the catalog's door validated them.
+"""The maintenance policy of a table, a namespace or a project.
 
 Revision ID: 0004
 """
@@ -30,13 +29,11 @@ def upgrade() -> None:
         sa.Column("set_by", sa.Text, nullable=True),
         sa.Column("set_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.CheckConstraint("kind IN ('table', 'namespace', 'project')", name="maintenance_policies_kind"),
-        # A project's policy is matched by its buckets and nothing else is: a table's or namespace's names none.
+        # Only a project's policy is matched by buckets.
         sa.CheckConstraint("(kind = 'project') = (cardinality(buckets) > 0)", name="maintenance_policies_buckets"),
         sa.CheckConstraint("jsonb_typeof(settings) = 'object'", name="maintenance_policies_settings_object"),
         schema=SCHEMA,
     )
-    # Least privilege, reviewed with the table: the catalog sets, reads and deletes a policy; maintenance reads the one
-    # that governs a table and may change none (ADR 0230 §9).
     grant("SELECT, INSERT, UPDATE, DELETE", "maintenance_policies", to="catalog")
     grant("SELECT", "maintenance_policies", to="maintenance")
 

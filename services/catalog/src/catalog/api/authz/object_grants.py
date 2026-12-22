@@ -1,4 +1,7 @@
-"""An object's grants over its life, from its create to its removal."""
+"""Writes and revokes the OpenFGA tuples of an object as it is created, renamed and removed.
+
+An object never exists without its grants: a create writes them before the object, and a removal revokes them after it.
+"""
 
 import asyncio
 import logging
@@ -14,12 +17,13 @@ from pydantic import BaseModel, Field
 
 from catalog.api.authz.context import AuthzContext
 from catalog.api.authz.decisions import Authorization, authorization, wired
-from catalog.api.authz.objects import GovernedObject, namespace_parent, owned_object, parent_object_of, trashed_among
+from catalog.api.authz.objects import GovernedObject, namespace_parent, owned_object, parent_object_of, staying_among, trashed_among
 from catalog.api.authz.rungs import moves_namespace
 from catalog.api.dependencies import Resolver, app_wire
 from catalog.api.security import Caller
 from catalog.core.config import Settings
-from catalog.services import cascade_fences, namespace_judgements, object_endings, object_uuids
+from catalog.core.identifiers import parse_identifier
+from catalog.services import namespace_fences, namespace_judgements, object_endings, object_uuids
 from catalog.services.grant_reconcile import Judgement
 from catalog.services.tables import creation, rename
 from lakehouse.database import Database
@@ -29,6 +33,7 @@ from lakehouse.governed.machine_identity import ServicePrincipal
 from lakehouse.governed.settings import FgaSettings
 from lakehouse.governed.subjects import is_person_subject
 from lakehouse.problems.ns_errors import PartiallyAppliedError
+from lakehouse.records.trash import TrashRecord
 
 
 __all__ = [
@@ -39,12 +44,14 @@ __all__ = [
     "complete_namespace_arrival",
     "end_removed_subtree",
     "name_namespace_child",
+    "namespaces_above",
     "orphaned_children",
     "parent_edge_mover",
     "project_admin_for",
     "read_ghost_trees",
-    "require_no_cascade_above",
+    "require_no_drop_above",
     "require_parent_as_authorized",
+    "require_undrop_admitted",
     "revoke_expired_object",
     "revoke_ownership",
     "revoke_removed_object",
@@ -64,14 +71,13 @@ log = logging.getLogger(__name__)
 
 
 def project_admin_for(token: Caller | None, named: str | None) -> str | None:
-    """The subject seeded as admin of a project ``token`` creates: the person creating it, or the person
-    a machine names. ``None`` only for an unauthenticated stack, where nothing is seeded.
+    """The subject to make admin of a new project: the person creating it, or the person a machine names.
 
-    A MACHINE NEVER ADMINISTERS A TENANT (LH-433, the 2026-09-10 ruling ``seed_ownership`` applies to
-    tables). A project has no parent to own it transitively, so a machine-created project would be left
-    with no admin; the machine names the person instead (ADR 0143's provisioning operator knows the
-    tenant's owner). The name must be a person: not a userset or wildcard, and not a service account's subject
-    (``is_person_subject``). The caller's own type is judged by how it was proved, never by its name.
+    A machine never administers a project, and a project has no parent to inherit an admin from, so the machine must name
+    one. `None` when the caller is not authenticated.
+
+    Raises:
+        InvalidInputError: A person named an admin, or a machine named none or something other than a person.
     """
     if not isinstance(token, ServicePrincipal):
         if named is not None:
@@ -92,15 +98,10 @@ async def seed_project_admin(
     project: str,
     admin: str | None,
 ) -> bool:
-    """Grant ``admin`` (from :func:`project_admin_for`) on the new ``project:<id>`` — the tuple that makes
-    a tenant self-sustaining (every later warehouse/namespace/table grant cascades from it). ``actor``,
-    the caller or the declaration, is recorded as its writer.
+    """Make `admin` the admin of a new project, recorded as written by `actor`. May be called again.
 
-    Written by ``POST /management/v1/projects`` in the same operation as the registry record, which is the whole
-    point of Decision 1: existence and permission are minted together and cannot drift. Idempotent —
-    ``write_tuples`` swallows duplicate writes on a create retry. Returns True when the tuple was
-    actually written, so the caller audits a grant that really happened (never one an FGA-off stack
-    silently skipped)."""
+    Returns False when nothing was written, because OpenFGA is off or there is no admin or actor.
+    """
     if not (settings.fga_enabled and actor is not None and client is not None and admin is not None):
         return False
     await fga_writes.write_tuples(  # noqa: TID251
@@ -120,36 +121,19 @@ async def seed_ownership(
     segments: list[str],
     uuid: str,
 ) -> None:
-    """Grant the creator ``owner`` and the link to its parent on the table ``table:<uuid>`` its door brings into being.
+    """Make the caller owner of the table `uuid` and link it to its parent.
 
-    The object is keyed by the uuid the create minted (ADR 0173 §8, [[LH-524]]), so no tuple an earlier object at the
-    same name left can reach it: a table dropped and created again under that name is another uuid.
+    Call it only for a table this request creates. On a table it merely found, it would hand another caller's table to
+    this one. Does nothing when OpenFGA is off or the caller is not authenticated.
 
-    FOR AN OBJECT THIS REQUEST BRINGS INTO BEING, and for no other: granting ``owner`` on a table the request only
-    found (an ExistOk that kept it, its owner's Overwrite) would seize another caller's table. A table's door seeds it
-    before the table is written (:func:`seed_before_write`, [[LH-588]]), and a door that finds the table standing writes
-    no grant.
-
-    No-op when FGA is off or the request is unauthenticated, and a 503 when FGA is on with no client wired, so a
-    door calls it unconditionally with one line. Who owns what a create makes is decided here and in
-    :func:`seed_namespace_before_write`, and nowhere else. The ``parent`` edge names :func:`parent_object_of`.
+    Raises:
+        ServiceUnavailableError: OpenFGA is on but not connected, or did not answer.
     """
     if context.token is None or (client := wired(context.settings, context.client)) is None:
         return
-    # A MACHINE DOES NOT OWN WHAT IT REGISTERS (owner ruling 2026-09-10, zero trust). A service principal
-    # registering its own output would become that table's owner, keeping `can_drop`, `can_deregister`,
-    # `can_restore` and `manage_grants` on every governed table of every tenant it ever wrote to.
-    #
-    # THE TABLE IS NOT LEFT UNOWNED. `warehouse.owner: … or admin from project` →
-    # `namespace.owner: … or owner from parent` → `table.owner: … or owner from parent`, so the
-    # project's admin already owns it transitively — which is what makes this a withdrawal rather than
-    # an orphaning, and is why the parent edge below is still written unconditionally. Pinned against
-    # the real evaluator in `model.fga.yaml`, not argued from the model text.
-    #
-    # THE PRINCIPAL'S TYPE IS THE DISCRIMINATOR, never a name pattern: a verifier builds a `ServicePrincipal`
-    # only for a machine it proved, a service account or a Dex client signed in for itself (ADR 0181), so the
-    # question is answered by how the caller was proved, not by what its subject is called — a name test
-    # drifts the moment a service is renamed.
+    # Security: a machine never owns what it creates, or it would keep drop and grant rights on every table it ever wrote.
+    # The project's admin owns the table through its parent. The type tells a machine, because a subject's name proves
+    # nothing.
     await fga_writes.grant_on_create(  # noqa: TID251
         client,
         owner=None if isinstance(context.token, ServicePrincipal) else context.token.subject,
@@ -161,12 +145,9 @@ async def seed_ownership(
 
 
 async def seed_before_write(context: AuthzContext, *, resolver: Resolver, segments: list[str], uuid: str) -> None:
-    """:func:`seed_ownership` for the table ``uuid`` its door minted and is about to write: its grants stand before the
-    table does ([[LH-588]]), so no table stands without them.
+    """Write the grants of a table that is about to be written, and take them back if that fails.
 
-    A process killed between the two writes leaves the grants alone, which the drift repair revokes as a ghost's once
-    no table's row records their uuid (:func:`catalog.services.grant_reconcile.row_refusal`). A seed
-    that fails is taken back before its error is raised, so a grant whose answer OpenFGA lost leaves nothing either.
+    When the process dies before the table is written, the drift repair revokes them where it is switched on.
     """
     try:
         await seed_ownership(context, resolver=resolver, resource="table", segments=segments, uuid=uuid)
@@ -176,15 +157,11 @@ async def seed_before_write(context: AuthzContext, *, resolver: Resolver, segmen
 
 
 async def seed_namespace_before_write(context: AuthzContext, *, resolver: Resolver, segments: list[str], uuid: str) -> None:
-    """Grant the creator ``owner`` of the namespace ``uuid`` its door minted and is about to write, and the ``parent``
-    edge it inherits through, so no namespace stands without them ([[LH-585]]).
+    """Write the grants of a namespace that is about to be written, and take them back if that fails.
 
-    Every ``namespace`` relation resolves through a direct tuple or ``from parent``, so one standing with no tuple is
-    invisible to its creator and its project's admin alike, while its name refuses every retry. A machine owns no
-    namespace it creates (:func:`seed_ownership`). The inverse ``child`` edge waits until the namespace stands
-    (:func:`name_namespace_child`): it is the one tuple that confers something on the parent's side, so what a door
-    killed between its two writes leaves behind, on a uuid no object holds, grants nothing to anyone. A seed that fails
-    is taken back before its error is raised.
+    A namespace without them would be invisible to its creator and to the project's admin, while its name stayed taken. A
+    machine becomes no owner. The `child` edge waits for `name_namespace_child`: it gives sight of the parent, so it must
+    not exist for a namespace that was never written.
     """
     if context.token is None or (client := wired(context.settings, context.client)) is None:
         return
@@ -208,28 +185,28 @@ async def seed_namespace_before_write(context: AuthzContext, *, resolver: Resolv
         raise
 
 
-async def name_namespace_child(context: AuthzContext, *, resolver: Resolver, segments: list[str], uuid: str) -> None:
-    """Name the namespace ``uuid`` a child of its parent, now that it stands there: the end of its create.
+async def name_namespace_child(context: AuthzContext, *, resolver: Resolver, segments: list[str], uuid: str) -> bool:
+    """Write the `child` edge of a namespace that now exists, the last step of its create.
 
-    The namespace exists by now, owned and inheriting, so an outage here is logged at ERROR and raised over nothing:
-    it is then named a child of no parent, which costs whoever holds a rung only beneath it the sight of the namespaces
-    above, and which its parent's listing covers for a removal.
+    An outage of OpenFGA is logged and not raised, since the namespace works without the edge. Until it is written, somebody
+    with a grant only beneath the namespace does not see what is above it.
+
+    Returns:
+        Whether nothing is left to write. On `False` the caller leaves its filing to the relay, which writes the edge.
     """
     if context.token is None or (client := wired(context.settings, context.client)) is None:
-        return
+        return True
     try:
         await complete_namespace_arrival(client, context.settings, resolver=resolver, segments=segments, uuid=uuid, actor=context.token.subject)
     except ServiceUnavailableError as exc:
         obj = fga_ids.namespace_object(uuid)
-        log.error("namespace_arrival_not_settled", extra={"object": obj, "name": fga_ids.canonical_object_id(segments), "error": str(exc)})
+        log.error("namespace_arrival_not_settled", extra={"object": obj, "object_name": fga_ids.canonical_object_id(segments), "error": str(exc)})
+        return False
+    return True
 
 
-async def complete_namespace_arrival(  # noqa: PLR0913 — the edge's two ends and who writes it
-    client: OpenFgaClient, settings: FgaSettings, *, resolver: Resolver, segments: list[str], uuid: str, actor: str
-) -> None:
-    """Write the ``child`` edge naming the namespace ``uuid``, standing at ``segments``, a child of its parent, as ``actor``;
-    an edge already there is kept. The end of a namespace's create, by its door or, for a door that stopped after its
-    write, by whoever judges the create landed (`catalog.services.announcement_intents.NamespaceCreated`).
+async def complete_namespace_arrival(client: OpenFgaClient, settings: FgaSettings, *, resolver: Resolver, segments: list[str], uuid: str, actor: str) -> None:
+    """Write the `child` edge of an existing namespace, as `actor`. May be called again.
 
     Raises:
         ServiceUnavailableError: OpenFGA did not answer.
@@ -239,17 +216,13 @@ async def complete_namespace_arrival(  # noqa: PLR0913 — the edge's two ends a
 
 
 async def take_back_created(settings: Settings, client: OpenFgaClient | None, *, obj: str, actor: str) -> None:
-    """Revoke every tuple a create wrote on the project or warehouse ``obj``, whose row the database did not keep.
+    """Revoke every tuple a create left on a project or warehouse that no row holds.
 
-    Best effort, and never raised: the caller is answering the failure that brought it here. A tuple left behind names an
-    object no row holds, which the drift repair revokes. ``actor`` is who made the create, the declaration included.
+    Raises:
+        ServiceUnavailableError: OpenFGA is on but not connected, or did not answer. Tuples may be left.
     """
-    if (authz := wired(settings, client)) is None:
-        return
-    try:
+    if (authz := wired(settings, client)) is not None:
         await fga_writes.revoke_object_tuples(authz, obj, actor=actor, origin="create")  # noqa: TID251
-    except Exception as exc:  # noqa: BLE001 — the create's own failure is what the caller is told
-        log.warning("seed_not_taken_back", extra={"object": obj, "error": str(exc)[:300]})
 
 
 async def take_back_seed(
@@ -260,26 +233,26 @@ async def take_back_seed(
     reason: str,
     resource: Literal["table", "namespace"] = "table",
 ) -> None:
-    """Revoke what :func:`seed_before_write` wrote for the ``resource`` ``uuid``, whose door wrote no object under it.
+    """Revoke the grants written for an object that was then not created.
 
-    Best effort, and never raised: the caller is answering the failure that brought it here. Grants left behind are a
-    ghost's, which the drift repair revokes once nothing keeps them (``grant_reconcile.judging``); a namespace's
-    name a uuid no object holds and no ``child`` edge, so they grant nothing meanwhile.
+    A failure is logged and not raised. What is left names a uuid no other object gets, and the drift repair revokes it where
+    it is switched on.
     """
     try:
         await revoke_ownership(context, obj=owned_object(resource, uuid), origin="create")
-    except Exception as exc:  # noqa: BLE001 — the door's own failure is what the caller is told
+    except Exception as exc:  # noqa: BLE001 — the caller is told the create's own failure
         log.warning("seed_not_taken_back", extra={"object": fga_ids.canonical_object_id(segments), "uuid": uuid, "reason": reason, "error": str(exc)[:300]})
 
 
 async def take_back_unless_namespace_stands(ns: LanceNamespace, context: AuthzContext, *, segments: list[str], uuid: str, reason: str) -> None:
-    """Take back the grants written for the namespace ``uuid``, whose create door is failing or kept another namespace,
-    unless the namespace stands under ``segments``: a create whose answer the store lost may have landed, and a namespace
-    never stands without its grants ([[LH-585]]). An answer that cannot be read is read on the side that keeps them.
+    """Take back the grants of the namespace `uuid` unless it exists at `segments`.
+
+    A create that failed may still have landed, when only the store's answer was lost. The grants also stay when the store
+    does not answer now.
     """
     try:
         standing = await run_in_threadpool(object_uuids.resolve_namespace_uuid, ns, segments)
-    except Exception as exc:  # noqa: BLE001 — an unreadable answer may be the namespace standing
+    except Exception as exc:  # noqa: BLE001 — without an answer the namespace may exist
         log.warning("namespace_standing_unread", extra={"namespace": fga_ids.canonical_object_id(segments), "uuid": uuid, "error": str(exc)[:300]})
         return
     if standing != uuid:
@@ -287,11 +260,10 @@ async def take_back_unless_namespace_stands(ns: LanceNamespace, context: AuthzCo
 
 
 class ParentChangedError(ConcurrentModificationError):
-    """A create's parent namespace was dropped or replaced between the request's authorization and its write.
+    """The object's parent namespace is not the one the request was authorized on, or the undropped object came from.
 
-    A conflict of its own kind, so a door that reads a conflict on its table as a race it lost to another create of the
-    same name (an ExistOk) never reads this one so: the table such a door would keep is in a namespace its caller was
-    not judged on.
+    A class of its own because an `ExistOk` create takes other conflicts as a lost race and keeps the table it finds. That
+    table would be in a namespace the caller was not authorized on.
     """
 
 
@@ -304,12 +276,11 @@ async def undo_a_create_whose_parent_is_unread(
     undo: Callable[[], Awaitable[None]],
     remedy: str,
 ) -> None:
-    """Take back the ``resource`` a door recorded and could not confirm in the namespace it was authorized on
-    (:func:`require_parent_as_authorized` refused it, or could not read the parent), for the door to raise what stopped it.
+    """Undo a create whose parent was refused or could not be read. The caller then raises its own error.
 
     Raises:
-        PartiallyAppliedError: The undo failed, so the object stands, with its grants, where nobody confirmed it belongs: a
-            retry would meet it as already there, so the answer names it and its remedy.
+        PartiallyAppliedError: The undo failed, so the object and its grants still exist. `remedy` tells the caller what to
+            do, because a retry would find the name taken.
     """
     if await undo_then_take_back(context, segments=segments, uuid=uuid, undo=undo, reason="parent_unconfirmed", resource=resource):
         return
@@ -320,47 +291,61 @@ async def undo_a_create_whose_parent_is_unread(
     )
 
 
-async def require_parent_as_authorized(
-    ns: LanceNamespace, settings: FgaSettings, client: OpenFgaClient | None, *, resolver: Resolver, resource: str, segments: list[str]
-) -> None:
-    """Refuse a create whose parent namespace is not the one the request was authorized on, asked once the backend
-    has recorded the new object ([[LH-585]]).
+async def require_parent_as_authorized(ns: LanceNamespace, *, resolver: Resolver, resource: str, segments: list[str]) -> None:
+    """Refuse an object recorded in a namespace that is being dropped, or in another than its request was authorized on.
 
-    The router authorizes a create on its parent's uuid and the backend records the object by name, so a namespace
-    dropped and created again between the two would receive an object its caller was never judged on, hanging off a
-    ``parent`` edge to a namespace that is gone. The reading is made after the write because a namespace holding the
-    new object is not dropped without it, so no drop can follow the reading. A parent that is a warehouse is its
-    id, which no re-create changes. With FGA off nothing was authorized, and nothing is asked.
+    The request is authorized on the parent's uuid and the backend records by name, so a namespace dropped and created
+    again in between would receive an object its caller was never authorized for. Call it after the object is recorded: a
+    drop that begins later finds the object and is refused, so the answer stays true.
 
     Raises:
-        ParentChangedError: The parent's name holds another namespace, or none; the caller's door undoes what it
-            recorded, as it does when the parent cannot be read at all.
+        ParentChangedError: The parent's name holds another namespace or none. The caller undoes the object.
+        ConcurrentModificationError: Something above the object is being dropped. The caller undoes the object.
+        ServiceUnavailableError: The store or the database did not answer.
     """
+    # The fence is asked for first. A drop that ends between the two reads takes its fence along, and the second read then
+    # finds its namespace gone; in the other order both reads would pass.
+    await require_no_drop_above(resolver, resource=resource, segments=segments)
     parent = segments[:-1]
-    if wired(settings, client) is None or len(parent) < 2:
+    if len(parent) < 2:
         return
-    authorized = await resolver.namespace_uuid(parent)
+    try:
+        authorized = await resolver.namespace_uuid(parent)
+    except object_uuids.UnidentifiedObjectError:
+        # Only the delete of its warehouse drops a namespace with no uuid, and that is asked for above.
+        return
     standing = await run_in_threadpool(object_uuids.resolve_namespace_uuid, ns, parent)
-    if standing != authorized:
+    if standing is None or standing != authorized:
         log.warning(
             "create_refused_parent_changed",
             extra={"object": fga_ids.canonical_object_id(segments), "resource": resource, "authorized": authorized, "standing": standing},
         )
         raise ParentChangedError(
-            f"namespace {fga_ids.canonical_object_id(parent)} was dropped or replaced while {resource} {fga_ids.canonical_object_id(segments)} was being created; retry"
+            f"namespace {fga_ids.canonical_object_id(parent)} was dropped or replaced while {resource} {fga_ids.canonical_object_id(segments)} "
+            "was being recorded in it; retry"
         )
 
 
-async def require_no_cascade_above(resolver: Resolver, *, resource: str, segments: list[str]) -> None:
-    """Refuse a create recorded under a namespace a cascade is dropping (:mod:`catalog.services.cascade_fences`), asked
-    once the backend has recorded the object, as its parent is: a cascade commits its fence before it lists, so an
-    object this reading finds unfenced was recorded before the cascade listed, and is among what it drops.
+async def require_no_drop_above(resolver: Resolver, *, resource: str, segments: list[str], left_owed: bool = False) -> None:
+    """Refuse an object recorded beneath a namespace that is being dropped, or in a warehouse that is being deleted.
+
+    Call it after the object is recorded. Both commit their mark before they look at what they hold, so an object that
+    finds no mark here is one they will find. The caller must then read the object's parent again, since a drop that is
+    over leaves no mark. `left_owed` is for an object the catalog settles after its request stopped, and is
+    `namespace_fences.require_no_drop`'s.
 
     Raises:
-        ConcurrentModificationError: A namespace above the object is being dropped; the caller's door undoes what it
-            recorded.
-        ServiceUnavailableError: The catalog's database did not answer.
+        ConcurrentModificationError: Something above the object is being dropped. The caller undoes the object.
+        ServiceUnavailableError: The database did not answer.
     """
+    above = await namespaces_above(resolver, segments)
+    database = app_wire(resolver.request, "database", Database)
+    warehouse = None if segments[0] == resolver.settings.estate_warehouse else segments[0]
+    await namespace_fences.require_no_drop(database, above, warehouse=warehouse, resource=resource, segments=segments, left_owed=left_owed)
+
+
+async def namespaces_above(resolver: Resolver, segments: list[str]) -> list[str]:
+    """The uuids of the namespaces above an object, without one that is gone or records no uuid."""
     above: list[str] = []
     for depth in range(2, len(segments)):
         try:
@@ -369,7 +354,31 @@ async def require_no_cascade_above(resolver: Resolver, *, resource: str, segment
             continue
         if uuid is not None:
             above.append(uuid)
-    await cascade_fences.require_unfenced(app_wire(resolver.request, "database", Database), above, resource=resource, segments=segments)
+    return above
+
+
+async def require_undrop_admitted(ns: LanceNamespace, resolver: Resolver, record: TrashRecord) -> None:
+    """Refuse an undrop into another namespace than the object was dropped from, or beneath one being dropped.
+
+    Call it after everything the undrop restores is recorded, with the topmost object's record.
+
+    Raises:
+        ConcurrentModificationError: A namespace above the object is being dropped or was replaced. The caller undoes the
+            undrop.
+        ServiceUnavailableError: The store or the database did not answer.
+    """
+    segments = parse_identifier(record.id)
+    await require_no_drop_above(resolver, resource=record.kind, segments=segments)
+    parent = segments[:-1]
+    if len(parent) < 2:
+        return
+    # The drop recorded no namespace when it could not read it.
+    dropped_from = record.namespace_uuid or await resolver.namespace_uuid(parent)
+    standing = await run_in_threadpool(object_uuids.resolve_namespace_uuid, ns, parent)
+    if standing is None or standing != dropped_from:
+        raise ParentChangedError(
+            f"namespace {fga_ids.canonical_object_id(parent)} is not the one {record.kind} {record.id} was dropped from: it was dropped or replaced"
+        )
 
 
 async def undo_then_take_back(
@@ -381,17 +390,14 @@ async def undo_then_take_back(
     reason: str,
     resource: Literal["table", "namespace"] = "table",
 ) -> bool:
-    """Undo the ``resource`` ``uuid`` its door brought into being and is about to fail for, then take its grants back;
-    whether the undo went through.
+    """Undo a created object, then take its grants back. False when the undo failed, which is logged.
 
-    The object first, its grants once it is gone ([[LH-588]]): an undo that fails leaves the object standing, and it
-    keeps its grants, so it never stands without them; the failure is logged for the operator and answered ``False``.
-    Never raised: the caller is answering the failure that brought it here.
+    An object that could not be undone keeps its grants, so that somebody can still reach it.
     """
     name = fga_ids.canonical_object_id(segments)
     try:
         await undo()
-    except Exception as undo_exc:  # noqa: BLE001 — the door's own failure is what the caller is told
+    except Exception as undo_exc:  # noqa: BLE001 — the caller is told the create's own failure
         log.error("create_compensation_failed", extra={"object": name, "resource": resource, "reason": reason, "error": str(undo_exc)[:300]})
         return False
     log.warning("create_compensated", extra={"object": name, "resource": resource, "reason": reason})
@@ -400,17 +406,17 @@ async def undo_then_take_back(
 
 
 class GrantsBeforeWrite:
-    """The ``before_register`` a create or declare door hands :func:`tables.creation.declare_table`: called on the backend
-    write's worker thread with the uuid the declaration minted and claimed and the location it claimed, it writes the
-    table's grants on the request's event loop (:func:`seed_before_write`) and remembers whose they are and where that
-    table lives. :meth:`parent_as_authorized` is the door's ``after_register``.
+    """The hooks that write a new table's grants while `creation.declare_table` runs, and take them back.
+
+    An instance is the `before_register` hook and `parent_as_authorized` the `after_register` one. Both must run on a worker
+    thread of the request, because they call back into its event loop.
     """
 
     def __init__(self, context: AuthzContext, *, resolver: Resolver, segments: list[str]) -> None:
         self._context = context
         self._resolver = resolver
         self._segments = segments
-        #: The table the grants were written for, and its location, once they were.
+        #: The table the grants were written for, `None` until they are.
         self.uuid: str | None = None
         self._location: str | None = None
 
@@ -427,65 +433,41 @@ class GrantsBeforeWrite:
         self.uuid, self._location = uuid, location
 
     def parent_as_authorized(self, ns: LanceNamespace) -> None:
-        """:func:`require_parent_as_authorized` and :func:`require_no_cascade_above` for the table, from the backend
-        write's worker thread."""
-        anyio.from_thread.run(
-            partial(
-                require_parent_as_authorized,
-                ns,
-                self._context.settings,
-                self._context.client,
-                resolver=self._resolver,
-                resource="table",
-                segments=self._segments,
-            )
-        )
-        anyio.from_thread.run(partial(require_no_cascade_above, self._resolver, resource="table", segments=self._segments))
+        """Refuse the recorded table if its parent changed or something above it is being dropped."""
+        anyio.from_thread.run(partial(require_parent_as_authorized, ns, resolver=self._resolver, resource="table", segments=self._segments))
 
     async def take_back(self, *, reason: str) -> None:
-        """Take back the grants written, the door having undone the table they were written for."""
+        """Take back the grants written, if any. Call it after the table is undone."""
         if self.uuid is not None:
             await take_back_seed(self._context, segments=self._segments, uuid=self.uuid, reason=reason)
 
     async def take_back_unless_kept(self, kept: str | None) -> None:
-        """Take back the grants written for a table the door did not keep: ``kept`` is the uuid of the table the door
-        answers for, another table's when it found one standing under the name."""
+        """Take back the grants unless `kept`, the uuid of the table the request answers with, is the one they are for."""
         if self.uuid != kept:
             await self.take_back(reason="not_kept")
 
     async def take_back_unless_standing(self, ns: LanceNamespace) -> None:
-        """Take back the grants written for a table that does not stand, its door having failed. One that stands, its
-        door having failed after the backend recorded it and its undo having failed too, keeps them, so it never stands
-        without them."""
+        """Take back the grants after a failed create, unless the table still exists or may exist."""
         if self._location is None or await run_in_threadpool(creation.stands_at, ns, self._segments, self._location):
             return
         await self.take_back(reason="not_written")
 
 
 async def _parents_of(authz: Authorization, obj: str) -> list[str]:
-    """The objects ``obj``'s ``parent`` edges name, sorted: one for an object any door left."""
+    """The objects that the `parent` edges of `obj` name, sorted. An object at rest has one."""
     return sorted(held.user for held in await fga_reads.read_object_tuples(authz.client, obj) if held.relation == "parent")
 
 
 async def _leave_source(authz: Authorization, *, obj: str, source: str, destination: str) -> None:
-    """Move ``obj``'s ``parent`` edge from namespace ``source`` to ``destination``, before its name moves ([[LH-568]]).
+    """Move the `parent` edge of `obj` from `source` to `destination`, before its name moves.
 
-    Every grant stays on ``obj``, the table's uuid ([[LH-524]]). Only where the table inherits from moves, as it would
-    for a table created in ``destination``, and that edge moves in one Write (``fga_writes.move_parent``): the table at no
-    moment inherits from both namespaces or from neither. Its ``child`` edge on ``source`` is then taken away, and none
-    is written on ``destination`` until the table is named there (:func:`_arrive_at_destination`): a namespace's
-    removal ends every object its ``child`` edges name (:func:`end_removed_subtree`), and a table between its two names
-    is in neither namespace's listing, so one named a child of either could be ended while it lives.
-
-    A move that does not commit found the edge elsewhere than ``source`` alone, and is settled on what stands
-    (:func:`_settle_an_unmoved_edge`): an earlier move into ``destination`` that went no further is finished here, and
-    anything else refuses the rename before it moves the table. When OpenFGA gives no answer at any step, whether a
-    Write committed is unknown, so both edges are returned to ``source`` before the outage is answered, as far as
-    OpenFGA then answers (:func:`_return_to_source`).
+    The edge moves in one write, so the table never inherits from both namespaces or from neither. Its `child` edge on
+    `source` goes too, and none is written on `destination` until the table has its name there: removing a namespace ends
+    every object its `child` edges name, which would end a live table that is between two names.
 
     Raises:
-        ConcurrentModificationError: ``obj``'s parent edge did not move and no earlier move into ``destination`` explains it.
-        ServiceUnavailableError: OpenFGA gave no answer.
+        ConcurrentModificationError: The edge did not name `source`, and no earlier unfinished rename explains it.
+        ServiceUnavailableError: OpenFGA did not answer. The edges were put back as far as it answered then.
     """
     try:
         if not await fga_writes.move_parent(authz.client, obj=obj, source=source, destination=destination, actor=authz.subject, origin="rename"):  # noqa: TID251
@@ -497,19 +479,14 @@ async def _leave_source(authz: Authorization, *, obj: str, source: str, destinat
 
 
 async def _settle_an_unmoved_edge(authz: Authorization, *, obj: str, source: str, destination: str) -> None:
-    """Settle where ``obj`` inherits from when its move from ``source`` to ``destination`` did not commit, by what stands.
+    """Decide what to do when the `parent` edge of `obj` did not move from `source` to `destination`.
 
-    - Its ``parent`` edge names ``destination`` alone: an earlier rename moved it and went no further. It stands.
-    - It names ``source`` and ``destination`` both ([[LH-586]]): the table inherits from the namespace it is leaving
-      beside the one it is entering, which no door leaves. Its mover holds what a move asks on both ends, and taking
-      the edge to ``source`` away admits nobody the move would not, so the move is finished rather than left for an
-      operator's hands on the store.
-    - Anything else is an edge where no move into ``destination`` left it, or another Write that met this one in the
-      store: nothing is written, and the rename is refused.
+    If it already names `destination`, an earlier rename moved it and stopped, so it stays. If it names both, the edge to
+    `source` is removed, which admits nobody that the move would not. Anything else refuses the rename.
 
     Raises:
-        ConcurrentModificationError: ``obj``'s parent edge is not one an earlier move into ``destination`` left.
-        ServiceUnavailableError: OpenFGA gave no answer.
+        ConcurrentModificationError: The edge names something else, or another write changed it meanwhile.
+        ServiceUnavailableError: OpenFGA did not answer.
     """
     parents = await _parents_of(authz, obj)
     if parents == [destination]:
@@ -526,15 +503,10 @@ async def _settle_an_unmoved_edge(authz: Authorization, *, obj: str, source: str
 
 
 async def _arrive_at_destination(authz: Authorization, *, obj: str, destination: str) -> None:
-    """Name ``obj`` a child of namespace ``destination`` once its name is registered there: the end of its move.
+    """Write the `child` edge on `destination` once the table has its name there.
 
-    The rename is still owed on the table's row ([[LH-586]]), so between the registration and this step no other
-    rename moves the table on, no drop ends it and no cascade removes it: its ``parent`` edge is where
-    :func:`_leave_source` put it, and the ``child`` edge written here names a table that lives in ``destination``.
-    A removal of the namespace the table left ends only what it removed itself, so it takes no tuple of this table.
-
-    The rename has happened by now, so an outage here is logged at ERROR and raised over nothing: the table is then
-    named a child of no namespace, which only a removal's recovery walk reads and the namespace's listing covers.
+    Call it while the table's row still owes the rename, so that no other rename, drop or cascade has moved the table on.
+    An outage of OpenFGA is logged and not raised, since the rename is done and works without the edge.
     """
     try:
         await fga_writes.name_child(authz.client, obj=obj, parent=destination, actor=authz.subject, origin="rename")  # noqa: TID251
@@ -543,14 +515,10 @@ async def _arrive_at_destination(authz: Authorization, *, obj: str, destination:
 
 
 async def _return_to_source(authz: Authorization, *, obj: str, source: str, destination: str) -> None:
-    """Return ``obj``'s ``parent`` edge to namespace ``source`` and name it a child there again: the undo of
-    :func:`_leave_source`, for a rename whose name stayed in ``source``.
+    """Undo `_leave_source`, whether or not its move committed.
 
-    It moves the edge back when the move committed and leaves it when it never did, so it is also what follows a move
-    whose answer was lost. What it cannot put back, it cannot answer to anyone either, since the rename's own refusal
-    is the caller's answer: an edge that names neither namespace, or an OpenFGA that gives no answer, is logged at
-    ERROR. The table then inherits from ``destination`` under a name in ``source``, which shuts ``source``'s readers
-    out, admits nobody the move did not, and is finished by renaming the table into ``destination`` again.
+    A failure is logged and not raised. The table then inherits from `destination` while its name is in `source`, so the
+    readers of `source` cannot read it until it is renamed into `destination` again.
     """
     try:
         if not await fga_writes.move_parent(authz.client, obj=obj, source=destination, destination=source, actor=authz.subject, origin="rename"):  # noqa: TID251
@@ -564,20 +532,16 @@ async def _return_to_source(authz: Authorization, *, obj: str, source: str, dest
 
 
 async def parent_edge_mover(context: AuthzContext, *, resolver: Resolver, obj: str, source: list[str], destination: list[str]) -> rename.Reparent | None:
-    """How a rename of table ``source`` to ``destination`` takes ``obj``'s parent edge along, or ``None`` when it has
-    none to take: the rename keeps its namespace, or FGA is off (:func:`authorization`).
+    """The steps that move a table's `parent` edge along with its rename from `source` to `destination`.
 
-    A rename into another namespace moves its table while it owes the rename on the table's row, in a thread
-    (``tables.rename.rename_table``), and its parent edge moves there too, so the name and where the table inherits from
-    change under one arbiter: until the destination is registered no other rename moves this table's edge, and an
-    undone rename has returned the edge before its step is cleared ([[LH-568]]). The arrival runs once the name is
-    registered, while the rename is still owed (:func:`_arrive_at_destination`). Each step runs on the
-    event loop this was built on, the request's, and the thread waits for it.
+    `None` when the table stays in its namespace or OpenFGA is off. `rename_table` runs the steps from a worker thread
+    while the table's row owes the rename, so that no other rename can move the edge. They run on the event loop of this
+    call, so call it from the request's loop and never run a step there, which would deadlock.
 
     Raises:
-        NamespaceNotFoundError: A namespace the rename names is gone.
-        ServiceUnavailableError: FGA is on and unwired.
-        UnauthenticatedError: FGA is on and nobody is signed in.
+        NamespaceNotFoundError: One of the namespaces is gone.
+        ServiceUnavailableError: OpenFGA is on but not connected.
+        UnauthenticatedError: OpenFGA is on and the caller is not authenticated.
     """
     if not moves_namespace(source, destination) or (authz := authorization(context)) is None:
         return None
@@ -600,24 +564,17 @@ async def parent_edge_mover(context: AuthzContext, *, resolver: Resolver, obj: s
 
 
 async def revoke_ownership(context: AuthzContext, *, obj: str, origin: fga_writes.TupleOrigin) -> None:
-    """Delete every FGA tuple on ``obj`` (the revoke counterpart of :func:`seed_ownership`), recorded as ``origin``:
-    ``lifecycle_delete`` for an object a door dropped or detached, ``create`` for a create taking back the grants it
-    wrote. The trail is the only record of why a grant went, so the two are never one label ([[LH-585]]).
+    """Delete every tuple on `obj`, whoever it was granted to. Does nothing when OpenFGA is off.
 
-    No-op when FGA is off, and a 503 when it is on with no client wired, so the grants are never silently kept.
-    Removes the owner grant, the ``parent`` edge, AND any later reader or writer grants. Needs no token: the
-    mutation was already authorized by :func:`authorize`, and the cleanup deletes every subject's tuple regardless of
-    who.
+    Call it after the object is gone. Tuples that an outage leaves behind reach nothing, because no later object gets the
+    same uuid, and the drift repair revokes them where it is switched on. `origin` is the reason the audit log gives:
+    `lifecycle_delete` for a removed object, `create` for a failed create.
 
-    Revoke runs AFTER the (irreversible) native mutation, so on an OpenFGA outage it fails closed (503)
-    with the tuples left stale until the drift repair revokes them — the mutation itself already committed. A stale tuple
-    grants nothing: the object is a uuid no other object will hold, so it reaches nothing created later, and the revoke
-    takes the object's ``child`` edge first (``fga_writes.revoke_object_tuples``), so it lends no sight of the parent
-    either.
+    Raises:
+        ServiceUnavailableError: OpenFGA is on but not connected, or did not answer.
     """
     if (client := wired(context.settings, context.client)) is None:
         return
-    # The revoked tuples' writer is the caller who dropped the object.
     actor = caller_subject(context.token)
     removed = await fga_writes.revoke_object_tuples(client, obj, actor=actor, origin=origin)  # noqa: TID251
     if removed:
@@ -625,12 +582,13 @@ async def revoke_ownership(context: AuthzContext, *, obj: str, origin: fga_write
 
 
 async def revoke_removed_object(context: AuthzContext, obj: str, *, ending: Collection[str] = ()) -> int:
-    """Delete every tuple on ``obj``, an object a lifecycle delete removed, and return how many the server removed.
+    """Delete every tuple on `obj`, which a cascade removed, and return how many. 0 when OpenFGA is off.
 
-    Distinct from :func:`revoke_ownership` in two ways that matter to a cascade: the audit origin is
-    ``lifecycle_delete`` (a deletion of the hierarchy, not one object's drop), and the count comes back for the door to
-    report. 0 when FGA is off; a 503 when it is on with no client wired. An outage part-way raises :class:`fga_writes.RevokeInterruptedError` naming what went.
-    ``ending`` names the containers the same walk is ending (``fga_writes.revoke_object_tuples``).
+    `ending` names the containers that the same cascade is removing.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA is on but not connected.
+        RevokeInterruptedError: OpenFGA stopped answering part way. It names what was revoked.
     """
     if (client := wired(context.settings, context.client)) is None:
         return 0
@@ -642,30 +600,27 @@ async def revoke_removed_object(context: AuthzContext, obj: str, *, ending: Coll
 
 
 class GhostTrees(BaseModel):
-    """What the ghost door read of the namespaces it was asked to end, before it judged anything: each one's parent, the
-    objects each namespace at or beneath it names by its ``child`` edges, and the namespaces the read's bound left
-    unread, whose ``child`` edges are not known."""
+    """The edges read beneath the namespaces a drift repair was asked to end.
+
+    `parents` holds the parent of each namespace asked for, `children` the objects each namespace read names by its `child`
+    edges, and `unread` the namespaces past the read limit.
+    """
 
     parents: dict[str, str | None] = Field(default_factory=dict)
     children: dict[str, list[str]] = Field(default_factory=dict)
     unread: set[str] = Field(default_factory=set)
 
     def named(self) -> list[str]:
-        """Every object the reading names, each once: the namespaces walked, what they name, their roots' parents and the
-        namespaces left unread."""
+        """Every object the edges name, each once."""
         found = [*self.children, *(child for named in self.children.values() for child in named), *self.parents.values(), *sorted(self.unread)]
         return list(dict.fromkeys(each for each in found if each is not None))
 
 
 async def read_ghost_trees(context: AuthzContext, roots: Sequence[str], *, limit: int) -> GhostTrees:
-    """Read the parent of each namespace of ``roots`` and the ``child`` edges of every namespace at or beneath it, each
-    namespace once, so a cycle of edges or a namespace two edges name is read once. Empty when FGA is off.
+    """Read the parent of each of `roots`, and the `child` edges of every namespace at or beneath them.
 
-    BOUNDED BY THE REQUEST'S LIMIT: at most ``limit`` namespaces are read, one OpenFGA read of a namespace's tuples each,
-    since a request ends at most ``limit`` objects and every namespace it ends is read first. The namespaces asked for are
-    read first, in the order asked, then what they name, depth first. A namespace past the bound is left in
-    :attr:`GhostTrees.unread`; it, and every namespace above it, waits for a later request, which a drift report asks
-    for again: every ghost namespace holds grants, so each is a finding of its own, and one asked for itself is read.
+    At most `limit` namespaces are read, each once: the roots first, then what they name. The rest go in `unread`, and a
+    later request must finish them. Empty when OpenFGA is off.
 
     Raises:
         ServiceUnavailableError: OpenFGA did not answer a read.
@@ -704,29 +659,14 @@ async def read_ghost_trees(context: AuthzContext, roots: Sequence[str], *, limit
 
 
 class GhostEnding:
-    """One ghost door request's ending of the objects it judged ghosts, against one judgement of every object read.
+    """Ends the ghosts one drift repair request was asked for: objects that hold grants and no longer exist.
 
-    A ghost is what an ending an outage stopped left behind: an object no registry or index names, holding grants. Its
-    ending is the one a door gives an object it removes (:func:`end_removed_subtree`): what the catalog keeps under its
-    uuid first (``object_endings.end_what_it_keeps``: its row, with its protection and its labels, its maintenance policy,
-    a table's data contract, and what hangs from its row), then its grants, which are what finds
-    it again if the ending stops. Each ending is idempotent, so a re-issue of the removal that left the ghost, ending the
-    same uuid at the same time, deletes what this one has not and finds nothing of what it has. A ghost namespace is
-    ended with every ghost its ``child`` edges name, depth first, and kept while one of them stands (a table whose row
-    stands, a namespace an index records), with the reason: a repair never ends what stands by inference. A namespace is
-    ended only while the request's claim still holds its row, and the row decides it: its ending begins by deleting the
-    row where the claim holds it (``object_endings.end_judged_namespace``), and its edge on a standing parent is cut
-    holding the claimed row locked, so a claim the catalog's timer withdrew, after which a door may have moved the
-    namespace, ends nothing and leaves the rest of the plan to a later request. The request also stops acting once
-    ``grant_reconcile.Judgement.still_held`` is past, a margin short of that withdrawal.
+    An object's records go first and its grants last, because the grants are how a later request finds it again. Ending an
+    object twice is safe.
 
-    Args:
-        context: The request's authorization context.
-        database: The catalog's database.
-        trees: What :func:`read_ghost_trees` read of the namespaces asked for.
-        judgement: Why each object read keeps its grants, ``None`` for a ghost, judged once the trees were read and held
-            for as long as its claims (``grant_reconcile.judging``).
-        limit: How many objects the request may end, those beneath a namespace asked for included.
+    A ghost namespace is ended after the ghosts its `child` edges name, and kept while one of those still exists. It is
+    ended only while the request's claim holds its row. Once the claim has expired another request may have moved the
+    namespace, so the rest is left for a later request.
     """
 
     def __init__(self, context: AuthzContext, database: Database, *, trees: GhostTrees, judgement: Judgement, limit: int) -> None:
@@ -735,24 +675,22 @@ class GhostEnding:
         self._trees = trees
         self._judgement = judgement
         self._left = limit
-        #: Each object ended, with how many tuples its ending deleted, its reach's cut included.
+        #: How many tuples were deleted for each object ended.
         self.revoked: dict[str, int] = {}
-        #: Every object the request left for the next one: past its limit, beneath a namespace its read left unread, above
-        #: one of those, or past the time its claims hold.
+        #: The objects left for a later request, because of the limit, an unread namespace or an expired claim.
         self.deferred: set[str] = set()
-        #: Why each ghost the request was asked for is kept: it names an object that stands.
+        #: Why each ghost asked for was kept.
         self.kept: dict[str, str] = {}
         self._planned: dict[str, list[tuple[str, frozenset[str]]]] = {}
         self._verdicts: dict[str, str | _Waits | None] = {}
 
     async def end(self, asked: Sequence[str]) -> None:
-        """End each object of ``asked`` judged a ghost, with what it names, within the limit: first planned whole, with
-        no write, then ended as planned. 0 tuples when FGA is off; a 503 when it is on with no client wired.
+        """End each ghost in `asked` with what it names, up to the limit. Everything is planned before the first write.
 
-        An object asked for that the plan ends whole has its own ``child`` edge on a parent that stands cut first
-        (``fga_writes.cut_reach``), since while it stands a rung anywhere beneath lends sight of that parent; its edge on a
-        parent judged a ghost too stays, since it lends sight of nothing standing and is what the parent's ending finds it
-        by. One the plan does not end whole keeps its edge, and the endings beneath it are the next request's to finish.
+        The results are in `revoked`, `deferred` and `kept`.
+
+        Raises:
+            ServiceUnavailableError: OpenFGA is on but not connected, or did not answer.
         """
         ghosts = [obj for obj in asked if self._judgement.refusals.get(obj, "it was not judged") is None]
         if (client := wired(self._context.settings, self._context.client)) is None:
@@ -773,8 +711,10 @@ class GhostEnding:
             await self._end_planned(client, obj)
 
     def _plan(self, node: str, above: frozenset[str], *, into: list[tuple[str, frozenset[str]]]) -> str | _Waits | None:
-        """Plan the ending of ``node`` and what it names beneath, children first, onto ``into``: ``None`` where it ends,
-        why where it is kept, or :class:`_Waits` where it is left for a later request."""
+        """Add `node` and what it names to `into`, children first.
+
+        Returns `None` when it will be ended, the reason when it is kept, or `_Waits` when a later request must end it.
+        """
         if node in self._verdicts:
             return self._verdicts[node]
         if node in self._trees.unread:
@@ -808,7 +748,7 @@ class GhostEnding:
         return self._verdicts[node]
 
     async def _end_planned(self, client: OpenFgaClient, obj: str) -> None:
-        """End what the plan of ``obj`` holds, in its order, stopping where the request's claims no longer hold."""
+        """End what was planned for `obj`, in order, and stop when a claim no longer holds."""
         planned = self._planned[obj]
         whole = self._verdicts[obj] is None
         cut: int | None = 0
@@ -827,37 +767,38 @@ class GhostEnding:
             self.revoked[node] = len(removed) + ((cut or 0) if node == obj else 0)
 
     async def _cut_reach(self, client: OpenFgaClient, obj: str) -> int | None:
-        """Cut the namespace ``obj``'s ``child`` edge on its parent, keeping its edge on a parent judged a ghost too: the
-        tuples cut, or ``None`` where the request's claim no longer holds its row. Only a namespace asked for has a parent
-        read (:func:`read_ghost_trees`). The cut is made holding its claimed row locked, so no withdrawal and no door
-        moves the namespace while its edge goes."""
+        """Delete the `child` edge on the parent of `obj`, through which a grant beneath `obj` gives sight of the parent.
+
+        The edge stays on a parent that is a ghost too, because that parent's ending finds `obj` by it. The row is locked
+        meanwhile, so that nothing moves the namespace. Returns how many tuples went, or `None` when the claim is lost.
+        """
         parent = self._trees.parents[obj]
         dead_parent = parent is not None and parent.startswith("namespace:") and self._judgement.refusals.get(parent, "") is None
-        ending = {parent} if dead_parent and parent is not None else set()
+        ending = {parent} if dead_parent else set()
         actor = caller_subject(self._context.token)
         async with self._database.writing() as session:
             if not await namespace_judgements.hold_claimed(session, obj.partition(":")[2], by=self._judgement.by):
                 return None
-            return len(await fga_writes.cut_reach(client, obj, actor=actor, origin="drift_repair", ending=ending))  # noqa: TID251
+            return len(await fga_writes.cut_reach(client, obj, actor=actor, origin="drift_repair", ending=ending))
 
     async def _ended_under_claim(self, uuid: str) -> bool:
-        """End what the catalog keeps for the ghost namespace ``uuid`` while the request's claim still holds its row:
-        whether it did. The row is the arbiter, so a claim the catalog's timer withdrew ends nothing, and the namespace,
-        what the plan names after it and the grants of all of them wait for a later request."""
+        """End the records of a ghost namespace. False, and nothing is ended, when the claim no longer holds its row."""
         return await object_endings.end_judged_namespace(self._database, uuid=uuid, by=self._judgement.by)
 
 
 class _Waits(BaseModel):
-    """A plan's verdict on an object it leaves for a later request."""
+    """The verdict on an object that is left for a later request."""
 
 
 async def write_registry_edges(
     context: AuthzContext,
     edges: list[fga_writes.ClientTuple],
 ) -> None:
-    """Write ``edges``, structural tuples a registry record justifies, under the ``registry_rebuild`` origin ([[LH-061]]):
-    no person granted them, they were reconstructed from the record. A no-op when FGA is off; a 503 when it is on
-    with no client wired."""
+    """Write structural tuples rebuilt from a registry record. Does nothing when OpenFGA is off.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA is on but not connected, or did not answer.
+    """
     if (client := wired(context.settings, context.client)) is None or not edges:
         return
     actor = caller_subject(context.token)
@@ -868,11 +809,11 @@ async def revoke_expired_object(
     context: AuthzContext,
     obj: str,
 ) -> list[fga_writes.ClientTuple]:
-    """Delete every tuple on ``obj``, a trashed object whose deadline has passed, and return what the server removed.
+    """Delete every tuple on a trashed object whose deadline has passed, and return them. Empty when OpenFGA is off.
 
-    The origin is ``trash_expired`` (ADR 0146): nobody revoked them and nothing was destroyed, the grace period ended
-    and the bytes wait for the purge. The tuples come back so the door can tell each person who lost one. Empty when
-    FGA is off; a 503 when it is on with no client wired. An outage part-way raises :class:`fga_writes.RevokeInterruptedError` naming what went.
+    Raises:
+        ServiceUnavailableError: OpenFGA is on but not connected.
+        RevokeInterruptedError: OpenFGA stopped answering part way. It names what was revoked.
     """
     if (client := wired(context.settings, context.client)) is None:
         return []
@@ -890,60 +831,37 @@ async def end_removed_subtree(
     root_uuid: str | None,
     removed: Sequence[GovernedObject],
 ) -> AsyncGenerator[int]:
-    """End what the namespace ``root_uuid`` and ``removed``, which a lifecycle delete removed, still hold, children first.
+    """End the records and then the grants of a removed namespace and of what was removed with it, children first.
 
-    Each object's records go, keyed by its uuid (its rows in the catalog's database, its protection's among them), then
-    its grants. Yields each
-    object's revoked count as its revoke lands, so a door reporting what it revoked counts every object revoked before a
-    failure. Run ONLY ONCE EVERY OBJECT IN THE SUBTREE IS GONE ([[LH-495]]): a grant revoked before its object is
-    removed strands the object, alive and with nobody left who may read, drop or recover it through a door.
+    Call it only when the namespace and everything in `removed` are gone: a grant revoked earlier would leave an object
+    that nobody can read, drop or recover. May be called again after a failure. Yields how many tuples each object lost,
+    as they go.
 
-    THE GRANTS GO LAST, BECAUSE THEY ARE WHAT FINDS AN OBJECT AGAIN. Every object created under a namespace leaves a
-    ``child`` edge on it (``fga_model.hierarchy_edge_tuples``), and only that object's own revoke removes the edge. A
-    re-issue lists only what still stands, so an edge still standing is what names an object a failure stopped before
-    its end, and this walk ends it then. The edge names the object by its uuid ([[LH-524]]), which is the key its
-    records are kept under, so an object found only by its edge loses its records as well as its grants. Each edge is
-    followed before the object holding it is revoked, and beneath a container the walk is ending an object's own edge goes
-    after its rungs (``fga_writes.revoke_object_tuples``, ``ending``).
+    A `child` edge may name a table that nobody removed: one being created, or one between its two names in a rename. So a
+    table that only an edge names is ended when it has no row or its row owes its `deregister`, and is otherwise left as
+    it is.
 
-    THE ROOT'S EDGE ON ITS PARENT GOES FIRST, before anything else is ended: while it stands, a rung held anywhere in the
-    removed subtree lends sight of the parent, which stands. Every caller runs the walk once the root is removed and names
-    it by its uuid (``root_uuid``), never by that edge, so cutting it first strands nothing, and a walk an outage stops
-    anywhere after the cut leaves tuples that lend no sight of anything standing; what they hold is a re-issue's to end
-    where one finds the root (a warehouse delete's, by the root's ``parent`` edge on the warehouse, :func:`orphaned_children`)
-    and the drift repair's otherwise. ``removed`` (the catalog's own listing) covers an object created
-    before the edges existed; with FGA off nothing names an object once it is gone, and only the listed ones are ended.
-    Every ending is idempotent, so an object's row is deleted without asking whether one exists: an object a forced
-    attempt left unfinished may be re-issued without ``force``. A root whose uuid nothing records any more
-    (``root_uuid`` is ``None``) has its children ended from ``removed`` alone.
+    The order matters:
 
-    AN OBJECT IN THE TRASH KEEPS ITS RECORDS AND GRANTS. A recoverable drop keeps them for its undrop (#75), and a
-    trashed table is undropped into its namespace once that namespace is created again, so they go only when its
-    trash record does: at the trash purge, or with its warehouse (``catalog.services.warehouses.trash_owned_by``).
+    - The root's `child` edge on its parent goes first. Through it, any grant left beneath gives sight of the parent.
+    - An object's grants go after its records, and its `child` edge after its other grants. After a failure that edge is
+      all that names the object, and the next call finds it by it.
 
-    So does a table a destroying drop removed, ``removed`` or found by its edge: its bytes are the purge's to delete, its
-    row is what names them, with the base record that names its data directories, and its grants are what let whoever
-    dropped it follow that deletion. They go at its release, which tells each person who loses access, and its records
-    at its end.
+    An object in the trash, or a destroyed table whose files are not deleted yet, keeps its records and grants until its
+    purge. `root_uuid` is `None` when nothing records it any more, and then only `removed` is ended.
     """
     listed = [item.fga_object() for item in removed]
     seen: set[str] = await trashed_among(database, listed) if listed else set()
     roots = [fga_ids.namespace_object(root_uuid)] if root_uuid is not None else []
-    # The containers this walk ends, each a dead object's: an object beneath one keeps its `child` edge on it until its
-    # rungs are gone, since that edge is what a re-issue finds it by. The root's edge on a parent no walk ends is cut
-    # before anything else.
     ending = {*listed, *roots}
     if roots and (client := wired(context.settings, context.client)) is not None:
-        yield len(await fga_writes.cut_reach(client, roots[0], actor=caller_subject(context.token), origin="lifecycle_delete", ending=ending))  # noqa: TID251
+        yield len(await fga_writes.cut_reach(client, roots[0], actor=caller_subject(context.token), origin="lifecycle_delete", ending=ending))
 
     async def end_children(obj: str) -> AsyncIterator[int]:
-        # The objects a namespace's `child` edges name, each ended before the namespace holding the edge. Read from the
-        # trash only where an edge names an object the listing did not: a `child` edge names its object by uuid, as
-        # the trash does.
         if (reading := wired(context.settings, context.client)) is None or not obj.startswith("namespace:"):
             return
         named = [held.user for held in await fga_reads.read_object_tuples(reading, obj) if held.relation == "child" and held.user and held.user not in seen]
-        kept = await trashed_among(database, named) if named else set()
+        kept = await staying_among(database, named) if named else set()
         for child in named:
             if child not in seen and child not in kept:
                 async for count in end(child):
@@ -959,8 +877,7 @@ async def end_removed_subtree(
             case "table" | "namespace":
                 await object_endings.end_what_it_keeps(database, kind, uuid=uuid)
             case _:
-                # A view a namespace's `child` edge names (the model admits one, and no door makes one) is kept nothing
-                # under its uuid: its grants are all it holds.
+                # The model also admits a view, for which the catalog keeps no records.
                 pass
         yield await revoke_removed_object(context, obj, ending=ending)
 
@@ -972,16 +889,12 @@ async def end_removed_subtree(
 
 
 async def orphaned_children(context: AuthzContext, database: Database, container: str, *, ended: set[str]) -> list[str]:
-    """The uuids of the namespaces whose ``parent`` edge names ``container`` that ``ended`` does not, outside the trash.
+    """The uuids of the namespaces whose `parent` edge names `container`, except those in `ended` or in the trash.
 
-    A lifecycle delete re-issued after a failure finds a namespace an earlier attempt removed by nothing but that edge:
-    no listing names it and its uuid is recorded nowhere else ([[LH-524]]). The ``parent`` edge is the last tuple a
-    revoke deletes (``fga_writes.revoke_object_tuples``), so a namespace whose ending stopped with any tuple left is
-    found by it, though the walk cut its ``child`` edge on the container first (:func:`end_removed_subtree`). Read by the
-    edge's user, the container, every page of it.
+    A delete sent again after a failure finds what the first try left only by this edge, the last tuple a revoke deletes.
 
     Raises:
-        ServiceUnavailableError: OpenFGA did not answer a page.
+        ServiceUnavailableError: OpenFGA did not answer.
     """
     if (client := wired(context.settings, context.client)) is None:
         return []

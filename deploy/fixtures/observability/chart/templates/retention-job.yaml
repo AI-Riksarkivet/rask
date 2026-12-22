@@ -51,26 +51,12 @@ spec:
                 | grep -q affectedrows
               echo "retention applied: $TTL"
 {{- if .Values.store.auditRetention }}
-              # THE AUDIT TABLE'S OWN TTL, which is the whole point of routing it out of
-              # `opentelemetry_logs`: a new table inherits the database's retention, so the split
-              # without this line would change which table the trail is in and nothing about when it
-              # is destroyed. A table-level TTL overrides the database's — verified against GreptimeDB
-              # v1.1.1, read back by SHOW CREATE TABLE.
               AUDIT_TABLE='{{ .Values.store.auditTable }}'
               AUDIT_TTL='{{ .Values.store.auditRetention }}'
               echo "setting $AUDIT_TABLE table ttl=$AUDIT_TTL"
-              # IT WAITS FOR THE TABLE, and the reason is an ordering this hook cannot win otherwise.
-              # The Collector CREATES the audit table on the first audit record, and it creates it
-              # INHERITING the database TTL just set above — so on any estate where the table is not
-              # there when the hook fires, a single attempt leaves the governance trail on the
-              # telemetry retention. Measured 2026-09-18 on the live estate: the hook ran, found no
-              # table, and `SHOW CREATE TABLE lance_audit` read `ttl = '14days'` a minute later once
-              # the first record created it. Deferring to "the next upgrade" is not a retention
-              # policy — an estate that is never upgraded again keeps the 14 days forever.
-              #
-              # Bounded rather than unbounded: a fresh estate that has genuinely emitted nothing has
-              # no trail to protect yet, and blocking the hook on it would block every install. It
-              # says which of the two happened instead of exiting 0 either way.
+              # The first audit record creates the table, with the database's TTL. So wait for the table: one attempt before
+              # it exists would leave the trail on the telemetry retention. The wait ends after three minutes, or an
+              # estate that has emitted no record could not install.
               AUDIT_APPLIED=""
               i=0
               while [ "$i" -lt 36 ]; do
@@ -90,7 +76,7 @@ spec:
               if [ -n "$AUDIT_APPLIED" ]; then
                 echo "audit retention applied: $AUDIT_TTL"
               else
-                echo "audit table $AUDIT_TABLE still absent after 3m — no audit record has been emitted on this estate yet, so there is no trail to retain; the next upgrade applies $AUDIT_TTL"
+                echo "audit table $AUDIT_TABLE still absent after 3m: no audit record has been emitted on this estate yet, so there is no trail to retain; the next upgrade applies $AUDIT_TTL"
               fi
 {{- end }}
 {{- end }}

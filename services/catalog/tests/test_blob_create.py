@@ -1,12 +1,7 @@
-"""§9 blob-v2 create path — detection helpers + the catalog's ``create_table`` facade.
-
-The facade tests run a real ``dir`` namespace + real pylance write (no mocks): they are the unit-level
-proof that a blob column, which the native create rejects at 2.1, round-trips at file format 2.2, that a
-plain schema still takes the native 2.1 path, and that the create ``mode`` (Create/ExistOk/Overwrite) is
-honoured on the blob path.
-"""
+"""The catalog's create of a table with and without a blob column, in each create mode, and a rename that fails."""
 
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -30,19 +25,14 @@ from lance_namespace import (
 from catalog.core import blobs
 from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
+from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
-from tests.door_tables import held_and_resolved
+from tests.door_tables import door_table, held_and_resolved, judged
 from tests.postgres_server import PostgresDatabase
 
 
 def _declare_namespace(ns: LanceNamespace, name: str) -> None:
-    """Create a child namespace before putting a table in it.
-
-    Required since pylance 9.0: the `dir` backend now answers a child-namespace read with
-    ``NamespaceNotFoundError: Child namespace reads require an existing __manifest dataset``, where 8.0
-    treated any directory as one. Renaming ACROSS namespaces therefore needs both ends declared — the
-    destination is read before the move.
-    """
+    """Create a child namespace: the `dir` backend refuses to read one it does not hold, as either end of a rename too."""
     ns.create_namespace(CreateNamespaceRequest(id=[name]))
 
 
@@ -64,21 +54,12 @@ def _open(ns, segments: list[str]) -> lance.LanceDataset:
     return lance.dataset(described.table_uri or described.location)
 
 
-# --- detection helpers ----------------------------------------------------- #
-
-
 def test_schema_has_blob_tells_a_blob_column_from_none() -> None:
     assert (blobs.schema_has_blob(_blob_schema()), blobs.schema_has_blob(pa.schema([pa.field("id", pa.int64())]))) == (True, False)
 
 
-# --- the create_table facade (real dir namespace + real pylance) ----------- #
-
-
 def test_create_table_writes_plain_schema_at_2_2_with_stable_row_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # A PLAIN (non-blob) table gets 2.2 + stable row ids too, both CREATE-TIME-ONLY: without them an
-    # ordinary catalog table can never carry the durable row identity `row_id_lineage` needs. The version is
-    # asserted on what the door PASSES, because pylance 12's own default is 2.2 and the table alone cannot
-    # tell a pinned create from a defaulted one.
+    # The version is asserted on what the door passes: pylance's own default is 2.2, so the table alone cannot tell.
     passed: list[Any] = []
     write = lance.write_dataset
 
@@ -94,20 +75,53 @@ def test_create_table_writes_plain_schema_at_2_2_with_stable_row_ids(tmp_path: P
     dataset = _open(ns, ["db", "plain"])
     assert passed == ["2.2"], f"the create door must pin the version, not inherit pylance's default: {passed}"
     assert dataset.data_storage_version == "2.2"
-    assert dataset.has_stable_row_ids  # durable row identity — the whole point of row-id lineage
+    assert dataset.has_stable_row_ids  # settable only at create
     assert dataset.count_rows() == 3
 
 
-def test_overwrite_replaces_existing_blob_table(tmp_path: Path) -> None:
-    ns = connect("dir", {"root": str(tmp_path)})
+def test_overwrite_replaces_existing_blob_table(tmp_path: Path, catalog_pool: Database) -> None:
+    ns = connect("dir", {"root": str(tmp_path / "data")})
     _declare_namespace(ns, "db")
-    create_table(ns, StorageOptions(), ["db", "o1"], table=_blob_table([b"a", b"b", b"c"]), root=str(tmp_path), mode="create")
-    resp = create_table(ns, StorageOptions(), ["db", "o1"], table=_blob_table([b"z"]), root=str(tmp_path), mode="overwrite")
+    control = ControlRoot(control_root=str(tmp_path / "control"))
+    create = partial(create_table, ns, StorageOptions(), ["db", "o1"], root=str(tmp_path / "data"), holder="db$o1")
+    create(table=_blob_table([b"a", b"b", b"c"]), mode="create", claims=judged(control, catalog_pool))
+    resp = create(
+        table=_blob_table([b"z"]),
+        mode="overwrite",
+        overwriting=door_table(ns, control, ["db", "o1"], database=catalog_pool),
+        transaction_properties={"rask.author": "alice", "rask.operation": "overwrite_table"},
+    )
 
     dataset = _open(ns, ["db", "o1"])
-    assert dataset.count_rows() == 1  # replaced 3 rows with 1
+    assert dataset.count_rows() == 1
     assert dataset.read_blobs("payload", indices=[0])[0][1] == b"z"
-    assert resp.response.version is not None and resp.response.version > 1  # overwrite committed a new version
+    assert resp.response.version is not None and resp.response.version > 1
+
+
+def test_a_blob_overwrite_of_a_table_at_an_older_file_version_is_the_callers_mistake(tmp_path: Path, catalog_pool: Database) -> None:
+    """A registered table may be at 2.1, which stores no blob column, and an overwrite keeps the table's file version.
+
+    Files at another version would set a reader flag no operation removes.
+    """
+    ns = connect("dir", {"root": str(tmp_path / "data")})
+    _declare_namespace(ns, "db")
+    control = ControlRoot(control_root=str(tmp_path / "control"))
+    create = partial(create_table, ns, StorageOptions(), ["db", "o1"], root=str(tmp_path / "data"), holder="db$o1")
+    rows = pa.table({"id": pa.array([1], pa.int64())})
+    location = create(table=rows, mode="create", claims=judged(control, catalog_pool)).response.location
+    lance.write_dataset(rows, location, mode="overwrite", data_storage_version="2.1")
+    overwrite = partial(
+        create,
+        mode="overwrite",
+        overwriting=door_table(ns, control, ["db", "o1"], database=catalog_pool),
+        transaction_properties={"rask.author": "alice", "rask.operation": "overwrite_table"},
+    )
+
+    with pytest.raises(InvalidInputError, match=r"needs data files at version 2\.2"):
+        overwrite(table=_blob_table([b"z"]))
+    overwrite(table=rows)
+
+    assert _open(ns, ["db", "o1"]).data_storage_version == "2.1"
 
 
 def test_exist_ok_keeps_existing_blob_table(tmp_path: Path) -> None:
@@ -116,19 +130,14 @@ def test_exist_ok_keeps_existing_blob_table(tmp_path: Path) -> None:
     create_table(ns, StorageOptions(), ["db", "e1"], table=_blob_table([b"a", b"b"]), root=str(tmp_path), mode="create")
     second = create_table(ns, StorageOptions(), ["db", "e1"], table=_blob_table([b"z"]), root=str(tmp_path), mode="exist_ok")
 
-    # ExistOk keeps the existing table untouched — the 1-row payload is NOT written over the original 2.
     assert second.response.location
     dataset = _open(ns, ["db", "e1"])
     assert dataset.count_rows() == 2
     assert dataset.read_blobs("payload", indices=[0])[0][1] == b"a"
 
 
-# --- declared-only tables (POST /declare, and this path's own crash-rollback leaves one) ----------- #
-
-
 def test_exist_ok_on_declared_only_table_writes_instead_of_500(tmp_path: Path) -> None:
-    # A declared-but-unwritten table has NO readable dataset. Opening it to read `.version` (the pre-fix
-    # ExistOk path) would raise -> 500. ExistOk must instead land the first data version into that location.
+    # A declared table has no dataset to open, so ExistOk writes the first version into its location.
     ns = connect("dir", {"root": str(tmp_path)})
     _declare_namespace(ns, "db")
     ns.declare_table(DeclareTableRequest(id=["db", "d1"]))
@@ -158,8 +167,7 @@ class _DropRefused:
 def test_a_create_whose_write_and_rollback_both_fail_answers_the_write_and_logs_the_rollback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The write's error is what the caller is told; a rollback that fails too leaves the name declared with no dataset
-    behind it, which is logged with its cause rather than swallowed ([[LH-572]])."""
+    """The failed rollback leaves the name declared with no dataset behind it, which only the log tells."""
 
     def _refused_write(*_args: Any, **_kwargs: Any) -> Any:  # noqa: ANN401 — `lance.write_dataset`'s own signature
         raise RuntimeError("the store refused the write")
@@ -182,26 +190,12 @@ def test_a_create_whose_write_and_rollback_both_fail_answers_the_write_and_logs_
     assert logged == [("create_rollback_drop_failed", "the store refused the delete")]
 
 
-# --- blob modes: managed (inline/packed/dedicated) always; external pointer gated ------------------ #
-
-
-# --- rename is a POINTER move (the dir backend's native rename is a 501) ----------------------------- #
-#
-# These are the BLOB half of the rename contract. A blob column's bytes live in `data/<stem>/*.blob`, a
-# sidecar `data_files()` does not name — which a byte copy had to carry deliberately and could silently
-# drop. A pointer move cannot lose it, because nothing is copied; asserting it is what proves that.
-#
-# Every table here is NAMESPACED, and that is required rather than tidy: a root-namespace table is stored
-# under V1 compatibility naming (`<name>.lance`, where the location IS the name), and renaming one is
-# refused — see `tables.rename.rename_table` and the suite that pins the refusal.
-
-
-# --- rename data-safety regressions (audit 2026-07-14) ------------------------------------------------ #
+# The rename tests use tables in a namespace: a table in the root namespace is stored at `<name>.lance`, where the
+# location is the name, and renaming one is refused.
 
 
 def test_rename_rejects_a_blank_name_and_keeps_the_source(tmp_path: Path, catalog_pool: Database, postgres_database: PostgresDatabase) -> None:
-    """A blank/whitespace name used to declare the identifier ``['']``, byte-copy the dataset to
-    ``<root>/.lance`` and DESTROY the named source — all while returning 200. It must be a 400."""
+    """A blank name would declare the identifier `['']` and retire the source."""
     from catalog.services.tables.rename import rename_table
 
     ns = connect("dir", {"root": str(tmp_path)})
@@ -219,7 +213,7 @@ def test_rename_rejects_a_blank_name_and_keeps_the_source(tmp_path: Path, catalo
                 database=catalog_pool,
                 root=str(tmp_path),
             )
-    assert _open(ns, ["db", "keep"]).read_blobs("payload", indices=[0])[0][1] == b"x"  # source untouched
+    assert _open(ns, ["db", "keep"]).read_blobs("payload", indices=[0])[0][1] == b"x"
 
 
 def test_rename_onto_itself_is_rejected(tmp_path: Path, catalog_pool: Database, postgres_database: PostgresDatabase) -> None:
@@ -239,18 +233,17 @@ def test_rename_onto_itself_is_rejected(tmp_path: Path, catalog_pool: Database, 
             database=catalog_pool,
             root=str(tmp_path),
         )
-    assert _open(ns, ["db", "same"]).count_rows() == 1  # not relocated onto itself / deleted
+    assert _open(ns, ["db", "same"]).count_rows() == 1
 
 
 def test_rename_treats_a_declared_only_destination_as_taken(tmp_path: Path, catalog_pool: Database, postgres_database: PostgresDatabase) -> None:
-    """A declared stub is TAKEN, never adopted. Adopting one would let two concurrent renames both claim
-    the same name and both retire their sources, leaving two ids over one dataset and neither source."""
+    """If a rename took over a declared name, two renames at once could both claim it and both retire their sources."""
     from catalog.services.tables.rename import rename_table
 
     ns = connect("dir", {"root": str(tmp_path)})
     _declare_namespace(ns, "media")
     create_table(ns, StorageOptions(), ["media", "src"], table=_blob_table([b"x"]), root=str(tmp_path), mode="create")
-    ns.declare_table(DeclareTableRequest(id=["media", "stub"]))  # declared-but-unwritten destination
+    ns.declare_table(DeclareTableRequest(id=["media", "stub"]))
 
     with pytest.raises(TableAlreadyExistsError):
         rename_table(
@@ -262,21 +255,16 @@ def test_rename_treats_a_declared_only_destination_as_taken(tmp_path: Path, cata
             database=catalog_pool,
             root=str(tmp_path),
         )
-    assert _open(ns, ["media", "src"]).read_blobs("payload", indices=[0])[0][1] == b"x"  # source intact
+    assert _open(ns, ["media", "src"]).read_blobs("payload", indices=[0])[0][1] == b"x"
 
 
 def test_a_failed_source_deregister_leaves_the_rename_undone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_pool: Database, postgres_database: PostgresDatabase
 ) -> None:
-    """The pointer move is two calls, so there is a window — and what is in it is the whole safety case.
+    """A rename owes its step on the table's row, retires the source, then registers the destination.
 
-    The rename is owed on the table's row first ([[LH-204]]) and the SOURCE is retired next. A failure there aborts
-    before any destination exists: the source still resolves, no second pointer was written, the caller sees the error,
-    and the step is cleared from the row. Left owed, every later rename of the source would answer code 14 until the
-    catalog's timer settled it.
-
-    A byte copy's equivalent window left two full COPIES of the dataset and, if the source delete had
-    already run partway, an unreadable source. That failure class does not exist here either way.
+    A failure to retire the source clears the step: left owed, every later rename of the source would answer code 14
+    until the catalog's timer settled it.
     """
     from lance_namespace import DeregisterTableRequest
 
@@ -290,8 +278,6 @@ def test_a_failed_source_deregister_leaves_the_rename_undone(
     def _fails(request: DeregisterTableRequest) -> None:
         raise OSError("rustfs 503")
 
-    # `monkeypatch`, not a bare attribute assignment: assigning a plain function over a bound method
-    # is an `invalid-assignment` to `ty`, and the estate's rule is to type it rather than suppress it.
     monkeypatch.setattr(ns, "deregister_table", _fails)
     with pytest.raises(OSError, match="rustfs 503"):
         rename.rename_table(
@@ -305,7 +291,6 @@ def test_a_failed_source_deregister_leaves_the_rename_undone(
         )
     monkeypatch.undo()
 
-    # The source is untouched and the destination was never written.
     assert ns.describe_table(DescribeTableRequest(id=["media", "a"])).location == source
     with pytest.raises(Exception, match="(?i)not found|does not exist|no such"):
         ns.describe_table(DescribeTableRequest(id=["media", "b"]))
@@ -327,8 +312,10 @@ def test_a_failed_source_deregister_leaves_the_rename_undone(
 def test_a_destination_register_whose_answer_was_lost_leaves_one_name_on_the_location(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_pool: Database, postgres_database: PostgresDatabase
 ) -> None:
-    """A destination register may commit before its answer is lost. Registering the source again beside it would put two
-    names on one location; the rename stays owed instead, for the catalog to finish on what ``__manifest`` shows."""
+    """The register may have committed, so registering the source again could put two names on one location.
+
+    The rename stays owed, for the catalog to finish on what `__manifest` shows.
+    """
     from lance_namespace import RegisterTableRequest, RegisterTableResponse
 
     from catalog.services.tables import rename

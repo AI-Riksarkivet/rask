@@ -1,10 +1,7 @@
-"""A dataset that keeps failing is owed once, and each pass that reclaimed versions as a run of its own.
+"""A failed pass is tried again every `retrySeconds`, and a reader of the events should hear of the failure once.
 
-A failed pass is tried again every ``retrySeconds``, so a fresh report per try would flood a reader keying a terminal
-state by run with one record per try. The FAIL report's run id is derived from the dataset (`run_id_for`), and the
-envelope's id from the run, so every try's report is the same event: the row the first try wrote holds it, and a later
-try's write keeps that row. Each COMPLETE is a distinct run, owed on its own. Written by maintenance's own emitter on its
-own credential, which may only insert a row.
+A report owed to the bus is a row, and every failure of one dataset is the same run. Each pass that reclaimed something is a
+run of its own.
 """
 
 import psycopg

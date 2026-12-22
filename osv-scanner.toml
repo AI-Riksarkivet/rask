@@ -1,3 +1,2 @@
-# The advisories `dagger call audit` (osv-scanner) knows and does not fail on, each with why it cannot move yet and the
-# date it is judged again. Every other finding, at any severity, fails the gate ([[XC-202]]): a new advisory is fixed in
-# the change that meets it, or recorded here with its reason and its date.
+# The advisories `dagger call audit` (osv-scanner) finds and does not fail on, each with why it cannot move yet and the date
+# it is judged again. Every other finding, at any severity, fails the gate.

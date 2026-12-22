@@ -1,11 +1,8 @@
-"""The table a door acts on, read from its row ([[LH-204]], ADR 0230 §1): the row is the table's claim on its location,
-and its uuid the table's (ADR 0173 §2).
+"""The table a door acts on, and the row that holds its location and uuid.
 
-A door resolves its table once (ADR 0173 §7, [[LH-521]]): :func:`resolve` reads the table's location and the row that
-holds it when the request reaches the door, and every door acts on that reading through :class:`DoorTable`
-([[LH-530]]), which refuses an open once the row's revision moved. A change of the table's name is a step owed on its
-row (:func:`mark`, :mod:`catalog.services.table_rows`): it lands only on the row as the resolution read it, so of two
-such changes at once one is refused.
+A door resolves its table's name once, with `resolve`, and acts on that reading through `DoorTable`, which refuses once the
+row has changed (ADR 0173). A door that changes the table's name first marks the row with `mark`. The mark lands only on
+the row as it was read, so of two such changes at once one is refused.
 """
 
 import logging
@@ -38,6 +35,7 @@ from catalog.core.version_retention import recorded_branch
 from catalog.services import commit_rows, commit_turns, contracts, hidden_branch_rows, provenance, table_rows
 from catalog.services.hidden_branch_rows import HiddenBranch
 from catalog.services.object_uuids import UnidentifiedTableError
+from catalog.services.protections import require_not_protected
 from catalog.services.table_governance import TableGovernance, read_governance
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
@@ -53,41 +51,38 @@ log = logging.getLogger(__name__)
 
 
 class ResolvedTable(BaseModel):
-    """The table a request's name named when the request reached its door: the one the door acts on.
-
-    The table's uuid is its row's (ADR 0173 §6). No location means the name named no table.
-    """
+    """What a table's name meant when the request reached its door."""
 
     segments: list[str]
+    #: `None` when the name names no table.
     location: str | None = None
-    #: The row holding the location as the resolution read it, with its revision; ``None`` when no row holds it.
+    #: The row that holds the location, as it was read. `None` when no row holds it.
     claim: TableRow | None = None
-    #: The name named no table because its namespace does not exist, as the backend answered (code 1, not 4).
+    #: The name names no table because its namespace does not exist.
     namespace_absent: bool = False
-    #: The backend's answer to the plain DescribeTable the resolution made, which a describe door answering the same
-    #: request answers from; ``None`` when the name named no table.
+    #: The backend's answer to a plain describe of the name. `None` when the name names no table.
     described: DescribeTableResponse | None = None
 
     @property
     def uuid(self) -> str | None:
-        """The table's uuid as its row held it when the request reached the door."""
+        """The table's uuid, or `None` when no row holds its location."""
         return self.claim.uuid if self.claim is not None else None
 
     def require_uuid(self) -> str:
-        """The table's uuid, for a door that reads or writes a record kept for it (ADR 0173 §8).
+        """The table's uuid.
 
         Raises:
-            TableNotFoundError: The name named no table.
-            UnidentifiedTableError: No row holds the table's location; the estate admin's deregister or a cascade of its namespace or warehouse ends it.
+            TableNotFoundError: The name names no table.
+            UnidentifiedTableError: No row holds the table's location.
         """
         return self.require_row().uuid
 
     def require_row(self) -> TableRow:
-        """The row holding the table's location.
+        """The row that holds the table's location.
 
         Raises:
-            TableNotFoundError: The name named no table.
-            UnidentifiedTableError: No row holds the table's location; the estate admin's deregister or a cascade of its namespace or warehouse ends it.
+            TableNotFoundError: The name names no table.
+            UnidentifiedTableError: No row holds the table's location.
         """
         if self.location is None:
             raise TableNotFoundError(f"table not found: {self.segments}")
@@ -98,32 +93,28 @@ class ResolvedTable(BaseModel):
 
 
 class TableClaims(ControlRoot):
-    """Where a door reads its table's row, the catalog's database, beside the control root its other records live on."""
+    """The control root, with the database that holds the tables' rows."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    # A pool is no pydantic type; what the caller was handed is what the rows are read through.
     database: SkipValidation[Database]
 
 
 def control_root(settings: CatalogStore) -> ControlRoot:
-    """The control root a table's commit turns and history fences live on, written with its credential."""
+    """The catalog's control root, with the credential that writes it."""
     return ControlRoot(control_root=settings.registry_root, storage_options=settings.storage_options())
 
 
 def claims_of(settings: CatalogStore, database: Database) -> TableClaims:
-    """:func:`control_root` with the database a table's row is read from."""
+    """`control_root`, with the database that holds the tables' rows."""
     return TableClaims(control_root=settings.registry_root, storage_options=settings.storage_options(), database=database)
 
 
 def resolve(ns: LanceNamespace, database: Database, segments: list[str]) -> ResolvedTable:
-    """Resolve the table ``segments`` names to its location and the row holding it, once. Blocking: asked from a thread.
+    """Resolve a table's name to its location and the row that holds it. Blocking.
 
-    A declared table resolves too; whether it holds a version is ``table_objects.holds_a_version``'s to judge where a door
-    asks, never the backend's verdict ([[LH-528]]). A name that names no table, in a namespace that exists or one that does
-    not (the ``dir`` backend answers ``NamespaceNotFoundError`` for that, measured on pylance 13.0.0), resolves to no
-    location rather than raising, so a door answers for that itself after the checks it makes first, an idempotent
-    replay of a request that already ended the table among them.
+    A declared table without a version resolves too. A name that names no table gives a result without a location, so that a
+    door can make its other checks before it answers, such as finding that a repeated request already ended the table.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -147,18 +138,14 @@ type _Open = Callable[..., lance.LanceDataset]
 
 
 class DoorTable:
-    """The table a door acts on: what its name resolved to when the request reached the door (ADR 0173 §7, [[LH-530]]).
+    """The table a door acts on, as its name resolved when the request reached the door.
 
-    The router authorized the uuid this resolution read, and the door acts at the location it read, never at the name:
-    every handle it reads or commits through opens there. Each open asks first whether that is still the table authorized
-    (:meth:`require_held`): the row holding the location is the one the resolution read, at its revision, and not in the
-    trash. A drop, an undrop, a rename and a deregister each move the revision, and a table created or registered at the
-    location since holds another uuid, so the door answers 409 and acts on no other table and on none in the trash.
+    The caller was authorized for the uuid that was read then, so every open checks that the location still belongs to that
+    table: the row is unchanged and not in the trash (`require_held`). A drop, an undrop, a rename and a deregister each
+    change the row, and the door then answers 409 and does not act on another table.
 
-    A call to the native backend takes the name and no location, so around one the door asks whether the name still
-    resolves to the location under that row (:meth:`require_named`): after a read, discarding its answer when the name
-    moved (:meth:`read_natively`), and right before a write (:meth:`write_natively`). Every checked open judges the
-    bases the opened ref declares by the judge the door was built with (:meth:`open`).
+    A call to the native backend takes the name and no location. A read is therefore checked after the call
+    (`read_natively`), and a write right before it (`write_natively`, `finalize_version`).
     """
 
     def __init__(
@@ -170,6 +157,7 @@ class DoorTable:
         judge: BaseJudge,
         file_commit: CommitFiler | None,
         database: Database,
+        originator: str | None,
     ) -> None:
         self._ns = ns
         self._claims = claims
@@ -177,27 +165,28 @@ class DoorTable:
         self._judge = judge
         self._file_commit = file_commit
         self._database = database
-        #: The inputs the door's commit declares, written just before each pending entry it files (ADR 0231).
+        #: The person the request named, stored with each commit. It authorizes nothing.
+        self._originator = originator
         self._declaration: provenance.Declaration | None = None
 
     @property
     def segments(self) -> list[str]:
-        """The name the door is addressed by."""
+        """The table's name in the request."""
         return list(self._resolved.segments)
 
     @property
     def namespace(self) -> LanceNamespace:
-        """The connection the name resolves through: for a native describe the door judges itself, and a readback after its commit."""
+        """The connection the name was resolved through. A call made on it directly is not checked."""
         return self._ns
 
     @property
     def resolved(self) -> ResolvedTable:
-        """The resolution the router authorized."""
+        """The reading the caller was authorized on."""
         return self._resolved
 
     @property
     def judge(self) -> BaseJudge:
-        """What judges the bases a ref of this table declares: at every checked open, and at the read-back after a commit."""
+        """What judges the bases a ref of this table declares."""
         return self._judge
 
     @property
@@ -205,8 +194,8 @@ class DoorTable:
         """The location the name resolved to.
 
         Raises:
-            TableNotFoundError: The name named no table.
-            NamespaceNotFoundError: The name named no table because its namespace does not exist.
+            TableNotFoundError: The name names no table.
+            NamespaceNotFoundError: The table's namespace does not exist.
         """
         if self._resolved.location is None:
             missing = NamespaceNotFoundError if self._resolved.namespace_absent else TableNotFoundError
@@ -214,46 +203,51 @@ class DoorTable:
         return self._resolved.location
 
     def require_held(self) -> None:
-        """Refuse the door's act unless the row holding the location is the one the resolution read, unchanged and not in
-        the trash. Blocking: asked from a thread.
+        """Refuse unless the location's row is unchanged and not in the trash. Blocking.
 
         Raises:
-            TableNotFoundError: The name named no table.
-            TableChangedError: The row changed since the resolution read it, or its table was dropped.
+            TableNotFoundError: The name names no table.
+            TableChangedError: The row changed, or its table was dropped.
             ServiceUnavailableError: The catalog's database did not answer.
         """
         self.require_held_as(self._database.read_blocking(partial(rows.at_path, location=self.location)))
 
     def require_held_as(self, now: TableRow | None) -> None:
-        """:meth:`require_held` on ``now``, the caller's own reading of the row, made on the transaction it holds: a second
-        read of the catalog's database would need a second connection inside that transaction.
+        """`require_held` for a caller inside a transaction, which passes the row it read there as `now`.
+
+        Reading the row here would take a second connection while the transaction holds the first.
 
         Raises:
-            TableNotFoundError: The name named no table.
-            TableChangedError: The row changed since the resolution read it, or its table was dropped.
+            TableNotFoundError: The name names no table.
+            TableChangedError: The row changed, or its table was dropped.
         """
         location = self.location
         if not _same_table(now, self._resolved.claim) or (now is not None and now.dropped):
             self._refuse(location)
 
     def require_named(self) -> None:
-        """Refuse the door's act unless the name still resolves to the location, under the row the resolution read.
+        """Refuse unless the name still resolves to the same location and the row is unchanged. Blocking.
 
         Raises:
-            TableNotFoundError: The name named no table.
+            TableNotFoundError: The name names no table.
             TableChangedError: The name resolves elsewhere or to nothing now, or the row changed.
             ServiceUnavailableError: The catalog's database did not answer.
         """
+        self._named_now()
+
+    def _named_now(self) -> TableRow | None:
+        """`require_named`, answering the row it read."""
         now = resolve(self._ns, self._database, self.segments)
         if now.location != self.location or not _same_table(now.claim, self._resolved.claim):
             self._refuse(now.location)
+        return now.claim
 
     def require_described_at(self, location: str | None) -> None:
-        """:meth:`require_named` for a door whose own native describe, made as it acted, found the name at ``location``.
+        """`require_named` for a door that has just described the name itself and found it at `location`. Blocking.
 
         Raises:
-            TableNotFoundError: The name named no table.
-            TableChangedError: ``location`` is not the door's, or the row changed.
+            TableNotFoundError: The name names no table.
+            TableChangedError: `location` is not the door's, or the row changed.
             ServiceUnavailableError: The catalog's database did not answer.
         """
         if location != self.location:
@@ -265,64 +259,81 @@ class DoorTable:
         raise TableChangedError(f"table {fga_ids.canonical_object_id(self.segments)} changed while this request was being served; describe it and retry")
 
     def read_natively(self, method: str, *args: object, via: LanceNamespace | None = None) -> Any:  # noqa: ANN401 — the backend's own answer, as `native.call` types it
-        """``native.call`` of a read that names the table, through ``via`` (the door's own connection when ``None``), kept only
-        while the name still resolves to the door's location (:meth:`require_named`).
+        """Call a read of the backend that takes the table's name, through `via` or the door's own connection.
 
-        The read may have reached whatever table the name names by then, so its answer, or its failure, is the door's
-        only once the name is found still resolving there after it.
+        The name may lead to another table by the time the backend reads it, so the answer or the error is passed on only
+        after the name is found unchanged.
 
         Raises:
-            TableChangedError: The table changed since the request's resolution.
+            TableChangedError: The table changed since it was resolved.
         """
         return _checked(lambda: native.call(via if via is not None else self._ns, method, *args), self.require_named)
 
     def write_natively(self, method: str, *args: object, via: LanceNamespace | None = None) -> Any:  # noqa: ANN401 — the backend's own answer, as `native.call` types it
-        """``native.call`` of a write that names the table, through ``via`` (the door's own connection when ``None``), made
-        once the name is found still resolving to the door's location (:meth:`require_named`).
+        """Call a write of the backend that takes the table's name, through `via` or the door's own connection.
 
-        For a write Lance serves only through the namespace: the version finalize (the backend's put-if-not-exists) and a
-        backfill. The write takes no location, so a
-        drop and a create landing between this check and the backend's own resolution of the name, one describe later,
-        would reach the table created; a write Lance serves on a handle is made through :meth:`open` instead.
+        The name is checked right before the call. A drop and a create that land between the check and the backend's own
+        lookup would send the write to the new table, so use this only for a write Lance offers through the namespace alone,
+        and `open` for any other. A version is made final with `finalize_version`.
 
         Raises:
-            TableChangedError: The table changed since the request's resolution.
+            TableChangedError: The table changed since it was resolved.
         """
         self.require_named()
         return native.call(via if via is not None else self._ns, method, *args)
 
+    def _finalize(self, request: CreateTableVersionRequest) -> Any:  # noqa: ANN401 — the backend's own answer, as `native.call` types it
+        """Make the version final, after checking the name and taking over a create that the row still owes.
+
+        The request that declared the table drops the name again if it fails (`withdraw`), and this version would be lost
+        with it after its writer was told it landed. Once the create is taken over, that request can no longer withdraw it.
+
+        The step is cleared even when the call fails, since the declared table stands either way.
+
+        Raises:
+            TableChangedError: The table changed since it was resolved, or its create is being withdrawn.
+        """
+        now = self._named_now()
+        if now is None or now.owed_step != "create":
+            return native.call(self._ns, "create_table_version", request)
+        taken = _taken_over(self._database, now.uuid)
+        if taken is None:
+            self._refuse(self.location)
+        try:
+            return native.call(self._ns, "create_table_version", request)
+        finally:
+            settle_the_create(self._database, taken)
+
     def finalize_version(self, request: CreateTableVersionRequest) -> Any:  # noqa: ANN401 — the backend's own answer, as `native.call` types it
-        """Finalize a catalog door's version through the backend's put-if-not-exists (:meth:`write_natively`). Its commit
-        waited for the ref's turn first (:meth:`wait_for_turn`, [[LH-259]]), so a refused wait is an attempt refused before
-        its finalize.
+        """Make a version the catalog itself staged final, unless it already exists. Call `wait_for_turn` first.
 
         Raises:
             ConcurrentModificationError: Another writer took the version first.
-            TableChangedError: The table changed since the request's resolution.
-            UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            TableChangedError: The table changed since it was resolved.
         """
-        return self.write_natively("create_table_version", request)
+        return self._finalize(request)
 
     def finalize_staged_version(self, request: CreateTableVersionRequest, *, writer: commit_turns.Writer | None, kept: bool) -> Any:  # noqa: ANN401 — the backend's own answer, as `native.call` types it
-        """Finalize a stock writer's staged version through the backend's put-if-not-exists (:meth:`write_natively`), once
-        its door waited out a door's commit turn in the event loop (:meth:`wait_for_doors_turn_in_loop`), which answered
-        whether the ref's row ``kept`` the turn ``writer`` was handed when it lost a race before ([[LH-259]]).
+        """Make a version a client staged final, unless it already exists. Call `wait_for_doors_turn_in_loop` first.
 
-        A writer that loses the race is handed the ref's next turn (:meth:`hand_turn`), so its retry, staged again under the
-        same transaction, finalizes before the catalog's own writers of the ref. A retry that reaches its finalize releases
-        it; one refused before its finalize, or a writer that never retries, leaves it to lapse at its hold. ``None``, a
-        ``Merge``, which pylance never stages again, holds no turn and is handed none.
+        A writer that loses the race is given the ref's next commit turn, so that its retry goes before the catalog's own
+        writers. The retry gives the turn back here. A turn that is never given back ends with its hold.
+
+        Args:
+            request: The version to finalize.
+            writer: The client's writer. `None` for a commit pylance does not retry, a `Merge`, which gets no turn.
+            kept: Whether the ref's row still holds the turn `writer` was given before, as the wait answered.
 
         Raises:
             ConcurrentModificationError: Another writer took the version first.
-            TableChangedError: The table changed since the request's resolution.
-            UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            TableChangedError: The table changed since it was resolved.
+            UnidentifiedTableError: No row holds the table's location.
         """
         ref = recorded_branch(request.branch)
         token = writer.token if writer is not None else None
         handed = False
         try:
-            return self.write_natively("create_table_version", request)
+            return self._finalize(request)
         except TableChangedError:
             raise
         except ConcurrentModificationError:
@@ -333,30 +344,29 @@ class DoorTable:
                 self._turns().release(ref, token)
 
     def hand_turn(self, ref: str | None, writer: commit_turns.Writer | None) -> bool:
-        """Hand ``ref``'s next turn to the stock writer whose commit just lost its race, unless another commit holds the turn
-        now; whether it was handed. Never raises: the writer's 409 is the answer, and a turn not handed leaves its retry an
-        ordinary race.
+        """Give the next commit turn of `ref` to a client's writer that has just lost a race.
 
-        A commit whose staged version another writer took is the loser, whether its finalize lost or ``version/create``
-        found the version taken before judging it; a version/create naming a version beyond the next is refused before.
+        It never raises, because the caller is about to answer the writer's own 409. `False` when `writer` is `None` or the
+        turn could not be given, and the retry then races as any other commit.
         """
         if writer is None:
             return False
         try:
             self._turns().hand(ref, writer)
-        except Exception as exc:  # noqa: BLE001 — see the docstring
+        except Exception as exc:  # noqa: BLE001 — the writer's 409 is the answer
             log.warning("commit_turn_not_handed", extra={"table": self.segments, "ref": ref, "error": f"{type(exc).__name__}: {exc}"[:300]})
             return False
         return True
 
     def wait_for_turn(self, ref: str | None, *, mine: str | None = None) -> None:
-        """Return once no commit but the one holding ``mine`` holds ``ref``'s commit turn: a write Lance commits itself asks
-        this right before it, and every attempt of a door's commit does before its finalize (:meth:`finalize_version`). The calling thread
-        waits in one of a bounded number of seats.
+        """Wait until no other commit holds the commit turn of `ref`. Blocking.
+
+        Call it right before every attempt to commit, whether Lance commits or `finalize_version` does. `mine` is the token
+        of a turn the caller holds itself. Only a limited number of threads may wait at once.
 
         Raises:
-            TurnWaitRefusedError: Every seat a thread waits in was taken ([[LH-259]]).
-            UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            TurnWaitRefusedError: Too many threads are waiting already.
+            UnidentifiedTableError: No row holds the table's location.
             ServiceUnavailableError: The catalog's database did not answer.
         """
         try:
@@ -365,37 +375,39 @@ class DoorTable:
             raise TurnWaitRefusedError(f"commit refused: {exc}; retry it") from exc
 
     async def wait_for_turn_in_loop(self, ref: str | None, *, mine: str | None = None) -> bool:
-        """:meth:`wait_for_turn` from the event loop, holding no request thread while it waits, so a door awaits it before
-        it enters the thread pool ([[LH-259]]; measured 2026-10-31: 50 writers waiting in threads made a describe of another
-        table wait 26.8 s); then whether the ref's row keeps a turn under ``mine``, read from the database once the wait
-        ends (:meth:`commit_turns.TableTurns.wait_in_loop`).
+        """`wait_for_turn` on the event loop. Await it before entering the thread pool.
+
+        Writers that wait in threads take the threads that reads of other tables need.
+
+        Returns:
+            Whether the ref's row holds a turn for the token `mine` once the wait ends.
 
         Raises:
-            UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: No row holds the table's location.
             ServiceUnavailableError: The catalog's database did not answer.
         """
         return await self._turns().wait_in_loop(ref, mine=mine)
 
     async def wait_for_doors_turn_in_loop(self, ref: str | None, *, mine: str | None = None) -> bool:
-        """:meth:`wait_for_turn_in_loop`, waiting out only a catalog door's turn, never one handed to a stock writer, which a
-        stock writer's peers race.
+        """`wait_for_turn_in_loop` for a client's writer, which does not wait for a turn given to another client's writer.
 
         Raises:
-            UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: No row holds the table's location.
             ServiceUnavailableError: The catalog's database did not answer.
         """
         return await self._turns().wait_doors_in_loop(ref, mine=mine)
 
     @contextmanager
     def commit_turn(self, ref: str | None) -> Generator[str]:
-        """``ref``'s commit turn held while the block runs, its token handed to the block: every other finalize of the ref
-        waits until the block ends, or the turn lapses (:data:`catalog.services.commit_turns.HOLD`).
+        """Hold the commit turn of `ref` while the block runs, and hand the block its token.
+
+        Other commits to the ref wait until the block ends, or until the turn has been held for `commit_turns.HOLD`.
 
         Raises:
-            CommitTurnBusyError: Another commit still held the turn after the wait, or the table's row went; the block did
-                not run.
-            UnidentifiedTableError: The table's location carries no claim recording a uuid.
-            ServiceUnavailableError: The catalog's database did not answer the take.
+            CommitTurnBusyError: Another commit still held the turn after the wait, or the table's row is gone. The block
+                did not run.
+            UnidentifiedTableError: No row holds the table's location.
+            ServiceUnavailableError: The catalog's database did not answer when the turn was taken.
         """
         with self._turns().held(ref) as token:
             yield token
@@ -404,33 +416,33 @@ class DoorTable:
         return commit_turns.TableTurns(database=self._database, table_uuid=self._resolved.require_uuid())
 
     def open(self, so: StorageOptions, *, version: int | None = None, branch: str | None = None) -> lance.LanceDataset:
-        """The checked open of the ref named at the location (``namespace.open_resolved_dataset``), once it still holds the table (:meth:`require_held`).
+        """Open a ref of the table, and judge the bases it declares. Blocking.
 
         Raises:
-            TableNotFoundError: The name named no table.
-            TableChangedError: The table changed since the request's resolution.
-            InvalidTableStateError: The opened ref declares a base the catalog did not sanction.
+            TableNotFoundError: The name names no table.
+            TableChangedError: The table changed since it was resolved.
+            InvalidTableStateError: The ref declares a base the catalog did not allow.
         """
         return self._opened(partial(open_resolved_dataset, judge=self._judge), so, version=version, branch=branch)
 
     def open_unchecked(self, so: StorageOptions, *, version: int | None = None, branch: str | None = None) -> lance.LanceDataset:
-        """:meth:`open` without the base judge, for a door that reads no row through the handle.
+        """`open` without judging the bases, for a door that reads no row through the handle.
 
         Raises:
-            TableNotFoundError: The name named no table.
-            TableChangedError: The table changed since the request's resolution.
+            TableNotFoundError: The name names no table.
+            TableChangedError: The table changed since it was resolved.
         """
         return self._opened(open_resolved_dataset_unchecked, so, version=version, branch=branch)
 
     def open_within_a_transaction(self, so: StorageOptions, *, now: TableRow | None, branch: str | None = None) -> lance.LanceDataset:
-        """:meth:`open_unchecked` for a door holding a transaction on the catalog's database, which read on it the row
-        holding the location (``now``, :meth:`require_held_as`). ``branch`` is one the table's branch listing named, which
-        names no branch a recoverable delete hid, so whether it is hidden is not asked: that is a read of the database,
-        which would need a second connection inside the caller's transaction.
+        """`open_unchecked` for a caller inside a transaction, which passes the row it read there as `now`.
+
+        `branch` must come from the table's branch listing. The check for a hidden branch is left out here, because it would
+        take a second connection while the transaction holds the first.
 
         Raises:
-            TableNotFoundError: The name named no table.
-            TableChangedError: The table changed since the request's resolution.
+            TableNotFoundError: The name names no table.
+            TableChangedError: The table changed since it was resolved.
         """
         return _checked(
             lambda: open_resolved_dataset_unchecked(self.location, so, self.segments, version=None, branch=branch), partial(self.require_held_as, now)
@@ -444,37 +456,35 @@ class DoorTable:
         version: int | None,
         branch: str | None,
     ) -> lance.LanceDataset:
-        # Asked after the open: a row unchanged since the resolution means no other table took the location in
-        # between, so the handle holds the manifest of the table the router authorized. Asked when the open fails too,
-        # since a table destroyed since its resolution fails the open first, and the change is what the caller needs.
-        # A branch a recoverable delete hid has no reference file, and Lance refuses its checkout "Ref not found"
-        # (measured on pylance 15.0.0), which the open answers as the missing branch it lists as.
+        # A row that is unchanged after the open proves that the handle is of the table the caller was authorized for.
         return _checked(lambda: opener(self.location, so, self.segments, version=version, branch=branch), self.require_held)
 
     @property
     def database(self) -> Database:
-        """The catalog's database the door reads and writes its table's rows through."""
+        """The catalog's database."""
         return self._database
 
     def hidden_branches(self) -> list[HiddenBranch]:
-        """Every branch of the table a recoverable delete keeps a row for, by name, whatever step it owes.
+        """The table's branches that a recoverable delete keeps a row for, by name, even while a step is owed. Blocking.
 
         Raises:
+            UnidentifiedTableError: No row holds the table's location.
             ServiceUnavailableError: The catalog's database did not answer.
         """
         return self._database.read_blocking(partial(hidden_branch_rows.of_table, table_uuid=self._resolved.require_uuid()))
 
     @contextmanager
     def history_held(self, work: history_holds.HistoryWork) -> Generator[None]:
-        """The table's history held for ``work`` while the block runs: no reclaim deletes a version while a tag or branch
-        is written, and no ref is written while a reclaim runs ([[LH-308]], :mod:`lakehouse.records.history_holds`).
+        """Hold the table's history for `work` while the block runs.
+
+        No version is reclaimed while a tag or a branch is written, and no ref is written while versions are reclaimed.
+        When it raises one of the errors below, the block did not run.
 
         Raises:
-            ConcurrentModificationError: Work that excludes ``work`` holds the history (another kind, or another branch
-                create); the block did not run.
-            TableChangedError: The table's row is gone: it ended while the request was served; the block did not run.
-            ServiceUnavailableError: The catalog's database did not answer the take; the block did not run.
-            UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            ConcurrentModificationError: Work that may not run beside `work` holds the history.
+            TableChangedError: The table ended while the request was served.
+            ServiceUnavailableError: The catalog's database did not answer when the hold was taken.
+            UnidentifiedTableError: No row holds the table's location.
         """
         history = history_holds.TableHistory(database=self._database, table_uuid=self._resolved.require_uuid())
         try:
@@ -489,37 +499,38 @@ class DoorTable:
             raise ConcurrentModificationError(f"table {fga_ids.canonical_object_id(self.segments)}: {exc}") from exc
 
     def record_committed_files(self, committed: committed_files.CommittedFiles) -> None:
-        """Record what a commit about to land adds to the table, in the catalog's database, before the version is final:
-        maintenance's sweep reads each file again from then on ([[LH-419]]).
+        """Record the files a commit adds. Call it before the version is final: maintenance's sweep finds the files here.
+
+        The commit must not be made when this raises.
 
         Raises:
-            UnidentifiedTableError: The table's location carries no claim recording a uuid.
-            TableChangedError: The table's row is gone: it ended while the request was served.
-            ServiceUnavailableError: The catalog's database did not answer, and the commit is not made.
+            UnidentifiedTableError: No row holds the table's location.
+            TableChangedError: The table ended while the request was served.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
         table_uuid = self._resolved.require_uuid()
         if not self._database.file_blocking(partial(committed_files.record, table_uuid=table_uuid, committed=committed)):
             raise TableChangedError(f"table {fga_ids.canonical_object_id(self.segments)} ended while this request was being served; describe it and retry")
 
     def contract(self) -> contracts.Contract | None:
-        """The data contract the table holds now (ADR 0212), read from the catalog's database as a commit judges the version
-        it commits, so a contract set before then binds the commit; ``None`` for a table holding none. Blocking: asked from
-        a thread, as a commit's judging runs (`Database.read_blocking`); on the event loop, :meth:`read_governance`.
+        """The table's data contract as it is now, or `None`. Blocking. On the event loop use `read_governance`.
+
+        Read it when a commit is judged, so that a contract set before then binds the commit.
 
         Raises:
-            TableNotFoundError: The name named no table.
-            UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            TableNotFoundError: The name names no table.
+            UnidentifiedTableError: No row holds the table's location.
             ServiceUnavailableError: The catalog's database did not answer.
         """
         record = self._database.read_blocking(partial(read_governance, table_uuid=self._resolved.require_uuid())).contract
         return record.contract() if record is not None else None
 
     async def read_governance(self) -> TableGovernance:
-        """What governs the table now (`catalog.services.table_governance`), read in a transaction of its own.
+        """What governs the table now, read in a transaction of its own.
 
         Raises:
-            TableNotFoundError: The name named no table.
-            UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            TableNotFoundError: The name names no table.
+            UnidentifiedTableError: No row holds the table's location.
             ServiceUnavailableError: The catalog's database did not answer.
         """
         table_uuid = self._resolved.require_uuid()
@@ -527,28 +538,28 @@ class DoorTable:
             return await read_governance(session, table_uuid)
 
     def forget_committed_files(self, transaction_uuid: str) -> None:
-        """Delete the record of what the commit of ``transaction_uuid`` added, a commit that did not land ([[LH-564]]).
+        """Delete the record of what a commit added, once the commit is known not to have landed. Blocking.
 
         Raises:
-            UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: No row holds the table's location.
             ServiceUnavailableError: The catalog's database did not answer.
         """
         table_uuid = self._resolved.require_uuid()
         self._database.file_blocking(partial(committed_files.forget, table_uuid=table_uuid, transaction_uuids=[transaction_uuid]))
 
     def declares(self, declaration: provenance.Declaration) -> None:
-        """Have every pending entry this door files declare ``declaration``'s inputs first (:meth:`file_pending_commit`)."""
+        """Set the inputs that `file_pending_commit` declares."""
         self._declaration = declaration
 
     def file_pending_commit(self) -> None:
-        """File that this door is about to commit to the table, before a commit it announces can land, through the filer
-        the door was built with (:func:`commit_filer`); nothing where it was built with none, as where no reconciler runs.
-        The inputs the door's commit declares (:meth:`declares`) are declared immediately before, from the commit's thread,
-        so a declaration is at least as old as its entry; an attempt filed again declares again under the same filing.
+        """Record that this door is about to commit to the table. Call it before the commit can land. Blocking.
+
+        The commit must not be made when this raises. It may be repeated for another attempt. The inputs are declared first,
+        so that an entry never exists without its declaration. A door built without a filer writes no entry.
 
         Raises:
-            UnidentifiedTableError: The table's location carries no claim recording a uuid.
-            ServiceUnavailableError: The database or the store did not answer, and the commit is not made.
+            UnidentifiedTableError: No row holds the table's location.
+            ServiceUnavailableError: The database or the store did not answer.
         """
         if self._declaration is not None and self._declaration.inputs:
             output = provenance.SeenTable(
@@ -559,16 +570,25 @@ class DoorTable:
             self._file_commit(self._resolved.require_uuid(), location=self.location)
 
     def record_author(self, transaction_uuid: str, *, version: int, ref: str, author: str, manifest: str | None) -> bool:
-        """Record ``author``, the caller this door authenticated, as the maker of the commit of ``transaction_uuid`` at
-        ``version`` of the ref ``ref`` (:func:`commit_rows.ref_key`), its manifest ``manifest`` (``None`` when the record
-        is read off the landed version): the one author the reconciler signs a re-announcement of it for (ADR 0187).
-        Whether this call created the record, rather than finding it a retry's.
+        """Record the caller this door authenticated as the author of a commit. Blocking.
+
+        When the commit's announcement is lost, the catalog signs the new one for this author only (ADR 0187).
+
+        Args:
+            transaction_uuid: The commit's transaction.
+            version: The version it makes.
+            ref: The ref it is on, as `commit_rows.ref_key` spells it.
+            author: The authenticated caller.
+            manifest: The version's manifest, or `None` when the record is made from a version that already landed.
+
+        Returns:
+            Whether this call created the record. `False` when an earlier attempt did.
 
         Raises:
-            UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: No row holds the table's location.
             commit_rows.InvalidTransactionUuidError: The transaction names no canonical uuid.
             commit_rows.AuthorRecordedError: The transaction is recorded at the version for another commit.
-            commit_rows.TableEndedError: The table's row is gone: it ended while the request was served.
+            commit_rows.TableEndedError: The table ended while the request was served.
             ServiceUnavailableError: The catalog's database did not answer.
         """
         return self._database.file_blocking(
@@ -580,13 +600,15 @@ class DoorTable:
                 ref=ref,
                 author=author,
                 manifest=manifest,
+                originator=self._originator,
             )
         )
 
     def forget_author(self, transaction_uuid: str, *, version: int) -> None:
-        """Delete the author recorded for the commit of ``transaction_uuid`` at ``version``, one that did not land.
+        """Delete the author recorded for a commit, once the commit is known not to have landed. Blocking.
 
         Raises:
+            UnidentifiedTableError: No row holds the table's location.
             ServiceUnavailableError: The catalog's database did not answer.
         """
         table_uuid = self._resolved.require_uuid()
@@ -594,19 +616,17 @@ class DoorTable:
 
 
 class CommitFiler(Protocol):
-    """What files that a door is about to commit to the table ``table_uuid``, claimed at ``location``."""
+    """Records that a door is about to commit to a table."""
 
     def __call__(self, table_uuid: str, *, location: str) -> None: ...
 
 
 def commit_filer(database: Database) -> CommitFiler:
-    """What a door files a commit it is about to make with, in the catalog's ``database``
-    (:func:`commit_rows.file_pending`, [[XC-204]]): the reconciler's tick looks for a lost announcement only on a table a
-    filing names, so a commit is not made without one. A catalog that runs no reconciler builds its doors with no filer,
-    since nothing would read the filings or remove them.
+    """The filer for a catalog that looks for lost announcements. It looks only at tables an entry names.
 
-    The filer raises ``ServiceUnavailableError`` when the database does not answer, and ``TableEndedError`` (409 code 14)
-    when the table ended meanwhile; either way the commit is not made.
+    A catalog that does not look builds its doors without a filer, since nothing would remove the entries. The filer raises
+    `ServiceUnavailableError` when the database does not answer and `TableEndedError` when the table has ended. The commit
+    must not be made then.
     """
     return partial(_file_commit, database)
 
@@ -616,28 +636,28 @@ def _file_commit(database: Database, table_uuid: str, *, location: str) -> None:
 
 
 class TableChangedError(ConcurrentModificationError):
-    """The table a door resolved changed while the request was served (the spec's code 14).
+    """The table changed while the request was served.
 
-    Apart from a commit's lost race, which its writer retries by planning again on the new version: a table that
-    changed is retried by its caller, who describes it first.
+    The catalog does not retry it, as it does a commit that lost a race. The caller describes the table and tries again.
     """
 
 
 class TurnWaitRefusedError(ConcurrentModificationError):
-    """A commit refused before it waited for its ref's commit turn, every seat a thread waits in being taken (the spec's
-    code 14, [[LH-259]]). Apart from a lost race, its commit does not plan again: its caller retries, as a bulkhead's
-    refused caller does, so a refused writer frees its request thread at once."""
+    """Too many threads were waiting for a commit turn.
+
+    The catalog does not retry it, as it does a commit that lost a race, so that the request's thread is free at once.
+    """
 
 
 def _same_table(now: TableRow | None, read: TableRow | None) -> bool:
-    """Whether ``now`` is the row ``read`` was, unchanged: one uuid at one revision. Two absences are the same."""
+    """Whether the row is unchanged. No row then and no row now counts as unchanged."""
     if now is None or read is None:
         return now is read
     return now.uuid == read.uuid and now.revision == read.revision
 
 
 def _checked[T](act: Callable[[], T], check: Callable[[], None]) -> T:
-    """``act()``, its answer or its failure the door's only once ``check`` passes after it."""
+    """Run `act` and then `check`. When both raise, the error is `check`'s, which tells the caller the table changed."""
     try:
         answer = act()
     except Exception:
@@ -648,7 +668,7 @@ def _checked[T](act: Callable[[], T], check: Callable[[], None]) -> T:
 
 
 def uuid_at(database: Database, location: str, segments: list[str]) -> str:
-    """The uuid of the table whose row holds ``location``, for the table ``segments`` resolved to there. Blocking.
+    """The uuid of the table at `location`. `segments` is its name, for the error. Blocking.
 
     Raises:
         UnidentifiedTableError: No row holds the location.
@@ -662,20 +682,17 @@ def uuid_at(database: Database, location: str, segments: list[str]) -> str:
 
 
 class TableRecord(BaseModel):
-    """What a record kept for a table records of it: the location and the uuid."""
+    """The location and uuid that a record kept for a table names it by."""
 
     location: str
     uuid: str
 
 
 def names_now(database: Database, records: list[TableRecord]) -> list[str | None]:
-    """The name each record's table holds now, ``None`` for a table that is gone, in the trash, or no longer at the
-    record's location. One read of the database however many records. Blocking.
+    """The name each record's table has now. `None` when it is gone, in the trash, or not at the record's location. Blocking.
 
-    A record kept for a table names the location and the uuid; a rename keeps both and changes the name its row holds, so
-    a surface listing the record names the table as its callers address it now. A gone table's record names no table:
-    authorised under the name it kept, it would be shown to whoever holds a table created at that name since, which
-    inherits nothing of the old one (ADR 0173 §8).
+    A record must never be shown or authorized under the name it was made with. A new table may have that name, and its
+    readers would see the old table's record.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -693,7 +710,7 @@ def _named(row: TableRow | None, location: str) -> str | None:
 
 
 def current_name(database: Database, location: str, uuid: str) -> str | None:
-    """:func:`names_now` for one record. Blocking.
+    """`names_now` for one record. Blocking.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -702,18 +719,19 @@ def current_name(database: Database, location: str, uuid: str) -> str | None:
 
 
 class Marked(BaseModel):
-    """A change of a table's name a door owes on its row: the row as the mark left it, and the request that owes it."""
+    """A step that a request owes on a table's row: the row after the mark, the step, and the request's token."""
 
     model_config = ConfigDict(frozen=True)
 
     row: TableRow
     step: table_rows.ClaimingStep | table_rows.NameStep
     by: str
+    #: The step was taken over from the request that declared the table, so this request must not drop the table's name.
+    takes_over: bool = False
 
     @property
     def path(self) -> str:
-        """The path the row holds, which the change leaves as it is: the key every record of the location is filed under
-        (:func:`lakehouse.lancekit.base_refs.decoded_path`), never a location a store is asked at."""
+        """The decoded path that records of the location are keyed by. Do not open a store with it."""
         return self.row.path
 
 
@@ -723,19 +741,27 @@ def mark(
     *,
     step: table_rows.NameStep,
     verb: str,
+    force: bool,
     detail: dict[str, Any] | None = None,
     then: Callable[[AsyncSession, str], Awaitable[object]] | None = None,
 ) -> Marked:
-    """Owe ``step`` on the row ``table`` resolved to, before the door's first ``__manifest`` call. Blocking.
+    """Mark the table's row with a step this request owes. Call it before the first change to `__manifest`. Blocking.
 
-    The mark lands only on the row as the resolution read it, at its revision and owed nothing: a rename, drop, undrop
-    or deregister landed since moved the revision, and one under way owes its step, so of two such changes at once one
-    is refused here, before either reaches ``__manifest``. ``then`` writes what the step owes beside the mark, in its
-    transaction and under its token, only where the mark landed: a refused mark leaves nothing of it.
+    When the request stops half-way, the catalog finds the step on the row and settles it. A refused mark leaves nothing.
+
+    Args:
+        database: The catalog's database.
+        table: The table as it was resolved.
+        step: The step the request owes.
+        verb: What the request does, for the error's text.
+        force: Whether the caller overrides the table's protection.
+        detail: What the catalog needs to settle the step.
+        then: Called with the request's token after the mark lands, to write more in the same transaction.
 
     Raises:
-        TableNotFoundError: The name named no table.
-        ConcurrentModificationError: The row changed since the resolution read it, or owes another change.
+        TableNotFoundError: The name names no table.
+        ProtectedTableError: The table is protected and `force` is not set.
+        ConcurrentModificationError: The row changed since it was read, or owes another step.
         UnidentifiedTableError: No row holds the table's location.
         ServiceUnavailableError: The catalog's database did not answer.
     """
@@ -746,8 +772,10 @@ def mark(
     by = uuid4().hex
 
     async def marking(session: AsyncSession) -> rows.TableRow | None:
-        marked = await table_rows.mark(session, read, step=step, by=by, detail=detail)
-        if marked is not None and then is not None:
+        marked = await table_rows.mark(session, read, step=step, by=by, force=force, detail=detail)
+        if marked is None:
+            require_not_protected(protected=await table_rows.only_protected(session, read), kind="table", obj_id=holder, force=force)
+        elif then is not None:
             await then(session, by)
         return marked
 
@@ -759,8 +787,7 @@ def mark(
 
 
 def settle(database: Database, marked: Marked, *, name: str | None = None) -> bool:
-    """Clear the step ``marked`` owes, the row held under ``name`` from now on where one is given; whether the request
-    still owed it. Blocking.
+    """Clear the owed step, and give the row the name `name` if there is one. `False` when the request owed it no more. Blocking.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -768,9 +795,24 @@ def settle(database: Database, marked: Marked, *, name: str | None = None) -> bo
     return database.write_blocking(partial(table_rows.settle, table_uuid=marked.row.uuid, step=marked.step, by=marked.by, name=name))
 
 
+def settle_the_create(database: Database, owed: Marked | None) -> None:
+    """Clear the owed create, if there is one. It logs a failure and does not raise. Blocking.
+
+    The catalog clears a create that is left owed while the name still resolves to the table.
+    """
+    if owed is None:
+        return
+    try:
+        settled = settle(database, owed)
+    except Exception as exc:  # noqa: BLE001 — what the door did stands, and its answer is what the caller is told
+        log.warning("create_left_owed", extra={"table": owed.row.name, "error": str(exc)[:300]})
+        return
+    if not settled:
+        log.warning("create_settled_by_another", extra={"table": owed.row.name})
+
+
 def record(database: Database, marked: Marked, detail: dict[str, Any]) -> bool:
-    """Record ``detail`` beside the step ``marked`` owes, for the catalog to settle the step by; whether the request still
-    owed it. Blocking.
+    """Record what the catalog needs to settle the owed step. `False` when the request owed it no more. Blocking.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -779,8 +821,7 @@ def record(database: Database, marked: Marked, detail: dict[str, Any]) -> bool:
 
 
 def end(database: Database, marked: Marked) -> bool:
-    """End the row ``marked`` owes its step on, and with it its data directories' claims; whether the request still owed
-    the step. Blocking.
+    """End the row, and with it the claims on its data directories. `False` when the request owed the step no more. Blocking.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -789,8 +830,9 @@ def end(database: Database, marked: Marked) -> bool:
 
 
 def withdraw(database: Database, marked: Marked) -> bool:
-    """Mark the create ``marked`` owes as withdrawn, so neither a retried create nor the catalog keeps the declared table
-    while its request drops the name; whether the request still owed it. Blocking.
+    """Mark the owed create as withdrawn. `False` when the request owed it no more. Blocking.
+
+    Neither a repeated create nor the catalog then keeps the declared table while this request drops its name.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -799,8 +841,10 @@ def withdraw(database: Database, marked: Marked) -> bool:
 
 
 def leave_to_the_catalog(database: Database, marked: Marked) -> None:
-    """Hand the step ``marked`` owes to the catalog at once, a request that fails after its mark acting no further on it.
-    Logged, never raised: where the database does not answer, the step's lease hands it over."""
+    """Hand the owed step to the catalog at once. The request must not act on it afterwards. Blocking.
+
+    It logs a failure and does not raise. The catalog then takes the step over when its lease ends.
+    """
     try:
         database.write_blocking(partial(table_rows.hand_over, table_uuid=marked.row.uuid, step=marked.step, by=marked.by))
     except LanceNamespaceError as exc:
@@ -808,12 +852,16 @@ def leave_to_the_catalog(database: Database, marked: Marked) -> None:
 
 
 def put_back(ns: LanceNamespace, database: Database, marked: Marked, *, undo: Callable[[Database, Marked], bool] = settle) -> None:
-    """Undo the mark of a door whose ``__manifest`` call failed. Blocking. Logged, never raised.
+    """Undo the mark of a door whose change to `__manifest` failed. It logs a failure and does not raise. Blocking.
 
-    Where the name still resolves to the row's location the call changed nothing, and the mark is undone by ``undo``:
-    the step cleared so the table stands as it was, or, for a row made for the step (:func:`hold_unidentified`), the row
-    ended. Otherwise the call may have landed before its answer was lost, and the step is the catalog's to settle on what
-    ``__manifest`` shows (`catalog.api.owed_steps`).
+    If the name still resolves to the row's location, nothing was changed and `undo` runs. Otherwise the change may have
+    landed, and the step is left to the catalog.
+
+    Args:
+        ns: The namespace the change was made in.
+        database: The catalog's database.
+        marked: The mark to undo.
+        undo: Pass `end` for a row that `hold_unidentified` made. The default clears the step and keeps the row.
     """
     if resolves_at(ns, marked.row.segments, marked.path):
         try:
@@ -825,8 +873,7 @@ def put_back(ns: LanceNamespace, database: Database, marked: Marked, *, undo: Ca
 
 
 def resolves_at(ns: LanceNamespace, segments: list[str], path: str) -> bool | None:
-    """Whether ``segments`` names, in ``__manifest`` now, the table at ``path`` (a row's claimed path); ``None``, logged,
-    where the backend did not answer, so a ``__manifest`` call that raised may have landed. Blocking."""
+    """Whether the name leads to the table at `path`, a row's claimed path. `None` when the backend did not answer. Blocking."""
     try:
         now = native.call(ns, "describe_table", DescribeTableRequest(id=segments)).location
     except TableNotFoundError, NamespaceNotFoundError:
@@ -838,12 +885,13 @@ def resolves_at(ns: LanceNamespace, segments: list[str], path: str) -> bool | No
 
 
 def still_listed(resolved: ResolvedTable, *, listed_uuid: str) -> bool:
-    """Whether the name a cascade listed a table by still names that table: ``False`` where it names none, the table
-    having left since the listing by a drop of its own, which ended what it held, or by a rename, under which it lives on
-    with every grant, so it is not the cascade's to remove or to end ([[LH-586]]).
+    """Whether a table that a cascade listed still has its name.
+
+    `False` when the name names no table now. The table was dropped, or renamed and still has its grants, so the cascade
+    must not end them.
 
     Raises:
-        ConcurrentModificationError: Another table took the name since the listing, which the cascade held to no check.
+        ConcurrentModificationError: Another table took the name since. The cascade has not checked that one.
     """
     if resolved.location is None:
         return False
@@ -865,12 +913,22 @@ def claim(
     directories: Collection[str] = (),
     then: Callable[[AsyncSession], Awaitable[object]] | None = None,
 ) -> Marked:
-    """Make the table ``table_uuid`` the one holder of ``location`` under the name ``table``, owing ``step`` to this
-    request (:func:`catalog.services.table_rows.claim`). Blocking. ``then`` writes what the table holds from its first
-    moment beside the row, in its transaction, so a refused claim leaves nothing of it.
+    """Make a new table the only holder of a location, with a step this request owes. Blocking.
+
+    A refused claim leaves nothing.
+
+    Args:
+        database: The catalog's database.
+        location: The location to claim.
+        table_uuid: The new table's uuid.
+        table: The new table's name.
+        laid_out: `True` for a create, `False` for a register of a location that was given.
+        step: The step the request owes.
+        directories: Data directories outside the location to claim too.
+        then: Called after the row is written, to write more in the same transaction.
 
     Raises:
-        LocationHeldError: Another table holds the location or one of ``directories``, one containing it, or one beneath it.
+        LocationHeldError: Another table holds the location or one of `directories`, or a place containing or beneath one.
         ConcurrentModificationError: Another claim held an overlapping location past the wait.
         ServiceUnavailableError: The catalog's database did not answer.
     """
@@ -888,18 +946,15 @@ def claim(
 
 
 def hold_unidentified(database: Database, table: ResolvedTable) -> Marked:
-    """Owe the deregister of ``table``, which no row identifies, on a row made for it at its location ([[LH-534]]).
-    Blocking.
+    """Make a row for a table that has none, with the deregister this request owes on it. Blocking.
 
-    The row holds the location as an identified table's does, so of two such deregisters at once, or one and a register
-    of the location, one is refused, and a deregister its request stopped is settled by the catalog on that row's path
-    (`catalog.api.name_steps`). It is ended by the door that made it, the table left unidentified where the door
-    detached nothing.
+    The row keeps the location, so another deregister or a register of it at the same time is refused, and the catalog can
+    settle the deregister if the request stops. The door must end the row, also when it detached nothing.
 
     Raises:
-        TableNotFoundError: The name named no table.
-        ConcurrentModificationError: A row holds the location since the resolution read none, or another claim held an
-            overlapping lock past the wait.
+        TableNotFoundError: The name names no table.
+        ConcurrentModificationError: A row holds the location now, or another claim held an overlapping location past the
+            wait.
         ServiceUnavailableError: The catalog's database did not answer.
     """
     holder = fga_ids.canonical_object_id(table.segments)
@@ -914,10 +969,10 @@ def hold_unidentified(database: Database, table: ResolvedTable) -> Marked:
 
 
 def take_declared(database: Database, location: str, *, table: str) -> Marked:
-    """Owe the first write of the table declared at ``location`` to this request. Blocking.
+    """Mark the row of a declared table with the first write, which this request owes. Blocking.
 
     Raises:
-        UnidentifiedTableError: No row holds the location, which no declaration leaves; the estate admin's deregister or a cascade ends such a table.
+        UnidentifiedTableError: No row holds the location.
         ConcurrentModificationError: The table was dropped, or a change of its name is under way.
         ServiceUnavailableError: The catalog's database did not answer.
     """
@@ -925,39 +980,54 @@ def take_declared(database: Database, location: str, *, table: str) -> Marked:
     if held is None:
         log.warning("table_uuid_unrecorded", extra={"table": table, "location": location})
         raise UnidentifiedTableError(table.split(CATALOG_DELIMITER), location=location)
-    by = uuid4().hex
-    taken = database.write_blocking(partial(table_rows.take_declared, table_uuid=held.uuid, by=by))
+    taken = _taken_over(database, held.uuid)
     if taken is None:
         log.warning("door_refused_changed_table", extra={"table": table, "verb": "create"})
         raise ConcurrentModificationError(f"cannot create {table}: it changed while this request was being served; describe it and retry")
-    return Marked(row=taken, step="create", by=by)
+    return taken
+
+
+def _taken_over(database: Database, table_uuid: str) -> Marked | None:
+    by = uuid4().hex
+    row = database.write_blocking(partial(table_rows.take_declared, table_uuid=table_uuid, by=by))
+    return Marked(row=row, step="create", by=by, takes_over=True) if row is not None else None
+
+
+def require_still_named(database: Database, declared: Marked) -> None:
+    """Refuse the first version of a declared table that no longer has the name its create was given. Blocking.
+
+    Call it right before the backend makes the version, which it does wherever the name leads then. A create that outlived
+    its lease no longer keeps the table from being dropped, and its version would land in the next table of that name.
+
+    The row alone decides: each door that takes a name away marks the row before it changes `__manifest`. Another create
+    or a client may have taken this one over. The table is the same, so whichever puts its version first wins.
+
+    Raises:
+        TableChangedError: The table was dropped, renamed or ended, or one of these is under way.
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    given = declared.row
+    now = database.read_blocking(partial(rows.of_uuids, table_uuids=[given.uuid])).get(given.uuid)
+    if now is None or now.dropped or now.name != given.name or now.owed_step not in {None, "create"}:
+        log.warning("door_refused_changed_table", extra={"table": given.name, "verb": "create"})
+        raise TableChangedError(f"table {given.name} changed while this create was being served; describe it and retry")
 
 
 def add_directories(database: Database, marked: Marked, directories: Collection[str]) -> None:
-    """Claim the data ``directories`` a write is about to register for the table ``marked`` owes its step on. Blocking.
+    """Claim data directories for the marked table. Call it before the write that registers them. Blocking.
 
     Raises:
-        LocationHeldError: Another table holds one, a location containing one, or one beneath one.
+        LocationHeldError: Another table holds one of them, or a place containing or beneath one.
         ConcurrentModificationError: Another claim held an overlapping location past the wait.
         ServiceUnavailableError: The catalog's database did not answer.
     """
     database.write_blocking(partial(table_rows.add_directories, table_uuid=marked.row.uuid, directories=directories))
 
 
-def remove_directories(database: Database, marked: Marked, directories: Collection[str]) -> None:
-    """Give up the claims :func:`add_directories` took for a write that failed. Blocking.
-
-    Raises:
-        ServiceUnavailableError: The catalog's database did not answer.
-    """
-    database.write_blocking(partial(table_rows.remove_directories, table_uuid=marked.row.uuid, directories=directories))
-
-
 def require_no_other_holder(database: Database, location: str, *, table: str, table_uuid: str | None) -> None:
-    """Refuse destroying the bytes at ``location`` while another table's row holds them. Blocking.
+    """Refuse to destroy the bytes at `location` when another table holds them. Blocking.
 
-    A destructive drop deletes the location, not the id: the row says whose bytes they are, where ``__manifest`` alone
-    cannot.
+    The row says whose bytes they are, which `__manifest` cannot.
 
     Raises:
         InvalidTableStateError: Another table holds the location.

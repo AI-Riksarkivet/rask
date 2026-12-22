@@ -1,10 +1,6 @@
-"""The census of the whole store is counted past the page ceiling a one-object read stops at, and ends on a cursor that
-does not advance as the outage an unanswered page is ([[LH-635]]).
+"""The census counts the grants of the whole OpenFGA store, however many pages that takes.
 
-The census grows with the estate, so it folds each page into its counts and has no page ceiling. What bounds it is the
-cursor itself: a continuation token handed out twice, or a server handing out a new one on every page past the caller's
-deadline, ends the read rather than answering with part of the store, since the drift report would take every object it
-missed for one holding no grant. Driven on a real OpenFGA, the page and the ceiling set small.
+It never answers with a part of them: the drift report would take each object it missed for one that holds no grant.
 """
 
 import asyncio
@@ -54,9 +50,8 @@ def test_the_census_ends_on_a_cursor_that_does_not_advance(
     handed: list[str | None] = []
 
     async def a_cursor_that_does_not_advance(client: Any, *, page_size: int, continuation_token: str | None) -> tuple[list[fga_writes.ClientTuple], str | None]:
-        # The server's first page each time, read from it so every page is a real round trip, handed out with the case's
-        # cursor until `ends_after` pages and then with none, so a census that does not judge the cursor answers rather
-        # than spins.
+        # The server's first page every time, under the case's cursor. After `ends_after` pages the cursor ends, so a census
+        # that does not judge it fails the test and does not hang it.
         handed.append(continuation_token)
         page, _ = await read_page(client, page_size=page_size)
         return page, cursor(len(handed)) if len(handed) <= ends_after else None

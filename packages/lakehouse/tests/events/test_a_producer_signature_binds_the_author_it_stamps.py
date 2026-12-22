@@ -1,25 +1,7 @@
 """A producer's Ed25519 signature binds the event it signs, author included, to a key its identity publishes.
 
-[[LH-064]] C3. The bus authenticates the connection that published, not the producer, so the author stamped on an
-event is a claim. The signature turns it into one a listed signer's published key vouches for, and `lakehouse.events.signing`
-is the one implementation every signer and verifier imports.
-
-[[XC-078]]. A control event is the same claim in another layout: a flat object whose `actor` plays the author and whose
-facet is a top-level member. The `control-` rows drive `verify_control_signature` through the same outcome table, so what
-differs is only whom a signer may vouch for: a delegator for a `user:` actor, any listed signer for a service.
-
-WHAT PINS THE WIRE FORMAT IS NOT THIS PACKAGE. The root conftest's `EventSigner` writes the contract's NKEY keys,
-canonical bytes and `rask_signature` facet from the contract alone, so the signatures here are compared with an
-independent writer's rather than checked against the code that made them; an RFC 8032 vector anchors the key
-text and the Ed25519 itself, RFC 8785's own vectors anchor canon 2, and an event a JavaScript signer canonicalized and
-signed anchors it against another language. The doors that call the verifier have their own tests; this file
-pins the function: what it accepts, the order in which it refuses, and when it reads a key at all.
-
-THE TAMPER ROWS ARE CHOSEN SO ONLY THE SIGNATURE CAN OBJECT, wherever the structural checks would not already
-catch it. An identity swapped to another delegator, a delegation injected into a catalog event, and a person
-retargeted in the author and the delegation together all pass every check that needs no key, so each is refused
-only if the member is inside the signed bytes. Leaving the whole facet out of the signed bytes, instead of only its
-signature value, turns those rows green: that is the mutation they exist to catch.
+The bus authenticates the connection, so the author stamped on an event is a claim until a listed signer's key vouches for
+it. `event_signer` writes keys, canonical bytes and facet from the contract alone, sharing no code with this package.
 """
 
 import base64
@@ -127,7 +109,7 @@ def _nested(containers: int) -> list[Any]:
 
 
 class _Source:
-    """What each identity publishes; a re-read finds the same lists (the door tests drive rotation and outages)."""
+    """What each identity publishes; a re-read finds the same lists."""
 
     def __init__(self, published: Mapping[str, Sequence[str]]) -> None:
         self._published = published
@@ -145,15 +127,14 @@ class _Source:
 def _signed(signer: Any, event: dict[str, Any], *, on_behalf_of: str | None = None) -> dict[str, Any]:
     """The event signed by the code under test with an independent writer's key.
 
-    The conformance test anchors that code to the independent writer once. The verifier rows sign with it, so a
-    mutation of how the bytes are built moves the signer and the verifier together, which is the failure an
-    independent signer would hide: every row would fail alike and the tamper rows would still read as refused.
+    Signed by the independent writer, a fault in how this package builds the bytes would refuse every row, and the tamper
+    rows would still pass.
     """
     return attach_signature(event, key=SigningKey.from_seed(signer.seed), identity=signer.identity, on_behalf_of=on_behalf_of)
 
 
 def _signed_control(signer: Any, envelope: dict[str, Any], *, on_behalf_of: str | None = None) -> dict[str, Any]:
-    """`_signed` for a control event, by the same argument."""
+    """`_signed` for a control event."""
     return attach_control_signature(envelope, key=SigningKey.from_seed(signer.seed), identity=signer.identity, on_behalf_of=on_behalf_of)
 
 
@@ -189,8 +170,7 @@ def test_a_signature_is_the_wire_format_the_contract_writes_and_verifies_against
     assert verify_signature(run, source=source, signers=SIGNERS, delegators=DELEGATORS) == expected
     assert verify_signature(dataset, source=source, signers=SIGNERS, delegators=DELEGATORS) == expected
 
-    # Signing a signed event again changes nothing: a relay republish and an outbox drain both re-handle a signed event, and
-    # Ed25519 is deterministic.
+    # Signing a signed event again changes nothing: a relay republishes signed events.
     original = _event(PERSON)
     again = attach_signature(original, key=key, identity=CATALOG, on_behalf_of=PERSON)
     assert attach_signature(again, key=key, identity=CATALOG, on_behalf_of=PERSON) == again
@@ -204,7 +184,7 @@ def test_a_signature_is_the_wire_format_the_contract_writes_and_verifies_against
     again["run"]["facets"]["rask_lance"]["rows"] = 99
     assert original == _event(PERSON)
 
-    # A control event has no facet bag: the same facet rides as a top-level member, and the independent writer produces it byte for byte.
+    # A control event has no facet bag, so the same facet rides as a top-level member.
     control = attach_control_signature(_control_event(), key=key, identity=CATALOG, on_behalf_of=PERSON_ACTOR)
     assert control == catalog.sign_control(_control_event(), on_behalf_of=PERSON_ACTOR)
     assert _facet_schema_errors({"rask_signature": control["rask_signature"]}) == [], "the control facet is not what the facet schema describes"
@@ -289,7 +269,7 @@ def test_the_verifier_accepts_what_a_published_key_signed_and_refuses_the_rest_r
         ),
         "a-fault-in-the-crypto-library": a_fault_in_the_crypto_library,
         "control-person-by-a-non-delegator": lambda: (_signed_control(stage, _control_event(), on_behalf_of=PERSON_ACTOR), _Source(published)),
-        # The kit refuses to sign this, so the independent writer does: a verifier must not rely on every signer being the kit.
+        # `attach_control_signature` refuses to sign this, so the independent writer does.
         "control-person-without-a-delegation": lambda: (stage.sign_control(_control_event()), _Source(published)),
         "control-delegation-for-another-actor": lambda: (_signed_control(catalog, _control_event(), on_behalf_of="user:someone-else"), _Source(published)),
         "control-signer-outside-both-sets": lambda: (_signed_control(event_signer(ROGUE), _control_event(None)), _Source(published)),
@@ -408,11 +388,10 @@ def test_canon_2_writes_rfc_8785s_own_vectors() -> None:
     assert canon_2(_nested(MAX_NESTING)) == b"[" * MAX_NESTING + b"]" * MAX_NESTING, "the deepest permitted nesting is refused"
 
 
-#: A lineage event `canonicalize` 2.1.0 (the JavaScript implementation by an author of RFC 8785) canonicalized under Bun
-#: 1.4.2, and Bun's `node:crypto` signed with RFC 8032 section 7.1 test 1's key as identity `service-pipeline-a`
-#: (measured 2026-12-13): a signer that shares no code with this package. Its `example_measures` facet holds what a
-#: sorted `json.dumps` writes otherwise: numbers a binary64 prints in ECMAScript's notation (`0.000001`, `1e-7`) and member names outside
-#: the Basic Multilingual Plane, which UTF-16 code units order apart from code points.
+#: A lineage event canonicalized by JavaScript's `canonicalize` 2.1.0 and signed by Bun 1.4.2's `node:crypto`, with RFC
+#: 8032 section 7.1 test 1's key as identity `service-pipeline-a`. Its `example_measures` facet holds what a sorted
+#: `json.dumps` writes otherwise: numbers in ECMAScript's notation (`0.000001`, `1e-7`) and a member name outside the
+#: Basic Multilingual Plane, which UTF-16 code units order apart from code points.
 _JS_CANONICAL = (
     '{"eventTime":"2026-12-13T09:00:00.000000+00:00","eventType":"COMPLETE","inputs":[],"job":{"name":"measure","namespace":"pipelines"},"outputs'
     '":[{"name":"acme$silver$measures","namespace":"lance-namespace://rask.example.org/api/catalog"}],"producer":"https://example.invalid/a-pipel'

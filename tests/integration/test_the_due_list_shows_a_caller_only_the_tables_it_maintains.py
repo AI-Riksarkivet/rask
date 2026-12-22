@@ -1,9 +1,6 @@
-"""`GET /management/v1/maintenance/due` lists a table's due record only to a caller holding `can_maintain` on it (ADR 0162).
+"""The list of tables due for maintenance shows a caller only the tables they may maintain.
 
-The records are maintenance's, each a row of ``rask.maintenance_due`` its table's pass writes, naming the table and what
-made it due. The door is the catalog's. Who is shown what is judged against the catalog as deployed, a
-loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's own where alice maintains the tables
-named. How many records a walk reads is counted with an in-memory store that allows exactly the grants named.
+Maintenance writes the records, and the catalog answers the list.
 """
 
 from collections.abc import Sequence
@@ -36,7 +33,7 @@ DUE = CompactionDue(fragments=5, candidate_fragments=5, tasks=1)
 
 
 def _governed(client: TestClient, tmp_path: Path) -> tuple[Settings, Grants]:
-    """The catalog with OIDC and FGA on, its control root ``tmp_path``, and the in-memory OpenFGA store it asks."""
+    """Turn sign-in and authorization on, with an in-memory stand-in for OpenFGA that allows the grants it is given."""
     settings = governed_settings(root=str(tmp_path))
     app_of(client).dependency_overrides[request_settings] = lambda: settings
     app_of(client).state.oidc = MagicMock()
@@ -46,7 +43,7 @@ def _governed(client: TestClient, tmp_path: Path) -> tuple[Settings, Grants]:
 
 
 def _recorded(settings: Settings, table: str, tmp_path: Path, database_url: str) -> DueRecord:
-    """A due record for ``table``, a table the catalog holds at a location of its own."""
+    """Write the row of `table` and a due record for it."""
     table_uuid, location = str(uuid4()), f"{tmp_path}/{uuid4()}"
     seeding.put_table(database_url, table_uuid, name=table, location=location)
     record = DueRecord(table=table, uuid=table_uuid, location=location, version=6, compaction=DUE, evaluated_at=datetime.now(UTC))
@@ -57,13 +54,11 @@ def _recorded(settings: Settings, table: str, tmp_path: Path, database_url: str)
 def test_a_caller_sees_only_the_due_tables_it_maintains(governed_catalog: GovernedCatalog, tmp_path: Path, catalog_database: PostgresDatabase) -> None:
     settings = get_settings()
     mine, _theirs, gone = (_recorded(settings, table, tmp_path, catalog_database.url) for table in ("acme$mine", "acme$theirs", "acme$gone"))
-    # `acme$gone` was dropped and `acme$mine` is a name a table holds now ([[LH-523]]): the record's table is in the
-    # trash, so it names no table and is shown to no one, whatever its name or its uuid could be granted. alice still
-    # holds a grant on the dropped table's uuid, as one a purge has not yet revoked would be.
+    # A dropped table is shown to nobody. Alice still holds a grant on it, as she would until its files are deleted.
     seeding.put_trash(catalog_database.url, gone.uuid, name=gone.table, location=gone.location)
     seeding.put_due(catalog_database.url, gone.model_copy(update={"table": "acme$mine"}))
     governed_catalog.store.write(*((governed_catalog.person("alice"), "maintainer", f"table:{record.uuid}") for record in (mine, gone)))
-    # A row holding no record a reader can take: it is left out, and the list is still answered to everyone.
+    # A record that cannot be read is left out, and the rest of the list is still answered.
     unread = _recorded(settings, "acme$unread", tmp_path, catalog_database.url)
     with psycopg.connect(catalog_database.url, autocommit=True) as connection:
         connection.execute(f"UPDATE {SCHEMA}.maintenance_due SET due = %s WHERE object_uuid = %s", (Jsonb({"not": "a record"}), unread.uuid))  # noqa: S608 — the schema is a constant
@@ -78,9 +73,7 @@ def test_a_caller_sees_only_the_due_tables_it_maintains(governed_catalog: Govern
 def test_a_walk_a_page_at_a_time_reads_each_record_a_bounded_number_of_times(
     real_ns_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
-    """[[LH-562]]: the door pages on the tables' uuids and reads, names and judges records only as a page fills, so
-    walking the list a page at a time reads each record fewer than twice here, where reading every record for every
-    page read the list once per page."""
+    """A page reads only the records it needs. Reading the whole list for every page would grow with its square."""
     client = real_ns_client
     settings, grants = _governed(client, tmp_path)
     records = [_recorded(settings, f"acme$t{index}", tmp_path, catalog_database.url) for index in range(4)]

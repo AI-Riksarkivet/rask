@@ -1,15 +1,7 @@
 """Each service checks against the authorization model its own image carries, and no image rewrites anyone else's.
 
-[[LH-201]]. Every service resolves the store at boot, and the live estate pins nothing (measured
-2026-09-27: no `RASK_FGA_STORE_ID` or `RASK_FGA_MODEL_ID` on any deployment, 1,353 model versions in the
-one `lance-catalog` store). `resolve` took the store's NEWEST model, so a pod checked against whichever
-model was written last rather than the one its image was built with; and the store's newest is written by
-the catalog's boot, by the chart's hook and by older images that still provision their own model.
-
-The rule now: the model an image carries is found in the store's history by its canonical body, and that
-model's id is what the image checks against. The newest decides nothing, so a body held anywhere in the
-history is not written again, and only a body the store has never held is written. `resolve` never writes;
-it waits, up to a deadline, for the store and the model to exist, re-reading one page per poll.
+The model is found in the store's history by its body, whichever is newest, and written only when the store never held it.
+Only the catalog and the chart's hook write one; every other service waits, up to a deadline, for it to be there.
 """
 
 import asyncio
@@ -34,8 +26,7 @@ from tests.fga_answers import answer
 
 
 def _model(can_read_data: dict[str, Any], *, extra: tuple[str, ...] = ()) -> dict[str, Any]:
-    """A `warehouse` whose derived permission is a parameter: two models can differ in a rule body alone,
-    under identical relation names, so the narrowing guard has nothing to refuse."""
+    """A model whose `warehouse` permission is a parameter, so two can differ in a rule body under the same relation names."""
     direct = ("reader", "pass_grants", *extra)
     return {
         "schema_version": "1.1",
@@ -62,14 +53,11 @@ def _stored(model_id: str, model: dict[str, Any]) -> dict[str, Any]:
     return {"id": model_id, **copy.deepcopy(model)}
 
 
-# --------------------------------------------------------------------------- the SDK side: resolve, provision
-
-
 class _OpenFga:
     """One OpenFGA as the SDK sees it, one model per page, recording what each read touched.
 
-    ``listings`` replays one store listing per `list_stores` call (the last repeats); an exception in it is
-    raised instead. ``histories`` replays one history per history read in the same way.
+    `listings` replays one store listing per `list_stores` call (the last repeats); an exception in it is
+    raised instead. `histories` replays one history per history read in the same way.
     """
 
     def __init__(self, listings: list[Any], histories: list[list[dict[str, Any]]], *, history_failures: int = 0) -> None:
@@ -143,11 +131,9 @@ _SCRATCH = {"id": "store-SCRATCH", "name": "fga-probe", "created_at": "2026-09-2
 
 
 class _VirtualTime:
-    """`asyncio` as `fga_provision.resolve` reads it: its running loop is this object, whose clock moves only when the wait sleeps.
+    """`asyncio` as `fga_provision.resolve` reads it, with a clock that moves only when the wait sleeps.
 
-    A wait then polls once per ``poll_seconds`` of its deadline however loaded the host is, where on real time the count of
-    reads was the host's (measured 2026-11-12: two reads fitted into a 200 ms deadline under coverage at 16 workers).
-    `resolve` asks its loop for ``time()`` alone; every other name is the real module's.
+    The number of polls in a deadline then does not depend on how loaded the host is.
     """
 
     def __init__(self) -> None:
@@ -183,9 +169,7 @@ async def test_a_service_checks_against_the_model_its_image_carries_not_the_newe
 
 @pytest.mark.asyncio
 async def test_a_wait_for_an_absent_model_rereads_one_page_per_poll_then_fails_closed(monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet) -> None:
-    """The first read scans the whole history; a new model can only be prepended, so a later read stops at
-    the newest one already scanned. A full re-scan of the live store's 1,353 models measured ~16 s a read,
-    which would put a two-minute wait past the fleet's 300 s startup budget."""
+    """A new model is listed first, so a later read can stop at the newest already seen; a long history takes seconds to scan."""
     history = [_stored("model-C", NEWER), _stored("model-B", NEWER), _stored("model-A", NEWER)]
     fake = _OpenFga([[_ESTATE]], [history])
     _install(monkeypatch, fake, OLDER)
@@ -213,8 +197,7 @@ async def test_a_model_written_while_the_service_waits_is_found(monkeypatch: pyt
 
 @pytest.mark.asyncio
 async def test_a_store_that_appears_while_the_service_waits_is_found(monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet) -> None:
-    """A first install: the catalog creates the store at boot, and a service booting beside it must not
-    answer 503 for its whole life because it looked a moment too early."""
+    """On a first install the catalog creates the store while the other services are starting."""
     fake = _OpenFga([[], [_SCRATCH], [_SCRATCH, _ESTATE]], [[_stored("model-OLDER", OLDER)]])
     _install(monkeypatch, fake, OLDER)
 
@@ -237,8 +220,6 @@ async def test_an_openfga_that_is_not_answering_yet_is_waited_out(monkeypatch: p
 
 @pytest.mark.asyncio
 async def test_a_history_read_that_fails_at_first_is_waited_out(monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet) -> None:
-    """The history read can fail after the store listing answered, and an OpenFGA that is not answering yet is waited
-    for."""
     fake = _OpenFga([[_ESTATE]], [[_stored("model-OLDER", OLDER)]], history_failures=2)
     _install(monkeypatch, fake, OLDER)
 
@@ -250,8 +231,7 @@ async def test_a_history_read_that_fails_at_first_is_waited_out(monkeypatch: pyt
 
 @pytest.mark.asyncio
 async def test_a_pinned_store_is_used_without_a_name_lookup(monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet) -> None:
-    """The model hook honours `RASK_FGA_STORE_ID`, so every reader must, or the model is
-    written to one store and looked for in another."""
+    """A reader that ignored the pin would look for the model in another store than it was written to."""
     fake = _OpenFga([[_SCRATCH]], [[_stored("model-OLDER", OLDER)]])
     _install(monkeypatch, fake, OLDER)
     read_on: list[int] = []
@@ -271,7 +251,6 @@ async def test_a_pinned_store_is_used_without_a_name_lookup(monkeypatch: pytest.
         "model-OLDER",
     )
     assert fake.listed == 0, "a pinned store was looked up by name"
-    # The image's model is a file read, so each is taken on a thread and none holds the event loop.
     assert len(read_on) == 2 and threading.get_ident() not in read_on, "the image's model was read on the event loop"
 
 
@@ -279,7 +258,6 @@ async def test_a_pinned_store_is_used_without_a_name_lookup(monkeypatch: pytest.
 async def test_a_body_the_store_holds_below_its_newest_is_not_written_again(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, own_threads: ThreadSet
 ) -> None:
-    """A body-only difference passes the narrowing guard, so an older catalog image rewrote the newest."""
     fake = _OpenFga([[_ESTATE]], [[_stored("model-NEWER", NEWER), _stored("model-OLDER", OLDER)]])
     _install(monkeypatch, fake, OLDER)
 
@@ -295,9 +273,7 @@ async def test_a_body_the_store_holds_below_its_newest_is_not_written_again(
 
 @pytest.mark.asyncio
 async def test_a_body_that_removes_what_the_newest_defines_is_still_written_and_used(monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet) -> None:
-    """The catalog checks against the model its own image carries, so a body the store has never held is
-    written and used even when it lacks a relation the newest defines: it governs only the pods built with
-    it, and answering with the newest's id would put the catalog on rules its code does not carry."""
+    """A model governs only the pods built with it, so one that lacks a relation the newest defines may still be written."""
     wide = _model(_READER, extra=("maintainer",))
     fake = _OpenFga([[_ESTATE]], [[_stored("model-WIDE", wide), _stored("model-OLDER", OLDER)]])
     _install(monkeypatch, fake, NEWER)
@@ -311,7 +287,7 @@ async def test_a_body_that_removes_what_the_newest_defines_is_still_written_and_
 
 @pytest.mark.asyncio
 async def test_a_store_whose_history_cannot_be_read_is_not_written(monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet) -> None:
-    """An unread history is not an absent model: the catalog, which is fatal, does not boot on a guess."""
+    """A history that was not read does not show that the model is absent, so the catalog does not start."""
     fake = _OpenFga([[_ESTATE]], [[_stored("model-OLDER", OLDER)]], history_failures=5)
     _install(monkeypatch, fake, OLDER)
 
@@ -322,7 +298,7 @@ async def test_a_store_whose_history_cannot_be_read_is_not_written(monkeypatch: 
 
 @pytest.mark.asyncio
 async def test_a_history_past_the_page_bound_is_refused_not_read_as_absent(monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet) -> None:
-    """Absent is what makes a writer write, so a history too long to read must not answer absent."""
+    """A model read as absent would be written again."""
     monkeypatch.setattr(fga_provision, "MODEL_MAX_PAGES", 2)
     fake = _OpenFga([[_ESTATE]], [[_stored(f"model-{n}", NEWER) for n in range(3)]])
     _install(monkeypatch, fake, OLDER)
@@ -332,11 +308,8 @@ async def test_a_history_past_the_page_bound_is_refused_not_read_as_absent(monke
     assert fake.written == []
 
 
-# --------------------------------------------------------------------------- the chart's hook
-
-
 def _run_hook(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake: _OpenFga, image_model: dict[str, Any], *, pinned: str | None = None) -> int:
-    """The chart's hook, whole, against ``fake`` as the SDK client sees OpenFGA, with no wait between two asks."""
+    """The chart's hook, whole, against `fake` as the SDK client sees OpenFGA, with no wait between two asks."""
     token = tmp_path / "token"
     token.write_text("the-jobs-projected-token\n")
     monkeypatch.setenv("FGA_API_URL", "http://fga:8080")
@@ -359,8 +332,7 @@ def test_the_hook_writes_into_the_store_the_estate_uses_not_the_first_one_listed
 
 
 def test_the_hook_writes_into_a_pinned_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Every service honours `RASK_FGA_STORE_ID`, so the hook must write the model into that store and not
-    into a newer `lance-catalog` beside it."""
+    """A newer store of the same name stands beside the pinned one."""
     newer = {"id": "store-NEWER", "name": "lance-catalog", "created_at": "2026-09-28T00:00:00Z"}
     fake = _OpenFga([[_ESTATE, newer]], [[_stored("model-OLDER", OLDER)]])
 
@@ -383,9 +355,7 @@ def test_the_hook_does_not_rewrite_a_body_the_store_holds_below_its_newest(monke
     ],
 )
 def test_nothing_to_pre_write_does_not_fail_the_upgrade(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, listing: Any, asked: int) -> None:
-    """Pre-upgrade, a failed hook refuses the upgrade before any manifest applies, including one that
-    repairs OpenFGA; the catalog writes its image's model when it boots, so there is nothing to protect. An OpenFGA
-    that does not answer is asked its bound of times and no more."""
+    """A failed hook stops the whole upgrade, including one that repairs OpenFGA. The catalog writes its model when it starts."""
     fake = _OpenFga([listing], [[]])
 
     assert _run_hook(monkeypatch, tmp_path, fake, NEWER) == 0
@@ -393,7 +363,7 @@ def test_nothing_to_pre_write_does_not_fail_the_upgrade(monkeypatch: pytest.Monk
 
 
 def test_the_model_an_image_carries_is_read_from_disk_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A door asks the model per object ([[LH-606]]), so a second ask answers without the file."""
+    """A listing asks for the model once per object."""
     carried = tmp_path / "model.json"
     carried.write_text(json.dumps({"schema_version": "1.1", "type_definitions": [{"type": "user"}]}))
     monkeypatch.setattr(fga_model, "_MODEL_PATH", carried)

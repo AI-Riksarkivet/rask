@@ -1,8 +1,4 @@
-"""Unit tests for embedding lineage coordinates into the Lance file (#21, ``catalog.core.lineage_metadata``).
-
-The round-trip tests prove the coordinates land in the Arrow schema metadata; the Lance test proves
-they survive a real ``write_dataset`` → ``dataset`` cycle (i.e. the data is genuinely self-describing).
-"""
+"""The lineage coordinates a create stamps into the Arrow schema metadata."""
 
 import pyarrow as pa
 
@@ -17,5 +13,5 @@ def test_stamp_preserves_existing_schema_metadata() -> None:
     schema = pa.schema([("id", pa.int64())], metadata={"existing": "keep"})
     table = pa.table({"id": [1]}, schema=schema)
     meta = _schema_meta(stamp_lineage_metadata(table, build_lineage_metadata(namespace="a$b")))
-    assert meta["existing"] == "keep"  # pre-existing schema metadata is preserved
+    assert meta["existing"] == "keep"
     assert meta["lineage.namespace"] == "a$b"

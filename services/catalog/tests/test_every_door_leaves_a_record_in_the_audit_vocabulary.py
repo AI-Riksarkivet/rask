@@ -1,13 +1,4 @@
-"""Every door a caller drives leaves a record in the closed audit vocabulary, and every data read says what it read ([[LH-231]]).
-
-The trail exists to answer "who did what to which table, and was it allowed" by a query over its fields. That only
-holds while every record carries the format it was written in, an action and an outcome from the closed vocabularies,
-the subject it was made for and the request it was made under, and while every door keeps emitting. So one corpus of
-requests is driven through the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding
-([[LH-235]]): a create, a describe, every door that reads rows, a credential vend, a refusal, a grant and an erasure, whose
-obligation is recorded once per ref it covers. The trail they leave is judged as a compliance query would read it, so a door that stops emitting, emits outside the vocabulary, or
-reads without naming its columns and version fails here.
-"""
+"""One corpus of requests, and the audit trail it must leave for a query to answer who did what to which table."""
 
 import logging
 from collections.abc import Iterator, Sequence
@@ -40,17 +31,22 @@ _QUERY = {"k": 10, "vector": {"single_vector": []}, "columns": {"column_names": 
 _NAME = "lance_catalog$db$t"
 _TABLE = f"/v1/table/{_NAME}"
 _MANAGED = f"/management/v1/table/{_NAME}"
+_NAMESPACE = "lance_catalog$db"
+_ABSENT = "lance_catalog$db$absent"
+_ROLE = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07"
+#: What a path of the corpus names, and the parameter its route template names it by; the longest name first.
+_PARAMETERS = {_ABSENT: "{id}", _NAME: "{id}", _NAMESPACE: "{id}", "acme": "{project_id}", _ROLE: "{role_id}"}
 
 
 class _Expected(BaseModel):
     """A record a door's trail must hold: its action and the fields it must carry."""
 
     action: AuditAction
-    fields: dict[str, str | int]
+    fields: dict[str, str | int | bool]
 
 
 class _Door(BaseModel):
-    """One request of the corpus, as a caller sends it, the status it answers and what its trail must hold."""
+    """One request of the corpus, the status it answers and what its trail must hold."""
 
     request_id: str
     caller: str
@@ -61,8 +57,7 @@ class _Door(BaseModel):
     expected: list[_Expected]
 
 
-#: The corpus, in the order it is sent. A read names the columns and the version it served; the change feed is read at
-#: the head, so its record names the version it resolved rather than one the caller sent.
+#: The corpus, in the order it is sent. The change feed is asked with no version, so its record names the one it resolved.
 _CORPUS = [
     _Door(
         request_id="create",
@@ -80,7 +75,27 @@ _CORPUS = [
         path=f"{_TABLE}/describe",
         keywords={"json": {}},
         status=200,
-        expected=[_Expected(action=AuditAction.AUTHZ, fields={"audit.outcome": "allow"})],
+        expected=[_Expected(action=AuditAction.AUTHZ, fields={"audit.outcome": "allow", "audit.table": _NAME})],
+    ),
+    _Door(
+        request_id="describe-namespace",
+        caller="alice",
+        method="POST",
+        path=f"/v1/namespace/{_NAMESPACE}/describe",
+        keywords={"json": {}},
+        status=200,
+        expected=[_Expected(action=AuditAction.AUTHZ, fields={"audit.outcome": "allow", "audit.namespace": _NAMESPACE})],
+    ),
+    _Door(
+        request_id="access-check",
+        caller="alice",
+        method="POST",
+        path=f"{_MANAGED}/access/check",
+        keywords={"json": {"user": "dex~bob", "relation": "can_read_data"}},
+        status=200,
+        expected=[
+            _Expected(action=AuditAction.ACCESS_SIMULATE, fields={"audit.grantee": "user:dex~bob", "audit.relation": "can_read_data", "audit.allowed": False})
+        ],
     ),
     _Door(
         request_id="query",
@@ -157,7 +172,61 @@ _CORPUS = [
         path=f"{_TABLE}/describe",
         keywords={"json": {}},
         status=403,
-        expected=[_Expected(action=AuditAction.AUTHZ, fields={"audit.outcome": "deny"})],
+        expected=[_Expected(action=AuditAction.AUTHZ, fields={"audit.outcome": "deny", "audit.table": _NAME})],
+    ),
+    _Door(
+        request_id="refusal-of-an-absent-name",
+        caller="bob",
+        method="POST",
+        path=f"/v1/table/{_ABSENT}/describe",
+        keywords={"json": {}},
+        status=403,
+        expected=[_Expected(action=AuditAction.AUTHZ, fields={"audit.outcome": "deny", "audit.table": _ABSENT})],
+    ),
+    _Door(
+        request_id="refused-grant",
+        caller="bob",
+        method="POST",
+        path=f"{_MANAGED}/access/grant",
+        keywords={"json": {"user": "dex~carol", "relation": "reader"}},
+        status=403,
+        expected=[_Expected(action=AuditAction.AUTHZ, fields={"audit.outcome": "deny", "audit.table": _NAME, "audit.grantee": "user:dex~carol"})],
+    ),
+    _Door(
+        request_id="refused-grant-to-nobody",
+        caller="bob",
+        method="POST",
+        path=f"{_MANAGED}/access/grant",
+        keywords={"json": {"user": "nobody" * 50, "relation": "reader"}},
+        status=403,
+        expected=[_Expected(action=AuditAction.AUTHZ, fields={"audit.outcome": "deny", "audit.grantee": ("nobody" * 50)[:200]})],
+    ),
+    _Door(
+        request_id="refused-revoke",
+        caller="bob",
+        method="POST",
+        path=f"{_MANAGED}/access/revoke",
+        keywords={"json": {"user": "dex~carol", "relation": "reader"}},
+        status=403,
+        expected=[_Expected(action=AuditAction.AUTHZ, fields={"audit.outcome": "deny", "audit.table": _NAME, "audit.grantee": "user:dex~carol"})],
+    ),
+    _Door(
+        request_id="refused-member",
+        caller="bob",
+        method="PUT",
+        path="/management/v1/projects/acme/members",
+        keywords={"json": {"user": "dex~carol", "relation": "member"}},
+        status=403,
+        expected=[_Expected(action=AuditAction.AUTHZ, fields={"audit.outcome": "deny", "audit.grantee": "user:dex~carol"})],
+    ),
+    _Door(
+        request_id="refused-assignee",
+        caller="bob",
+        method="PUT",
+        path=f"/management/v1/projects/acme/roles/{_ROLE}/assignees",
+        keywords={"json": {"user": "dex~carol"}},
+        status=404,
+        expected=[_Expected(action=AuditAction.AUTHZ, fields={"audit.outcome": "deny", "audit.grantee": "user:dex~carol"})],
     ),
     _Door(
         request_id="grant",
@@ -187,7 +256,7 @@ _CORPUS = [
 
 
 class _StsVendor:
-    """The store's STS exchange, the one collaborator a ``dir`` estate cannot run: it issues a credential for every vend."""
+    """The store's STS exchange, which a catalog on local files does not have. It issues a credential for every vend."""
 
     def vend(
         self,
@@ -205,8 +274,16 @@ class _StsVendor:
 
 
 def _trail(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
-    """The ``lance.audit`` records caplog holds, each as the flat field set a compliance query reads."""
+    """The fields of each `lance.audit` record caplog holds."""
     return [{k: v for k, v in r.__dict__.items() if k.startswith("audit.")} for r in caplog.records if r.name == AUDIT_LOGGER]
+
+
+def _route_of(door: _Door) -> str:
+    """The door's method and route template."""
+    template = door.path.split("?")[0]
+    for name, parameter in _PARAMETERS.items():
+        template = template.replace(name, parameter)
+    return f"{door.method} {template}"
 
 
 def test_every_door_leaves_a_record_in_the_vocabulary_and_every_read_names_what_it_read(
@@ -236,9 +313,8 @@ def test_every_door_leaves_a_record_in_the_vocabulary_and_every_read_names_what_
     assert unauthenticated == [], "requests whose trail holds no authentication record"
     unverdicted = [rid for rid, records in by_request.items() if not any(r["audit.outcome"] in {"allow", "deny"} for r in records)]
     assert unverdicted == [], "requests whose trail holds no authorization verdict"
-    # Every record made once the request was routed names the door it came through, by its method and route template,
-    # never the path it was sent; its authentication is judged before routing, before its body is read.
-    doors = {door.request_id: f"{door.method} {door.path.split('?')[0].replace(_NAME, '{id}')}" for door in _CORPUS}
+    # A door is named by its method and route template. Authentication is judged before routing, so its record names none.
+    doors = {door.request_id: _route_of(door) for door in _CORPUS}
     routed = {rid: {r["audit.route"] for r in records if r["audit.action"] != AuditAction.AUTHN} for rid, records in by_request.items()}
     misnamed = {rid: sorted(named) for rid, named in routed.items() if named != {doors[rid]}}
     assert misnamed == {}, "requests whose records do not name the door they came through"
@@ -249,9 +325,8 @@ def test_every_door_leaves_a_record_in_the_vocabulary_and_every_read_names_what_
         if not any(r["audit.action"] == expected.action and expected.fields.items() <= r.items() for r in by_request[door.request_id])
     ]
     assert missing == [], "doors that left no record, or one without what it must name"
-    # A record of an act on the table names it by the object its grants are held by, the one spelling a compliance query
-    # joins on, and a read names the table by its name besides; the write judge rules on the create's address before the
-    # table has an object, so its record names the address.
+    # A query joins on the object the table's grants are held by. The write judge rules on a create before the table has
+    # one, so that record names the address.
     trail = _trail(caplog)
     uuid = catalog.client.post(f"{_TABLE}/describe", headers=catalog.bearer("alice"), json={}).json()["properties"][UUID_PROPERTY]
     acted_on = {
@@ -275,10 +350,10 @@ def test_a_projects_door_names_its_caller_as_every_other_door_does(
     door: str,
     recorded: dict[str, str],
 ) -> None:
-    """A query of the trail by subject finds everything one caller did only while every door names that caller in one
-    spelling: a project's create and delete, which grant and revoke on the tenant, name their caller as the namespace
-    create does, and no record either door leaves names anyone else. A create that declares the project as git's seeds
-    no admin, so the project it made is a record of its own, naming the project, under the identity that declared it."""
+    """A query by subject finds all one caller did only if every door spells that caller alike.
+
+    A create that declares the project as git's seeds no admin, so the project gets a record of its own.
+    """
     catalog = governed_catalog
     catalog.store.write((catalog.person("alice"), "admin", "estate:rask"))
     catalog.store.write((catalog.person("alice"), "operator", "estate:rask"))
@@ -306,8 +381,7 @@ def test_a_projects_door_names_its_caller_as_every_other_door_does(
 
 @pytest.fixture
 def unauthenticated_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    """The catalog on a real ``dir`` namespace with authentication off, as an estate run with
-    `RASK_INSECURE_ALLOW_UNAUTHENTICATED` serves it: no door verifies a caller."""
+    """The catalog with authentication off, as `RASK_INSECURE_ALLOW_UNAUTHENTICATED` serves it."""
     for key, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": str(tmp_path),
@@ -331,9 +405,7 @@ def unauthenticated_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_a_caller_no_door_verified_is_named_anonymous_at_every_door(unauthenticated_catalog: TestClient, caplog: pytest.LogCaptureFixture) -> None:
-    """With authentication off no caller is verified, and the trail names every such caller one way, ``anonymous``, so a
-    query by subject finds all an unverified caller did, and no record names a service that never acted: a read of rows,
-    a credential vend and a describe that vends each name it."""
+    """One name lets a query find all that unverified callers did, and blames no service that never acted."""
     client = unauthenticated_catalog
     assert client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
     assert client.post(f"{_TABLE}/create", content=_ROWS, headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE}).status_code == 200

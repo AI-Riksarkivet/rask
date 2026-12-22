@@ -1,14 +1,8 @@
-"""A door's announcements, filed before its change as rows of the events the catalog owes, and sent from those rows
-([[LH-576]], ADR 0205, ADR 0230 §7).
+"""Files the events of a change before the change is made, so that a request that stops half way still gets them sent.
 
-A door builds what it will announce before it changes anything and wraps its change and its sends in
-:meth:`Announcer.announcing`, which writes each announcement ``intended`` (`catalog.services.events_owed`), signed as it
-will be published, with the evidence a judge reads, in one committed transaction before the change. The door sends each
-through the :class:`Filing` that yields, which marks its row owed and publishes it; a door whose change is itself a row
-of the catalog's database marks it owed in that change's own transaction (:meth:`Filing.owe`), so the row and its event
-commit together. What a door that stopped left ``intended`` is judged by the relay of events owed
-(:meth:`Announcer.settle_left`): each event is marked owed where the store shows its change landed and deleted where it
-did not (:mod:`catalog.services.announcement_intents` says why).
+`Announcer.announcing` commits each event as an `intended` row, with evidence of the change (ADR 0205). After the change
+the request marks the rows owed and publishes them. The relay settles what a stopped request left: a row is marked owed
+if the evidence shows that its change landed, and deleted if not. The rows one request files together are a filing.
 """
 
 import logging
@@ -32,7 +26,6 @@ from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, FgaClientDe
 from catalog.core import table_objects
 from catalog.core.config import Settings, shared_lance_session
 from catalog.core.lineage_emit import EmitFields, LineageEmitter, UnsignedMarkerError
-from catalog.core.run_context import CREATE_ATTEMPT_PROPERTY
 from catalog.core.version_retention import recorded_branch
 from catalog.schemas import RoleRecord
 from catalog.services import announcement_intents, events_owed, principals, projects, request_lease, roles, subject_tuples
@@ -79,40 +72,42 @@ _meter = metrics.get_meter("lance.catalog")
 _left_standing = _meter.create_counter(
     "catalog.events_owed.filings_left",
     unit="{filing}",
-    description="Filings past their lease the relay left intended, by why: `at_work` (a door is acting on the table a "
-    "drop, a deregister or a cascade filed for) or `failed` (judging it raised, logged as `event_owed_filing_unjudged` "
-    "with its filing).",
+    description="Sets of events a stopped request left that could not be settled yet, by reason: `at_work` (another request "
+    "is changing the object) or `failed` (an error, logged as `event_owed_filing_unjudged`).",
 )
 _unreadable = _meter.create_counter(
     "catalog.events_owed.filings_unreadable",
     unit="{filing}",
-    description="Filings past their lease the relay deleted unread: no filing with evidence this catalog reads exactly, so "
-    "never judgeable and nothing of them sent; each is logged as `event_owed_filing_unreadable` with its filing.",
+    description="Sets of events a stopped request left that were deleted unsent because this version of the catalog cannot "
+    "read them. Each is logged as `event_owed_filing_unreadable`.",
 )
 
-#: What :meth:`Announcer._seal` answers for a marker the catalog sends directly and files nowhere.
+#: Stands for a marker that is sent after the change and filed nowhere, because the catalog leaves it unsigned.
 DIRECT = sentinel("DIRECT")
 type Direct = DIRECT
 
-#: How many filings one pass of the relay judges, so a pass stays bounded however long the relay was away.
+#: Most filings one pass of the relay judges.
 FILINGS_PER_PASS = 200
 
 
 def create_series() -> None:
-    """Create every reason's series at 0, so the first filing left for one is an increase."""
+    """Create each reason's series at 0, so the first of each is an increase."""
     for reason in ("at_work", "failed"):
         _left_standing.add(0, {"lance.catalog.reason": reason})
     _unreadable.add(0)
 
 
 type GrantAction = Literal["grant_added", "grant_revoked"]
-#: A tuple's place in what a door filed: its object, relation and user.
+#: A tuple's object, relation and user.
 type TupleKey = tuple[str, str, str]
 
 
 class FilingsSettled(BaseModel):
-    """What one pass over the filings doors left did: filings judged, their events marked owed (``owed``) and deleted
-    (``unlanded``), filings left intended, and filings deleted unread."""
+    """What one pass over old filings did.
+
+    `judged`, `left` and `unreadable` count filings, `unlanded` counts deleted events, and `owed` holds the events marked
+    owed.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -121,31 +116,29 @@ class FilingsSettled(BaseModel):
     left: int = 0
     unreadable: int = 0
     owed: list[OwedEvent] = []
-    #: Where the next pass resumes, past the last filing this one read where it read a whole batch; ``None`` once it read
-    #: the last, so the next starts again from the oldest.
+    #: Where the next pass starts, or `None` to start from the oldest again.
     next: FilingCursor | None = None
-    #: The pass stopped at an outage: the store, OpenFGA or the database did not answer a judgement.
+    #: The pass stopped at an outage.
     interrupted: bool = False
 
 
-#: The changes of a table's name whose stopped request the catalog may undo, detaching a name that resolves now.
-_UNDONE_BY_THE_CATALOG: Final = frozenset({"create", "register", "rename"})
+#: Steps the catalog may still undo when their request stopped, so a name that resolves now may not stay.
+_UNDONE_BY_THE_CATALOG: Final = frozenset({"create", "register", "rename", "undrop"})
 
 
 class DropAtWorkError(Exception):
-    """A door is acting on the table a destroying drop, a deregister or a cascade filed for, or a change of the table's
-    name is owed on its row, so whether the change filed for landed is not yet the store's to tell: its filing stands for
-    a later judgement."""
+    """A request is still changing the object, so whether the filed change landed cannot be told yet."""
 
 
 class LocationUnreadError(ServiceUnavailableError):
-    """The store did not answer a read at one table's location: a request judging it answers 503, as for any outage,
-    and the relay leaves that filing standing and judges the next, since a bucket deleted or a scope revoked at one
-    location says nothing of any other."""
+    """The store did not answer for one table's location.
+
+    A request answers 503. The relay leaves the one filing and goes on, because the fault may be of that bucket alone.
+    """
 
 
 class _Read(BaseModel):
-    """One filing's rows, each with what it filed, and the age of its oldest, as read."""
+    """One filing's rows, and the age of the oldest."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -155,8 +148,7 @@ class _Read(BaseModel):
 
 
 def _read_filings(rows: Iterable[FiledEvent]) -> tuple[list[_Read], list[tuple[UUID, float]]]:
-    """``rows`` grouped by filing, in the order read, and each filing holding a row this code cannot read exactly, with
-    its age."""
+    """Group `rows` by filing, and list apart, with its age, each filing that holds a row this code cannot read."""
     grouped: dict[UUID, list[FiledEvent]] = {}
     for row in rows:
         grouped.setdefault(row.filing, []).append(row)
@@ -172,7 +164,7 @@ def _read_filings(rows: Iterable[FiledEvent]) -> tuple[list[_Read], list[tuple[U
 
 
 def _event_time_of(row: FiledEvent) -> str | None:
-    """The ``eventTime`` of the lineage marker ``row`` holds, which its run id derives from; ``None`` for a control row."""
+    """The `eventTime` of a lineage marker, which its run id is derived from, or `None` for a control event."""
     if row.event.topic != "lineage":
         return None
     try:
@@ -183,8 +175,7 @@ def _event_time_of(row: FiledEvent) -> str | None:
 
 
 class Announcer:
-    """Where one request's announcements are filed, judged and sent: the catalog's database the filings are rows of, the
-    store, OpenFGA and the request's resolver to judge a change by, and the two lanes (:func:`get_announcer`)."""
+    """Files, judges and sends the events of one request's changes."""
 
     def __init__(
         self,
@@ -209,8 +200,13 @@ class Announcer:
 
     @property
     def database(self) -> Database:
-        """The catalog's database, where what a door files is kept."""
+        """The catalog's database, which holds the filings."""
         return self._database
+
+    @property
+    def originator(self) -> str | None:
+        """The person this request says it acts for. A claim, never proof of anything."""
+        return self._originator
 
     def marker(
         self,
@@ -222,7 +218,7 @@ class Announcer:
         source_uri: str | None = None,
         renamed_from: list[str] | None = None,
     ) -> LineageMarker:
-        """A table's lifecycle marker as this request announces it, its time fixed now."""
+        """Build a lineage event of a change to a table's life, timed now."""
         return LineageMarker(
             segments=segments,
             author=author,
@@ -236,23 +232,18 @@ class Announcer:
 
     @asynccontextmanager
     async def announcing(self, *, door: str, target: str, announcements: Sequence[Announcement]) -> AsyncGenerator[Filing]:
-        """File ``announcements`` ``intended`` before the change ``door`` makes on ``target``, in one committed transaction,
-        and delete what of them the door never tried to send once the block returns; a block that raises leaves them, and
-        so does a send that failed, which the relay judges once the store shows whether each change landed.
+        """File `announcements` before the block changes `target`, and yield the filing to send them through.
 
-        What an earlier request filed on ``target`` is read first. Each filing there past :data:`announcement_intents.LEASE`,
-        its door gone, is judged and settled (its landed events marked owed and sent, the rest deleted) before this door
-        files, so a row this door files never meets one a dead door left. Each announcement of the same change for the same
-        caller (:func:`announcement_intents.identity`) is filed under the earlier one's id: a row still ``intended`` (its
-        door inside its lease) becomes this filing's on its write, with a lease of this door's, and one owed already is
-        left as it is, so this door, that request and the relay send one event, whichever landed the change. A list with
-        nothing in it files nothing.
+        When the block returns, the events it neither tried to send nor left to the relay are deleted. When it raises, all
+        stay for the relay to settle.
+
+        Filings that stopped requests left on `target` are settled first. An event of the same change for the same caller,
+        filed by an earlier request, is filed again under the same id, so that a retry announces the change once.
 
         Raises:
-            ServiceUnavailableError: The store, OpenFGA or the catalog's database did not answer a read, a settlement or
-                the filing; nothing was changed.
-            ControlEventUnsignedError: An announcement cannot be signed; nothing was changed.
-            ConcurrentModificationError: A recoverable drop filed on ``target`` is not settled yet; nothing was changed.
+            ServiceUnavailableError: The store, OpenFGA or the database did not answer. Nothing was changed.
+            ControlEventUnsignedError: An event cannot be signed. Nothing was changed.
+            ConcurrentModificationError: An earlier change of `target` is not settled yet. Nothing was changed.
         """
         filing_id = uuid7()
         if not announcements:
@@ -279,43 +270,40 @@ class Announcer:
         yield sending
         if not (untried := sending.untried()):
             return
-        # What the door never tried to send, of a change only it filed, did not happen. A row whose send it tried and
-        # failed stays for the relay to judge by its evidence, and so does one filed under an earlier request's id (that
-        # request may have made the change) and one another filing took over since (it carries that filing's id).
         try:
             async with self._database.writing() as session:
                 await events_owed.delete_filing(session, filing_id, event_ids=untried)
-        except Exception as exc:  # noqa: BLE001 — after the change: an unsettled filing is the relay's to judge, never the request's failure
+        except Exception as exc:  # noqa: BLE001 — the change is made, and the relay settles what is left
             log.warning("event_owed_filing_unsettled", extra={"filing": str(filing_id), "error": bounded(f"{type(exc).__name__}: {exc}")})
 
     async def _filed_row(self, announcement: Announcement, *, door: str, target: str, key: str) -> tuple[_FiledAs, tuple[OwedEvent, dict[str, object]] | None]:
-        """How ``announcement`` is filed, and the ``intended`` row it is filed as, if any.
+        """How `announcement` is filed, and the row to write for it, if any.
 
         Raises:
-            ControlEventUnsignedError: It cannot be signed: the catalog's key is unresolved.
+            ControlEventUnsignedError: It cannot be signed.
         """
         sealed = await self._seal(announcement, naming=True)
         if sealed is None and isinstance(announcement.message, ControlMessage):
-            # THE LANE IS OFF, AND THE FILING STANDS ALL THE SAME: what a door stopped after its change leaves is ended by
-            # the judge of its evidence (a namespace's `child` edge), which must not wait on the lane's switch. The row is
-            # judged as any filing is and then deleted, its event published by nobody.
+            # Control events are off. The row is still filed, because judging it finishes what a stopped request left, such
+            # as a new namespace's `child` edge. It is then deleted unsent.
             event = announcement.message.event
             silent = OwedEvent(event_id=event.event_id, topic="control", body=event.model_dump_json())
             filed = Filed(door=door, target=target, identity=key, evidence=announcement.evidence, silent=True)
-            return _FiledAs(announcement=announcement, event=None, silent=silent.event_id), (silent, filed.model_dump(mode="json"))
+            return _FiledAs(announcement=announcement, event=None, silent=silent.event_id), (silent, {**filed.model_dump(mode="json")})
         as_filed = _FiledAs(announcement=announcement, event=sealed if isinstance(sealed, OwedEvent) else None, direct=sealed is DIRECT)
         if not isinstance(sealed, OwedEvent):
             return as_filed, None
-        return as_filed, (sealed, Filed(door=door, target=target, identity=key, evidence=announcement.evidence).model_dump(mode="json"))
+        filed = Filed(door=door, target=target, identity=key, evidence=announcement.evidence)
+        return as_filed, (sealed, {**filed.model_dump(mode="json")})
 
     async def _seal(self, announcement: Announcement, *, naming: bool) -> OwedEvent | Direct | None:
-        """``announcement``'s message signed and enveloped as its row keeps it; ``None`` where its lane is off, and
-        :data:`DIRECT` for a marker the catalog leaves unsigned while it signs, which no row could prove the catalog's, so
-        it is sent once its change is made and filed nowhere. A control event is first named by its uuids where ``naming``
-        (a read of the store, so never inside a transaction).
+        """Sign and envelope the announcement's message.
+
+        `None` when events of its kind are off. `DIRECT` for a marker the catalog leaves unsigned: the relay would refuse
+        its row. `naming` looks up the uuids a control event names, which reads the store, so never in a transaction.
 
         Raises:
-            ControlEventUnsignedError: It cannot be signed: the catalog's key is unresolved.
+            ControlEventUnsignedError: It cannot be signed.
         """
         message = announcement.message
         if isinstance(message, ControlMessage):
@@ -331,9 +319,14 @@ class Announcer:
         return None if envelope is None else OwedEvent(event_id=envelope.id, topic="lineage", body=owed_body(envelope))
 
     async def _take_over(self, earlier: list[FiledEvent], *, wanted: set[str]) -> tuple[dict[str, FiledEvent], list[tuple[_Read, list[str]]]]:
-        """The oldest earlier row of each identity in ``wanted``, which this door's announcement of that identity is one
-        event with, and each filing its door left past its lease, with the ids of its events that landed. A filing whose
-        door may still be at work is not judged: that door sends what it filed."""
+        """Find what `earlier` requests filed on this object.
+
+        Returns the oldest row of each identity in `wanted`, to be reused, and each filing past its lease with the ids of
+        its events that landed. A filing inside its lease is not judged, since its request may still be running.
+
+        Raises:
+            ConcurrentModificationError: A filing past its lease cannot be judged yet.
+        """
         filings, _unread = _read_filings(earlier)
         reused: dict[str, FiledEvent] = {}
         left: list[tuple[_Read, list[str]]] = []
@@ -347,21 +340,21 @@ class Announcer:
             try:
                 left.append((filing, await self._landed_ids(filing)))
             except DropAtWorkError as at_work:
-                # A drop on this door's own object whose fence may lapse at any moment: acting now, an undrop could
-                # restore the table its drop detached before that drop is told, and the drop would never be.
+                # Going on could hide the earlier change: an undrop now could restore a table before its drop is announced,
+                # and the drop never would be.
                 raise ConcurrentModificationError(f"{at_work}; retry once it has settled") from at_work
         return reused, left
 
     async def _landed_ids(self, filing: _Read) -> list[str]:
-        return [row.event.event_id for row, filed in filing.rows if await self.landed(filed.evidence)]
+        return [row.event.event_id for row, filed in filing.rows if await self.landed(filed.evidence, told=None if filed.silent else row.event)]
 
     async def _settled(self, filing: _Read, landed: list[str]) -> list[OwedEvent]:
-        """Mark the events ``landed`` of ``filing`` owed and delete the rest it still holds intended, in one transaction;
-        the events marked owed, which the caller publishes (a door at once, the relay through its own checks). A silent
-        row (filed with its lane off) is deleted landed or not, its judge having ended what its change left.
+        """Mark the `landed` events of `filing` owed and delete the rest, in one transaction.
+
+        Returns the events marked owed, which the caller publishes. A silent row is always deleted.
 
         Raises:
-            ServiceUnavailableError: The catalog's database did not answer; the filing stands for the next judgement.
+            ServiceUnavailableError: The database did not answer. The filing stays.
         """
         silent = {row.event.event_id for row, filed in filing.rows if filed.silent}
         told = [event_id for event_id in landed if event_id not in silent]
@@ -372,27 +365,23 @@ class Announcer:
         return owed
 
     async def filed_on(self, target: str) -> bool:
-        """Whether a door's announcements on the object ``target`` stand intended, its change not yet told.
+        """Whether a change of `target` is filed and not yet settled.
 
         Raises:
-            ServiceUnavailableError: The catalog's database did not answer.
+            ServiceUnavailableError: The database did not answer.
         """
         async with self._database.reading() as session:
             return bool(await events_owed.filed_on(session, target))
 
     async def settle_left(self, *, lease_seconds: float, after: FilingCursor | None) -> FilingsSettled:
-        """Judge each filing whose events have stood intended past ``lease_seconds``, at most :data:`FILINGS_PER_PASS` filings, oldest
-        first: its events whose change the store shows landed are marked owed, as the door built them, and the rest are
-        deleted. The relay publishes what this marks owed.
+        """Settle the filings older than `lease_seconds`, oldest first, starting at `after`.
 
-        A filing a drop at work is still deciding, one whose table's location the store did not answer a read at, and one
-        whose judgement raises anything but an outage, stand for the next pass, which resumes past the last filing this one
-        read (``after`` is where the pass before stopped); one whose evidence this code cannot read exactly is deleted
-        unread. An outage of the catalog's database or OpenFGA stops the pass: what it judged before is in the answer, which
-        says it was interrupted, and the filing being judged stands for the next pass.
+        At most `FILINGS_PER_PASS` are read. One that cannot be judged now stays for a later pass, and one this code cannot
+        read is deleted. An outage of the database or OpenFGA ends the pass, and the answer then says `interrupted`. The
+        caller publishes the events in `owed`.
 
         Raises:
-            ServiceUnavailableError: The catalog's database did not answer the read of the filings; nothing was judged.
+            ServiceUnavailableError: The filings could not be read. Nothing was judged.
         """
         async with self._database.reading() as session:
             rows = await events_owed.filings_past_lease(session, lease_seconds=lease_seconds, limit=FILINGS_PER_PASS, after=after)
@@ -417,7 +406,7 @@ class Announcer:
             except ServiceUnavailableError as exc:
                 log.warning("events_relay_judging_stopped", extra={"filing": str(filing.filing), "error": bounded(f"{type(exc).__name__}: {exc}")})
                 return FilingsSettled(judged=judged, unlanded=unlanded, left=left, unreadable=unreadable, owed=owed, next=following, interrupted=True)
-            except Exception as exc:  # noqa: BLE001 — one filing that cannot be judged must not stop every filing after it
+            except Exception as exc:  # noqa: BLE001 — one bad filing must not stop those after it
                 left += self._unjudged(filing, exc)
                 continue
             owed.extend(settled)
@@ -427,8 +416,7 @@ class Announcer:
 
     @staticmethod
     def _unjudged(filing: _Read, exc: Exception) -> int:
-        """Leave ``filing`` standing for the next pass, judged alone: a record, a claim or its table's location that cannot
-        be read is said once a pass by its filing, and the rest of the batch is judged. 1, the filing left."""
+        """Log and count a filing that could not be judged, and return 1."""
         first = filing.rows[0][1]
         log.error(
             "event_owed_filing_unjudged",
@@ -438,11 +426,11 @@ class Announcer:
         return 1
 
     async def _delete_unreadable(self, filing: UUID, age_seconds: float) -> int:
-        """Delete the filing ``filing``, which holds a row this code cannot read exactly; 1 where it held one still."""
-        # DELETED UNREAD. A filing this code cannot read exactly (`announcement_intents._Evidence`) can never be judged by
-        # it, so it announces nothing; left, it would stand for good and keep the intended-row alert firing. The ERROR
-        # line and the counter are its trace, without its body, which can name principals. It is past its lease, so a
-        # door running another version of the code (a rolling upgrade) has stopped.
+        """Delete a filing this code cannot read, and return how many were deleted (0 or 1).
+
+        It can never be judged, and left in place it would keep the alert on old filings firing.
+        """
+        # The log line leaves out the body, which can name people.
         async with self._database.writing() as session:
             deleted = await events_owed.delete_filing(session, filing)
         if not deleted:
@@ -451,27 +439,32 @@ class Announcer:
         _unreadable.add(1)
         return 1
 
-    async def landed(self, evidence: Evidence) -> bool:
-        """Whether the change ``evidence`` names landed, as the store, OpenFGA or the catalog's database shows it.
+    async def landed(self, evidence: Evidence, *, told: OwedEvent | None = None) -> bool:
+        """Whether the change `evidence` describes landed.
+
+        For a new namespace this also writes its missing `child` edge. `told` is the event filed with the evidence, which
+        names the condition of a conditional grant.
 
         Raises:
-            ServiceUnavailableError: The store, OpenFGA or the catalog's database did not answer.
-            DropAtWorkError: A destroying drop's, a deregister's or a cascade's outcome cannot be told yet, or a change of a
-                table's name is owed on its row.
+            ServiceUnavailableError: The store, OpenFGA or the database did not answer.
+            DropAtWorkError: It cannot be told yet, because a request is still changing the object.
         """
         match evidence:
             case TupleGone() | TupleHeld():
                 if self._client is None:  # authorization off: OpenFGA holds no tuple
                     return isinstance(evidence, TupleGone)
                 held, _ = await fga_reads.read_tuples(self._client, user=evidence.user, relation=evidence.relation, obj=evidence.object)
-                return bool(held) if isinstance(evidence, TupleHeld) else not held
+                if isinstance(evidence, TupleGone):
+                    return not held
+                return any(_held_as_told(tup, told) for tup in held)
             case NameResolves():
                 return await self._resolves(evidence)
             case Unregistered():
                 return await self._unregistered(evidence)
             case NamespaceResolves():
-                names_it = await self._resolver.namespace_uuid(evidence.segments) == evidence.uuid
-                return names_it if evidence.held else not names_it
+                if evidence.held:
+                    return await self._namespace_restored(evidence)
+                return await self._resolver.namespace_uuid(evidence.segments) != evidence.uuid
             case NamespaceCreated():
                 return await self._namespace_created(evidence)
             case RefAt():
@@ -484,7 +477,6 @@ class Announcer:
                 async with self._database.reading() as session:
                     return await warehouse_records.get_warehouse(session, warehouse) is None
             case PrincipalRecorded(principal=principal):
-                # Judged in a transaction of its own: no door calls this while its own is open.
                 async with self._database.reading() as session:
                     return await principals.read_record(session, principal) is not None
             case RoleEnded(project=project, role=role):
@@ -493,16 +485,26 @@ class Announcer:
             case TrashedUnder(uuid=uuid, attempt=drop):
                 return await self._drop_landed(uuid, drop)
 
-    async def _resolves(self, evidence: NameResolves) -> bool:
-        """Whether the name ``evidence`` names resolves to its table, judged once no door owes a change of the table's name.
-
-        A create, a register or a rename owes its step on the table's row until it is settled, and the catalog completes
-        or undoes one its request left (:mod:`catalog.api.name_steps`): judged while the step is owed, a name that
-        resolves now could be detached by that undo after the event was sent.
+    async def _namespace_restored(self, evidence: NamespaceResolves) -> bool:
+        """Whether an undrop restored the namespace.
 
         Raises:
-            DropAtWorkError: A change of the table's name is owed on its row.
-            ServiceUnavailableError: The catalog's database did not answer.
+            DropAtWorkError: The undrop is unfinished.
+            ServiceUnavailableError: The store or the database did not answer.
+        """
+        async with self._database.reading() as session:
+            record = await trash.get(session, evidence.uuid, kind="namespace")
+        if record is not None and record.owed_step in _UNDONE_BY_THE_CATALOG:
+            raise DropAtWorkError(f"a door owes the {record.owed_step} of namespace {evidence.uuid}")
+        return await self._resolver.namespace_uuid(evidence.segments) == evidence.uuid
+
+    async def _resolves(self, evidence: NameResolves) -> bool:
+        """Whether the name resolves to the table, and, for a create with rows, whether this create wrote it.
+
+        Raises:
+            DropAtWorkError: A change of the table's name is unfinished. The catalog may still undo it, so a name that
+                resolves now proves nothing.
+            ServiceUnavailableError: The database did not answer.
         """
         row = await self._row(evidence.uuid)
         if row is not None and row.owed_step in _UNDONE_BY_THE_CATALOG:
@@ -510,21 +512,17 @@ class Announcer:
         if not evidence.written:
             resolved = await self._resolver.table(evidence.segments)
             return resolved.location is not None and resolved.uuid == evidence.uuid
-        # Read afresh: the request judging may have resolved the name before the write it judges landed.
+        # Not from the request's cache, which may be older than the write being judged.
         resolved = await self._resolver.table_now(evidence.segments)
         if resolved.location is None or resolved.uuid != evidence.uuid:
             return False
         return await run_in_threadpool(self._written_by, resolved.location, evidence.attempt)
 
     def _written_by(self, location: str, attempt: str | None) -> bool:
-        """Whether the table at ``location`` holds a committed version (one only declared holds none), its first written
-        by the create ``attempt`` (``rask.create_attempt``) where one is named.
+        """Whether the table at `location` has a version, and its first was written by the create `attempt` if one is named.
 
-        A first version cleanup removed, or a dataset gone since its name was read, answers that the create did not
-        land: whose attempt wrote it can no longer be shown, and a create told twice is worse than one told never, its
-        table's later commits being announced on their own. A bucket that is not there lists as empty, but is never asked
-        about here: the name was resolved through the ``__manifest`` its namespace keeps in the same bucket, a read that
-        such a bucket fails first.
+        False when the first version was cleaned up, since its writer can no longer be shown. A create announced twice is
+        worse than one never announced, because the table's later commits are announced anyway.
 
         Raises:
             LocationUnreadError: The store did not answer.
@@ -534,18 +532,13 @@ class Announcer:
             return False
         if attempt is None:
             return True
-
-        def first() -> bool:
-            transaction = open_dataset(location, storage_options=so.in_clear(), session=shared_lance_session()).read_transaction(1)
-            return transaction is not None and (transaction.transaction_properties or {}).get(CREATE_ATTEMPT_PROPERTY) == attempt
-
-        return _read_or_absent(first, absent=False, reading=location)
+        return _read_or_absent(partial(table_objects.written_by_create, location, so, attempt), absent=None, reading=location) is not None
 
     async def _namespace_created(self, evidence: NamespaceCreated) -> bool:
-        """Whether the namespace ``evidence`` names stands at its name, its ``child`` edge written first where it does.
+        """Whether the namespace exists under its name and parent. If so, its missing `child` edge is written first.
 
         Raises:
-            ServiceUnavailableError: The store or OpenFGA did not answer; the create is judged again.
+            ServiceUnavailableError: The store or OpenFGA did not answer.
         """
         if await self._resolver.namespace_uuid_now(evidence.segments) != evidence.uuid:
             return False
@@ -558,19 +551,13 @@ class Announcer:
         return True
 
     async def _drop_landed(self, uuid: str, drop: str) -> bool:
-        """Whether the recoverable drop ``drop`` retired the object ``uuid`` names: its row is marked dropped by that drop.
-
-        The mark is the drop's commit (ADR 0230 §1): one statement judged it, and a drop that stopped after it is
-        completed by the catalog (``catalog.api.owed_steps``), never undone. So the row decides alone, with no reading of
-        the store. A row an undrop or the purge has ended since shows no drop, as one a later drop marked shows another.
-        """
+        """Whether the object's row is marked dropped by `drop`. The mark is the drop, so the store is not read."""
         async with self._database.reading() as session:
             record = await trash.get(session, uuid)
         return record is not None and record.drop == drop
 
     def _ref_at(self, evidence: RefAt) -> bool:
-        """Whether the ref ``evidence`` names stands as it says, read afresh from the dataset at its location. A dataset
-        that is gone holds no ref: a ref's end landed, and a ref made or moved there is not one to announce.
+        """Whether the tag or branch is as `evidence` says. A dataset that is gone has neither.
 
         Raises:
             ServiceUnavailableError: The store did not answer.
@@ -596,17 +583,13 @@ class Announcer:
         return evidence.since is None or _updated_since(entry, evidence.since)
 
     async def _unregistered(self, evidence: Unregistered) -> bool:
-        """Whether the table ``evidence`` names is registered under no name and no recoverable drop keeps it.
+        """Whether the table was destroyed or deregistered: no name leads to it, and it is not recoverable from the trash.
 
-        The table's row is read, the door's name and the name the row holds the table under resolved, and the row read
-        again unchanged: a rename, a create, a register or a deregister owes its step on the row until the name is settled,
-        so a row owing one, or one that moved between the reads, shows a door at work, and nothing is told yet. A table a
-        recoverable drop keeps was retired by that drop and not by a door that destroys or detaches, whose own retiring
-        ends the row, or leaves a residue's.
+        The row is read before and after the names. A row that changed in between means a request is at work.
 
         Raises:
-            DropAtWorkError: A door is acting on the table, or a drop's detach is still owed on its row.
-            ServiceUnavailableError: The catalog's database did not answer.
+            DropAtWorkError: A request is changing the table, or its drop is unfinished.
+            ServiceUnavailableError: The database did not answer.
         """
         if evidence.uuid is None:
             return await self._unidentified_gone(evidence)
@@ -624,17 +607,14 @@ class Announcer:
         if (first.revision if first else None) != (second.revision if second else None):
             raise DropAtWorkError(f"a door is at work on table {evidence.uuid}")
         if second is not None and second.owed_step == "drop":
-            # A drop marked the table and its detach is still owed: the catalog completes it, and the table is told then.
             raise DropAtWorkError(f"the drop of table {evidence.uuid} is still to be completed")
         return second is None or not second.dropped or second.residue
 
     async def _unidentified_gone(self, evidence: Unregistered) -> bool:
-        """Whether a table no row identified is detached: no row holds its location (the one its deregister held for the
-        step is ended with it) and its name leads there no more.
+        """Whether a table that had no row was deregistered: no row holds its location and its name does not lead there.
 
         Raises:
-            DropAtWorkError: A deregister holds the location for its step, which the catalog settles where its request
-                stopped (`catalog.api.name_steps`): judged now, the event would be deleted before that detach lands.
+            DropAtWorkError: Its deregister is unfinished.
         """
         async with self._database.reading() as session:
             held = await table_rows.at_path(session, evidence.location)
@@ -649,34 +629,32 @@ class Announcer:
             return (await table_rows.of_uuids(session, [uuid])).get(uuid)
 
     async def publish(self, *owed: OwedEvent | None) -> None:
-        """Publish what each row ``owed`` holds: a control event through the control lane's emitter, a lineage marker
-        through the process's publisher of owed rows; with no publisher it stays owed for the relay. Never raises."""
+        """Publish the events `owed`. Never raises: what is not published stays owed for the relay."""
         await self._control.send(*(event for event in owed if event is not None and event.topic == "control"))
         markers = [event for event in owed if event is not None and event.topic == "lineage"]
         if markers and self._publisher is not None:
             await self._publisher.send(*markers)
 
     async def mark_sent(self, filed: OwedEvent | None, announcement: Announcement) -> OwedEvent | None:
-        """Mark ``announcement``'s row owed once its change is made, in a transaction of its own: the row ``filed`` holding
-        what the door filed, or else the event as the door sends it (sealed again, under the filed id), marked owed where a
-        row of its id stands intended and owed now where none stands.
+        """Mark the announcement's row owed after its change, in a transaction of its own.
+
+        `filed` is the event as filed, or `None` when it is sent with other content or was never filed. It is then signed
+        again and its row is written.
 
         Raises:
-            Exception: Whatever kept the row from being marked; it stays as it was, for the relay to judge.
+            Exception: Whatever stopped the row from being marked. It stays for the relay.
         """
         if filed is not None:
             async with self._database.writing() as session:
                 if (owed := await events_owed.mark_owed(session, filed.event_id, body=filed.body)) is not None:
                     return owed
-        # Sealed again where the door sends what it did not file (a count it learned), under the filed id, and where its
-        # row is gone (the relay judged it unlanded while the change was still in flight): owed anew.
+        # Also reached when the relay deleted the row because it judged the change before it landed.
         sealed = await self._seal(announcement, naming=True)
         async with self._database.writing() as session:
             return await _owed(session, sealed if isinstance(sealed, OwedEvent) else None)
 
     async def mark_in(self, session: AsyncSession, filed: OwedEvent | None, announcement: Announcement) -> OwedEvent | None:
-        """Mark ``announcement``'s row owed in ``session``'s transaction, the one that makes its change, as :meth:`mark_sent`
-        does, sealing it with no read of the store.
+        """Mark the announcement's row owed in `session`, the transaction that makes its change.
 
         Raises:
             ControlEventUnsignedError: The event cannot be signed.
@@ -687,7 +665,7 @@ class Announcer:
         return await _owed(session, sealed if isinstance(sealed, OwedEvent) else None)
 
     async def send_direct(self, marker: LineageMarker) -> None:
-        """Send ``marker`` as the lineage emitter sends a write's event, filed nowhere; never raises."""
+        """Send a marker that was not filed. Never raises."""
         await self._lineage.emit_write(
             table_id=fga_ids.canonical_object_id(marker.segments),
             namespace=fga_ids.parent_namespace_id(marker.segments) or "",
@@ -699,22 +677,23 @@ class Announcer:
 
 
 class _FiledAs(BaseModel):
-    """One announcement as its door filed it: the row's event, or none where its lane is off or it is sent directly."""
+    """How one announcement was filed. `event` is `None` when events of its kind are off or it is sent directly."""
 
     model_config = ConfigDict(frozen=True)
 
     announcement: Announcement
     event: OwedEvent | None
     direct: bool = False
-    #: The id of the row filed with its lane off, which the door deletes once its change is made (``Filed.silent``).
+    #: The id of a row filed while control events are off, deleted after the change.
     silent: str | None = None
 
 
 class Filing:
-    """What a door filed, which it sends through: each announcement as one event with what an earlier request filed of
-    the same change, where one did. A control announcement whose change is a row of the catalog's database is marked owed
-    in that change's transaction (:meth:`owe`) and sent once it committed (:meth:`sent`); every other is marked owed and
-    sent once its change is made (:meth:`send`)."""
+    """The events one request filed, and how it sends them.
+
+    When the change is a row of the catalog's database, call `owe` in its transaction and `sent` after the commit, so the
+    change and its event commit together. For any other change, call `send` once it is made.
+    """
 
     def __init__(self, announcer: Announcer, filing: UUID, *, reused: Mapping[str, FiledEvent], filed: Mapping[str, _FiledAs], ended: frozenset[str]) -> None:
         self._announcer = announcer
@@ -725,19 +704,22 @@ class Filing:
         self._tried: set[str] = set()
 
     def untried(self) -> list[str]:
-        """The rows this filing wrote for a change of its own whose send the door never tried. A row filed under an
-        earlier request's id is not among them: that request may have made the change, which the relay judges. One whose
-        earlier row this door itself judged not landed and deleted before it filed is this door's alone again."""
+        """The ids of the rows neither sent nor left to the relay, so whose change did not happen.
+
+        Leaves out a row that shares its id with an earlier request's, unless that one was judged not to have landed: the
+        earlier request may have made the change.
+        """
         reused = {earlier.event.event_id for earlier in self._reused.values()} - self._ended
         filed_ids = [filed.event.event_id if filed.event is not None else filed.silent for filed in self._filed.values()]
         return [event_id for event_id in filed_ids if event_id is not None and event_id not in self._tried and event_id not in reused]
 
     @asynccontextmanager
     async def changing(self) -> AsyncGenerator[None]:
-        """Around the door's change: a refusal the catalog or the store answered before changing anything (a typed error
-        other than an outage, an internal fault or one raised after its change landed) withdraws what this filing holds
-        untried, so no relay judges a change that was refused before it was made, by evidence an earlier change of
-        someone else's may satisfy. Any other failure leaves the filing to the relay."""
+        """Wrap the change, and withdraw the untried events when it is refused.
+
+        Without this the relay would judge a refused change by evidence that someone else's earlier change may satisfy. A
+        failure that may have changed something leaves the events to the relay.
+        """
         try:
             yield
         except LanceNamespaceError as exc:
@@ -753,24 +735,24 @@ class Filing:
         try:
             async with self._announcer.database.writing() as session:
                 await events_owed.delete_filing(session, self._filing, event_ids=untried)
-        except Exception as exc:  # noqa: BLE001 — the refusal is what the caller is told; a filing left standing is the relay's to judge
+        except Exception as exc:  # noqa: BLE001 — the caller is told the refusal, and the relay settles what is left
             log.warning("event_owed_filing_unsettled", extra={"filing": str(self._filing), "error": bounded(f"{type(exc).__name__}: {exc}")})
 
     def of(self, announcement: Announcement) -> Announcement:
-        """``announcement`` as this filing sends it: under an earlier request's id where that request filed the same change.
-        A door may send its event with what it learned making the change (a count), under the id it filed."""
+        """`announcement` under the id it is sent with, an earlier request's if that one filed the same change."""
         return _as_filed(announcement, self._reused)
 
     def _filed_as(self, announcement: Announcement) -> tuple[Announcement, _FiledAs | None]:
-        """``announcement`` as filed, and how the door filed it where it sends it exactly as filed."""
+        """`announcement` as sent, and how it was filed, or `None` when its content differs from what was filed."""
         sent = self.of(announcement)
         filed = self._filed.get(announcement_intents.identity(sent))
         return sent, filed if filed is not None and filed.announcement == sent else None
 
     async def send(self, announcement: Announcement) -> None:
-        """Mark ``announcement``'s row owed, as the door sends it, and publish what the row holds; one this filing did not
-        file (a tuple the change reached that its filing did not name) is owed now in a transaction of its own. Never
-        raises: the change is made, and a row whose mark failed stays intended, for the relay to judge."""
+        """Mark the event owed and publish it, after its change is made. It need not have been filed.
+
+        Never raises. A row that could not be marked stays for the relay.
+        """
         sent, filed = self._filed_as(announcement)
         if filed is not None and filed.direct and isinstance(sent.message, LineageMarker):
             await self._announcer.send_direct(sent.message)
@@ -780,7 +762,7 @@ class Filing:
             try:
                 async with self._announcer.database.writing() as session:
                     await events_owed.delete_filing(session, self._filing, event_ids=[filed.silent])
-            except Exception as exc:  # noqa: BLE001 — after the change: a silent row left standing is the relay's to delete
+            except Exception as exc:  # noqa: BLE001 — the change is made, and the relay deletes the row
                 log.warning("event_owed_filing_unsettled", extra={"filing": str(self._filing), "error": bounded(f"{type(exc).__name__}: {exc}")})
             return
         if filed is not None and filed.event is None:
@@ -789,18 +771,27 @@ class Filing:
             self._tried.add(filed.event.event_id)
         try:
             owed = await self._announcer.mark_sent(filed.event if filed is not None else None, sent)
-        except Exception as exc:  # noqa: BLE001 — after the change: whatever kept the row from being owed is never the request's
+        except Exception as exc:  # the change is made, so the request does not fail
             log.warning("event_owed_not_marked", extra={"filing": str(self._filing), "error": bounded(f"{type(exc).__name__}: {exc}")}, exc_info=exc)
             return
         await self._announcer.publish(owed)
 
+    def leave_to_the_relay(self, announcement: Announcement) -> None:
+        """Keep the announcement's row filed, for a change that is made but has a step left that the relay finishes.
+
+        Once the door's lease has passed, the relay finishes the step and then sends the event.
+        """
+        _, filed = self._filed_as(announcement)
+        if filed is not None and (event_id := filed.event.event_id if filed.event is not None else filed.silent) is not None:
+            self._tried.add(event_id)
+
     async def owe(self, session: AsyncSession, announcement: Announcement) -> OwedEvent | None:
-        """Mark the control event ``announcement`` files owed in ``session``'s transaction, the one that makes its change,
-        as the door sends it; ``None`` where emission is off. A transaction that rolls back leaves the row intended, for
-        the relay to judge.
+        """Mark a control event owed in `session`, the transaction that makes its change.
+
+        Returns what to pass to `sent` after the commit, `None` when control events are off.
 
         Raises:
-            TypeError: ``announcement`` files a lineage marker, which a row of this transaction does not carry.
+            TypeError: `announcement` holds a lineage marker.
             ControlEventUnsignedError: The event cannot be signed.
         """
         sent, filed = self._filed_as(announcement)
@@ -817,14 +808,13 @@ class Filing:
         return await self._announcer.mark_in(session, filed.event if filed is not None else None, sent)
 
     async def sent(self, *owed: OwedEvent | None) -> None:
-        """Publish what :meth:`owe` marked owed, once its transaction committed."""
+        """Publish what `owe` returned. Call it after the transaction committed."""
         await self._announcer.publish(*owed)
 
     async def send_grant_changes(
         self, filed: Mapping[TupleKey, Announcement], changed: Iterable[fga_writes.ClientTuple], *, action: GrantAction, actor: str | None, reason: str
     ) -> None:
-        """Announce each tuple of ``changed`` naming someone as the door filed it; a tuple the door's change reached that
-        its filing did not name, one written between the door's read and its change, is announced as built now."""
+        """Announce each tuple of `changed` that names someone, also one written after the filing was made."""
         for t in changed:
             if fga_ids.names_someone(t.user):
                 await self.send(filed.get((t.object, t.relation, t.user)) or _grant_change(t, action=action, actor=actor, reason=reason))
@@ -841,12 +831,11 @@ def _marker_fields(marker: LineageMarker) -> EmitFields:
 
 
 async def seal_marker(emitter: LineageEmitter, marker: LineageMarker) -> CloudEvent | None:
-    """A table's lifecycle marker as the lineage emitter would publish it, signed and enveloped and published nowhere;
-    ``None`` where it goes unannounced.
+    """Sign and envelope a marker without publishing it. `None` when it is not to be announced.
 
     Raises:
-        UnsignedMarkerError: The catalog signs and would leave this marker unsigned (it names no author).
-        SigningKeyUnavailableError: The catalog signs and does not hold its key.
+        UnsignedMarkerError: The catalog signs, but not a marker that names no author.
+        SigningKeyUnavailableError: The catalog's signing key could not be read.
         CanonError: The event has no canonical form.
     """
     return await emitter.seal_write(
@@ -860,8 +849,7 @@ async def seal_marker(emitter: LineageEmitter, marker: LineageMarker) -> CloudEv
 
 
 async def _owed(session: AsyncSession, sealed: OwedEvent | None) -> OwedEvent | None:
-    """The row ``intended`` under ``sealed``'s id marked owed holding it, or else ``sealed`` owed now: one event id is one
-    row, and what is answered is what that row holds (nothing for a row sent, refused or another filing's still)."""
+    """Mark the intended row with this event's id owed, or write one. `None` when the row was already sent or refused."""
     if sealed is None:
         return None
     if (owed := await events_owed.mark_owed(session, sealed.event_id, body=sealed.body)) is not None:
@@ -877,15 +865,12 @@ def _as_filed(announcement: Announcement, reused: Mapping[str, FiledEvent]) -> A
 
 
 def grant_changes(tuples: Iterable[fga_writes.ClientTuple], *, action: GrantAction, actor: str | None, reason: str) -> dict[TupleKey, Announcement]:
-    """What a door files before it adds (``grant_added``) or revokes (``grant_revoked``) ``tuples``: one announcement per
-    tuple naming someone a notifier can address (``fga_ids.names_someone``), keyed by the tuple, each landed when OpenFGA holds
-    the tuple, or holds it no longer."""
+    """One announcement for each of `tuples` that names someone who can be notified, keyed by the tuple."""
     return {(t.object, t.relation, t.user): _grant_change(t, action=action, actor=actor, reason=reason) for t in tuples if fga_ids.names_someone(t.user)}
 
 
 class RoleEnding(BaseModel):
-    """What a door files before it ends a role: the role's end, owed with the delete of its row, and each grant the end
-    takes away."""
+    """The announcements of a role's deletion and of each grant it takes away."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -896,18 +881,17 @@ class RoleEnding(BaseModel):
         return [self.ended, *self.grants.values()]
 
     def owing(self, filing: Filing) -> Callable[[AsyncSession], Awaitable[OwedEvent | None]]:
-        """What owes the role's end in the transaction that deletes its row (`role_grants.end_role`'s ``owe``)."""
+        """The callback that marks the deletion owed in the transaction that deletes the role's row."""
         return partial(filing.owe, announcement=self.ended)
 
     async def send(self, filing: Filing, removed: Iterable[fga_writes.ClientTuple], *, owed: OwedEvent | None, actor: str | None, reason: str) -> None:
-        """Publish the role's end ``owed`` with its row's delete, and announce each grant ``removed`` took, as filed."""
+        """Publish the deletion marked `owed`, then announce each grant in `removed`."""
         await filing.sent(owed)
         await filing.send_grant_changes(self.grants, removed, action="grant_revoked", actor=actor, reason=reason)
 
 
 async def role_ending(client: OpenFgaClient | None, role: RoleRecord, *, actor: str | None, reason: str) -> RoleEnding:
-    """What ending ``role`` will announce, read as its end will read it (``role_grants.end_role``): the tuples naming the
-    role and those on it. With ``client`` ``None`` (authorization off) its end takes no grant.
+    """What deleting `role` will announce: the deletion, and every tuple that names the role or is on it.
 
     Raises:
         ServiceUnavailableError: OpenFGA did not answer a read.
@@ -932,6 +916,17 @@ async def role_ending(client: OpenFgaClient | None, role: RoleRecord, *, actor: 
     )
 
 
+def _held_as_told(held: fga_writes.ClientTuple, told: OwedEvent | None) -> bool:
+    """Whether `held` has the condition and parameters that the filed event `told` names, or none if it names none."""
+    extra = {} if told is None else CatalogControlEvent.model_validate(CloudEvent.model_validate_json(told.body).data).extra
+    if held.condition is None:
+        return "condition" not in extra
+    if held.condition.name != extra.get("condition"):
+        return False
+    context = held.condition.context or {}
+    return all(context.get(name) == value for name, value in extra.get("condition_context", {}).items())
+
+
 def grant_announcement(
     t: fga_writes.ClientTuple,
     *,
@@ -940,10 +935,9 @@ def grant_announcement(
     object_name: str | None = None,
     object_uuid: str | None = None,
     namespace_uuid: str | None = None,
-    extra: Mapping[str, str] | None = None,
+    extra: Mapping[str, object] | None = None,
 ) -> Announcement:
-    """The control event a door announces adding (``grant_added``) or revoking (``grant_revoked``) ``t``, landed when OpenFGA
-    holds the tuple, or holds it no longer; ``extra`` adds to the relation and subject every grant event names."""
+    """The announcement of adding or revoking the tuple `t`. `extra` is added to its relation and subject."""
     event = CatalogControlEvent(
         action=action,
         object_type="grant",
@@ -975,9 +969,11 @@ async def get_announcer(
     resolver: ResolverDep,
     control: ControlEmitterDep,
 ) -> Announcer:
-    """This request's :class:`Announcer`. Its lineage emitter is the app's own, unbound to the request: a marker carries the
-    originator its filing request claimed, whichever request sends it. The headers are read off the request, so no door
-    gains a documented parameter by announcing."""
+    """This request's `Announcer`.
+
+    The originator header is read off the request, so that it does not become a documented parameter of every endpoint. The
+    lineage emitter is the app's, because a marker carries the originator of the request that filed it.
+    """
     return Announcer(
         settings,
         client=decisions.wired(settings, client),
@@ -994,11 +990,10 @@ AnnouncerDep = Annotated[Announcer, Depends(get_announcer)]
 
 
 def _read_or_absent[T](read: Callable[[], T], *, absent: T, reading: str) -> T:
-    """``read()``'s answer, or ``absent`` where the store answered that what it reads at ``reading`` is not there
-    (:func:`reads_as_absent`): a judge's definite answer, which a store that did not answer never is.
+    """The answer of `read`, or `absent` when the store says that nothing is there.
 
     Raises:
-        LocationUnreadError: The store did not answer; the change is judged again.
+        LocationUnreadError: The store did not answer.
     """
     try:
         return read()
@@ -1009,8 +1004,7 @@ def _read_or_absent[T](read: Callable[[], T], *, absent: T, reading: str) -> T:
 
 
 def _created_since(entry: Mapping[str, object], since: datetime) -> bool:
-    """Whether a listed ref was created at or after ``since``: a tag's ``created_at`` (a datetime, kept through an
-    update), a branch's ``create_at`` (whole seconds since the epoch, so ``since`` is compared at that grain)."""
+    """Whether a tag (`created_at`, a datetime) or a branch (`create_at`, whole seconds) was created at or after `since`."""
     match entry.get("created_at"), entry.get("create_at"):
         case datetime() as created, _:
             return created >= since
@@ -1021,6 +1015,6 @@ def _created_since(entry: Mapping[str, object], since: datetime) -> bool:
 
 
 def _updated_since(entry: Mapping[str, object], since: datetime) -> bool:
-    """Whether a listed tag was last moved at or after ``since`` (its ``updated_at``)."""
+    """Whether a tag was last moved at or after `since`."""
     updated = entry.get("updated_at")
     return isinstance(updated, datetime) and updated >= since

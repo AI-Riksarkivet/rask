@@ -1,25 +1,8 @@
-"""The OpenLineage run id of a commit's announcement: derived from the commit, keyed by a secret only the catalog reads ([[LH-497]]).
+"""The OpenLineage run id of a commit's announcement, derived from the commit under a secret key.
 
-A committed version is announced as a run whose id the catalog derives from the commit itself: the table's uuid, the
-ref it landed on, that ref's incarnation, the version, and the uuid of the transaction Lance recorded for the commit
-(``lance_docs/lance/format/table/transaction.md`` § Transaction Types: "a ``uuid`` field uniquely identifying the
-transaction"), read back from the version with ``LanceDataset.read_transaction``. The original announcement and a
-re-announcement the reconciler makes from the version log (`catalog.services.commit_reconcile`) read the one transaction,
-so they carry the same id, and a follower that keys a run's terminal state on ``<runId>@COMPLETE`` keeps one however many
-arrive. Two commits that held one version number carry two ids: a restore of the store and the catalog's database to a
-point before a commit gives its version number to the next commit (docs/runbooks/RUNBOOK-restore.md), and the
-coordinates alone would announce that commit under the id of the one it replaced, which a follower acting on an id once,
-and the bus inside its duplicate window, would drop.
-
-THE DERIVATION IS KEYED (owner, 2026-10-25). A follower that keeps the first event it took under a run id keeps that one,
-and a producer other than the catalog may publish a RunEvent with any run id. A run id computable from public facts (a
-table's uuid is answered by DescribeTable and named on every feed row) would let a writer of one table publish another
-table's next commit ids first, and such a follower would keep the forgery in the commit's place. HMAC-SHA256 under ``commit-id-key``, a secret the
-catalog alone reads from the store, keeps the id deterministic for the catalog and unguessable to every other producer.
-
-The key is never rotated: a commit announced under the old key and found again under a new one would be announced a
-second time. A stack with no secret store derives under the empty key, as it emits unsigned: nothing there authenticates
-a producer, so nothing is protected by a key it cannot hold.
+A commit announced twice carries one run id, so a consumer keeps one run. The id is keyed because its other parts are
+public: without the key, any writer could announce another table's next commit first, and a consumer that keeps the first
+event of a run would keep the forgery. The key is never rotated, since a commit announced under two keys is two runs.
 """
 
 import asyncio
@@ -42,7 +25,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-#: The secret holding the key, and its field: hex text of at least :data:`MIN_KEY_BYTES` random bytes.
+#: The secret holding the key, and its field: hex text of at least `MIN_KEY_BYTES` random bytes.
 KEY_SECRET: Final = "commit-id-key"  # noqa: S105 — the secret's name, not its value
 KEY_FIELD: Final = "key"
 MIN_KEY_BYTES: Final = 32
@@ -50,41 +33,37 @@ MIN_KEY_BYTES: Final = 32
 #: The `app.state` attribute the lifespan publishes the holder under.
 STATE: Final = "commit_ids"
 
-#: Between resolutions once the key is held, and while it is not.
+#: The wait between reads of the key once it is held, and while it is not.
 _REFRESH_SECONDS: Final = 300.0
 _RETRY_SECONDS: Final = 15.0
 
 
 def commit_run_id(key: bytes, *, table_uuid: str, branch: str | None, branch_identifier: str | None, version: int, transaction_uuid: str) -> str:
-    """The run id of the announcement of the commit whose transaction is ``transaction_uuid``, at ``version`` of
-    ``table_uuid`` on ``branch`` (``None`` = main), in that branch's incarnation ``branch_identifier``: a UUIDv8 carrying
-    122 bits of HMAC-SHA256 under ``key``.
+    """The run id of the commit of `version` on `branch` (`None` for main): a UUIDv8 from HMAC-SHA256 under `key`.
 
-    The incarnation is part of it because a deleted and recreated branch restarts its numbering, so ``(branch, version)``
-    alone names two commits (pylance 12 records a fresh ``branch_identifier`` per create); the transaction is, because a
-    restore hands a discarded commit's version number to the next commit.
+    The branch and version alone do not name a commit. A branch created again under its name numbers its versions again,
+    which `branch_identifier` tells apart, and a restored store gives a lost commit's version to the next one, which
+    `transaction_uuid` tells apart.
     """
     return _keyed_uuid(key, (table_uuid, branch or "", branch_identifier or "", str(version), transaction_uuid))
 
 
 def lifecycle_run_id(key: bytes, *, table_uuid: str, operation: str, announced_at: str) -> str:
-    """The run id of the announcement that ``operation`` (a drop, a deregister, a declare, a register, a rename) changed
-    ``table_uuid`` at ``announced_at``: the time its door fixed when it filed the announcement before the change, so the
-    door's own announcement and one a finish sends for it are one run ([[LH-576]]). Keyed, as a commit's is, so no other
-    writer can post under it first. The first field is a word no uuid spells, so no marker's id is a commit's or a move's.
+    """The run id of an announcement that makes no version (a drop, a deregister, a declare, a register, a rename).
+
+    `announced_at` is the time the door filed the announcement before its change, so one sent later for it has the same id.
     """
+    # The first field is no uuid, so this id can never equal a commit's.
     return _keyed_uuid(key, ("lifecycle", table_uuid, operation, announced_at))
 
 
 def _keyed_uuid(key: bytes, fields: tuple[str, ...]) -> str:
-    """A UUIDv8 carrying 122 bits of HMAC-SHA256 under ``key`` over ``fields``, separated by a unit separator."""
     value = int.from_bytes(hmac.new(key, "\x1f".join(fields).encode(), hashlib.sha256).digest()[:16])
     return str(uuid.UUID(int=value, version=8))
 
 
 class CommitIdKeyHolder:
-    """The catalog's ``commit-id-key``, read under its own login to the store (``secrets``) and re-read until held, then
-    every five minutes."""
+    """The catalog's `commit-id-key`, read from the secret store until held and checked again every five minutes."""
 
     def __init__(self, secrets: SecretStore) -> None:
         self._secrets = secrets
@@ -98,14 +77,14 @@ class CommitIdKeyHolder:
 
     @property
     def reason(self) -> str:
-        """Why the key is not held, for `/readyz`. Empty while held. Names no secret value."""
+        """Why the key is not held, for `/readyz`; empty while it is. Holds no secret value."""
         return "" if self._key is not None else self._reason
 
     def key(self) -> bytes:
         """The key to derive under.
 
         Raises:
-            SigningKeyUnavailableError: no key is held, so no announcement can carry its commit's id.
+            SigningKeyUnavailableError: No key is held.
         """
         key = self._key
         if key is None:
@@ -113,10 +92,10 @@ class CommitIdKeyHolder:
         return key
 
     def resolve(self) -> bool:
-        """Read the key once; answer whether one is held. Blocking: one store read.
+        """Read the key once, blocking, and answer whether one is held.
 
-        A key once held is kept, through a store outage and through a changed value alike: it is never rotated, and
-        an id derived under another key would announce every unconfirmed commit a second time.
+        A key once held is kept, even when the store then answers another: a new key would announce every unconfirmed
+        commit a second time. The change is logged as an error.
         """
         text = self._secrets.read(KEY_SECRET, retries=1).get(KEY_FIELD, "").strip()
         try:
@@ -138,8 +117,7 @@ class CommitIdKeyHolder:
         return True
 
     async def start(self, loops: Supervisor) -> None:
-        """Resolve once now, then keep re-resolving on a loop of ``loops`` until :meth:`stop`, each read on ``loops``' own
-        threads; an unresolved key fails no start."""
+        """Read the key now, then keep reading it on a loop of `loops` until `stop`. A missing key fails no start."""
         await loops.threads.run(self.resolve)
         self._task = loops.keep("commit-id-key", partial(self._refresh_forever, loops.threads))
 
@@ -160,7 +138,7 @@ class CommitIdKeyHolder:
 
 
 class UnkeyedCommitIds:
-    """The derivation of a stack with no secret store: the empty key, always held."""
+    """The empty key, for a stack with no secret store, where no event is signed either."""
 
     ready: Final = True
     reason: Final = ""
@@ -173,5 +151,5 @@ type CommitIds = CommitIdKeyHolder | UnkeyedCommitIds
 
 
 def make_commit_ids(secrets: SecretStore | None) -> CommitIds:
-    """The key holder for a catalog that holds a session with its secret store (``secrets``), else the empty key."""
+    """The key holder over `secrets`, or the empty key when there is no secret store."""
     return CommitIdKeyHolder(secrets) if secrets is not None else UnkeyedCommitIds()

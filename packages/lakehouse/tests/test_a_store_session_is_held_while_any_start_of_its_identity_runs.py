@@ -1,11 +1,6 @@
-"""A service's object-store session is held for as long as any start of its identity runs in the process, and no longer.
+"""A process holds one object-store session per identity, for as long as any start of that identity runs and no longer.
 
-A pod projects one token, so its process holds one session per identity (`lakehouse.storage.store_session.SESSIONS`), and
-every signer in it reads that session through the process's settings. Two starts of one identity in one process (two apps
-a test builds, a lifespan entered again) keep the same session renewed, so one start's stop leaves it to the other, even
-to one still exchanging its token at boot, and the last start's stop drops it. An exchange still in flight when its start
-is cancelled holds nothing once it answers, so no signer is handed a session no start renews. The token is exchanged at
-a moto server's STS, which answers the web-identity exchange unsigned, as AWS does.
+Two starts share the session, so the first to stop must leave it to the other, and nothing may hold a session no start renews.
 """
 
 import asyncio
@@ -20,6 +15,7 @@ from botocore.exceptions import ClientError
 from lakehouse.process.supervision import Supervisor
 from lakehouse.storage import store_session
 from lakehouse.storage.credential import S3KeyPair, StoreCredentialUnavailableError
+from lakehouse.storage.errors import StoreUnansweredError
 from lakehouse.storage.store_session import IssuedSession, SessionCache, StoreSession, WebIdentity, held_session
 
 
@@ -51,7 +47,7 @@ def _hold_back_every_exchange(monkeypatch: pytest.MonkeyPatch) -> tuple[threadin
 
 
 def _signs_with(identity: WebIdentity) -> S3KeyPair | None:
-    """What a signer of ``identity`` is handed now, or ``None`` where it is refused one."""
+    """What a signer of `identity` is handed now, or `None` where it is refused one."""
     try:
         return held_session(identity)
     except StoreCredentialUnavailableError:
@@ -102,25 +98,28 @@ async def test_an_exchange_that_answers_after_its_start_was_cancelled_holds_no_s
     assert _signs_with(identity) is None
 
 
+_NO_POLICY_YET = ClientError({"Error": {"Code": "AccessDenied", "Message": "no policy names this subject yet"}}, "AssumeRoleWithWebIdentity")
+
+
 @pytest.mark.parametrize(
-    ("refused", "held"),
+    ("refused", "failure", "held"),
     [
-        pytest.param(store_session._BOOT_ATTEMPTS - 1, True, id="the-last-attempt-is-answered"),
-        pytest.param(store_session._BOOT_ATTEMPTS, False, id="every-attempt-is-refused"),
+        pytest.param(store_session._BOOT_ATTEMPTS - 1, _NO_POLICY_YET, True, id="the-last-attempt-is-answered"),
+        pytest.param(store_session._BOOT_ATTEMPTS, _NO_POLICY_YET, False, id="every-attempt-is-refused"),
+        pytest.param(1, StoreUnansweredError("no session could be read"), True, id="a-gateway-answers-for-the-store-first"),
     ],
 )
 def test_a_boot_exchange_waits_out_a_store_still_provisioning_up_to_its_bound(
-    identity: WebIdentity, monkeypatch: pytest.MonkeyPatch, refused: int, held: bool
+    identity: WebIdentity, monkeypatch: pytest.MonkeyPatch, refused: int, failure: Exception, held: bool
 ) -> None:
-    """The store refuses the token until the provisioning hook has written its policy: the boot asks again, up to its
-    bound of attempts, and fails closed past it, holding no session."""
+    """The store refuses the token until the provisioning hook has written its policy, so a boot asks again before it fails."""
     monkeypatch.setattr(store_session, "_BOOT_DELAY_SECONDS", 0.0)
     exchange, asked = store_session.exchange, []
 
     def refused_until_provisioned(*args: Any, **kwargs: Any) -> IssuedSession:
         asked.append(len(asked) + 1)
         if len(asked) <= refused:
-            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no policy names this subject yet"}}, "AssumeRoleWithWebIdentity")
+            raise failure
         return exchange(*args, **kwargs)
 
     monkeypatch.setattr(store_session, "exchange", refused_until_provisioned)

@@ -1,17 +1,6 @@
-"""The permission SELF-view — ``POST /v1/{table,namespace}/{id}/access/my-permissions``.
+"""`access/my-permissions` answers what the caller may do on an object, and takes no subject.
 
-Three properties, and each exists because its opposite was the reason no such surface shipped before:
-
-1. It answers with a Check of each relation for the caller, all in one BatchCheck — never ``list_users``. The sibling
-   ``access/list`` enumerates who holds what, which discloses principals and is why that route clears
-   the owner bar. "What may I do here" describes only the person asking.
-2. It takes NO subject. A self-view that accepts a ``user`` is the enumeration question renamed, and
-   would need the owner gate back.
-3. The subject is the caller's principal, turned into its OpenFGA user once (``fga_ids.user_object``); a
-   user id that matches no tuple makes every relation answer a correct-looking ``false``, and the page
-   renders "you may do nothing" for an owner.
-
-Sync via ``asyncio.run`` — no async-plugin dependency (this repo does not set ``asyncio_mode``).
+It asks a check of each relation for the caller alone, so it discloses nobody else's grants and needs no owner's gate.
 """
 
 import asyncio
@@ -43,7 +32,7 @@ def _run(*, fga_enabled: bool = True, token_present: bool = True) -> access.MyPe
 
 @pytest.fixture
 def batches_to_openfga(monkeypatch: pytest.MonkeyPatch) -> list[list[tuple[str, str, str]]]:
-    """Every BatchCheck request the catalog sends OpenFGA, each as the ``(user, relation, object)`` items it asks."""
+    """Every BatchCheck request the catalog sends OpenFGA, each as the `(user, relation, object)` items it asks."""
     sent: list[list[tuple[str, str, str]]] = []
     batch_check = OpenFgaApi.batch_check
 
@@ -71,8 +60,6 @@ def test_every_action_is_answered_in_one_batch_as_a_check_of_each_answers_it(
     kind: str,
     door: str,
 ) -> None:
-    """Each ``can_*`` the model defines on the kind is answered for the caller as one Check of it answers, every one in a
-    single BatchCheck request."""
     catalog = governed_catalog
     assert catalog.create_in_the_estate("alice", "db").status_code == 200
     catalog.create_table("alice", "lance_catalog$db$t")
@@ -89,7 +76,7 @@ def test_every_action_is_answered_in_one_batch_as_a_check_of_each_answers_it(
 
 
 def _one_check_each(store: Any, user: str, relations: Sequence[str], obj: str) -> dict[str, bool]:  # noqa: ANN401 — the root conftest's OpenFgaStore
-    """``user``'s verdict on each of ``relations`` on ``obj``, one Check apiece."""
+    """Whether `user` holds each of `relations` on `obj`, one Check for each."""
 
     async def ask() -> dict[str, bool]:
         async with fga_provision.make_client(store.url, store.store_id, store.model_id, token_file=None) as client:
@@ -111,8 +98,7 @@ def test_reports_the_callers_own_verdicts(
     granted: str | None,
     allowed: dict[str, bool],
 ) -> None:
-    """Each caller is answered the real model's verdict for themself, on alice's namespace: her own as its creator, and a
-    reader's."""
+    """On alice's namespace: alice as its creator, and bob as a reader."""
     catalog = governed_catalog
     assert catalog.create_in_the_estate("alice", "db").status_code == 200
     if granted is not None:
@@ -127,8 +113,7 @@ def test_reports_the_callers_own_verdicts(
 
 @pytest.fixture
 def round_trips(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """How many checks each BatchCheck the catalog sends asks, one entry a call of the client's ``batch_check``: the
-    SDK sends one call's checks as one wave of parallel requests."""
+    """The number of checks in each `batch_check` call; the SDK sends one call's checks as one wave of parallel requests."""
     calls: list[int] = []
     batch_check = OpenFgaClient.batch_check
 
@@ -163,13 +148,12 @@ def test_the_callers_permissions_on_many_objects_are_answered_in_one_round_trip(
     items: list[dict[str, Any]] | None,
     status: int,
 ) -> None:
-    """``POST /management/v1/access/my-permissions`` answers bob, a reader of one namespace, his verdict on each object he
-    names, in one BatchCheck: what the real model gives him on a table he sees, and every action false on a namespace he
-    cannot see, on a name nothing holds and on a project he is no member of, alike. Ids that need no resolution carry the
-    thousand pairs; a hundred and one names, each resolved through the store, are refused before any is. A table he maintains and cannot see
-    answers ``can_maintain`` false too: the model's ``maintainer`` holds that action without ``can_get_metadata``, so
-    only the visibility asked beside it keeps the answer from telling him the table is there. At most a thousand (relation, object)
-    pairs, each object's visibility among them, are asked; one more is refused before anything is asked."""
+    """Bob reads one namespace. An object he cannot see, one that does not exist and a project he is no member of all answer
+    false for every action, so the answer tells him nothing about what is there. A table he maintains and cannot see answers
+    `can_maintain` false for the same reason, although the model grants it.
+
+    At most a thousand (relation, object) pairs are asked, each object's visibility among them, and at most a hundred names,
+    each of which is resolved through the store; one more is refused before anything is asked."""
     catalog = governed_catalog
     for namespace in ("db", "hidden"):
         assert catalog.create_in_the_estate("alice", namespace).status_code == 200
@@ -207,14 +191,12 @@ def test_the_callers_permissions_on_many_objects_are_answered_in_one_round_trip(
 
 
 def test_no_token_is_refused_rather_than_answered_for_anonymous() -> None:
-    """The siblings fall back to "anonymous" for their AUDIT row; here the subject IS the subject of
-    every Check, so an anonymous fallback would silently answer a different question."""
+    """The caller is the subject of every check, so a fallback to "anonymous" would answer a different question."""
     with pytest.raises(UnauthenticatedError):
         _run(token_present=False)
 
 
 def test_auth_off_stack_is_unsupported_not_all_true() -> None:
-    """With FGA off there are no verdicts to report. Answering all-true would make a dev stack teach
-    the UI the wrong shape; answering all-false would hide every control from everyone."""
+    """With authorization off there are no verdicts to report."""
     with pytest.raises(UnsupportedOperationError):
         _run(fga_enabled=False)

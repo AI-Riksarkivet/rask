@@ -1,10 +1,6 @@
-"""The shared bounded Lance session (#102) — one per process, threaded through every maintenance open.
+"""A `lance.dataset()` without a session makes caches of its own, which may grow to 1 GiB and 6 GiB.
 
-The defect: each bare ``lance.dataset()`` minted and discarded a 1 GiB + 6 GiB default cache pair —
-per dataset per tick in the sweep, per VERSION (ceiling 500) in the orphan scan — on a 512Mi pod.
-These tests pin the fix's three load-bearing facts against REAL datasets: the session is a
-process-wide singleton per cap-pair, the maintenance opens actually engage it (size grows), and the
-orphan walk reuses the head dataset's cache via ``checkout_version`` instead of reopening.
+The worker's pod has far less memory, so maintenance opens datasets under one session with small caches.
 """
 
 from pathlib import Path
@@ -12,6 +8,7 @@ from pathlib import Path
 import lance
 import pyarrow as pa
 
+from maintenance.core.config import shared_lance_session
 from maintenance.services import expiry, orphans
 from maintenance.services.expiry import ExpiryPolicy, ExpiryTarget
 
@@ -26,9 +23,7 @@ def _dataset(tmp_path: Path, rows: int = 8) -> str:
 
 
 def test_referenced_paths_walks_versions_on_the_head_dataset_cache(tmp_path: Path, monkeypatch) -> None:
-    """The N+1 fix: the per-version walk must NOT construct fresh datasets. Counted at the real
-    seam — lance.dataset call count during the scan's open and walk is exactly ONE (the head open);
-    versions ride checkout_version, which reuses the head's cache by contract."""
+    """The orphan scan reads every version of a table through `checkout_version`, which shares the open dataset's cache."""
     uri = _dataset(tmp_path)
     calls: list[str] = []
     real = lance.dataset
@@ -55,4 +50,4 @@ def test_expiry_threads_the_shared_session(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(expiry.lance, "dataset", recording)
     result = expiry.expire_versions(ExpiryTarget(uri=uri, storage_options={}), ExpiryPolicy(older_than=None, retain_versions=1))
     assert result.error is None
-    assert seen and seen[0] is not None, "expiry opened without the shared session"
+    assert seen and all(session is shared_lance_session() for session in seen), "expiry opened under a session of its own"

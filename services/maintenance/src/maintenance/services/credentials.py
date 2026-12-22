@@ -1,48 +1,13 @@
-"""Per-table credentials for the maintenance plane, from the catalog's vending door ([[LH-473]]).
+"""What maintenance asks the catalog for: a credential for one table, and the changes only the catalog may write.
 
-Version expiry deletes files: ``cleanup_old_versions`` removes superseded manifests and the data files only they
-reference, and disarming commit-path cleanup commits a config change. Both are writes, so what signs them is a
-``maintain``-tier credential scoped to ONE table prefix, expiring in 900s, issued against an audited decision
-(`vend_credentials` records who asked, for what table, at what tier). That tier opens to this service's identity alone
-(``can_vend_maintain``, ADR 0156 C4).
-
-**NO CACHE, deliberately.** Maintenance vends once per dataset per pass, and only for a dataset that has something to
-expire (``table_pass._probe_before_vending``); a cache would hold credentials for datasets a pass has finished with.
-
-**WHAT MAINTENANCE'S OWN SESSION SIGNS, stated rather than glossed:** the reads a pass makes before it writes (the
-table's claim, its bucket's ``__manifest``, the policies, its datasets and its due evaluation) and the audit's scans.
-Those are READS. A rewrite is never signed by anything but the vend for its table ([[LH-219]]).
-
-EVERY ANSWER THAT IS NOT A VEND STOPS THE DATASET, because the only other credential is maintenance's own, whose reach
-is the whole estate. A deployment with no vending door, or a door that vends no direct credential (``mode_b``), refuses
-every rewrite (`VendingNotDirect`), by design. A door that could not be asked, answered a body that names nothing to
-sign with, throttled, or answered 5xx could not decide (`VendUndecided`): the dataset is retried at its next pass, because the
-catalog's own fail-closed refusals are 5xx too ([[LH-279]]). An answer refuses: a 401 about this service's own credential
-(`MaintenanceUnauthenticated`), and three about the id — a 403 or any other 4xx (`MaintenanceDenied`), a 404 naming no
-table or namespace (`TableNotGoverned`), or a location that does not cover the dataset (`GovernedElsewhere`).
-
-THE ESTATE'S GRANTS ARE THE CATALOG'S TO WRITE ([[XC-084]]): maintenance holds no OpenFGA credential, since one could write
-any tuple, so its drift report reads the store's grant census through the catalog (:func:`grant_census`) and its repair
-and rebuild ask the catalog to revoke a ghost's grants (:func:`revoke_ghosts`) and to write a warehouse's tenancy edge
-(:func:`rebuild_tenancy`), each candidate judged again on the catalog's own registries.
-
-THE TRASH IS THE CATALOG'S TO END, record by record ([[XC-084]]): maintenance asks it to release a drop past its deadline
-(:func:`release_trash`), to vend the session that deletes one trashed table's bytes (:func:`reclaim_options_for`), to
-end a record whose bytes are gone (:func:`end_trash`), and to note a refusal of its own (:func:`note_trash_refusal`).
-Each door answers in the same vocabulary, so a refusal there stops the record as a refused vend stops a dataset. On the
-same rung it lists the registered clones' endings their doors could not clear (:func:`list_clone_endings`) and asks the
-catalog to finish each (:func:`finish_clone_ending`): a clone's tags stand on its sources' ``_refs/tags``, which
-maintenance's store policy does not write (ADR 0198 §1).
-
-THE CREDENTIAL MAINTENANCE PRESENTS IS THE POD'S OWN SERVICE-ACCOUNT TOKEN, projected by the kubelet with audience
-`rask-catalog` and read from the file on EVERY call (:func:`service_headers`): the kubelet rewrites it at ~515 s of a
-600 s lifetime (measured, LH-220 probe d). An unreadable token stops the dataset as unauthenticated and nothing is sent.
+A pass deletes a table's files under the credential the catalog vends for that table. Any other answer stops the
+dataset: maintenance's own session reaches the whole estate, so signing with it would bypass the catalog's refusal.
 """
 
 import logging
 from functools import cache
 from time import monotonic
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import quote
 
 import httpx
@@ -51,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from lakehouse.governed import fga_reads
 from lakehouse.governed.machine_identity import IdentityTokenUnavailableError, identity_bearer
-from lakehouse.lancekit.base_refs import decoded_path, normalise
+from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.maintenance_doors import (
     CleanupDisarmed,
     CloneEndingEntry,
@@ -62,6 +27,7 @@ from lakehouse.maintenance_doors import (
     GrantCensusResponse,
     TenancyRebuildRequest,
     TenancyRebuildResponse,
+    TrashEndRequest,
     TrashEndResponse,
     TrashRefusalRequest,
     TrashRefusalResponse,
@@ -77,99 +43,65 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Short. The door does a describe, a manifest read and an STS exchange; a maintenance tick that
-#: blocks longer than this on ONE credential retries the dataset next tick rather than stall the
-#: datasets behind it.
+#: How long a door is waited for, so one slow answer does not hold up the datasets behind it.
 _TIMEOUT_SECONDS = 10.0
-#: How long past the catalog's request deadline a door whose work grows with the estate is waited for: the catalog
-#: answers such a request itself when its deadline passes (503, code 17), and a client timeout set to the same second
-#: would race that answer and report a read that timed out instead of the catalog's own verdict.
+#: How long past the catalog's request deadline a door whose work grows with the estate is waited for, so the catalog's
+#: own answer at its deadline (503, code 17) arrives before this side gives up.
 _PAST_THE_CATALOGS_DEADLINE_S = 5.0
 
-#: The 404 codes that answer about the TABLE rather than the request: spec.yaml `ErrorResponse.code` 1 and 4 name an
-#: absence, where 13 is the malformed request and 0 a path no door serves.
+#: The 404 codes that say the table or namespace is absent. On a 404, code 13 is a malformed request and 0 a path no door
+#: serves.
 _ABSENT: Final = frozenset({ErrorCode.NAMESPACE_NOT_FOUND, ErrorCode.TABLE_NOT_FOUND})
 
 
 class MaintenanceDenied(RuntimeError):
-    """The catalog answered NO — this identity may not maintain this table.
-
-    THE CONDITIONS ARE DIFFERENT QUESTIONS, AND NONE PERMITS SIGNING WITHOUT A VEND:
-
-        401 / 403 / another 4xx       the answer is NO    -> refuse. Doing the work anyway with maintenance's own
-                                                             session is an authorization bypass.
-        no door / no direct vend      nothing to sign     -> refuse (:class:`VendingNotDirect`).
-        timeout / unparseable / 5xx   it could not DECIDE -> stop and retry (:class:`VendUndecided`).
-
-    MEASURED ON THE LIVE ESTATE 2026-09-10: a client classifying on `status_code >= 400` took the outage branch on a
-    403, and eight refused tables were then maintained under the root credential, visible only as an INFO line.
-    """
+    """The catalog refused: this identity may not do this, or not on the object as it stands."""
 
 
 class VendingNotDirect(MaintenanceDenied):
-    """No direct credential is vended to this deployment: no vending door is configured, or the door answers ``server_mediated``.
+    """This deployment has no catalog door to ask, or the door vends no direct credential.
 
-    About the deployment, not the table: under ``mode_b`` every table gets this answer, so it is never counted under a
-    table's id. Maintenance refuses every rewrite then, by design ([[LH-219]]): the one other credential it holds is its
-    own session, which reads the whole estate and writes only its own records.
+    Every table gets the same answer, so it is not counted against one.
     """
 
 
 class MaintenanceUnauthenticated(MaintenanceDenied):
-    """A door answered 401, or maintenance could not present its own service credential at all.
+    """A door answered 401, or this pod's own token could not be read.
 
-    About this service, not the table: a broken, unmapped or unreadable token is refused at every table alike, so it is
-    never counted under a table's id. No fallback, because the ambient key would sign what the catalog has not
-    authorized.
+    Every table gets the same answer, so it is not counted against one.
     """
 
 
 class GovernedElsewhere(MaintenanceDenied):
-    """The catalog vended a credential for this dataset's table id at a location that does not cover the dataset.
+    """The catalog vended a credential for a location that does not hold the dataset.
 
-    [[LH-141]]: the ``__manifest`` maintenance read named the table at this location, and by the vend it lives elsewhere: a
-    rename or a re-registration landed between the two reads. The vend door answered 200 and the table it names is
-    healthy, so this is maintenance's own refusal of the DATASET, never counted under the table's id.
+    The table was renamed or registered again after maintenance read where it lives. The table itself is healthy, so this
+    is not counted against it.
     """
 
 
 class VendUndecided(RuntimeError):
-    """A catalog door could not be asked, or was asked and decided nothing: unreachable, a 5xx, a 429, or a body naming
-    no answer.
+    """A catalog door could not be asked or decided nothing: unreachable, a 5xx, a 429, or a body that is no answer.
 
-    Neither a credential nor a refusal: the dataset stops as a failure and the next tick retries it. Never maintenance's
-    own session: the catalog answers 503 when a table's base record cannot be read ([[LH-279]]), and signing anyway is the
-    bypass of the refusal the door would have given.
+    The next pass asks again. It never permits signing with maintenance's own session: a catalog that cannot read what it
+    must judge also answers 5xx.
     """
 
 
 class UnsendableRequest(ValueError):
-    """Maintenance built a request the door's own request model refuses, so none was sent and the catalog answered
-    nothing.
-
-    About what maintenance asked, never about the object or this identity: the catalog judged neither. Its caller
-    reports it as that step's own failure, and the next run builds its request again.
-    """
+    """Maintenance built a request the door's own request model refuses, so nothing was sent."""
 
 
 class TableNotGoverned(RuntimeError):
-    """A catalog door answered 404 TableNotFound or NamespaceNotFound for the id it was asked about: a dataset's table, or
-    the object a trash record keeps (purged or undropped since it was read).
+    """A catalog door answered 404: it knows no table, namespace or trash record by this id.
 
-    An answer about the id, not the request (spec.yaml:2413 and :2416). With authorization on, the catalog's gate runs
-    before existence resolution, so an id that holds no tuples is answered 403 and parks as ``vend_denied`` instead
-    (measured 2026-09-26, OIDC and FGA on). This 404 then means a table trashed after the tick planned it, a grant that
-    outlived its table, or a declared table never written. It stops the dataset for the tick, as a 403 does.
+    With authorization on, the catalog judges the grant before it looks for the table, so an id that never held a grant
+    is answered 403 (`MaintenanceDenied`).
     """
 
 
 def denial_remedy(*, asked_for: str, identity: str) -> str:
-    """The sentence a maintenance 403 ends with, naming BOTH causes, because maintenance cannot tell them apart.
-
-    The catalog's authorization gate runs BEFORE existence resolution, so "this identity holds no `can_maintain`" and
-    "no such table exists" are the SAME 403 on the wire. Measured 2026-09-15: a refusal advised *"Grant can_maintain on
-    table:lakehouse$silver"*, and `lakehouse$silver` is a NAMESPACE.
-    """
+    """The sentence a 403 about a table ends with: the grant is missing or the table is, which look the same from here."""
     return (
         f"Either {identity!r} holds no can_maintain on table:{asked_for}, or no such table is registered "
         f"and this dataset is ungoverned — the catalog answers both the same way, because its authorization "
@@ -178,7 +110,7 @@ def denial_remedy(*, asked_for: str, identity: str) -> str:
 
 
 def reclaim_denial_remedy(*, identity: str) -> str:
-    """The sentence a 403 at a trash door ends with: the estate rung every one of them asks."""
+    """The sentence a 403 at a trash or clone-endings door ends with."""
     return (
         f"{identity!r} holds no can_reclaim_trash on the estate root: the catalog's declaration grants "
         f"maintenance's ServiceAccount the reclaimer role (lance.fgaEstateRoles); check that {identity!r} is this pod's "
@@ -187,7 +119,7 @@ def reclaim_denial_remedy(*, identity: str) -> str:
 
 
 def reconcile_denial_remedy(*, identity: str) -> str:
-    """The sentence a 403 at a grant door ends with: the estate rung every one of them asks."""
+    """The sentence a 403 at a grant door ends with."""
     return (
         f"{identity!r} holds no can_reconcile_grants on the estate root: the catalog's declaration grants "
         f"maintenance's ServiceAccount the reconciler role (lance.fgaEstateRoles); check that {identity!r} is this pod's "
@@ -196,7 +128,7 @@ def reconcile_denial_remedy(*, identity: str) -> str:
 
 
 def unauthenticated_remedy(*, asked_for: str, identity: str) -> str:
-    """The sentence a maintenance 401 carries: what it was asked about, and the credential to repair."""
+    """The sentence a 401 carries: what was asked about, and which credential to repair."""
     return (
         f"the catalog did not accept the service credential of {identity!r} when asked about {asked_for} (401) — this is "
         f"maintenance's own identity, not the table: check its projected rask-catalog token (audience rask-catalog, "
@@ -205,9 +137,12 @@ def unauthenticated_remedy(*, asked_for: str, identity: str) -> str:
 
 
 def service_headers(settings: MaintenanceCatalogDoor) -> dict[str, str]:
-    """The `Authorization` header carrying this pod's `rask-catalog` token, read now.
+    """The `Authorization` header carrying this pod's service-account token.
 
-    Raises `MaintenanceUnauthenticated` when the projected file cannot be read or is empty.
+    The file is read on every call: the kubelet rewrites the token at about 515 s of its 600 s lifetime (measured).
+
+    Raises:
+        MaintenanceUnauthenticated: The file cannot be read or is empty.
     """
     try:
         return identity_bearer(settings.catalog_identity_token_file)
@@ -216,7 +151,7 @@ def service_headers(settings: MaintenanceCatalogDoor) -> dict[str, str]:
 
 
 def _problem(response: httpx.Response) -> tuple[int | None, str]:
-    """The door's RFC 9457 lance-namespace ``code`` and ``detail``; the head of the body stands in for a missing detail."""
+    """The `code` and `detail` of a problem answer; the head of the body stands in for a missing detail."""
     try:
         body = response.json()
     except ValueError:
@@ -228,7 +163,7 @@ def _problem(response: httpx.Response) -> tuple[int | None, str]:
 
 
 def table_not_governed(response: httpx.Response, *, asked_for: str) -> TableNotGoverned | None:
-    """`TableNotGoverned` when ``response`` is a 404 naming the table or namespace absent; ``None`` for any other answer."""
+    """`TableNotGoverned` when `response` is a 404 naming the table or namespace absent; `None` for any other answer."""
     if response.status_code != 404:
         return None
     code, detail = _problem(response)
@@ -238,12 +173,7 @@ def table_not_governed(response: httpx.Response, *, asked_for: str) -> TableNotG
 
 
 def table_in_invalid_state(response: httpx.Response, *, asked_for: str) -> MaintenanceDenied | None:
-    """`MaintenanceDenied` when ``response`` is the catalog's 409 ``InvalidTableState`` (code 19); ``None`` otherwise.
-
-    [[LH-279]] The catalog answers 19 for a table whose manifest declares a base it never sanctioned, and a credential
-    for it would carry READ on the base. So it stops the dataset exactly as a 403 does, never reaching the "unavailable"
-    arm whose fallback signs with the ambient key.
-    """
+    """`MaintenanceDenied` when `response` is a 409 `InvalidTableState` (code 19); `None` for any other answer."""
     if response.status_code != 409:
         return None
     code, detail = _problem(response)
@@ -253,90 +183,55 @@ def table_in_invalid_state(response: httpx.Response, *, asked_for: str) -> Maint
 
 
 class Vended(BaseModel):
-    """What the catalog handed back: the scoped options AND where it says that table lives.
-
-    THE LOCATION WAS ALWAYS IN THE RESPONSE AND WAS ALWAYS DISCARDED. `CredentialResponse` carries
-    `location` — the catalog's authoritative answer for the table id it was asked about — and this
-    module read only `credentials.storage_options`. Keeping it is what makes [[LH-141]]'s crossing
-    check cost nothing: the question "does this credential cover the dataset I am holding" is answered
-    by a field already on the wire, not by a second round trip maintenance cannot afford (the tick walks
-    552 datasets).
-
-    ``None`` where the door named none, which the table vend's crossing check reads as no answer.
-
-    The options hold the key pair as ``S3KeyPair``, its secret and session token ``SecretStr`` ([[LH-072]], [[LH-543]]), so a
-    repr, a log line or an error that echoes a vend carries neither; only the call that signs puts them in clear.
-    """
+    """The credential the catalog vended, and where it says the table lives."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: The storage options the door answered; their key pair is ``None`` where the answer carried no key id and secret
-    #: to sign with (``StorageOptions.from_flat``).
     storage_options: StorageOptions
+    #: `None` when the door named none.
     location: str | None
 
 
 def _maintain_vend(table_id: str, settings: MaintenanceCatalogDoor) -> Vended:
-    """The catalog's maintain-tier vend for ``table_id``, asked now.
-
-    Raises:
-        VendingNotDirect, MaintenanceDenied, TableNotGoverned, VendUndecided: As :meth:`PassVends.write_options_for`.
-    """
     return _vended_from(_answered(settings, _maintain_door(table_id, settings)), asked_for=table_id)
 
 
 def _handed_over(vended: Vended, *, uri: str, table_id: str, settings: MaintenanceStore) -> StorageOptions:
-    """``vended``'s options for the dataset at ``uri``, once the vend is shown to cover it.
-
-    Raises:
-        GovernedElsewhere: The catalog governs ``table_id`` at a location that does not hold ``uri``.
-    """
-    # AFTER the vend and BEFORE handing it over: the catalog's answer is what says where this table
-    # lives, so the crossing is only detectable once there is an answer to read.
+    """`vended`'s options for the dataset at `uri`, once it is shown to cover it."""
     _refuse_a_credential_that_does_not_cover(uri=uri, table_id=table_id, location=vended.location)
     logger.info("write credential SCOPED for %s — this pass is signed by a table-scoped credential", table_id)
     return _at_own_store(vended.storage_options, settings)
 
 
-#: How long one pass hands a vend it was answered to another dataset of the same table, on this process's monotonic clock
-#: from the answer: half the shortest session the catalog vends (``LANCE_VENDING_TTL_SECONDS`` is at least 60), so a
-#: vend handed on has at least as long left as that half.
+#: How long one pass reuses a vend for the table's other datasets. The shortest session the catalog vends lasts 900 s, so a
+#: reused one has nearly all of its life left.
 VEND_REUSE_SECONDS: Final = 30.0
 
 
 class _HeldVend(BaseModel):
     vended: Vended
-    #: When the catalog's answer arrived, on this process's monotonic clock.
+    #: When the answer arrived, on this process's monotonic clock.
     answered_at: float
 
 
 class PassVends(BaseModel):
-    """The maintain-tier vends one table's pass was answered, by table: one vend serves the table and every branch.
-
-    The maintain tier is vended for the table, never for a branch, and its session gets and deletes on the whole of the
-    table's prefix, ``tree/`` included (``catalog.core.vending.build_session_policy``); a branch-scoped vend grants less
-    and maintenance asks none. So a pass expiring the table and its branches asks the catalog once, rather than once a
-    ref, and hands that vend to each dataset after checking it covers that dataset, within :data:`VEND_REUSE_SECONDS`.
-    """
+    """The credentials one table's pass was vended, by table; one covers the table and all its branches."""
 
     held: dict[str, _HeldVend] = Field(default_factory=dict)
 
     def write_options_for(self, uri: str, settings: MaintenanceSettings, *, table_id: str) -> StorageOptions:
-        """The storage options this dataset's REWRITE is signed with: the catalog's vend for its table, and nothing else,
-        answered from a vend this pass holds for ``table_id`` while it is young enough.
+        """The storage options that sign what the pass deletes from the dataset at `uri`.
 
-        ``table_id`` is the table the catalog's ``__manifest`` names the dataset as, or whose branch it is: maintenance
-        names a dataset through nothing else ([[LH-520]]), and a dataset no row names is never handed here.
-
-        One more condition is checked on the way OUT, because it needs the catalog's answer: the vended credential must
-        COVER the dataset being maintained (:func:`_refuse_a_credential_that_does_not_cover`). A credential scoped to
-        another table's location is not a weaker credential, it is a credential for a different tenant's data.
+        Args:
+            uri: The dataset: the table, or one of its branches.
+            settings: Where the catalog's doors and maintenance's store are.
+            table_id: The table the catalog's `__manifest` names the dataset as, or whose branch it is.
 
         Raises:
-            VendingNotDirect: The deployment has no vending door, or the door vends no direct credential.
-            MaintenanceDenied: The door refused (with its ``MaintenanceUnauthenticated`` and ``GovernedElsewhere``).
-            TableNotGoverned: The door names no such table or namespace.
-            VendUndecided: The door could not be asked or decided nothing; the next tick retries the dataset.
+            VendingNotDirect: There is no door to ask, or it vends no direct credential.
+            MaintenanceDenied: The door refused, or its credential does not cover `uri` (`GovernedElsewhere`).
+            TableNotGoverned: The catalog knows no such table or namespace.
+            VendUndecided: The door could not be asked or decided nothing; the next pass asks again.
         """
         kept = self.held.get(table_id)
         if kept is None or monotonic() - kept.answered_at >= VEND_REUSE_SECONDS:
@@ -346,13 +241,10 @@ class PassVends(BaseModel):
 
 
 def _at_own_store(options: StorageOptions, settings: MaintenanceStore) -> StorageOptions:
-    """The vended credential, used at maintenance's own store address ([[LH-489]]) under its own store timeouts.
+    """The vended credential at maintenance's own store address, under its own store timeouts.
 
-    The catalog vends the address a client off the cluster reaches the store at, which may be the store's
-    public edge; maintenance runs in the cluster and reaches the store where its own settings say. The key, the
-    scope and the encryption stay the vend's. A vend naming no endpoint is AWS proper and is used at that address.
-    A vend names no timeouts, so a call signed with one is bounded as maintenance's own are
-    (:attr:`MaintenanceSettings.store_timeouts`).
+    The address in a vend is the one clients outside the cluster use. A vend that names none is for AWS and keeps AWS's
+    own address.
     """
     bounded = options.with_options(settings.store_timeouts.storage_options())
     if options.endpoint is None:
@@ -361,52 +253,39 @@ def _at_own_store(options: StorageOptions, settings: MaintenanceStore) -> Storag
 
 
 def _refuse_a_credential_that_does_not_cover(*, uri: str, table_id: str, location: str | None) -> None:
-    """Stop the dataset when the catalog's location for ``table_id`` is not the dataset being maintained.
+    """Refuse a credential whose `location` does not hold the dataset at `uri`.
 
-    [[LH-141]]. Maintenance names a dataset by the ``__manifest`` it read when the tick planned, and a rename or a
-    re-registration landing before the vend can leave that name on another table's location. The vend door answers
-    200 to such a request, correctly, because it is asked about a table and not about the dataset the caller holds.
-
-    CONTAINMENT, NOT EQUALITY, and getting that backwards would refuse the healthy majority: a branch
-    dataset is maintained at ``<root>/tree/<branch>`` while the catalog answers with the root, and the live
-    estate holds several. The catalog answers the URL ``describe_table`` does, which percent-encodes a registered
-    location's non-ASCII characters (``…/r%C3%A4ksm%C3%B6rg%C3%A5s``), so it is read as the key it decodes to
-    (``base_refs.decoded_path``), while ``uri`` is the key discovery lists and every lane holds
-    (``…/räksmörgås``): a compare of the spellings would refuse every such table on every tick ([[LH-319]]).
-    Re-implementing either reading here is what ``base_refs.normalise``'s docstring names as the failure
-    indistinguishable from having no guard at all.
-
-    A VEND NAMING NO LOCATION IS NO ANSWER. The table vend door names the location it scoped the credential to on
-    every 200, so a body without one is not the door's answer, and a credential nothing places cannot be checked
-    against the dataset it would sign for: the pass stops undecided and the next one asks again.
+    A rename or a new registration after maintenance read the `__manifest` can leave `table_id` naming another table's
+    location, and the door answers 200 for it. A branch lies beneath its table's location, so holding it is enough. Both
+    are compared decoded: the catalog percent-encodes non-ASCII characters and `uri` does not.
 
     Raises:
-        VendUndecided: The vend names no location.
-        GovernedElsewhere: The catalog governs ``table_id`` at a location that does not hold ``uri``.
+        VendUndecided: The vend names no location, so it cannot be checked.
+        GovernedElsewhere: `location` does not hold `uri`.
     """
     if location is None:
         raise VendUndecided(f"the vend for {table_id!r} names no location, so its credential cannot be checked against {uri}")
-    governed, holding = decoded_path(location), normalise(uri)
+    governed, holding = decoded_path(location), decoded_path(uri)
     if holding == governed or holding.startswith(f"{governed}/"):
         return
     raise GovernedElsewhere(
         f"the dataset at {uri} was named {table_id!r} by the catalog's __manifest, which the catalog now governs at {location} — "
-        "the two name different locations, so a pass here would be signed for one table and land in another's. The next tick "
+        "the two name different locations, so a pass here would be signed for one table and land in another's. The next pass "
         "reads the manifest again."
     )
 
 
 class _VendedCredentials(BaseModel):
-    """The ``credentials`` of the door's answer: the flat map Lance takes ([[LH-543]])."""
+    """The `credentials` of the door's answer: the flat map Lance takes."""
 
-    #: An answer that does not validate is refused without echoing its values, which carry the secret.
+    #: A validation error must not echo the values, which hold the secret.
     model_config = ConfigDict(hide_input_in_errors=True)
 
     storage_options: dict[str, str]
 
 
 class _VendAnswer(BaseModel):
-    """A vend door's 2xx body, as much of the catalog's ``CredentialResponse`` as maintenance reads."""
+    """The fields of a vend door's 2xx body that maintenance reads."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
@@ -416,52 +295,46 @@ class _VendAnswer(BaseModel):
 
 
 class Door(BaseModel):
-    """One of the catalog's doors maintenance asks, and how a refusal there reads."""
+    """One request to one of the catalog's doors, and the words its refusal is reported in."""
 
     model_config = ConfigDict(frozen=True)
 
     method: Literal["GET", "POST", "DELETE"] = "POST"
-    #: The door's path under the catalog's address.
     path: str
     params: dict[str, str] = Field(default_factory=dict)
-    #: The door's own request model (`lakehouse.maintenance_doors`), for a door that takes a body.
     body: BaseModel | None = None
-    #: What the door hands over, as a refusal names it: ``a write credential``, ``a reclaim session``, ...
+    #: What the door hands over, as a refusal names it: `a write credential`, `a reclaim session`.
     answer: str
-    #: What it is asked about: a table id, or a trash record's ``<kind>:<uuid>``.
+    #: What it is asked about, as a refusal names it: a table id, or a trash record's `<kind>:<uuid>`.
     asked_for: str
-    #: How long the door's answer is waited for, in seconds: :data:`_TIMEOUT_SECONDS` unless the door's work grows with
-    #: the estate (the grant census, a ghost's revoke), which is waited for just past the catalog's request deadline.
+    #: How many seconds its answer is waited for.
     wait_s: float = Field(default=_TIMEOUT_SECONDS, gt=0)
     #: The sentence a 403 there ends with.
     denial: str
 
 
 def reclaim_options_for(kind: TrashKind, uuid: str, settings: MaintenanceSettings) -> StorageOptions:
-    """The session that deletes the bytes of the trashed table ``uuid`` names: the catalog's vend for that record, and
-    nothing else ([[XC-084]]). It lists and deletes at the table's location, in both spellings, and in its own data
-    directories, and reaches nothing on the control root.
+    """The credential that lists and deletes the trashed table's bytes, at its location and in its data directories.
 
     Raises:
-        VendingNotDirect: No vending door is configured, or it vends no direct credential.
-        MaintenanceDenied: The door refused: this identity holds no reclaim rung (403), or the catalog's reads find the
-            record not due, naming no bytes, at a place another table or none holds (409 code 19, noted on the record).
-        TableNotGoverned: No trash record holds the uuid: purged or undropped since it was read.
-        VendUndecided: The door could not be asked or decided nothing; the next tick retries the record.
+        VendingNotDirect: There is no door to ask, or it vends no direct credential.
+        MaintenanceDenied: This identity may not reclaim trash (403), or the record is not due, names no bytes, or names a
+            place that is not the table's (409 code 19, noted on the record).
+        TableNotGoverned: No trash record holds the uuid.
+        VendUndecided: The door could not be asked or decided nothing; the next audit asks again.
     """
     door = _trash_door(kind, uuid, settings, act="/credentials", answer="a reclaim session")
     return _at_own_store(_vended_from(_answered(settings, door), asked_for=door.asked_for).storage_options, settings)
 
 
 def release_trash(kind: TrashKind, uuid: str, settings: MaintenanceCatalogDoor) -> TrashReleaseResponse:
-    """Have the catalog release the trash record of the ``kind`` object ``uuid`` names: revoke the object's grants, tell
-    each person who lost one, and stamp the record released.
+    """Have the catalog revoke a trashed object's grants, tell each person who lost one, and mark its record released.
 
     Raises:
         VendingNotDirect: No catalog door is configured.
-        MaintenanceDenied: The door refused: this identity holds no reclaim rung (403), or the record's deadline has not
-            settled or a live object holds it again (409 code 19, noted on the record), or a door's filing on the object
-            stands unsent (409 code 19, a wait for the catalog's relay of events owed, which writes no note).
+        MaintenanceDenied: This identity may not reclaim trash (403); or, each a 409 code 19, the record is not due or a
+            live object holds the uuid again (noted on the record), or the catalog still owes an event about the object
+            (not noted, a wait).
         TableNotGoverned: No trash record holds the uuid.
         VendUndecided: The door could not be asked or decided nothing.
     """
@@ -469,31 +342,29 @@ def release_trash(kind: TrashKind, uuid: str, settings: MaintenanceCatalogDoor) 
     return _parsed(_answered(settings, door), TrashReleaseResponse, asked_for=door.asked_for)
 
 
-def end_trash(kind: TrashKind, uuid: str, settings: MaintenanceCatalogDoor) -> int:
-    """Have the catalog end the trash record of the ``kind`` object ``uuid`` names, its bytes gone, and return how many
-    grants it still held and revoked.
+def end_trash(kind: TrashKind, uuid: str, settings: MaintenanceCatalogDoor, *, event: dict[str, Any]) -> TrashEndResponse:
+    """Have the catalog end a trash record whose bytes are gone, and publish the signed `event` with it.
 
     Raises:
         VendingNotDirect: No catalog door is configured.
-        MaintenanceDenied: The door refused: this identity holds no reclaim rung (403), or the record's place still holds
-            bytes, or another table's or none (409 code 19, noted on the record).
+        MaintenanceDenied: This identity may not reclaim trash (403), or the record's place still holds bytes or is not
+            the table's (409 code 19, noted on the record).
         TableNotGoverned: No trash record holds the uuid.
         VendUndecided: The door could not be asked or decided nothing.
     """
-    door = _trash_door(kind, uuid, settings, act="", answer="the end of the record", method="DELETE")
-    return _parsed(_answered(settings, door), TrashEndResponse, asked_for=door.asked_for).tuples_revoked
+    door = _trash_door(kind, uuid, settings, act="", answer="the end of the record", method="DELETE", body=TrashEndRequest(event=event))
+    return _parsed(_answered(settings, door), TrashEndResponse, asked_for=door.asked_for)
 
 
 def note_trash_refusal(kind: TrashKind, uuid: str, settings: MaintenanceCatalogDoor, *, reason: str) -> int | None:
-    """Have the catalog note maintenance's own refusal on the trash record, and return the record's new attempt count.
+    """Have the catalog note why maintenance refused a trash record, and return how often the record has been refused.
 
-    The note is ``reason`` as a note takes it (:func:`_as_note`): a reason of any length is noted, so a record refused
-    for a long one is counted like any other and sorts behind the records that move (`lakehouse.records.trash.due_for_purge`).
+    A `reason` longer than the note takes is cut in the middle.
 
     Raises:
         VendingNotDirect: No catalog door is configured.
         MaintenanceDenied: The door refused (403).
-        UnsendableRequest: ``reason`` is empty, which the door's request model refuses, and nothing is sent.
+        UnsendableRequest: `reason` is empty; nothing is sent.
         TableNotGoverned: No trash record holds the uuid.
         VendUndecided: The door could not be asked or decided nothing.
     """
@@ -506,13 +377,12 @@ def note_trash_refusal(kind: TrashKind, uuid: str, settings: MaintenanceCatalogD
     return _parsed(_answered(settings, door), TrashRefusalResponse, asked_for=door.asked_for).attempts
 
 
-#: The most characters the catalog's note of a refusal takes, read off the request model the door reads its body with.
-_NOTE_TAKES: Final[int] = TrashRefusalRequest.model_json_schema()["properties"]["reason"]["maxLength"]
+#: The most characters the catalog's note of a refusal takes.
+_NOTE_TAKES: Final = int(TrashRefusalRequest.model_json_schema()["properties"]["reason"]["maxLength"])
 
 
 def _as_note(reason: str) -> str:
-    """``reason`` as the catalog's note takes it: whole when it fits, else its head and its tail around a mark that
-    gives its full length, since a refusal names its cause at either end of what it quotes (a location, an error)."""
+    """`reason` cut to what a note takes, keeping its head and its tail, since the cause may stand at either end."""
     if len(reason) <= _NOTE_TAKES:
         return reason
     mark = f" [{len(reason)} characters, cut here to {_NOTE_TAKES}] "
@@ -522,13 +392,13 @@ def _as_note(reason: str) -> str:
 
 
 def disarm_cleanup(table_id: str, settings: MaintenanceCatalogDoor, *, branch: str | None) -> CleanupDisarmed:
-    """Have the catalog remove every ``lance.auto_cleanup.*`` key from the ref ``branch`` (``None`` = main) of ``table_id``,
-    under its own credential: maintenance's vend puts nothing of a table ([[LH-575]]).
+    """Have the catalog remove every `lance.auto_cleanup.*` key from `branch` of the table; `None` is main.
+
+    The catalog commits it, because the credential maintenance is vended can delete files but write none.
 
     Raises:
         VendingNotDirect: No catalog door is configured.
-        MaintenanceDenied: The door refused: this identity holds no can_maintain on the table (403), or the table changed
-            since the door resolved it (409).
+        MaintenanceDenied: This identity may not maintain the table (403), or the table changed meanwhile (409).
         TableNotGoverned: The catalog names the table absent.
         VendUndecided: The door could not be asked or decided nothing.
     """
@@ -537,11 +407,11 @@ def disarm_cleanup(table_id: str, settings: MaintenanceCatalogDoor, *, branch: s
 
 
 def list_clone_endings(settings: MaintenanceCatalogDoor) -> list[CloneEndingEntry]:
-    """Every registered clone's ending its door did not remove (ADR 0198 §1), oldest first.
+    """The clones that ended with their tags still on the tables they were cloned from, oldest first.
 
     Raises:
         VendingNotDirect: No catalog door is configured.
-        MaintenanceDenied: The door refused: this identity holds no reclaim rung (403).
+        MaintenanceDenied: This identity may not reclaim trash (403).
         VendUndecided: The door could not be asked or decided nothing.
     """
     door = _clone_endings_door(settings, act="", answer="the clones' endings", method="GET")
@@ -549,14 +419,13 @@ def list_clone_endings(settings: MaintenanceCatalogDoor) -> list[CloneEndingEntr
 
 
 def finish_clone_ending(ending: CloneEndingEntry, settings: MaintenanceCatalogDoor) -> CloneEndingFinishResponse:
-    """Have the catalog finish ``ending``: release the clone's tag on each source its door named, and its location's
-    claim, and remove the ending. Maintenance's store policy writes no source's tags; the catalog does.
+    """Have the catalog remove an ended clone's tags from its source tables, free its location, and drop the record.
 
     Raises:
         VendingNotDirect: No catalog door is configured.
-        MaintenanceDenied: The door refused: this identity holds no reclaim rung (403), or the ending is too young, being
-            finished, its clone stands, or it changed under the finish (409).
-        TableNotGoverned: No such ending stands: finished since it was listed.
+        MaintenanceDenied: This identity may not reclaim trash (403), or the ending is too young, is being finished, has
+            changed, or its clone still stands (409).
+        TableNotGoverned: The ending was finished since it was listed.
         VendUndecided: The door could not be asked or decided nothing.
     """
     door = _clone_endings_door(settings, act=f"/{_segment(ending.digest)}/{_segment(ending.filing)}/finish", answer="the finish of a clone's ending")
@@ -564,44 +433,35 @@ def finish_clone_ending(ending: CloneEndingEntry, settings: MaintenanceCatalogDo
 
 
 def _past_the_catalogs_deadline(settings: MaintenanceCatalogDoor) -> float:
-    """How long a door whose work grows with the estate is waited for: the catalog's request deadline
-    (``catalog_request_deadline_s``) and :data:`_PAST_THE_CATALOGS_DEADLINE_S`, so the catalog's own answer at its
-    deadline reaches maintenance before maintenance gives up."""
+    """How many seconds a door whose work grows with the estate is waited for."""
     return settings.catalog_request_deadline_s + _PAST_THE_CATALOGS_DEADLINE_S
 
 
 def grant_census(settings: MaintenanceCatalogDoor) -> fga_reads.GrantCensus | None:
-    """The store's grants counted by object, as the catalog reads them for the drift report; ``None`` when the catalog
-    answers that authorization is off.
-
-    The catalog reads the whole store to count it, so its answer is waited for past the catalog's own request deadline
-    (:func:`_past_the_catalogs_deadline`) rather than a door's ten seconds: the census of a large store is not a failed
-    one.
+    """The estate's grants counted by object; `None` with authorization off.
 
     Raises:
         VendingNotDirect: No catalog door is configured.
-        MaintenanceDenied: The door refused: this identity holds no reconciler rung (403).
+        MaintenanceDenied: This identity may not reconcile grants (403).
         VendUndecided: The door could not be asked or decided nothing.
     """
     door = _grants_door(settings, act="/census", answer="a grant census", method="GET", wait_s=_past_the_catalogs_deadline(settings))
     answer = _parsed(_answered(settings, door), GrantCensusResponse, asked_for=door.asked_for)
-    return fga_reads.GrantCensus(counts_by_type=answer.counts_by_type) if answer.enabled else None
+    if not answer.enabled:
+        return None
+    tenanted = None if answer.tenanted_warehouses is None else set(answer.tenanted_warehouses)
+    return fga_reads.GrantCensus(counts_by_type=answer.counts_by_type, tenanted_warehouses=tenanted)
 
 
 def revoke_ghosts(settings: MaintenanceCatalogDoor, objects: list[str], *, limit: int) -> GhostRevokeResponse:
-    """Have the catalog revoke every grant on each of ``objects``, which the drift report found no registry naming, ending
-    at most ``limit`` objects in all, those beneath a ghost namespace included.
+    """Have the catalog revoke every grant on each of `objects` that names nothing in its registries.
 
-    The catalog judges each object against its rows and reads and revokes every grant on each it ends, a ghost namespace's
-    descendants included, so its answer is waited for past the catalog's own request deadline
-    (:func:`_past_the_catalogs_deadline`), as the census's is, rather than a door's ten seconds: a revoke of many objects
-    is not a failed one.
+    It judges each again, and ends at most `limit` objects in all, counting those beneath a namespace.
 
     Raises:
         VendingNotDirect: No catalog door is configured.
-        MaintenanceDenied: The door refused: this identity holds no reconciler rung (403).
-        UnsendableRequest: The door's request model refuses ``objects`` (none, or more than one request takes), and
-            nothing is sent.
+        MaintenanceDenied: This identity may not reconcile grants (403).
+        UnsendableRequest: `objects` is empty or longer than one request takes; nothing is sent.
         VendUndecided: The door could not be asked or decided nothing.
     """
     answer = "a ghost's revoke"
@@ -614,13 +474,12 @@ def revoke_ghosts(settings: MaintenanceCatalogDoor, objects: list[str], *, limit
 
 
 def rebuild_tenancy(settings: MaintenanceCatalogDoor, warehouses: list[str]) -> TenancyRebuildResponse:
-    """Have the catalog write the tenancy edge each of ``warehouses``' registry record justifies.
+    """Have the catalog write the missing grant that places each of `warehouses` in the project its record names.
 
     Raises:
         VendingNotDirect: No catalog door is configured.
-        MaintenanceDenied: The door refused: this identity holds no reconciler rung (403).
-        UnsendableRequest: The door's request model refuses ``warehouses`` (none, or more than one request takes), and
-            nothing is sent.
+        MaintenanceDenied: This identity may not reconcile grants (403).
+        UnsendableRequest: `warehouses` is empty or longer than one request takes; nothing is sent.
         VendUndecided: The door could not be asked or decided nothing.
     """
     answer = "a tenancy rebuild"
@@ -637,23 +496,18 @@ _ESTATE_GRANTS: Final = "the estate's grants"
 
 
 def _segment(text: str) -> str:
-    """``text`` as one segment of a door's path, escaped so the catalog decodes the text it was given.
+    """`text` escaped as one segment of a door's path.
 
-    A name holds ``?``, ``#``, ``%`` and spaces (ADR 0173 §4), and sent bare each rewrites the request: ``?`` and ``#``
-    end the path, and ``%41`` is decoded to another name. ``$`` joins an id's names and is sent as it is; the catalog
-    reads a ``%2B`` as the ``+`` no name holds and refuses a ``%2F`` (``catalog.api.path_reading``).
+    A name may hold `?`, `#`, `%` and spaces. Sent bare, `?` and `#` would end the path and `%41` would be read as another
+    name. `$` joins the names of an id and stays as it is.
     """
     return quote(text, safe="$")
 
 
 def _maintain_door(table_id: str, settings: MaintenanceCatalogDoor) -> Door:
-    """The ``maintain``-tier vend door for ``table_id``.
+    """The door that vends the `maintain` tier for `table_id`, the one tier that may delete a table's files.
 
-    ``params``, NOT a body: the door declares ``tier: Annotated[Tier, Query()] = "read"``, and FastAPI ignores an unknown
-    body on a query parameter, so a body-borne tier came back READ with a 200 and the write then failed at the object
-    store as ``403 AccessDenied`` on a PUT (measured in-cluster 2026-09-03 on the ingest client). ``maintain`` is the
-    tier ``can_vend_maintain`` opens to this identity alone ([[LH-202]], [[LH-473]]): a reclaim deletes versions, and the
-    writer tier deletes nothing.
+    `tier` goes in the query: sent in a body it is ignored, and the door vends a read credential with a 200.
     """
     return Door(
         path=f"/management/v1/table/{_segment(table_id)}/credentials",
@@ -665,8 +519,6 @@ def _maintain_door(table_id: str, settings: MaintenanceCatalogDoor) -> Door:
 
 
 def _disarm_door(table_id: str, settings: MaintenanceCatalogDoor, *, params: dict[str, str]) -> Door:
-    """The maintainer door that disarms ``table_id``'s commit-path cleanup (``/management/v1/table/{id}/maintenance/disarm``),
-    asked at ``can_maintain``."""
     return Door(
         path=f"/management/v1/table/{_segment(table_id)}/maintenance/disarm",
         params=params,
@@ -684,9 +536,8 @@ def _trash_door(
     act: str,
     answer: str,
     method: Literal["POST", "DELETE"] = "POST",
-    body: TrashRefusalRequest | None = None,
+    body: TrashRefusalRequest | TrashEndRequest | None = None,
 ) -> Door:
-    """The trash door ``act`` names for the record of the ``kind`` object ``uuid`` names."""
     return Door(
         method=method,
         path=f"/management/v1/trash/{kind}/{_segment(uuid)}{act}",
@@ -698,7 +549,6 @@ def _trash_door(
 
 
 def _clone_endings_door(settings: MaintenanceCatalogDoor, *, act: str, answer: str, method: Literal["GET", "POST"] = "POST") -> Door:
-    """The clone-endings door ``act`` names, asked on the reclaim rung the trash doors ask."""
     return Door(
         method=method,
         path=f"/management/v1/clone-endings{act}",
@@ -717,7 +567,6 @@ def _grants_door(
     body: GhostRevokeRequest | TenancyRebuildRequest | None = None,
     wait_s: float = _TIMEOUT_SECONDS,
 ) -> Door:
-    """The grant door ``act`` names, its answer waited for ``wait_s`` seconds."""
     return Door(
         method=method,
         path=f"/management/v1/grants{act}",
@@ -731,30 +580,29 @@ def _grants_door(
 
 @cache
 def door_client() -> httpx.Client:
-    """The one client this process asks the catalog's doors with, so a pass's questions share its connections: a client
-    per question opens and closes a connection for each. It carries no identity: each question presents the pod's token
-    as the file holds it then (:func:`service_headers`). The process closes it on its way out
-    (:func:`close_door_client`)."""
+    """The one client this process asks the catalog with; `close_door_client` closes it.
+
+    It carries no identity: each request reads the pod's token anew.
+    """
     return httpx.Client(timeout=_TIMEOUT_SECONDS)
 
 
 def close_door_client() -> None:
-    """Close the client the doors were asked with, if any question built one; a later question builds another."""
+    """Close the client if one was built; a later request builds another."""
     if door_client.cache_info().currsize:
         door_client().close()
         door_client.cache_clear()
 
 
 def _answered(settings: MaintenanceCatalogDoor, door: Door) -> httpx.Response:
-    """The door's 2xx answer, presented as this service's own identity.
+    """The door's 2xx answer to a request made as this pod.
 
     Raises:
-        VendingNotDirect: No catalog door is configured (``MAINTENANCE_CATALOG_URL`` is empty), or the path serves none.
-        MaintenanceUnauthenticated: This pod's catalog token cannot be read, so nothing is sent; or the door answered 401.
+        VendingNotDirect: No catalog door is configured, or none is served at the path.
+        MaintenanceUnauthenticated: This pod's token cannot be read, so nothing is sent; or the door answered 401.
         MaintenanceDenied: The door refused.
-        TableNotGoverned: The door names what it was asked about absent.
-        VendUndecided: The door could not be asked: narrow on purpose, since a blanket catch reports a ``NameError`` here
-            as "vending unavailable"; or it decided nothing.
+        TableNotGoverned: What the door was asked about is absent.
+        VendUndecided: The door could not be asked or decided nothing.
     """
     if not settings.catalog_url:
         raise VendingNotDirect(f"no catalog door is configured (MAINTENANCE_CATALOG_URL is empty), so {door.answer} for {door.asked_for} cannot be asked for")
@@ -770,27 +618,18 @@ def _answered(settings: MaintenanceCatalogDoor, door: Door) -> httpx.Response:
     return response
 
 
-def _sent(body: BaseModel | None) -> dict[str, object] | None:
-    """``body`` as the JSON a door is sent; ``None`` for a door that takes none."""
+def _sent(body: BaseModel | None) -> dict[str, Any] | None:
     return None if body is None else body.model_dump(mode="json")
 
 
 def _not_a_request(exc: ValidationError, *, answer: str, asked_for: str) -> UnsendableRequest:
-    """What a request the door's own model refuses is: the door would answer it 400, so it is not sent. It names each
-    field and why, never the value."""
+    """The error for a request the door would answer 400, naming each field and why but never its value."""
     why = "; ".join(f"{'.'.join(str(part) for part in problem['loc'])}: {problem['msg']}" for problem in exc.errors(include_url=False, include_input=False))
     return UnsendableRequest(f"the catalog's door takes no such request for {answer} for {asked_for} ({why}), so none was sent")
 
 
 def _refusal_of(response: httpx.Response, door: Door, *, identity: str) -> MaintenanceDenied | TableNotGoverned | VendUndecided | None:
-    """The refusal or failure a non-2xx answer is, and ``None`` for a 2xx, whose body says the rest.
-
-    Every one stops what it was asked for: a 403 is the catalog saying this identity may not, and doing it anyway under
-    maintenance's own session would be the bypass. A 404 names what was asked about absent (``TableNotGoverned``) or
-    names nothing, a path no door serves; a 409 code 19 is the catalog's refusal of the object as it stands ([[LH-279]],
-    [[XC-084]]); a 5xx is the door failing to decide (the catalog answers 503 when a record it must judge cannot be read)
-    and a 429 one that shed the request, both retried next tick.
-    """
+    """The error a non-2xx answer stands for; `None` for a 2xx."""
     if response.is_success:
         return None
     if response.status_code == 401:
@@ -810,7 +649,7 @@ def _refusal_of(response: httpx.Response, door: Door, *, identity: str) -> Maint
 
 
 def _parsed[AnswerT: BaseModel](response: httpx.Response, model: type[AnswerT], *, asked_for: str) -> AnswerT:
-    """The door's 2xx body as ``model``.
+    """The door's 2xx body as `model`.
 
     Raises:
         VendUndecided: The body is not the answer the door gives.
@@ -822,14 +661,12 @@ def _parsed[AnswerT: BaseModel](response: httpx.Response, model: type[AnswerT], 
 
 
 def _vended_from(response: httpx.Response, *, asked_for: str) -> Vended:
-    """The credential a 2xx answer vends, or why it vends none.
-
-    A body that is no answer, half a credential, two spellings naming two identities, or a map with no key pair at all is
-    no vend: read as a credential it would leave the pass to sign with whatever chain the process holds.
+    """The credential a 2xx answer vends.
 
     Raises:
-        VendingNotDirect: The answer is not ``direct`` (``server_mediated`` under ``mode_b``).
-        VendUndecided: The body names no whole credential to sign with.
+        VendingNotDirect: The answer's mode is not `direct`.
+        VendUndecided: The body names no whole key pair. Used as it is, it would leave Lance to sign with whatever
+            credential the process finds.
     """
     answer = _parsed(response, _VendAnswer, asked_for=asked_for)
     if answer.mode != "direct":

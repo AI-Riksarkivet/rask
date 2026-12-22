@@ -1,9 +1,7 @@
 """The access doors answer a role as each of its assignees is answered.
 
-Every door checks the person, never the role. A question about ``role:<id>#assignee`` is asked as one member of it holding
-nothing else, so under managed access, stored as ``user:*``, which a userset never meets, a role that owns a table holds
-no grant authority its assignee lacks, at the table's ``access/check`` and at each of the estate admin's doors that
-answers whether a subject holds a relation.
+Managed access is stored as `user:*`, which a userset never meets, so asking OpenFGA about `role:<id>#assignee` itself would
+report grant authority no assignee has. The doors ask about one member holding nothing else.
 """
 
 from collections.abc import Callable
@@ -16,7 +14,7 @@ _TABLE = "lance_catalog$db$t"
 _ROLE = "role:stewards#assignee"
 _ADMIN = "/management/v1/access"
 
-#: Whether ``subject`` holds ``relation`` on the table ``obj``, as one door answers it.
+#: Whether `subject` holds `relation` on the table `obj`, as one door answers it.
 type _Door = Callable[[Any, str, str, str], bool]
 
 
@@ -30,8 +28,7 @@ def _admin_check(catalog: Any, subject: str, relation: str, obj: str) -> bool:  
 
 
 def _admin_simulate(catalog: Any, subject: str, relation: str, obj: str) -> bool:  # noqa: ANN401 — the conftest's GovernedCatalog
-    # A reader grant to someone else on the table: the allowed check carries the hypothetical beside the member's tuple,
-    # and it moves no verdict about the subject.
+    # The hypothetical is a grant to someone else, so it moves no verdict about the subject.
     bystander = {"user": catalog.person("bea"), "relation": "reader", "object": obj}
     answer = catalog.ok(f"{_ADMIN}/simulate", "root", json={"user": subject, "relation": relation, "object": obj, "hypothetical": [bystander]})
     assert answer["allowed"] == answer["baseline"]
@@ -97,7 +94,7 @@ def test_under_managed_access_a_role_holds_no_grant_authority_its_assignee_lacks
     ],
 )
 def test_a_userset_whose_relation_takes_no_user_is_refused(administered: Any, path: str, caller: str, body: dict[str, str]) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog and its emitter double
-    """``can_administer`` on a project is derived and takes no user, so the userset has no member to ask about."""
+    """`can_administer` on a project is derived and takes no user, so the userset has no member to ask about."""
     catalog, _ = administered
     assert catalog.create_in_the_estate("alice", "db").status_code == 200
     catalog.create_table("alice", _TABLE)

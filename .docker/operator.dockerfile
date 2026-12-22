@@ -1,10 +1,6 @@
 # syntax=docker/dockerfile:1.11
-# The rask operator (operator/, ADR 0235): one static binary on distroless, no shell and no package manager. Its
-# generated code (the catalog client, the deep copies) is committed, so the build reads nothing outside operator/.
-#
-#   scripts/dagger-image.sh --name operator --push 172.17.0.1:5000/lance-operator:<tag>
+# The rask operator. Its generated code is committed, so the build reads nothing outside operator/.
 
-# build: compiles the operator with the module cache and the build cache kept out of the image.
 FROM golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS build
 WORKDIR /src
 COPY operator/go.mod operator/go.sum ./
@@ -13,7 +9,6 @@ COPY operator/ ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/operator ./cmd/operator
 
-# final: the binary alone, as the distroless image's non-root user.
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS final
 
 ARG BUILD_DATE

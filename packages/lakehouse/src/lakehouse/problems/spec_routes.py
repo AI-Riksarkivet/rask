@@ -1,18 +1,7 @@
-"""Which served routes belong to the Lance Namespace spec, as DATA rather than as a runtime read.
+"""The Lance Namespace spec's routes and the error statuses it lists for each, which the published schema declares.
 
-`handle_validation_error` has to answer a different status on a spec route than on a rask-only one, and
-it cannot ask the spec: **no image carries `lance_docs/`** — verified across every `.docker/*.dockerfile`
-and in the running catalog pod, which holds no `spec.yaml` at all (2026-09-14). So the set is committed
-here and a test re-derives it from the vendored spec on every run, which is what keeps it from becoming
-the hand-maintained tag set that would drift silently.
-
-PATH PARAMETER NAMES ARE COLLAPSED to `{}`, the same normalisation `tests/integration/test_spec_conformance.py`
-applies, because the spec and this estate do not have to agree on what a path parameter is CALLED — only
-on the shape of the route. `/v1/table/{id}/describe` and `/v1/table/{table_id}/describe` are one route.
-
-It is deliberately NOT the app's own OpenAPI: the catalog serves MORE than the spec (the `/credentials`
-vending extension, the warehouse and project registries, health probes), so its own route table cannot
-say which of those the spec owns.
+No image carries the spec, so its table is committed here. It must match `lance_docs/ns_catalog/spec.yaml`: change it only
+with that file. Path parameters are written `{}`, since only a route's shape has to agree with the spec.
 """
 
 import re
@@ -21,16 +10,11 @@ from typing import Final
 
 __all__ = ["SPEC_ERROR_STATUSES", "SPEC_ROUTES", "UNSUPPORTED_STATUS", "is_spec_route", "structural"]
 
-#: The status every spec operation may answer besides the ones ``spec.yaml`` lists for it: 406, the spec's status for
-#: code 0, Unsupported (`lance_docs/ns_catalog/namespace/operations/errors.md`). The catalog answers it wherever a request
-#: names a field or feature the catalog does not serve (a `timeout`, `properties`, a `branch` a door cannot honour, a
-#: MemWAL, a feature flag), and the native backend answers it for a method it lacks, while ``spec.yaml`` lists 406 on
-#: few operations; the published OpenAPI declares it on each (ADR 0020 row 11).
+#: The spec's status for an unsupported operation. Any operation may answer it, for a field or feature the catalog does not
+#: serve, though the spec lists it on few.
 UNSUPPORTED_STATUS: Final = "406"
 
-#: The error statuses the vendored spec lists for each of its operations, keyed by (METHOD, structural path), which the
-#: published OpenAPI declares on each (``lakehouse.problems.ns_errors``) with the problem body every refusal carries, beside
-#: :data:`UNSUPPORTED_STATUS`. Re-derived and compared by ``test_spec_conformance.py``.
+#: The error statuses the spec lists for each operation, by method and path as `structural` writes it.
 SPEC_ERROR_STATUSES: Final[frozendict[tuple[str, str], frozenset[str]]] = frozendict(
     {
         ("POST", "/v1/materialized_view/{}/create"): frozenset({"400", "401", "403", "404", "409", "503", "5XX"}),
@@ -90,24 +74,20 @@ SPEC_ERROR_STATUSES: Final[frozendict[tuple[str, str], frozenset[str]]] = frozen
     }
 )
 
-#: (METHOD, structural path) for every operation in the vendored spec: the keys of :data:`SPEC_ERROR_STATUSES`, so the
-#: spec's operations are listed once. Re-derived and compared by `test_spec_conformance.py`, so re-vendoring
-#: `lance_docs/ns_catalog/spec.yaml` reds the suite unless this moves with it.
+#: Every operation of the spec.
 SPEC_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(SPEC_ERROR_STATUSES)
 
 
 def structural(path_format: str) -> str:
-    """``path_format`` with each path parameter's name collapsed to ``{}``, the key :data:`SPEC_ROUTES` uses."""
+    """`path_format` with each path parameter written `{}`."""
     return re.sub(r"\{[^}]+\}", "{}", path_format)
 
 
 def is_spec_route(method: str, path_format: str) -> bool:
-    """Whether ``(method, path_format)`` names an operation the Lance Namespace spec defines.
+    """Whether the spec defines this operation.
 
-    ``path_format`` is Starlette's route pattern (``request.scope["route"].path_format``), NOT the
-    request's concrete URL — the concrete one carries real ids and could never match. A request that
-    reached a handler always has a route; one that did not is not a spec operation by definition, so a
-    caller with nothing to pass gets ``False`` rather than an exception.
+    `path_format` is the route's pattern, never the URL of a request, which holds real ids and matches nothing. An empty one
+    is `False`.
     """
     if not path_format:
         return False

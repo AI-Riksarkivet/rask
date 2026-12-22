@@ -1,20 +1,6 @@
-"""`insert_into_table` must report the version it minted and the rows it wrote — on EITHER path.
+"""An insert reports the version it made and the rows it wrote, on main and on a branch alike.
 
-§ A12. `InsertIntoTableResponse` declares `version` and `num_inserted_rows`, and the branch path fills
-both while the branchless path delegates to the native backend, which answers `{}` — so a spec client
-gets `None` for both on the ordinary path and real numbers only if it happens to stage on a branch.
-Measured against the installed native backend on pylance 11.0.0: the branchless call returns an empty
-dict.
-
-THE ASSERTION IS PARITY, following the sibling gate on this same door
-(`test_a_branch_write_answers_the_same_code_as_main.py`): what a caller is owed was decided by the
-path that already answers, so pinning the two together states the contract without hard-coding a
-number that Lance's own versioning could legitimately revise.
-
-The row deferred this on cost — "an extra open_dataset plus two count_rows on EVERY main-path insert".
-That objection is falsified at HEAD: the endpoint already reopens the dataset for its lineage trailer,
-and the row count needs no I/O at all because the payload is already decoded to align it to the
-schema.
+The native backend answers an insert with an empty response, so the door has to fill both fields.
 """
 
 from pathlib import Path
@@ -33,8 +19,6 @@ from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import BODY_LIMIT, door_table, judged
 
-
-lance = pytest.importorskip("lance")
 
 TABLE_ID = ["db", "rows"]
 SCHEMA = pa.schema([pa.field("id", pa.int64()), pa.field("s", pa.string())])
@@ -66,17 +50,11 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
 
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
-    """The table as a door acts on it, resolved on ``ns``."""
+    """The table as a door acts on it, resolved on `ns`."""
     return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
 
 def test_both_paths_report_the_same_shape_for_the_same_payload(table: DoorTable) -> None:
-    """Parity, and it subsumes the single-path case rather than sitting beside one.
-
-    A separate "the main path reports its rows" test asserted a strict subset of this — same call, same
-    field, one fewer comparison — so it could only ever fail when this one already had. The messages
-    below carry which side was wrong, which is the only thing the extra test bought.
-    """
     main = insert_into_table(
         table,
         StorageOptions(),

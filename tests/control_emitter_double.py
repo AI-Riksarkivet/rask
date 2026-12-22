@@ -1,11 +1,10 @@
-"""A service's control emitter, for a test whose claim is what a door announces on the control lane: each event the door
-emits, or owes or seals and then sends, is kept, in order, where the real emitter would sign it, write its row and publish it on
-the bus.
+"""Stands in for the catalog's control emitter, for a test of what a door announces.
 
-A test hands it to the app in place of the emitter its lifespan builds (`app.dependency_overrides[get_control_emitter]`).
-What signing, the rows of events owed and the bus do with an event is driven through `tests.bus_double` and the seam's
-own tests.
+It keeps the events and neither signs, stores nor publishes them. Set it with
+`app.dependency_overrides[get_control_emitter]`.
 """
+
+from typing import Any
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -14,35 +13,38 @@ from lakehouse.events.control_events import CatalogControlEvent
 
 
 class ControlEmitterDouble:
-    """The `catalog.services.owed_control.CatalogControl` a test reads back: :attr:`events`, in the order they were emitted
-    or sent. An event owed in a door's transaction is kept once the door sends it, which it does only after that
-    transaction committed, so an event of a change that rolled back is never kept."""
+    """A `catalog.services.owed_control.CatalogControl` whose `events` lists what was emitted or sent, in order.
+
+    An event that a door owes or seals is listed once the door sends it, so one whose change rolled back never is.
+    """
 
     def __init__(self) -> None:
         self.events: list[CatalogControlEvent] = []
         self._owed: dict[str, CatalogControlEvent] = {}
 
     async def emit(self, event: CatalogControlEvent) -> None:
-        """Keep ``event``."""
         self.events.append(event)
 
+    def signed(self, event: CatalogControlEvent) -> dict[str, Any]:
+        """The event as its row holds it, without a signature."""
+        return event.model_dump(mode="json")
+
     async def named(self, event: CatalogControlEvent) -> CatalogControlEvent:
-        """``event`` as it is."""
+        """The event unchanged: no uuid is looked up."""
         return event
 
     async def owe(self, session: AsyncSession, event: CatalogControlEvent) -> OwedEvent | None:
-        """Hold ``event`` for its send; nothing is written in ``session``."""
+        """Holds the event until it is sent, and writes nothing in `session`."""
         del session
         self._owed[event.event_id] = event
         return OwedEvent(event_id=event.event_id, topic="control", body=event.model_dump_json())
 
     def seal(self, event: CatalogControlEvent) -> OwedEvent | None:
-        """Hold ``event`` for its send, as a door files it before its change; its body is the event, no envelope."""
+        """Holds the event until it is sent. Its body is the bare event, without the envelope the real one has."""
         self._owed[event.event_id] = event
         return OwedEvent(event_id=event.event_id, topic="control", body=event.model_dump_json())
 
     async def send(self, *owed: OwedEvent | None) -> None:
-        """Keep each event ``owed`` names, in the order sent."""
         for sent in owed:
             if sent is not None and (event := self._owed.pop(sent.event_id, None)) is not None:
                 self.events.append(event)

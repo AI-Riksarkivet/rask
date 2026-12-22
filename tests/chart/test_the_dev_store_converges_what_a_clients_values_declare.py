@@ -1,10 +1,7 @@
-"""The development secret store converges onto what a client's own values file declares in it (XC-230).
+"""The development secret store holds what a client's own values file declares, and nothing once the file is dropped.
 
-The openbao fixture renders each client's entry into documents beside its converge script, and the seed runs that
-script against the store. So the gate renders the fixture with a client's values file, runs the rendered script against
-a real `bao server -dev`, and reads the store back: what was declared exists, a client's token reaches a leased login
-and a rotated static login on a real Postgres, which the engine verifies against the client's own CA, a transit key
-rotates as declared, and dropping the file removes it all, the issued login included (XC-231).
+The openbao fixture renders each client's entry beside a converge script. The script runs here against a real store and a
+real Postgres.
 """
 
 import json
@@ -38,7 +35,7 @@ class Store(BaseModel):
     token: str
 
     def run(self, *args: str, token: str | None = None) -> subprocess.CompletedProcess[str]:
-        """One CLI call, answering in JSON (`BAO_FORMAT`: a `-format` flag after a path is sent as data)."""
+        """One CLI call, answering in JSON. `BAO_FORMAT` asks for that, since a `-format` flag after a path is sent as data."""
         env = {**os.environ, "BAO_ADDR": self.address, "BAO_TOKEN": token or self.token, "BAO_FORMAT": "json"}
         return subprocess.run([BAO, *args], capture_output=True, text=True, env=env, check=False)  # noqa: S603
 
@@ -52,7 +49,7 @@ class Store(BaseModel):
 
     def client_roles(self) -> set[str]:
         listed = self.run("list", "auth/kubernetes/role")
-        # `bao list` answers `{}` and exit 2 where nothing is listed (measured on 2.2.0); any other failure is the store's.
+        # `bao list` exits 2 where nothing is listed.
         assert listed.returncode in {0, 2}, listed.stderr
         return {r for r in (json.loads(listed.stdout) if listed.returncode == 0 else []) if r.startswith("client.")}
 
@@ -86,10 +83,10 @@ def store(tmp_path: Path) -> Iterator[Store]:
 
 
 def _converge(store: Store, home: Path, *values: str) -> subprocess.CompletedProcess[str]:
-    """Render the fixture with ``values`` and run its converge as the seed does, with the store's root token.
+    """Render the fixture with `values` and run its converge script as the seed does, with the store's root token.
 
-    The clients' CAs are read from ``home``/cas, where the store's server reads them too, as the pod's two containers
-    share the copy ESO keeps."""
+    The clients' CAs are read from `home`/cas, by the script and by the store's server.
+    """
     cas = home / "cas"
     cas.mkdir(exist_ok=True)
     (config,) = [
@@ -112,8 +109,7 @@ def _converge(store: Store, home: Path, *values: str) -> subprocess.CompletedPro
         "STORE_KUBERNETES_AUTH": "kubernetes",
         "STORE_SERVICE_ADDR": f"http://127.0.0.1:{dead}",
     }
-    # The seed runs the script under its image's busybox sh, which takes pipefail; the dash of an Ubuntu 26.04 box
-    # (0.5.12) refuses it, measured 2026-12-21, so the script runs under bash in POSIX mode wherever the suite runs.
+    # The seed's busybox sh takes pipefail and dash 0.5.12, a test box's `sh`, refuses it, so bash runs the script here.
     return subprocess.run(["bash", "--posix", str(documents / "clients.sh")], capture_output=True, text=True, env=env, check=False)  # noqa: S603, S607
 
 
@@ -123,7 +119,7 @@ def _converged(store: Store, home: Path, *values: str) -> None:
 
 
 class Acme(BaseModel):
-    """What client acme's own Postgres holds for it: a database, the issuer the store logs in as, and a login for good."""
+    """What client acme's own Postgres holds for it: a database, the issuer the store logs in as, and a permanent login."""
 
     port: int
     database: str
@@ -131,8 +127,11 @@ class Acme(BaseModel):
     login: str
 
     def entry(self, logins: tuple[str, ...], *, full: bool, static_login: str | None = None) -> dict:
-        """acme's entry: with ``full``, its Postgres verified against its CA, a static role rotating ``static_login`` (its
-        own login by default), and a rotated, floored key."""
+        """acme's values entry, issuing a leased login for each of `logins`.
+
+        With `full` it also names a CA to verify its Postgres by, a static role that rotates the password of
+        `static_login` (its own login by default), and a rotation and oldest usable version for its key.
+        """
         login = {
             "creationStatements": ["CREATE ROLE \"{{name}}\" LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}';"],
             "revocationStatements": ['DROP ROLE IF EXISTS "{{name}}";'],
@@ -174,14 +173,13 @@ def _connects(port: int, database: str, user: str, password: str) -> bool:
 
 
 def test_a_clients_values_file_declares_its_store_objects_and_dropping_it_removes_them(store: Store, postgres: PostgresServer, tmp_path: Path) -> None:
-    """XC-230's closes-when 1 and 2 and XC-231's: the client's file creates exactly its role, policy, connection with its
-    logins, static role and transit key; until its CA is copied the pass is reported unconverged; then its own token is
-    issued a leased login and a static login on its Postgres, the engine verifying the server against that CA, and the
-    static login's password changes only on a rotation; a login role it stops declaring is deleted with the logins it
-    issued, a role moved from leased to static, or a static role to another login, is written on the same pass, a CA,
-    static role and key rotation it stops declaring are removed, and the next converge without the file
-    removes the rest. Each client's CA is copied apart from every other's, so one whose read is not yet granted holds up
-    no other."""
+    """One client's values go through their whole life: applied before its CA has arrived, applied again with it, changed,
+    cut down, and dropped.
+
+    Until the CA arrives the script fails, naming it. After that the client's own token gets a leased login, which goes with
+    the role that issued it, and a static login, whose password changes only on a rotation. Each client's CA is copied by
+    a Secret of its own, so one the client has not yet shared holds up no other client.
+    """
     acme = Acme(port=postgres.port, database=f"client_{secrets.token_hex(4)}", issuer=f"issuer_{secrets.token_hex(4)}", login=f"v-fga-{secrets.token_hex(4)}")
     theirs, moved, fewer, other = tmp_path / "theirs.yaml", tmp_path / "moved.yaml", tmp_path / "fewer.yaml", tmp_path / "other.yaml"
     moved_login = f"v-authz-{secrets.token_hex(4)}"
@@ -324,7 +322,7 @@ def test_a_clients_values_file_declares_its_store_objects_and_dropping_it_remove
 
 
 def _connection(**fields: object) -> dict:
-    """A connection the render accepts, with ``fields`` laid over it."""
+    """A connection the render accepts, with `fields` laid over it."""
     return {
         "url": "postgresql://{{username}}:{{password}}@db:5432/app?sslmode=verify-full",
         "username": "issuer",
@@ -426,7 +424,6 @@ def _connection(**fields: object) -> dict:
     ],
 )
 def test_a_client_entry_reaching_past_its_own_names_or_the_bounds_is_refused_at_the_render(entry: dict, refusal: str) -> None:
-    """Closes-when 3: a client's entry names only its own paths and policies, and lifetimes within the fixture's bounds."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_fixture("openbao", "--set-json", f"clients={json.dumps({'acme': {'namespace': 'acme'} | entry})}")
 
@@ -434,8 +431,7 @@ def test_a_client_entry_reaching_past_its_own_names_or_the_bounds_is_refused_at_
 
 
 def test_two_clients_naming_one_namespace_are_refused_at_the_render() -> None:
-    """A namespace's ServiceAccounts and Secrets are one client's: a second entry naming it would bind them to its own
-    policies, and read a CA the first client granted."""
+    """The second client would bind the first one's ServiceAccounts to its own policies, and read its CA."""
     clients = {"acme": {"namespace": "shared"}, "beta": {"namespace": "shared"}}
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_fixture("openbao", "--set-json", f"clients={json.dumps(clients)}")

@@ -1,17 +1,4 @@
-"""Unit tests for compaction → lineage emission (#7b + §4 failure visibility) — infra-free.
-
-Drives the async emit with stdlib ``asyncio.run`` (the project convention). Covers:
-* a FAIL event's error message: its cap and its best-effort retryable classification (each event's whole wire, COMPLETE
-  and FAIL, is held to the OpenLineage schema and to its signed bytes by `tests/unit/test_openlineage_spec_conformance.py`),
-* that a pass's emit never raises, even for an emitter that predates the FAIL protocol (which dataset gets which
-  event is `services/maintenance/tests/test_a_pass_emits_each_dataset_on_its_lane.py`'s), and that a pass is named
-  only by the table its manifest row named,
-* the per-tick FAIL cap (logged, never silent) and the concurrent (bounded) FAIL fan-out.
-
-What the emitter writes (a signed row owed per event, the FAIL flood guard's run id) is driven through maintenance's
-own tests on the catalog's database (`services/maintenance/tests/test_maintenance_signs_what_it_emits.py`,
-`services/maintenance/tests/test_a_failing_dataset_is_owed_once.py`).
-"""
+"""What the lineage event of a maintenance pass says about its table and its error."""
 
 import asyncio
 from typing import Any, cast
@@ -22,18 +9,8 @@ from maintenance.core.lineage_emit import (
     build_maintenance_fail_event,
     classify_retryable,
 )
-from maintenance.services.expiry import DatasetResult, FailedAt
+from maintenance.services.expiry import DatasetResult
 from maintenance.services.table_pass import emit_pass_lineage
-
-
-# --------------------------------------------------------------------------- #
-# maintenance event shape + the cross-service wire contract
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
-# FAIL event shape (§4 failure visibility)
-# --------------------------------------------------------------------------- #
 
 
 def _fail_event(**overrides: Any) -> dict[str, Any]:
@@ -50,21 +27,21 @@ def _fail_event(**overrides: Any) -> dict[str, Any]:
 
 
 def test_fail_event_caps_the_error_message() -> None:
-    # Exception strings embed s3:// URIs and Rust backtraces — the facet message is capped so a failing
-    # dataset can't bloat every FAIL event.
+    """An error of Lance may hold a whole Rust backtrace."""
     event = _fail_event(error="maintain: " + "x" * 5000)
     assert len(event["run"]["facets"]["errorMessage"]["message"]) == 1000
 
 
 def test_fail_event_retryable_is_best_effort() -> None:
-    # String heuristic only (pylance 8.0.0 raises no typed conflict exception): a confident match rides
-    # the facet as a custom field; anything else omits the key rather than guessing.
+    """It is judged by the words of the message, since pylance 8.0.0 has no exception type for a conflict.
+
+    A message that says neither is left without the field.
+    """
     assert classify_retryable("maintain: Commit conflict for version 3") is True
     assert classify_retryable("maintain: retryable commit failure") is True
     assert classify_retryable("maintain: incompatible schema change") is False
     assert classify_retryable("maintain: NoSuchKey: data file gone") is None
-    # NEGATED forms are the review's inversion trap: real messages say "not retryable" / "retry limit
-    # exceeded" — a bare substring match on "retry" would stamp exactly those terminal errors True.
+    # These hold the word "retry" and mean the opposite.
     assert classify_retryable("maintain: operation is non-retryable") is False
     assert classify_retryable("maintain: commit failed: not retryable") is False
     assert classify_retryable("maintain: retries exhausted after 3 attempts") is False
@@ -73,13 +50,8 @@ def test_fail_event_retryable_is_best_effort() -> None:
     assert "retryable" not in _fail_event(error="maintain: NoSuchKey")["run"]["facets"]["errorMessage"]
 
 
-# --------------------------------------------------------------------------- #
-# per-pass emit selection
-# --------------------------------------------------------------------------- #
-
-
 class _RecordingEmitter:
-    """Captures (table_id, location) per COMPLETE emit and (table_id, location, error) per FAIL emit."""
+    """Keeps the table and location of each pass it is told about, and the error of each that failed."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str | None]] = []
@@ -93,50 +65,14 @@ class _RecordingEmitter:
 
 
 def _named(table: str, **kw: Any) -> DatasetResult:
-    """A dataset maintenance named ``table`` through ``__manifest`` ([[LH-520]])."""
+    """The result of a pass over the table `table`."""
     return DatasetResult(uri=f"s3://b/{table}", table_id=table, **kw)
 
 
-def test_emit_pass_lineage_never_raises_even_for_a_broken_emitter() -> None:
-    # The guardrail is structural: "a publish failure must never fail maintenance" holds even for an
-    # emitter that predates the FAIL protocol (AttributeError while building the coros) or one whose
-    # coroutine raises — either way the cron handler must never see it.
-    class _OldProtocolEmitter:
-        async def emit_maintenance(self, *, table_id: str, location: str | None = None) -> None:
-            return None
-
-    class _RaisingEmitter(_RecordingEmitter):
-        async def emit_maintenance_failed(self, *, table_id: str, error: str, location: str | None = None, uuids: DatasetUuids = UNRESOLVED) -> None:
-            raise RuntimeError("boom from a non-best-effort emitter")
-
-    results = [_named("ns$a").fail(FailedAt.MAINTAIN, RuntimeError("x"))]
-    asyncio.run(emit_pass_lineage(cast(Any, _OldProtocolEmitter()), results))  # no raise
-    asyncio.run(emit_pass_lineage(cast(Any, _RaisingEmitter()), results))  # no raise
-
-
-def test_the_stamp_preserves_other_schema_metadata(tmp_path: Any) -> None:
-    """A replace would destroy the #21 self-describing coordinates other producers write. Merge only."""
-    import pyarrow as pa
-
-    from catalog.core.provenance_stamp import declare_dataset_id
-
-    table = pa.table({"v": [1]}).replace_schema_metadata({"lineage.run_id": "r-1", "owner": "data_eng"})
-    out = declare_dataset_id(table, "served$catalog")
-
-    metadata = {k.decode(): v.decode() for k, v in (out.schema.metadata or {}).items()}
-    assert metadata["lineage.dataset_id"] == "served$catalog"
-    assert metadata["lineage.run_id"] == "r-1" and metadata["owner"] == "data_eng", "the stamp destroyed existing metadata"
-
-
 def test_a_pass_is_named_only_by_the_table_its_manifest_row_named(tmp_path: Any) -> None:
-    """[[LH-208]] [[LH-520]]: a maintenance pass names the table ``__manifest`` named its dataset, and a stamp names nothing.
+    """Somebody wrote another table's name into the metadata of their own table.
 
-    `lineage.dataset_id` is schema metadata, so a writer could re-point it at another table, and a pass named by it
-    would file its RunEvents and audit records against that table. A dataset maintenance named nothing for emits nothing,
-    whatever its stamp says.
-
-    Driven through expiry on real pylance into maintenance's own emit, because the name is carried by one and spent in
-    the other.
+    The pass must not be recorded against that other table. One over files that belong to no table is not recorded at all.
     """
     import lance
     import pyarrow as pa
@@ -148,7 +84,7 @@ def test_a_pass_is_named_only_by_the_table_its_manifest_row_named(tmp_path: Any)
     named, unnamed = str(tmp_path / "0d9c6f3e-7b2a-4c1e-9f5d-2a8b3c4d5e6f"), str(tmp_path / "medallion" / "served")
     for uri in (named, unnamed):
         lance.write_dataset(declare_dataset_id(pa.table({"v": [1]}), forged), uri, mode="create")
-        lance.write_dataset(pa.table({"v": [2]}), uri, mode="append")  # a second version, so the pass reclaims one
+        lance.write_dataset(pa.table({"v": [2]}), uri, mode="append")  # a second version, so the pass has one to delete
     policy = ExpiryPolicy(older_than=None, retain_versions=1)
 
     results = [

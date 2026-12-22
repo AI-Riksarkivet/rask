@@ -1,107 +1,56 @@
-# The LOCAL k3s deployment's non-default choices — pass with `-f` on EVERY upgrade.
-#
-#     helm upgrade --install rask ./chart -f deploy/values-local.yaml [...]
-#     make k3s-up          # does this for you
-#
-# WHY THIS FILE EXISTS. A setting that lives only as a `--set` flag inside one make target is one path's argument, not
-# the deployment's intent: anyone who upgrades another way gets the chart defaults, which are chosen for an ARBITRARY
-# cluster and are wrong for this one. A values file is the intent, and `-f` carries it whoever runs helm.
-
-# A value the estate depends on lives in a FILE in git: `make k3s-up` composes the release's values from this file, the
-# pins file and the flags it derives, with `--reset-values`, so a value set only on the live release is dropped by the
-# next upgrade ([[XC-194]]).
+# The local k3s estate's choices, passed with `-f` on every upgrade. `make k3s-up` composes the release's values from this
+# file, the pins file and the flags it derives, with `--reset-values`: a value set only on the live release is dropped by
+# the next upgrade.
 maintenance:
-  # RECLAMATION ON, for THIS estate only — the chart default stays false and should, because
-  # `trashPurge` is the permission to make an expired drop permanently unrecoverable and no shared
-  # default should carry it. Authorised by the owner 2026-09-20 and exercised the same day: the first
-  # real run reclaimed 7 records / 75,166 bytes, exactly what three preceding dry-run ticks predicted.
-  #
-  # IT IS HERE RATHER THAN SET BY HAND because the deploy that landed this file proved the point: a
-  # `kubectl set env` enable is absent from `helm get values`, so revision 193 reverted it mid-task and
-  # the purge had to be re-armed before it could fire. A permission that disarms on every deploy is not
-  # a policy, it is a chore.
-  #
-  # The blast radius is bounded by three things that are NOT this flag: the grace window decides what
-  # is expired at all, `trashPurgeMaxPerTick` caps a tick at 25 with the remainder REPORTED as capped,
-  # and the purge only runs on a tick whose drift report is clean.
+  # Deletes an expired drop's bytes for good, so the chart's default is false.
   trashPurge: true
 
-  # [[LH-061]]'s repair half, armed on local and running for real (owner, 2026-12-12): the dry-run
-  # report of 2026-12-11 named 56 `ghost_tables`, 11 `ghost_namespaces` and 1 ghost project, every
-  # one residue of a deleted test object, and the catalog re-judges each before it ends it.
   driftRepair: true
   driftRepairDryRun: false
 
-  # [[LH-061]]'s storage tier, armed on local but DRY-RUN: 989 orphaned trash records name roots no
-  # purge tick can reach, and all 989 were measured to point at a bucket holding nothing. The pass
-  # proves that per record before removing one. `tombstoneSweepDryRun: false` is the separate act.
   tombstoneSweep: true
   tombstoneSweepDryRun: true
 
-  # [[LH-642]]: an hour's grace for an unreferenced transaction or deletion file above a table's listing floor, so a
-  # load run's residue on this estate is deleted by the next orphan check after it, where the chart's default waits
-  # Lance's seven days. Long past any commit attempt the estate makes (seconds), so no file still being written is one.
+  # An hour, so a load run's leftover files go at the next orphan check. A file still being written must be younger than
+  # this, or the check deletes it.
   orphanCheck:
     unreferencedGraceSeconds: 3600
 
-# Interactive API docs (/docs, /redoc, /openapi.json) across the release.
-#
-# ON here and OFF in the chart default, which is the split the audit asked for: a local k3s cluster is
-# where these are actually useful, and it is not reachable from anywhere. Everything the
-# Gateway route publishes keeps the closed default, because an open schema there is one anonymous GET away.
 docs:
   enabled: true
 
-# [[LH-067]] THE SECOND BUCKET'S BASE, ON THE ALLOWLIST, so the multi-base path runs on this estate: a create naming
-# `?data_base=` lays its fragments in its own directory under it ([[LH-252]]), and maintenance reclaims and purges that
-# directory ([[LH-286]]). A data base is its tables' storage on the estate's store, reached under the catalog's own
-# identity, so it names no credential; the provisioning hook creates its bucket on this store.
-#
-# LOCAL ONLY. `chart/values.yaml` keeps `dataBases: []` so the feature stays off by default; an estate
-# opts a bucket in deliberately, and the allowlist is what makes "a caller can never point a base at an
-# arbitrary bucket" true.
+# The provisioning hook creates the data base's bucket on this store.
 catalog:
-  # About an hour (0.04 days), so a recoverable drop reaches the trash purge inside one session and the
-  # purge is read back live on this estate ([[LH-518]], owner 2026-10-24). The chart's default is 7.
+  # About an hour, so a drop reaches the trash purge inside one session.
   trashGraceDays: 0.04
   multibase:
     dataBases:
       - s3://lh067-second-store/data
 
-# The telemetry chain is the platform's (ADR 0153); on a dev estate it is the observability fixture
-# (deploy/fixtures/observability, namespace `observability`), which `make k3s-up` installs first.
-# Each service exports to the fixture's Collector, the stand-in for a platform's OTLP gateway: it verifies the token every
-# export presents and routes the signals and the audit trail into GreptimeDB.
+# The observability fixture's Collector (deploy/fixtures/observability).
 observability:
   enabled: true
   export:
     endpoint: http://otel-collector.observability:4318
-# OpenFGA's tracing stays off (values.yaml `openfga.telemetry`); turned on while diagnosing, it sends to the fixture
-# Collector's OTLP/gRPC receiver.
+# OpenFGA's tracing is off; this is where it goes when somebody turns it on.
 openfga:
   telemetry:
     trace:
       otlp:
         endpoint: otel-collector.observability:4317
 
-# The bus is the platform's (ADR 0153); on a dev estate it is the nats fixture (deploy/fixtures/nats, release `nats`
-# in this namespace), which `make k3s-up` installs first, in operator mode (`nats.auth.server`, the Makefile's
-# `k3s-fixtures`): its client port serves TLS under the CA it publishes as `rask-nats-ca`, and its stand-in signer
-# admits each session user.
+# The nats fixture (deploy/fixtures/nats), which publishes its CA as the ConfigMap `rask-nats-ca`.
 nats:
   url: tls://rask-nats:4222
   ca:
     configMap: rask-nats-ca
 
-# The edge on k3s is Traefik's Gateway provider (`make k3s-install` switches it on; deploy/k3s/traefik-gateway.yaml):
-# its `traefik-gateway` in kube-system, listener `web`, the same entrypoint the node's port 80 serves. uvicorn trusts the
-# forwarded chain from the pod CIDR it runs in.
+# k3s's Traefik as the Gateway (deploy/k3s/traefik-gateway.yaml), and k3s's pod CIDR, which Traefik forwards from.
 route:
   parentRefs: [{name: traefik-gateway, namespace: kube-system, sectionName: web}]
 forwardedAllowIps: 10.42.0.0/16
 
-# The rask operator (ADR 0235) runs on this estate as its own release, `make k3s-operator` from
-# deploy/operator/values-local.yaml; this grants its ServiceAccount the estate role `operator` at the catalog.
+# The operator's own release (deploy/operator/values-local.yaml) runs as this ServiceAccount.
 operator:
   enabled: true
   serviceAccount:

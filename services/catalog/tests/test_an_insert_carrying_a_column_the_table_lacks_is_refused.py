@@ -1,11 +1,6 @@
-"""An insert carrying a column the table does not have is refused, naming the column, as a missing column is.
+"""An insert carrying a column the table does not have is refused, naming the column.
 
-`coerce_insert_arrow` selects the table's columns by name and casts each to the table's type, which keeps a browser
-client working (apache-arrow infers `float64` for every JS number). A column the table lacks has nowhere to go, and
-Lance's own append refuses one ("Append with different schema: fields did not match, unexpected=[extra]", measured on
-pylance 13.0.0), so the door refuses it too ([[LH-576]] E10f) rather than discard values a caller believes were stored.
-Code 13: the payload cannot be aligned at the door, which `test_insert_coercion_reads_the_branch_the_request_names.py`
-keeps distinct from code 20, a payload that aligns and that pylance refuses.
+The door selects the table's columns by name, so an extra one would be dropped while the caller believes it was stored.
 """
 
 from pathlib import Path
@@ -23,8 +18,6 @@ from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import BODY_LIMIT, door_table
 
-
-lance = pytest.importorskip("lance")
 
 TABLE_ID = ["db", "rows"]
 SCHEMA = pa.schema([pa.field("id", pa.int64()), pa.field("s", pa.string())])
@@ -47,7 +40,7 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
 
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
-    """The table as a door acts on it, resolved on ``ns``."""
+    """The table as a door acts on it, resolved on `ns`."""
     return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
 

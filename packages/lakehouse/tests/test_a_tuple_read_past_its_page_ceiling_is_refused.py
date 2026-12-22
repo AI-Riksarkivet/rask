@@ -1,11 +1,6 @@
-"""A read of one object's or one subject's tuples that reaches its page ceiling with a cursor outstanding is refused, never
-answered short.
+"""A read of the grants on an object or of a subject that reaches its page ceiling fails instead of answering short.
 
-Every reader that pages to the end hands its caller "all of them": a revoke deletes exactly what it was handed, and a
-converge takes back what it read as undeclared. A short answer is indistinguishable from a whole one, so the ceiling
-(which exists so a cursor that never ends cannot spin a request) ends the read as an outage. The store's census has no
-ceiling (`test_the_census_counts_a_store_of_any_size.py`). Driven on a real OpenFGA with the page and the ceiling set
-small.
+A revoke deletes exactly what such a read hands it, so a short answer would leave grants in place unnoticed.
 """
 
 import asyncio

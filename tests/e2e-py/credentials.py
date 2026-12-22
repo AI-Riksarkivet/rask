@@ -1,10 +1,7 @@
-"""Each credential a live run hands the suites, read from the file the run wrote it to ([[XC-202]]).
+"""The credentials a live run hands the suites, each read from a file of its own.
 
-A runner (`scripts/e2e_live.sh`, `scripts/e2e_stack.sh`) writes every credential to a file of its own in a directory only
-its user reads, and exports nothing but that directory, as `LANCE_E2E_CREDENTIALS`. So no key pair, token or secret
-sits in a suite's environment, which every process the run starts inherits and anything that can read the run's
-`/proc` entries can list. A credential the run did not supply reads as the caller's default, and the suite that needs
-it skips or fails by its own rule.
+The runner (`scripts/e2e_live.sh`, `scripts/e2e_stack.sh`) writes them to a directory only its user can read and exports
+that directory's name. A secret in the environment would reach every process the run starts.
 """
 
 import os
@@ -19,16 +16,15 @@ _DIRECTORY_VARIABLE = "LANCE_E2E_CREDENTIALS"
 class Credential(StrEnum):
     """A credential a runner may write, by the name of its file."""
 
-    #: A TokenRequest for the suites' own store identity, `rask-e2e-suites`, at the audience the store trusts; a suite
-    #: exchanges it at the store's STS for a session under that identity's policy (`correctness.store_options`).
+    #: A token of the suites' own store identity, which the store's STS exchanges for a session (`store_identity`).
     STORE_TOKEN = "store-token"
-    #: A bearer of the estate's admin, who administers the scenario's project.
+    #: A bearer of the estate's admin.
     TOKEN = "token"
-    #: The secret of the confidential sign-in client the live lanes' password grant presents.
+    #: The secret of the sign-in client the password grant presents.
     DEX_SECRET = "dex-secret"
-    #: A `rask-openfga` TokenRequest for the model hook's ServiceAccount; it expires, so its readers re-read the file.
+    #: The OpenFGA model hook's ServiceAccount token. It expires during a run, so read the file again for each use.
     FGA_TOKEN = "fga-token"
-    #: A TokenRequest for the console's ServiceAccount, which no tuple names, at the catalog's own door audience.
+    #: The console's ServiceAccount token for the catalog's audience. That account is granted nothing.
     SERVICE_TOKEN = "service-token"
 
 

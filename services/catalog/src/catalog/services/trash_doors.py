@@ -1,15 +1,13 @@
-"""What the trash doors share: how long a drop stays recoverable, which trashed object an undrop restores, and which
-record no undrop restores. Where it re-attaches a table is ``table_objects.relative_location``, the rule every
-re-registration shares.
+"""How long a drop can be undone, and which dropped object an undrop restores.
 
-A trash door stays addressed by name (ADR 0173 §9, [[LH-525]]). A name is free again the moment its object is
-dropped, so several trashed objects may have held one, each its own uuid with its own grants and records: an undrop
-restores exactly the one its caller names, and asks which when the name leads to several.
+A name is free as soon as its object is dropped, so several dropped objects may have held one name, each with its own uuid
+and grants. An undrop restores exactly one of them.
 """
 
 import uuid
 
-from lance_namespace import InvalidInputError, InvalidTableStateError
+from lance_namespace import InvalidTableStateError
+from pydantic import BaseModel, ConfigDict
 
 from catalog.core.config import Settings
 from catalog.schemas import TrashEntry
@@ -19,10 +17,9 @@ from lakehouse.records.trash import TrashRecord
 
 
 def entry(record: TrashRecord) -> TrashEntry:
-    """What a trash door answers about ``record``: the object, the name it held, its deadline and which side of it.
+    """`record` as a trash door answers it.
 
-    ``expired`` reads the deadline by :meth:`lakehouse.records.trash.TrashRecord.past_deadline`, the rule the undrop refuses by and maintenance releases
-    the grants by (ADR 0146), so a listing never calls a drop recoverable that the undrop refuses.
+    `expired` comes from the check the undrop refuses by, so a listing never shows as recoverable what the undrop refuses.
     """
     return TrashEntry(
         kind=record.kind,
@@ -36,63 +33,50 @@ def entry(record: TrashRecord) -> TrashEntry:
     )
 
 
-def listing_key(record: TrashRecord) -> str:
-    """Where ``record`` sorts in a trash listing, and the page token that resumes after it: its name, then its uuid.
+class ListingKey(BaseModel):
+    """The dropped object a page of a trash listing resumes after."""
 
-    A name can lead to several trashed objects, so the name alone is no cursor; the uuid makes each key one object's. No
-    name holds a control character or an edge space (``identifiers.require_names``), so the space parts the two.
-    """
-    return f"{record.id} {record.uuid}"
+    model_config = ConfigDict(frozen=True)
 
+    name: str
+    uuid: uuid.UUID
 
-def listing_after(token: str) -> tuple[str, uuid.UUID]:
-    """The name and uuid the page token ``token`` resumes a trash listing after (:func:`listing_key`).
-
-    Raises:
-        InvalidInputError: ``token`` is no key a trash listing gave.
-    """
-    name, _, key = token.rpartition(" ")
-    if "\x00" in name:
-        # No stored name holds a NUL, and Postgres text cannot carry one: the token was not this listing's.
-        raise InvalidInputError("page_token is no token this listing gave")
-    try:
-        return name, uuid.UUID(key)
-    except ValueError as exc:
-        raise InvalidInputError(f"page_token {token!r} is no token this listing gave") from exc
+    @classmethod
+    def of(cls, record: TrashRecord) -> ListingKey:
+        """The key of `record`."""
+        return cls(name=record.id, uuid=uuid.UUID(record.uuid))
 
 
 async def drop_grace_days(database: Database, settings: Settings, segments: list[str]) -> float:
-    """The days a recoverable drop of the object ``segments`` names stays recoverable, 0 for a destroying drop.
+    """The days a drop of the object `segments` names stays recoverable; 0 means the drop destroys it.
 
-    Its warehouse's delete profile, else the estate's grace period (ADR 0146), read at the drop: the trash record stamps
-    the deadline, so a profile changed later shortens no window already open.
+    It is the warehouse's delete profile, else the estate's grace period. The trash record keeps the deadline, so a later
+    change of the profile does not move it.
     """
     async with database.reading() as session:
         return await warehouses.grace_days_under(session, segments, estate=settings.trash_grace_days)
 
 
-def the_one_to_restore(records: list[TrashRecord], *, kind: str, name: str) -> TrashRecord:
-    """The one trash record among ``records`` an undrop of ``name`` restores.
+def the_one_named(records: list[TrashRecord], *, kind: str, name: str, act: str) -> TrashRecord:
+    """The only record among `records`, all dropped under `name`. `act` is the request's verb, for the error's text.
 
     Raises:
-        InvalidTableStateError: Several trashed objects held the name; the answer lists each one's uuid and deadline,
-            and ``?uuid=`` names one.
+        InvalidTableStateError: Several dropped objects held the name. The message lists each uuid and deadline.
     """
     if len(records) == 1:
         return records[0]
     listed = "; ".join(f"{record.uuid} (dropped {record.dropped_at.isoformat()}, recoverable until {record.expires_at})" for record in records)
-    raise InvalidTableStateError(f"{len(records)} dropped {kind}s held the name {name!r}: {listed}. Name the one to undrop with ?uuid=<uuid>.")
+    raise InvalidTableStateError(f"{len(records)} dropped {kind}s held the name {name!r}: {listed}. Name the one to {act} with ?uuid=<uuid>.")
 
 
 def require_its_own_parent(record: TrashRecord, *, standing: str | None, name: str) -> None:
-    """Refuse restoring ``record`` into a namespace other than the one it was dropped from.
+    """Refuse to restore `record` into another namespace than the one it was dropped from.
 
-    A record keeps its namespace's uuid at the drop. Once that namespace is dropped too, its name is free, and another
-    namespace created there is another uuid with its own owner: restoring into it would attach the trashed object
-    under a namespace its caller was never granted a create on, while its grants still name its own.
+    That namespace may have been dropped too, and another created under its name with an owner of its own. Restoring into it
+    would put the object in a namespace whose owner never let the caller create there.
 
     Raises:
-        InvalidTableStateError: The live namespace at the parent's name is not the one the object was dropped from.
+        InvalidTableStateError: `standing`, the uuid of the namespace at the parent's name, is not the one it was dropped from.
     """
     dropped_from = record.namespace_uuid
     if dropped_from is not None and standing is not None and standing != dropped_from:
@@ -100,15 +84,13 @@ def require_its_own_parent(record: TrashRecord, *, standing: str | None, name: s
 
 
 def require_restorable(record: TrashRecord, *, name: str) -> None:
-    """Refuse restoring a record whose drop is final: a residue record, or one past its deadline.
+    """Refuse to restore a record whose drop is final.
 
-    A residue record names bytes a destructive drop left for the purge to delete: its table was destroyed, not trashed,
-    its row is gone and some of its objects may be too, so nothing an undrop re-attaches there is the table that was
-    dropped ([[LH-532]]). Past ``expires_at`` the drop is DropTable's, its data deleted asynchronously by the purge, so
-    no undrop restores it even while its bytes stand (ADR 0146).
+    A residue record names bytes that a destructive drop left for the purge, and some may be gone already. Past its deadline a
+    drop is final even while the bytes still stand (ADR 0146).
 
     Raises:
-        InvalidTableStateError: ``record`` is a residue record, or its grace period has ended.
+        InvalidTableStateError: `record` is a residue record, or its grace period has ended.
     """
     if record.is_residue:
         raise InvalidTableStateError(f"cannot undrop {name!r}: a destructive drop left its bytes for the purge to delete, not for an undrop")

@@ -1,11 +1,8 @@
-"""A commit's or a lifecycle change's run id is derived, not stored: a finish, a retry or a replica after a deploy derives
-it again and must reach the id the first announcement carried, or lineage records one change as two runs. The ids below
-are what the derivation gives (version and variant bits set by hand), a commit's from its version and its transaction's
-uuid, so a change to the derivation that moves any id fails here.
+"""A commit's or a lifecycle change's run id is derived each time it is announced.
 
-The pins hold from the release whose commit id first named the transaction's uuid on (docs/COMMIT-EVENTS.md § Run ids
-across releases). The upgrade to that release is the one bound: a commit the previous release announced, and whose
-record of announcement it lost, is announced again by the new release under the new derivation, so under a second id."""
+A retry, or a replica after a deploy, must derive the id the first announcement carried, or lineage records one change as
+two runs. So these ids never change (`docs/COMMIT-EVENTS.md`, "Run ids across releases").
+"""
 
 from collections.abc import Callable
 
@@ -15,7 +12,7 @@ from catalog.core.commit_ids import commit_run_id, lifecycle_run_id
 
 
 KEY = b"k" * 32
-#: The transaction uuid of the example transaction file in ``lance_docs/lance/format/table/layout.md``.
+#: The transaction uuid of the example transaction file in Lance's table layout document.
 TRANSACTION = "550e8400-e29b-41d4-a716-446655440000"
 
 

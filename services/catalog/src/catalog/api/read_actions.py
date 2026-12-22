@@ -1,37 +1,29 @@
-"""Which actions only read: the one list the authorization router and the read-only window both judge by.
+"""Which actions only read, for the authorization router, the read-only mode and the signing gate.
 
-The Lance Namespace grammar puts the operation in the path (``POST /v1/<object>/{id}/<action>``), so a read arrives as
-a POST and is told from a write by the last segment of the route it matches. The router asks which rung an action takes
-(:mod:`catalog.api.authz`); the read-only window and the signing gate ask whether it writes
-(:mod:`catalog.api.maintenance_mode`). Both read the data and metadata sets here, so a spec action the router gives a
-reader's rung is one the window serves; the vend door alone differs, a read to the window at its read tier only.
+A Lance Namespace read is a POST (`POST /v1/<object>/{id}/<action>`), so only the route's last segment tells it from a
+write.
 """
 
 from typing import Final
 
 
-#: The actions that read a table's or a namespace's DATA: rows, or the means to read them. ``credentials`` is the vend
-#: door, a data read at its read tier alone. ``changes`` is every row a table ever received, in order. ``explain_plan``
-#: and ``analyze_plan`` take the rung their query would: analyze runs it, and a filter it is handed answers a yes/no
-#: about the values.
+#: The actions that read rows, or hand out the means to. `explain_plan` and `analyze_plan` are here because analyze runs
+#: its query, and a filter answers a yes or no about the values. `credentials` reads data at its read tier only.
 DATA_READ_ACTIONS: Final = frozenset({"query", "count_rows", "credentials", "blobs", "changes", "explain_plan", "analyze_plan"})
 
-#: The actions that read METADATA: what an object is, never its rows. ``version`` is a tag's version
-#: (``tags/version``); ``tasks`` is what is scheduled against an object; ``history`` is the commit log, what changed
-#: and when; ``upstream``, ``downstream`` and ``provenance`` are a table's lineage, each other table in the answer judged
-#: at the door on its own uuid.
+#: The actions that read metadata and never rows. `version` is a tag's version (`tags/version`). The lineage actions
+#: `upstream`, `downstream` and `provenance` judge every other table they name in their handlers.
 META_READ_ACTIONS: Final = frozenset({"describe", "exists", "list", "stats", "version", "tasks", "history", "upstream", "downstream", "provenance"})
 
-#: rask's management reads, served as POST in the same grammar, which take a rung of their own at their doors: the
-#: estate FGA workbench's derivations, a caller's own permissions, a decision, a maintenance preview, and the principal
-#: search and names, each a POST so the text searched or the keys asked ride no query string.
+#: The management API's reads, each with a rung of its own. The principal search and names are POSTs so that what is
+#: searched for stays out of the query string.
 MANAGEMENT_READ_ACTIONS: Final = frozenset(
     {"my-permissions", "check", "graph", "preview", "list-objects", "list-users", "expand", "simulate", "search", "names"}
 )
 
-#: The route a table's credential is vended on. It reads at the read tier and writes at any other, which rides its
-#: query; a route that merely ends in the same word (a trashed table's reclaim session) is not it.
+#: The route a table's credential is vended on: a read at the read tier and a write at any other, the tier being in the
+#: query. Compare the whole route, since a trashed table's reclaim session ends in the same word.
 TABLE_VEND_ROUTE: Final = "/management/v1/table/{id}/credentials"
 
-#: Every action that only reads, the vend door aside (its tier decides).
+#: Every action that only reads, but for `credentials`, which its tier decides.
 READ_ACTIONS: Final = (DATA_READ_ACTIONS | META_READ_ACTIONS | MANAGEMENT_READ_ACTIONS) - {"credentials"}

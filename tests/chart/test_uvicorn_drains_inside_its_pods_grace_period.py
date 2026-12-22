@@ -16,13 +16,21 @@ What uvicorn does with the flag once the drain has handed it SIGTERM is proven a
 """
 
 import re
+import select
+import socket
 import subprocess
-from collections.abc import Callable
+import sys
+import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 import yaml
 
+from tests.chart import chart_render
 from tests.chart.chart_render import DEFAULT_ARGS, OBSERVABILITY_ARGS, OBSERVABILITY_SETS, REPO, containers, render, render_text
+from tests.loopback import free_ports
 
 
 _FLAG = "--timeout-graceful-shutdown="
@@ -131,7 +139,6 @@ def test_a_lifecycle_that_leaves_no_drain_refuses_to_render(lifecycle: dict[str,
     assert refusal in refused.value.stderr, refused.value.stderr
 
 
-#: The init the image the product chart runs uvicorn from declares as its ENTRYPOINT (`.docker/rest-catalog.dockerfile`).
 #: What a uvicorn container's command line begins with: uvicorn itself, or the tracer that execs it.
 _LAUNCHERS = {"uvicorn", "opentelemetry-instrument"}
 
@@ -159,6 +166,82 @@ def test_every_uvicorn_runs_under_its_images_init_never_as_its_containers_pid_1(
 
     assert found, "no container runs uvicorn, so this gate checks nothing"
     assert {where: shape for where, shape in found.items() if shape[0] is not None or shape[1] not in _LAUNCHERS} == {}
+
+
+#: An app that answers every request 200, as a module that names it and one uvicorn calls for it with `--factory`.
+_ANSWERS_200 = """
+async def app(scope, receive, send):
+    if scope["type"] == "http":
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"0")]})
+        await send({"type": "http.response.body"})
+
+def create_app():
+    return app
+"""
+
+_SERVER_STARTS_SECONDS = 30
+
+
+@contextmanager
+def _served_as_rendered(container: dict, directory: Path) -> Generator[int]:
+    """`_ANSWERS_200` served by the uvicorn command line `container` renders, its own app and address replaced; yields the port."""
+    (directory / "answers.py").write_text(_ANSWERS_200)
+    [port] = free_ports(1)
+    argv = container["args"][container["args"].index("uvicorn") :]
+    target = chart_render.uvicorn_target(container)
+    app = "answers:create_app" if "--factory" in argv else "answers:app"
+    replaced = [app if part == target else part for part in argv if not part.startswith(("--host=", "--port="))]
+    command = [sys.executable, "-m", *replaced, "--host=127.0.0.1", f"--port={port}", f"--app-dir={directory}"]
+    server = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + _SERVER_STARTS_SECONDS
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except ConnectionRefusedError:
+                assert server.poll() is None and time.monotonic() < deadline, f"uvicorn did not serve: {command}"
+                time.sleep(0.05)
+        yield port
+    finally:
+        server.kill()
+        server.wait()
+
+
+def _answer_to_a_header(port: int, *, size: int, ends: bool) -> bytes:
+    """The status line a server on `port` answers one request whose header grows to `size` bytes, sent until it answers,
+    or nothing where it keeps the connection open and says nothing; the header `ends` once it is sent whole, or never."""
+    piece = b"a" * 4096
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+        client.sendall(b"GET / HTTP/1.1\r\nhost: x\r\nconnection: close\r\nx-long: ")
+        for _ in range(size // len(piece)):
+            client.sendall(piece)
+            if select.select([client], [], [], 0.02)[0]:
+                break
+        else:
+            client.sendall(b"\r\n\r\n" if ends else b"")
+        try:
+            answered = b"".join(iter(lambda: client.recv(65536), b""))
+        except TimeoutError:
+            return b""
+    return answered.split(b"\r\n", 1)[0]
+
+
+def test_every_uvicorn_refuses_a_header_past_64_kib_while_it_still_arrives(tmp_path: Path) -> None:
+    """A header is held in memory until it ends, before any door is asked who sends it, so a server that waits for the
+    end lets anyone who reaches the pod fill it. Each server the chart starts answers and closes once it holds 64 KiB of
+    one, and takes one of 48 KiB whole: a person's token names every group they are in."""
+    answers = {}
+    for workload, name, container in containers(render(*_overlay({}))):
+        if _runs_uvicorn(container):
+            with _served_as_rendered(container, tmp_path) as port:
+                answers[f"{workload}/{name}"] = (
+                    _answer_to_a_header(port, size=48 * 1024, ends=True),
+                    _answer_to_a_header(port, size=1024 * 1024, ends=False),
+                )
+
+    refused_unfinished = (b"HTTP/1.1 200 OK", b"HTTP/1.1 400 Bad Request")
+    assert answers == {"Deployment/rask-catalog/catalog": refused_unfinished, "Deployment/rask-issuer-mirror/mirror": refused_unfinished}
 
 
 def test_every_deployment_keeps_each_pod_serving_until_its_replacement_is_ready() -> None:

@@ -1,10 +1,6 @@
-"""The audit and the daily scan hand the reconciler what they read, and the scan's purge consumes the report it produced.
+"""What the hourly audit and the daily scan do around the drift report, which is faked here.
 
-`test_reconcile_report.py` drives `reconcile()` directly, so it stays green for a reconciler handed nothing: with no grant
-census four of its seven categories would report UNAVAILABLE in production while every unit test passed. These pin the
-audit's WIRING instead of the logic (`maintenance.services.audit.run_audit`): the census it hands the reconciler, the
-report its purge is gated on, and a missing client degrading rather than failing. One audit runs at a time because its
-task is one subject on the work queue, which the queue's own lane proves on a real broker.
+An audit that hands the reconciler no list of grants still completes, with most of its report marked unavailable.
 """
 
 import logging
@@ -33,9 +29,7 @@ from maintenance.services.reconcile import GrantCensusReader, Reconciled, Reconc
 from tests import seeding
 
 
-#: These stubs return the real model: a hand-rolled mirror of the report must be edited whenever the thing it doubles
-#: grows, and so eventually is not. Any fixed stamp: the audit never reads it, and a clock would make this
-#: non-deterministic.
+#: Any fixed time will do, since the audit never reads it.
 _CHECKED_AT = "2026-09-16T14:30:00+00:00"
 
 
@@ -44,8 +38,8 @@ def _settings(**over: Any) -> MaintenanceSettings:
 
 
 class _Reconciler:
-    """`reconcile` and `reconcile_walking`, each with its real signature: each call's arguments kept with which of the
-    two was asked, and a report of its own answered to each, built from stores that read nothing."""
+    """Stands in for `reconcile` and `reconcile_walking`, with their signatures. It keeps each call's arguments and answers
+    each with a new empty report."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
@@ -80,7 +74,7 @@ class _Reconciler:
 
 
 class _Purger:
-    """`purge_expired_trash` with its real signature: the report each call was handed kept."""
+    """Stands in for `purge_expired_trash`, with its signature, and keeps the report each call was given."""
 
     def __init__(self) -> None:
         self.reports: list[ReconcileReport] = []
@@ -100,33 +94,27 @@ class _Purger:
 
 
 def _the_hourly_audit(settings: MaintenanceSettings, maintenance: OpenedPool) -> dict[str, Any]:
-    """One hourly audit on the loop maintenance's pool runs on, as the worker runs the audit's task."""
-    return maintenance.run(audit.run_audit, settings, queue=None)
+    """One hourly audit, on the loop that maintenance's database pool runs on."""
+    return maintenance.run(audit.run_audit, settings, queue=None, control=NoopControlEmitter())
 
 
 def _the_daily_scan(settings: MaintenanceSettings, maintenance: OpenedPool) -> dict[str, Any]:
-    """One daily scan on the loop maintenance's pool runs on, as the worker runs the scan's task."""
+    """One daily scan, on the loop that maintenance's database pool runs on."""
     return maintenance.run(audit.run_scan, settings, control=NoopControlEmitter())
 
 
-# --------------------------------------------------------------------------- #
-# the clients — optional by design, so a missing one degrades rather than fails
-# --------------------------------------------------------------------------- #
-
-
 def test_the_audit_hands_the_reconciler_the_catalogs_grant_census(opened_maintenance_pool: OpenedPool, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The wiring itself: the audit reads OpenFGA through the catalog's grant census, maintenance holding no OpenFGA
-    credential ([[XC-084]]). Asserted because the failure mode is silent — an audit that quietly passes no census
-    produces a report that is entirely 'unavailable' and still completes. The bucket-listing client is NOT handed
-    over: the reconciler builds it per run with the key pair in force ([[XC-082]]), where one built at boot would list
-    with a key the store has since replaced."""
+    """Maintenance has no credential for OpenFGA, so it reads the grants through the catalog.
+
+    It hands over no client for listing buckets, since one built when the process started may hold a key that the store has
+    replaced.
+    """
     reconciler = _Reconciler()
     reconciler.stand_in(monkeypatch)
     settings = _settings()
 
     out = _the_daily_scan(settings, opened_maintenance_pool)
 
-    # The purge's key rides on every scan's payload; with the purge off it says it did not run.
     assert (out["total"], out["trash_purge"]["enabled"], out["trash_purge"]["ran"]) == (0, False, False)
     call = reconciler.calls[-1]
     assert call["grants"] is not None, "the scan handed the reconciler no grant census"
@@ -143,47 +131,24 @@ def test_only_the_daily_scan_walks_storage_and_purges(
     run: Callable[[MaintenanceSettings, OpenedPool], dict[str, Any]],
     scans_and_purges: bool,
 ) -> None:
-    """The walk lists every bucket's directories, so it runs daily (owner, 2026-11-09), and the purge with it: its gate
-    takes only a report whose own run walked storage. The hourly audit asks the reconciler for no walk and runs no
-    purge."""
+    """Listing every bucket's directories is too much work for each hour, and the purge needs a report that did it."""
     reconciler, purger = _Reconciler(), _Purger()
     reconciler.stand_in(monkeypatch)
     monkeypatch.setattr(audit, "purge_expired_trash", purger)
 
     out = run(_settings(), opened_maintenance_pool)
 
-    assert ([call["walk"] for call in reconciler.calls], len(purger.reports), "trash_purge" in out) == (
-        [scans_and_purges],
-        int(scans_and_purges),
-        scans_and_purges,
-    )
-
-
-def test_the_purge_consumes_the_report_its_own_audit_produced(opened_maintenance_pool: OpenedPool, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The gate is "the drift report ran clean", so the object it reads must be the one just produced.
-
-    A purge fed a stored or previous report certifies a state that no longer exists — the estate could
-    have drifted in between, and the whole permission model rests on the two being the same audit. Pinned
-    by identity, which is the only way to state it that a later refactor cannot quietly weaken.
-    """
-    reconciler, purger = _Reconciler(), _Purger()
-    reconciler.stand_in(monkeypatch)
-    monkeypatch.setattr(audit, "purge_expired_trash", purger)
-
-    out = _the_daily_scan(_settings(), opened_maintenance_pool)
-
-    assert purger.reports[-1] is reconciler.reports[-1], "the purge read a report this scan did not produce"
-    # The purge key rides on the scan's payload; its CONTENT is `test_trash_purge.py`'s subject, so this asserts only
-    # that the real report reached the payload un-run.
-    assert out["trash_purge"]["ran"] is False
+    assert ([call["walk"] for call in reconciler.calls], "trash_purge" in out) == ([scans_and_purges], scans_and_purges)
+    # Compared by identity: an equal but older report could have the purge act on what is no longer true.
+    purged_on = [id(report) for report in purger.reports]
+    assert purged_on == ([id(reconciler.reports[-1])] if scans_and_purges else [])
 
 
 def test_the_audit_asks_the_catalog_to_finish_every_clones_ending_it_lists(
     opened_maintenance_pool: OpenedPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A clone's tag a door could not release is released by the catalog, asked by the audit for each ending the catalog
-    lists (ADR 0198 §1): maintenance's store policy writes no source's tags. A refusal is reported by the ending's id and
-    never stops the audit."""
+    """A clone holds a tag on its source table. When the clone ends and the tag could not be released, the catalog keeps a
+    record of it, and only the catalog may write the tag. One refusal must not stop the audit."""
     _Reconciler().stand_in(monkeypatch)
     catalog = "http://catalog.test"
     settings = _settings(catalog_url=catalog).model_copy(update={"control_root": str(tmp_path)})
@@ -203,13 +168,13 @@ def test_the_audit_asks_the_catalog_to_finish_every_clones_ending_it_lists(
 
 
 class _HoldingQueue:
-    """What the queue holds, as the audit reads it, and the tasks it is handed, with `TaskQueue`'s signatures."""
+    """A queue with `TaskQueue`'s signatures that already holds `holding`, and keeps the tasks it is given."""
 
     def __init__(
         self, holding: dict[tuple[str, str], set[str]], *, takes: int | None = None, then: type[QueueUnavailableError] = QueueUnreachableError
     ) -> None:
         self._holding = holding
-        #: How many publishes the bus takes before each later one ends as ``then``; every one when ``None``.
+        #: How many tasks the bus takes before it raises `then` for each later one. `None` takes them all.
         self._takes = takes
         self._then = then
         self.queued: list[Task] = []
@@ -232,16 +197,16 @@ class _HoldingQueue:
 def test_the_audit_queues_what_neither_a_schedule_nor_the_queue_holds(
     opened_maintenance_pool: OpenedPool, catalog_database: PostgresDatabase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The backstop for every lost announcement: a table whose claim no schedule or task holds gets a pass, a trashed
-    object none holds gets its task, namespaces included, and a trashed table gets no pass, since its trash task decides.
-    A table holding no orphan check gets one, held within a day at the floor's interval, and a trashed table none. An
-    object already released gets no task: its task would end holding nothing, and be queued again by every audit. What a
-    destroying drop left, released or not, gets one: only its task deletes its bytes."""
+    """An announcement may be lost, and with it the task it asked for. The audit finds what has no task and queues one.
+
+    A trashed table gets its trash task and no pass. An object already released gets none, or every audit would queue it
+    again. What a destroying drop left gets one even when released, since only that task deletes its bytes.
+    """
 
     _Reconciler().stand_in(monkeypatch)
     settings = _settings().model_copy(update={"control_root": str(tmp_path)})
     names = ("scheduled", "queued", "lost", "trashed", "released", "destroyed")
-    # Spelled as maintenance names a table's location from its row (`lakehouse.lancekit.base_refs.key_uri`).
+    # Spelled as `lakehouse.lancekit.base_refs.key_uri` names a table's location from its row.
     tables = {name: (str(uuid4()), f"file://{tmp_path}/{name}") for name in names}
     for name, (table_uuid, location) in tables.items():
         seeding.put_table(catalog_database.url, table_uuid, name=f"db${name}", location=location)
@@ -262,7 +227,7 @@ def test_the_audit_queues_what_neither_a_schedule_nor_the_queue_holds(
     )
     before = datetime.now(UTC)
 
-    out = opened_maintenance_pool.run(audit.run_audit, settings, queue=cast(TaskQueue, queue))
+    out = opened_maintenance_pool.run(audit.run_audit, settings, queue=cast(TaskQueue, queue), control=NoopControlEmitter())
 
     lost_uuid, lost_at = tables["lost"]
     queued_uuid, queued_at = tables["queued"]
@@ -290,13 +255,12 @@ def _three_tables_no_task_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 def test_an_audit_the_bus_stops_answering_says_what_it_left_and_ends(
     opened_maintenance_pool: OpenedPool, catalog_database: PostgresDatabase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """No answer says nothing of the stream, and a failed audit is delivered again and run whole, its reconcile and its
-    repairs included. So the audit says what it left unqueued and ends: the next hour's finds it holding nothing still."""
+    """A failed audit would run again from the start. So it ends here, and the next hour's audit queues what is left."""
     settings = _three_tables_no_task_holds(tmp_path, monkeypatch, catalog_database.url)
     queue = _HoldingQueue({}, takes=1)
 
     with caplog.at_level(logging.WARNING, logger="maintenance.services.audit"):
-        out = opened_maintenance_pool.run(audit.run_audit, settings, queue=cast(TaskQueue, queue))
+        out = opened_maintenance_pool.run(audit.run_audit, settings, queue=cast(TaskQueue, queue), control=NoopControlEmitter())
 
     assert (out["unscheduled"], len(queue.queued)) == ({"tables": 1, "trash": 0, "checks": 0}, 1)
     assert [r.getMessage() for r in caplog.records if r.getMessage().startswith("maintenance_unscheduled")] == [
@@ -308,10 +272,9 @@ def test_an_audit_the_bus_stops_answering_says_what_it_left_and_ends(
 def test_an_audit_the_bus_refuses_fails_so_its_page_fires(
     opened_maintenance_pool: OpenedPool, catalog_database: PostgresDatabase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A refusal is the bus answering, and it answers the same next hour: the audit not completing is what pages for a
-    backstop that queues nothing."""
+    """The bus would refuse again in an hour, so somebody must be told. The alert fires on an audit that does not complete."""
     settings = _three_tables_no_task_holds(tmp_path, monkeypatch, catalog_database.url)
     queue = _HoldingQueue({}, takes=1, then=QueueUnavailableError)
 
     with pytest.raises(QueueUnavailableError):
-        opened_maintenance_pool.run(audit.run_audit, settings, queue=cast(TaskQueue, queue))
+        opened_maintenance_pool.run(audit.run_audit, settings, queue=cast(TaskQueue, queue), control=NoopControlEmitter())

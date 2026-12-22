@@ -3,28 +3,10 @@
 Proving the auth plane at startup, and surfacing the verdict on a condition rather than discovering it on the first
 request, is a separate question; this one is the defect underneath it.
 
-THREE CONFIGURATION FAULTS WERE CHARGED TO THE CALLER. `OIDCVerifier.verify` maps only
-``(jwt.PyJWTError, jwt.PyJWKClientError, ValidationError)`` to `UnauthenticatedError`, and the
-discovery fetch does not happen inside that mapping at all — `_provider_for` resolves (and therefore
-fetches) BEFORE the try block. So an unreachable issuer (`httpx.ConnectError`), a discovery path that
-answers non-2xx (`raise_for_status`) and a discovery document whose `issuer` disagrees with the
-configured one all escape as something the door never classified.
-
-WHAT THAT PRODUCED at the door (`door_caller.caller_of`), whose handler is
-``except Exception: audit("authn", FAILURE, reason="invalid_token"); raise``:
-
-  * the AUDIT TRAIL records `invalid_token` against a real subject — the estate's evidence of who was
-    refused and why, asserting that a caller presented a bad bearer when the bearer was never read;
-  * the CALLER gets a 500, because an `httpx` error is no error the problem handlers map to a refusal.
-
-Both are wrong in the same direction: an outage in the estate's own configuration is reported as the
-user's mistake, which hides the outage and slanders the user. N failed requests during an IdP blip
-write N false `invalid_token` records.
-
-THE VOCABULARY ALREADY EXISTED ONE BRANCH ABOVE. `door_caller.py` audits a MISSING verifier as
-`verifier_unavailable` and answers `ServiceUnavailableError` (503). A verifier that exists but cannot
-reach its issuer is the same fact arriving later, so it gets the same reason and the same status —
-this adds no vocabulary, it stops one path from bypassing it.
+`door_caller.py` audits a MISSING verifier as `verifier_unavailable` and answers `ServiceUnavailableError` (503). A
+verifier that exists but cannot reach its issuer is the same fact arriving later, so it gets the same reason and the
+same status: charged to the token, every request of an outage would leave a record that its caller presented a bad
+bearer when the bearer was never read.
 
 THE ISSUER MISMATCH GOES WITH THEM, and that is the one worth arguing. It reads like a security
 refusal ("defends against a tampered discovery doc") and it is — but it is a statement about the
@@ -61,10 +43,10 @@ def _unverified_token() -> str:
 
 
 def _discovery_document(monkeypatch: pytest.MonkeyPatch, **document: object) -> None:
-    def _serve(self: httpx.Client, url: str, **_kw: object) -> httpx.Response:
-        return httpx.Response(200, json={"issuer": ISSUER, "jwks_uri": f"{ISSUER}/jwks", **document}, request=httpx.Request("GET", url))
+    async def _serve(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"issuer": ISSUER, "jwks_uri": f"{ISSUER}/jwks", **document})
 
-    monkeypatch.setattr(httpx.Client, "get", _serve)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _serve)
 
 
 def test_a_discovery_document_advertising_an_http_key_set_is_service_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:

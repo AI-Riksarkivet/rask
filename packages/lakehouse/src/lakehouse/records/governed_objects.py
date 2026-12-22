@@ -1,13 +1,8 @@
-"""A governed table's or namespace's own row in the catalog's database (``rask.governed_objects``, ADR 0230 §1).
+"""The row of a table or a namespace in the catalog's database (`rask.governed_objects`), keyed by its uuid.
 
-One row an object, keyed by the uuid the catalog minted for it (ADR 0173 §8): a rename keeps the row, and the object's
-ending deletes it. EVERY TABLE HAS ONE from the door that brings it into being until its ending, and the row is the
-table's location claim: the path it is the one table at, the name ``__manifest`` holds it under, and the step a request
-owes while a change of that name is under way (``rask.data_directories`` rows are the claims on its data directories,
-deleted with it). A NAMESPACE'S ROW IS WRITTEN by the first change that needs one (an arm of the protection, a drop, a
-label's attach, a cascade's fence), and a namespace with no row is live and unprotected (ADR 0230 §13). An undrop returns the row to a live object's rather
-than deleting it. ``dropped_as`` is the name a trashed object held when it was dropped, which an undrop addressed by name
-finds it by. The catalog writes the row and maintenance reads it.
+A rename keeps the row. A dropped object keeps it too, until its bytes and records are deleted. Every table has a row,
+which is also its claim on its location. A namespace gets one with the first change that needs it, so a namespace with no
+row exists and is not protected. Only the catalog writes these rows.
 """
 
 import uuid
@@ -16,7 +11,7 @@ from typing import Any, Final, Literal
 
 import psycopg
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, Text, Uuid, exists, false
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Index, Integer, Text, Uuid, exists, false, text
 from sqlalchemy import exc as sa_exc
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql.dml import ReturningInsert
@@ -38,83 +33,93 @@ __all__ = [
     "written_while_it_stands",
 ]
 
-#: The server's answer to a row naming an object whose row is gone.
+#: Postgres's code for a foreign key violation.
 _NO_OBJECT_ROW: Final = "23503"
 
-#: What a row is of: a table, or a namespace.
 type ObjectKind = Literal["table", "namespace"]
 
 
-#: The step a request owes: a change of a live table's name (``create``, ``register``, ``rename``, ``deregister``), a
-#: drop's, an undrop's or a release's on a dropped object, or the drift repair's judgement of a live namespace
-#: (``judge``, revision 0032).
+#: A step that has begun on an object and is not finished. `release` revokes the grants of a dropped object, and `judge`
+#: is the drift repair deciding whether a namespace still exists.
 type OwedStep = Literal["create", "register", "rename", "deregister", "drop", "undrop", "release", "judge"]
 
 
 class GovernedObjectRow(SQLModel, table=True):
-    """One governed table or namespace, shaped as revisions 0011, 0012, 0015, 0029 and 0032 create it; its CHECKs hold each group of
-    columns together (an armed protection names who armed it, a dropped object has a deadline and a name, a table's row
-    holds its claim and a namespace's none)."""
+    """One table or namespace. The table's CHECKs keep columns that belong together set or empty together."""
 
     __tablename__ = "governed_objects"
-    __table_args__ = ({"schema": SCHEMA},)
+    __table_args__ = (
+        Index("governed_objects_claimed_path", "claimed_path", unique=True),
+        Index("governed_objects_owed", "owed_since", postgresql_where=text("owed_step IS NOT NULL")),
+        Index("governed_objects_purge_due", "refusals", "deadline", "object_uuid", postgresql_where=text("released_at IS NOT NULL")),
+        Index("governed_objects_release_due", "refusals", "deadline", "object_uuid", postgresql_where=text("dropped_at IS NOT NULL AND released_at IS NULL")),
+        Index(
+            "governed_objects_standing_tables_by_name",
+            "name",
+            "object_uuid",
+            postgresql_include=["owed_step"],
+            postgresql_where=text("kind = 'table' AND dropped_at IS NULL"),
+        ),
+        Index("governed_objects_trash_by_cascade", "cascade", postgresql_where=text("cascade IS NOT NULL")),
+        Index("governed_objects_trash_by_name", "dropped_as", "object_uuid", postgresql_where=text("dropped_at IS NOT NULL")),
+        {"schema": SCHEMA},
+    )
 
     object_uuid: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
     kind: ObjectKind = Field(sa_column=Column(Text, nullable=False))
     protected: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
-    #: Who armed the protection, the OpenFGA user they are; set exactly while it is armed.
+    #: The OpenFGA user who protected it.
     protected_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    #: When the drop committed: set exactly while the object is in the trash.
+    #: Set exactly while the object is in the trash.
     dropped_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
-    #: Until when an undrop restores it, stamped at the drop, so no later change of a grace period shortens it.
+    #: Until when it can be restored. Set at the drop, so a later change of the grace period does not move it.
     deadline: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     dropped_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    #: The canonical name it was dropped under.
+    #: The canonical name it had when it was dropped.
     dropped_as: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
-    #: Where a table has its bytes; none for a namespace and a declared-only table.
+    #: Where a table has its bytes. None for a namespace, and for a table that was declared and never written.
     location: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     #: The namespace it was dropped from.
     namespace_uuid: uuid.UUID | None = Field(default=None, sa_column=Column(Uuid, nullable=True))
-    #: The namespace whose recoverable cascade dropped it, that namespace's own row included.
+    #: The namespace whose cascade dropped it. That namespace's own row names itself.
     cascade: uuid.UUID | None = Field(default=None, sa_column=Column(Uuid, nullable=True))
-    #: A namespace's properties: their only copy once its ``__manifest`` row is gone.
+    #: A dropped namespace's properties, of which this is the only copy.
     properties: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True))
-    #: Bytes to delete, never to restore: what a destroying drop left.
+    #: True where the drop was final, and only the purge of the bytes is left.
     residue: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
-    #: The id of the drop that trashed it, which that drop's announcements and its keyed resend are found by.
+    #: The id of the drop, by which its events and a repeated request find it.
     drop_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    #: The step a request claimed the row for and has not confirmed: a change of a table's name in ``__manifest``, a drop's
-    #: detach, an undrop's registration, a release's revoke, or the drift repair's judgement of a namespace. While one is
-    #: owed no other request acts on the object, and the catalog settles one left owed.
+    #: The unfinished step on the object, if any. No other request may act on the object until it is done. The catalog
+    #: finishes a step whose request stopped.
     owed_step: OwedStep | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    #: The request that owes the step, and since when.
+    #: The request that began the step, and when.
     owed_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     owed_since: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
-    #: When its grants were revoked, past the deadline.
+    #: When the grants on it were revoked, after the deadline.
     released_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
-    #: How many times the purge declined it, which orders the purge's queue, and when and why it last did, which an
-    #: operator reads from the row: no door answers them.
+    #: How often the purge refused it, which puts it later in the queue, and when and why it last did. No endpoint
+    #: returns these: they are for an operator who reads the row.
     refusals: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     refused_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     refusal: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    #: A table's location, decoded, with no trailing slash: what no other table may hold, contain or lie beneath.
+    #: A table's location, decoded and with no trailing slash. No other table's may equal it, contain it or lie beneath.
     claimed_path: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
-    #: The canonical id ``__manifest`` holds a table under, or held it under last while it is in the trash.
+    #: A table's canonical id. For a dropped table, the last one it had.
     name: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
-    #: Whether the catalog chose a table's directory (``<namespace root>/<uuid>``), or a registrar brought it.
+    #: True where the catalog chose a table's directory, false where the table was registered at one.
     catalog_laid_out: bool | None = Field(default=None, sa_column=Column(Boolean, nullable=True))
-    #: Moved by every change of the table the location is held for: a door acting on a resolution compares it.
+    #: Grows with every drop, restore and change of name, so that a request can tell that none came since it read the row.
     revision: int = Field(default=1, sa_column=Column(BigInteger, nullable=False, server_default="1"))
-    #: What a step owed on the row needs to be finished with no request left: a rename's destination and parent edges.
+    #: What is needed to finish the step without its request: for a rename, the new name and its parents in OpenFGA.
     owed_detail: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True))
-    #: The request whose cascade is dropping the namespace, raised before the cascade lists what it holds, and since when:
-    #: a create under it is refused while it holds, for a request's lease.
+    #: The request that is dropping the namespace, on its own or with everything in it, and since when. Creates in the
+    #: namespace, other drops of it and its protection are refused meanwhile, for at most a request's lease.
     cascade_fence: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     cascade_fenced_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
 
 class NamespaceRow(BaseModel):
-    """A namespace's row as a read found it: whether it is in the trash, and the step a request owes on it."""
+    """What a drift report needs from a namespace's row."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -123,39 +128,41 @@ class NamespaceRow(BaseModel):
 
     @property
     def keeps_its_grants(self) -> bool:
-        """Whether the row keeps the namespace's grants once no index records the namespace, as a drift report reads it.
+        """Whether the grants on the namespace must stay although no index lists it any more.
 
-        A recoverable drop keeps them for its undrop, and a step owed on the row (a drop's, an undrop's, a release's, or
-        the drift repair's judgement) is its request's or the catalog's timer's to finish, the grants with it."""
+        They do while it can be restored, and while a step on it is unfinished.
+        """
         return self.dropped or self.owed_step is not None
 
 
 async def namespace_rows(session: AsyncSession) -> dict[str, NamespaceRow]:
-    """The row of every namespace that has one, by uuid; one statement."""
+    """Every namespace that has a row, by uuid."""
     found = await session.exec(select(GovernedObjectRow).where(col(GovernedObjectRow.kind) == "namespace"))
     return {str(row.object_uuid): NamespaceRow(dropped=row.dropped_at is not None, owed_step=row.owed_step) for row in found.all()}
 
 
 def standing(object_uuid: uuid.UUID) -> ColumnElement[bool]:
-    """Whether the object ``object_uuid`` still has its row, the guard of a write of a row beneath it."""
+    """An SQL condition that is true while the object has its row."""
     return exists().where(col(GovernedObjectRow.object_uuid) == object_uuid)
 
 
 async def hold_standing(session: AsyncSession, object_uuid: uuid.UUID) -> bool:
-    """Whether the object ``object_uuid`` still has its row, which the session's transaction then holds against its
-    ending until it ends (``FOR KEY SHARE``, the lock a foreign key's check takes): rows written beneath it in that
-    transaction are never refused for a row deleted under them, and an ending waits for them and deletes them with it."""
-    held = select(GovernedObjectRow.object_uuid).where(col(GovernedObjectRow.object_uuid) == object_uuid).with_for_update(key_share=True)
+    """Lock the object's row against deletion until the transaction ends. False where it has no row.
+
+    Rows that refer to the object can then be written safely in this transaction, and a deletion waits for them.
+    """
+    # `FOR KEY SHARE`, which several transactions can hold at once. Without `read` it would be `FOR NO KEY UPDATE`.
+    held = select(GovernedObjectRow.object_uuid).where(col(GovernedObjectRow.object_uuid) == object_uuid).with_for_update(read=True, key_share=True)
     return (await session.exec(held)).first() is not None
 
 
 async def written_while_it_stands(session: AsyncSession, statement: ReturningInsert[uuid.UUID]) -> bool:
-    """Run ``statement``, an upsert of a row beneath an object's row whose rows it selects under :func:`standing` and
-    returns, and answer whether it wrote one. ``False`` when the object's row is gone, and nothing is written: ended
-    before the statement read it, the guard selects nothing; ended while the statement waited on that row, which a
-    write of the row's own ending holds until it commits, the row's foreign key refuses it (measured, Postgres 16 under
-    READ COMMITTED: the guard still saw the row). The refusal ends only the statement's savepoint, so the transaction
-    it runs in goes on."""
+    """Run an upsert of a row that refers to an object, and say whether it wrote one. False where the object has no row.
+
+    The statement must have `standing` as a condition and return what it writes. The condition alone does not cover an
+    object deleted while the statement waits for its row (Postgres 16, READ COMMITTED). The foreign key refuses that
+    write, and only the savepoint is rolled back, so the caller's transaction goes on.
+    """
     try:
         async with session.begin_nested():
             written = await session.exec(statement)

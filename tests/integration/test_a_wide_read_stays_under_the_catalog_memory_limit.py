@@ -1,20 +1,8 @@
-"""A read whose answer is sized by the data costs the catalog a bounded amount of memory ([[LH-247]]).
+"""Reading a table larger than the answer allowed keeps the catalog's process under its pod's memory limit.
 
-Measured where it matters: a real catalog process under uvicorn, reading a 164 MB table of 1024-dim
-float32 vectors from a moto store, its VmHWM read from OUTSIDE the process after the request. The
-process is pinned to one CPU because the pod's limit is one CPU and Lance sizes its decode pool from
-the CPUs it may run on; a host-sized pool would measure a process the estate never runs.
-
-MEASURED on pylance 12.0.0 with Lance's scan defaults: the change feed over this table peaked at
-640,196 kB, and the largest answer `/query` serves at 628,000 kB, past a 524,288 kB limit; a `k=0`
-query (every row) at 822,192 kB. With the catalog's bounds, 354,012 kB and 434,152 kB (an idle catalog
-is about 271,000 kB). MEASURED 2026-11-28 with the catalog's database client (SQLAlchemy, SQLModel,
-Alembic, psycopg; ADR 0230), which costs about 45 MB at rest: 450,624 kB and 517,356 kB on aarch64,
-and 555,484 kB for `/query` on CI's x86_64 runner.
-
-The query case is an unindexed vector search, which reads the whole vector column whatever `k` is,
-and it climbs `k` by doubling until the door refuses, so it measures the largest answer the door
-actually serves rather than a number this test assumes the ceiling to be.
+A real catalog process reads the table, and its peak memory is read from outside. It is pinned to one CPU, the pod's
+limit, because Lance sizes its decode pool by the CPUs it may use. The query asks for more and more rows until it is
+refused, so the largest answer the door serves is measured.
 """
 
 import os
@@ -37,19 +25,18 @@ from lance_namespace import CreateNamespaceRequest, DeclareTableRequest, connect
 from catalog.services.warehouses import ensure_catalog_row
 
 
-#: The catalog's memory limit, `chart/values.yaml` (catalog resources.limits.memory: 640Mi).
+#: The catalog's memory limit in `chart/values.yaml`, 640Mi.
 _LIMIT_KB = 640 * 1024
 _ROWS, _DIM = 40_000, 1024
 _BUCKET = "wide-read"
 _TABLE = "lance_catalog$wide$t"
-#: The table has no vector index, so every query is a flat search over the whole vector column: the most
-#: a bounded `/query` can cost on it.
+#: The table has no vector index, so every query reads the whole vector column, which costs the most.
 _PROBE = [0.5] * _DIM
 
 
 @pytest.fixture(scope="module")
 def wide_store(moto_url: str) -> str:
-    """A moto store holding the 164 MB table, written as the catalog writes a table (2.2, stable row ids)."""
+    """A moto store that holds the 164 MB table, written with the file version and row ids the catalog uses."""
     boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1").create_bucket(Bucket=_BUCKET)
     props = {
         "root": f"s3://{_BUCKET}",
@@ -72,7 +59,7 @@ def wide_store(moto_url: str) -> str:
 
 @pytest.fixture
 def catalog(wide_store: str, tmp_path: Path) -> Iterator[tuple[str, int]]:
-    """A real catalog process on one CPU, as ``(base_url, pid)``."""
+    """A real catalog process on one CPU: its URL and its process id."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -87,10 +74,10 @@ def catalog(wide_store: str, tmp_path: Path) -> Iterator[tuple[str, int]]:
         "RASK_INSECURE_ALLOW_UNAUTHENTICATED": "true",
     }
     log = (tmp_path / "catalog.log").open("w")
-    process = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "catalog.main:app", "--port", str(port), "--log-level", "warning"], env=env, stdout=log, stderr=log
-    )
-    # Pinned before the interpreter has imported Lance, so every thread Lance starts inherits one CPU.
+    command = [sys.executable, "-m", "uvicorn", "catalog.main:app", "--port", str(port), "--log-level", "warning"]
+    # The chart starts the catalog with these arguments (`rask.headerLimitArgs`).
+    process = subprocess.Popen([*command, "--http=h11", "--h11-max-incomplete-event-size=65536"], env=env, stdout=log, stderr=log)
+    # Pinned before the process imports Lance, so every thread Lance starts has one CPU.
     os.sched_setaffinity(process.pid, {min(os.sched_getaffinity(0))})
     try:
         deadline = time.monotonic() + 60
@@ -115,7 +102,7 @@ def _hwm_kb(pid: int) -> int:
 
 
 def _rows(client: httpx.Client, path: str, body: dict[str, object]) -> tuple[int, int]:
-    """``(status, rows)`` of an Arrow FILE answer; rows is 0 for a refusal."""
+    """The status of an Arrow answer and how many rows it holds, 0 when refused."""
     response = client.post(path, json=body)
     if response.status_code != 200:
         return response.status_code, 0

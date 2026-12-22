@@ -1,17 +1,7 @@
 """A catalog request's trace carries the statements it ran on the catalog's database, and none of the values they bound.
 
-A request that reads or writes a governance record runs statements on the catalog's database, and each is a span of the
-request's trace (`lakehouse.database._trace_every_engine`), so a slow request names the statement it waited on. A
-statement's values are a caller's names, emails and searches, and a span leaves the process for the platform's telemetry
-gateway: a span carries the statement's text with its placeholders, and a refused statement's status names its
-failure's class and SQLSTATE, never the text the server answered, which quotes the values
-(`lakehouse.database._failed_without_values`); so does the error the refusal is answered and logged with
-(`lakehouse.database._refusal`).
-
-Driven through the governed catalog, a person signing in at ``/management/v1/me``, which writes the name and email their
-token gives to their profile; and through the catalog's own pool, a statement the database refuses for a key it already
-holds. Every span the process ends is read from its tracer provider, the one `opentelemetry-instrument` installs and the
-app factory installs where none is.
+The values are people's names, emails and searches, and a span leaves the process for the telemetry gateway. Postgres
+quotes them in the text of a refusal, so that text must not travel either.
 """
 
 import logging
@@ -42,8 +32,8 @@ EMAIL = "alice.andersson@example.com"
 
 @pytest.fixture
 def spans() -> Iterator[InMemorySpanExporter]:
-    """Every span the process ends while the test runs. The provider is the process's, installed here as the app factory
-    installs it where none is, so the exporter is shut at the end and keeps nothing a later test ends."""
+    """Every span the process ends while the test runs. The tracer provider is the process's, so the exporter is shut at the
+    end and keeps nothing of a later test."""
     if not isinstance(trace.get_tracer_provider(), TracerProvider):
         trace.set_tracer_provider(TracerProvider())
     provider = trace.get_tracer_provider()
@@ -66,9 +56,8 @@ def _carried(span: ReadableSpan) -> str:
 def test_a_request_through_the_public_prefix_is_traced_by_the_route_it_reached(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spans: InMemorySpanExporter
 ) -> None:
-    """The platform's Gateway forwards a request with the catalog's public prefix on, and the catalog strips it before it
-    routes. The request's span is named by the route it reached, as the span of a request sent without the prefix is, so
-    the telemetry gateway groups the doors' requests by door whichever way a caller came in."""
+    """The platform's Gateway forwards the public prefix, which the catalog strips. Spans are grouped by route, so a request
+    with the prefix has to be named as one without it."""
     for key, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": str(tmp_path),
@@ -108,8 +97,7 @@ def test_a_requests_statements_are_spans_of_its_trace_carrying_no_value_they_bou
 
 
 def test_a_refused_statements_span_and_logged_error_name_its_failure_and_not_the_value_it_quotes(spans: InMemorySpanExporter, catalog_pool: Database) -> None:
-    """The error a door logs with its traceback (`domain_error`) is printed whole, chain and all, by the pod log and the
-    OTLP export alike, so it is read here as a log formatter prints it."""
+    """A door logs the error with its traceback and its whole chain, so it is read here as a log formatter prints it."""
 
     async def recorded_twice(session: AsyncSession) -> None:
         for _ in range(2):

@@ -1,13 +1,6 @@
-"""A table's or a namespace's deletion protection, as its row in the catalog's database holds it (``rask.governed_objects``,
-ADR 0230 §1).
+"""Deletion protection of a table or a namespace, kept on the object's row (`rask.governed_objects`).
 
-Its owner arms it, and every door that would destroy the object then refuses unless its caller passes ``force=true``
-(`catalog.api.authz.hierarchy`). The row is keyed by the uuid the catalog minted for its object (ADR 0173 §8), so a
-rename keeps the protection and the object's ending deletes the row. Nothing is migrated into the table: an object with
-no row is one nobody protected (ADR 0230 §13), and its row is written the first time its protection is armed. Each arm
-names its caller as the armer, whom the protection's read answers so a refused drop's caller knows whom to ask; a
-warehouse's and a project's row keeps its first armer instead, since git's declaration arms them again on every converge
-(`catalog.services.registries`).
+A namespace with no row is not protected. Its row is written by the first change that needs one.
 """
 
 import uuid
@@ -15,65 +8,44 @@ from collections.abc import Collection
 from typing import Literal
 
 from lance_namespace import ConcurrentModificationError, InvalidTableStateError, NamespaceNotEmptyError
-from sqlalchemy import ColumnElement, Uuid, any_, literal
+from sqlalchemy import ColumnElement, Uuid, and_, any_, exists, func, literal, not_
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlmodel import col, delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.core.rows import LabelRow
 from catalog.services.owed_control import CatalogControl
 from catalog.services.registries import ProtectionChange
+from catalog.services.request_lease import LEASE
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.records.governed_objects import GovernedObjectRow
 
 
 class ProtectedTableError(InvalidTableStateError):
-    """A table that is protected against deletion.
+    """A table is protected against deletion.
 
-    The spec's code for it is the invalid state's (19). A class of its own gives the refusal a problem ``type`` of its
-    own (the envelope titles a problem by its error's class), so a client tells "protected" from every other invalid
-    state by a member it can dispatch on, where the sentence is for a person.
+    The class name becomes the problem's `type`, by which a client tells this from any other invalid state (code 19).
     """
 
 
 class ProtectedContainerError(NamespaceNotEmptyError):
-    """A namespace, warehouse or project that is protected against deletion.
+    """A namespace, warehouse or project is protected against deletion.
 
-    The spec's code for it is the not-empty container's (3), which the same doors also answer for a container that
-    still holds something. The remedies differ (clear the flag or force, against emptying it), so this refusal has a
-    problem ``type`` of its own to tell the two apart by.
+    The class name becomes the problem's `type`, by which a client tells this from a container that still holds something
+    (code 3 as well).
     """
 
 
-def require_not_protected(protected: bool, *, kind: str, obj_id: str, force: bool) -> None:
-    """Refuse to delete an object marked ``protected`` unless the caller passed ``force=true``.
+def require_not_protected(*, protected: bool, kind: str, obj_id: str, force: bool) -> None:
+    """Refuse to delete a protected object unless `force` is set.
 
-    Deletion protection: an opt-in flag on the object's own row in the catalog's database that makes the object
-    refuse deletion. It is what makes ``cascade`` survivable — a
-    fat-fingered cascade cannot take a protected object with it — and it is the ONE thing standing
-    between a mistyped id and an irreversible purge.
+    `force` overrides the protection and nothing else: the caller must have checked the authorization to delete already.
 
-    ``force`` overrides the PROTECTION ONLY. It is not an authz bypass: the FGA gate has already run
-    (and runs identically with or without it), so a caller who may not delete this object cannot
-    delete it by forcing. Two independent locks, and force turns exactly one.
-
-    THE REFUSAL IS SHAPED LIKE THE OBJECT IT REFUSES, because a client acts on the code and not on the
-    sentence. A protected TABLE raises ``InvalidTableStateError`` — `lance_docs/ns_catalog/spec.yaml:2431`
-    defines code 19 as "Table is in an invalid state for the operation", which is exactly what protected
-    is. Everything else raises ``NamespaceNotEmptyError`` (code 3), the spec's container-shaped "this
-    will not be deleted right now".
-
-    A TABLE NEVER ANSWERS CODE 3, and the reason is a client's retry rather than taste:
-    ``NamespaceNotEmpty`` tells a generated client the container has contents, so the correct response
-    to it is to empty the container and retry — against a table that was never full, and whose refusal
-    no amount of emptying changes. The cascade path (:func:`require_descendants_unprotected`)
-    makes it worse, because there the namespace genuinely IS non-empty: the client's retry is
-    well-founded, it drops every unprotected sibling, and it still cannot pass the one protected table.
-
-    ``warehouse`` and ``project`` keep code 3 by SCOPE, not by oversight: they are rask's own hierarchy
-    and appear nowhere in the lance-ns spec, so every code is an approximation there and the
-    container-shaped one is the closest. The table is the rung the spec covers and the rung clients are
-    generated against, so it is the one where a wrong code has a reader.
+    Raises:
+        ProtectedTableError: A table is protected (code 19). It must not be code 3, on which a client would empty the
+            namespace and try again.
+        ProtectedContainerError: A namespace, warehouse or project is protected (code 3).
     """
     if force or not protected:
         return
@@ -84,24 +56,28 @@ def require_not_protected(protected: bool, *, kind: str, obj_id: str, force: boo
     )
 
 
+def fence_stands() -> ColumnElement[bool]:
+    """Whether a drop holds the fence of a namespace's row (`catalog.services.namespace_fences`)."""
+    return and_(col(GovernedObjectRow.cascade_fence).is_not(None), col(GovernedObjectRow.cascade_fenced_at) > func.now() - LEASE)
+
+
 def _among(keys: Collection[uuid.UUID]) -> ColumnElement[bool]:
-    """The rows of the objects ``keys`` names, bound as one array: a list bound one parameter per object stops at the
-    65,535 parameters one statement may carry, which a cascade over a large enough subtree reaches."""
+    """Match the rows of `keys`, as one array parameter. A large cascade passes the 65,535 parameters of one statement."""
     return col(GovernedObjectRow.object_uuid) == any_(literal(list(keys), ARRAY(Uuid)))
 
 
 async def armer(database: Database, object_uuid: str) -> str | None:
-    """Who armed the protection of the object ``object_uuid`` names, the OpenFGA user they are, or ``None`` when it is
-    not protected."""
+    """The OpenFGA user who last protected the object, or `None` where it is not protected."""
     async with database.reading() as session:
         armed = await session.exec(
             select(GovernedObjectRow.protected_by).where(col(GovernedObjectRow.object_uuid) == uuid.UUID(object_uuid), col(GovernedObjectRow.protected))
         )
-        return armed.first()
+        by = armed.first()
+    return None if by is None else str(by)
 
 
 async def armed_among(session: AsyncSession, object_uuids: Collection[str]) -> set[str]:
-    """Which of ``object_uuids`` name a protected object, read in one query however many there are."""
+    """Those of `object_uuids` that are protected."""
     keys = {uuid.UUID(each): each for each in object_uuids}
     if not keys:
         return set()
@@ -112,57 +88,86 @@ async def armed_among(session: AsyncSession, object_uuids: Collection[str]) -> s
 async def change_announced(
     database: Database, control: CatalogControl, object_uuid: str, *, event: CatalogControlEvent, kind: Literal["table", "namespace"], change: ProtectionChange
 ) -> None:
-    """Arm or clear the protection of the ``kind`` object ``object_uuid`` names, as ``change`` asks, and announce it with
-    ``event``: the event is owed in the transaction that changes the row, so the two commit together or not at all (ADR
-    0230 §7), and is sent once that transaction has committed.
+    """Set or clear an object's protection and announce it. The change and its event commit together.
+
+    A call that changes nothing is not announced. Protection another user already set is a change: the row then names the
+    caller.
 
     Raises:
-        ConcurrentModificationError: A drop marked the object since the door resolved its name; nothing changed.
+        ConcurrentModificationError: The object was dropped or deregistered, or is being. Nothing changed.
     """
     async with database.writing() as session:
         if change.protected:
-            if not await arm(session, object_uuid, kind=kind, by=change.by):
+            changed = await arm(session, object_uuid, kind=kind, by=change.by)
+            if changed is None:
                 raise ConcurrentModificationError(
-                    f"cannot protect {event.object_name}: it was dropped while this request was being served; describe it and retry"
+                    f"cannot protect {event.object_name}: it was removed, or is being removed, by another request; describe it and retry"
                 )
         else:
-            await clear(session, [object_uuid])
-        owed = await control.owe(session, event)
+            changed = await clear(session, [object_uuid])
+        owed = await control.owe(session, event) if changed else None
     await control.send(owed)
 
 
-async def arm(session: AsyncSession, object_uuid: str, *, kind: Literal["table", "namespace"], by: str) -> bool:
-    """Arm the protection of the ``kind`` object ``object_uuid`` names, naming ``by`` as who armed it; ``False`` where a
-    drop has marked the object, which is then in the trash and takes no protection, or where no table's row stands.
+async def arm(session: AsyncSession, object_uuid: str, *, kind: Literal["table", "namespace"], by: str) -> bool | None:
+    """Protect the object, and say whether `by` was not already the one who had.
 
-    One statement, whose condition is the arming's whole judgement: a drop's mark is one statement on the same row, so of
-    an arming and a drop racing, the one the database takes first decides the other. A table's row stands from the door
-    that made it, so its arming is an update; a namespace's row is written by the first change that needs one."""
-    key = uuid.UUID(object_uuid)
-    standing = col(GovernedObjectRow.dropped_at).is_(None)
-    if kind == "table":
-        armed_row = update(GovernedObjectRow).where(col(GovernedObjectRow.object_uuid) == key, col(GovernedObjectRow.kind) == "table", standing)
-        done = await session.exec(armed_row.values(protected=True, protected_by=by).returning(col(GovernedObjectRow.object_uuid)))
-        return done.scalars().first() is not None
-    armed = insert(GovernedObjectRow).values(object_uuid=key, kind=kind, protected=True, protected_by=by)
-    done = await session.exec(
-        armed.on_conflict_do_update(
-            index_elements=["object_uuid"], set_={"protected": True, "protected_by": armed.excluded.protected_by}, where=standing
-        ).returning(col(GovernedObjectRow.object_uuid))
+    `None` where it is in the trash, is being dropped or deregistered, or has no row. The row is held from the read on,
+    because a removal writes the same row on condition that it is not protected: one of the two then waits for the other.
+    """
+    key = col(GovernedObjectRow.object_uuid) == uuid.UUID(object_uuid)
+    standing = select(GovernedObjectRow.protected, GovernedObjectRow.protected_by).where(
+        key,
+        col(GovernedObjectRow.kind) == kind,
+        col(GovernedObjectRow.dropped_at).is_(None),
+        col(GovernedObjectRow.owed_step).is_distinct_from("deregister"),
+        not_(fence_stands()),
     )
-    return done.scalars().first() is not None
+    row = (await session.exec(standing.with_for_update(key_share=True))).first()
+    if row is None:
+        return None
+    if row == (True, by):
+        return False
+    await session.exec(update(GovernedObjectRow).where(key).values(protected=True, protected_by=by))
+    return True
 
 
-async def clear(session: AsyncSession, object_uuids: Collection[str]) -> None:
-    """Clear the protection of each object ``object_uuids`` names; one with no row has none to clear."""
+async def clear(session: AsyncSession, object_uuids: Collection[str]) -> bool:
+    """Clear the protection of each object, and say whether any had it. One that has none is left as it is."""
     if not object_uuids:
-        return
+        return False
     armed = update(GovernedObjectRow).where(_among([uuid.UUID(each) for each in object_uuids]), col(GovernedObjectRow.protected))
-    await session.exec(armed.values(protected=False, protected_by=None))
+    cleared = await session.exec(armed.values(protected=False, protected_by=None).returning(col(GovernedObjectRow.object_uuid)))
+    return cleared.first() is not None
 
 
-async def forget(session: AsyncSession, object_uuid: str, *, kind: str) -> None:
-    """Delete the row of the ``kind`` object ``object_uuid`` names, at that object's ending. Bound to the kind, so an
-    ending handed the uuid of an object of another kind (a tuple written on ``table:<a namespace's uuid>``) deletes
-    nothing of that object."""
-    await session.exec(delete(GovernedObjectRow).where(col(GovernedObjectRow.object_uuid) == uuid.UUID(object_uuid), col(GovernedObjectRow.kind) == kind))
+async def write_namespace_row(session: AsyncSession, namespace_uuid: str) -> bool:
+    """Give the namespace a row where it has none, and say whether one was written.
+
+    A change that must not outlive the namespace then locks the row (`lakehouse.records.governed_objects.hold_standing`).
+    """
+    written = insert(GovernedObjectRow).values(object_uuid=uuid.UUID(namespace_uuid), kind="namespace").on_conflict_do_nothing()
+    return (await session.exec(written.returning(col(GovernedObjectRow.object_uuid)))).first() is not None
+
+
+async def forget_bare_namespace_row(session: AsyncSession, namespace_uuid: str) -> None:
+    """Delete the row `write_namespace_row` wrote for a namespace that turned out to be gone, unless the row is in use."""
+    bare = (
+        col(GovernedObjectRow.kind) == "namespace",
+        col(GovernedObjectRow.protected).is_(False),
+        col(GovernedObjectRow.dropped_at).is_(None),
+        col(GovernedObjectRow.owed_step).is_(None),
+        col(GovernedObjectRow.cascade_fence).is_(None),
+        ~exists().where(col(LabelRow.object_uuid) == col(GovernedObjectRow.object_uuid)),
+    )
+    await session.exec(delete(GovernedObjectRow).where(col(GovernedObjectRow.object_uuid) == uuid.UUID(namespace_uuid), *bare))
+
+
+async def forget(session: AsyncSession, object_uuid: str, *, kind: str) -> bool:
+    """Delete the row of an object that has ended, and say whether there was one.
+
+    The kind must match: a grant can name a namespace's uuid as a table, and ending that table must not delete the
+    namespace's row.
+    """
+    row = delete(GovernedObjectRow).where(col(GovernedObjectRow.object_uuid) == uuid.UUID(object_uuid), col(GovernedObjectRow.kind) == kind)
+    return (await session.exec(row.returning(col(GovernedObjectRow.object_uuid)))).first() is not None

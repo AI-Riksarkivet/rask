@@ -1,43 +1,30 @@
-# NOT FOR PRODUCTION (deploy/fixtures/README.md). A three-node NATS JetStream cluster for rask, from the upstream nats
-# 2.15.2 chart, plus, in operator mode, the ExternalSecrets that write its config from rask's dev OpenBao, the TLS its
-# client port serves and the development stand-in signer.
+# NOT FOR PRODUCTION (deploy/fixtures/README.md). A three-node NATS JetStream cluster, from the upstream nats chart.
+# `nats.auth.server` puts it in operator mode.
 
-# The rask release this bus serves: its dev OpenBao's SecretStore (`<rask>-vault`) holds `nats-server` and
-# `nats-route`, which operator mode reads.
+# The release whose SecretStore (`<release>-vault`) holds the bus's keys in operator mode.
 rask:
   release: rask
-  # Refresh interval of the ExternalSecrets that write the server's config, nats-box's credential and the signer's keys.
-  # A minute, because a bus grant a rask release adds takes effect only once this refresh rewrites `rask-nats-auth`:
-  # measured 2026-12-03 at helm revision 175, a release that added a bus grant left the commit feed answering 503 for
-  # 17 minutes, until the hourly refresh, and nothing in git said to wait.
+  # A bus grant a rask release adds takes effect only at this refresh. Until then the bus refuses it, and the commit feed,
+  # for one, answers 503.
   refreshInterval: "1m"
 
-# The development stand-in for the platform's signer, run only in operator mode (`nats.auth.server`). It answers the
-# server's auth callout: it checks the token a connection presents with a TokenReview for the audience rask's
-# `<rask>-nats-permissions` names, admits only a connection whose name is a session user of that table bound to the
-# token's ServiceAccount, and answers with a user that expires within the table's `sessionSeconds`, signed by that
-# user's scoped signing key, so the bus enforces the key's scope. It is a stand-in: it holds every scoped signing seed
-# in its pod (a platform's signer may keep them in a KMS or transit engine instead), runs from a development image, and
-# is proved by the nats-auth lane, not supported for any other use. Its keys are rask's dev store's `nats-callout`.
+# The development stand-in for the platform's signer, in operator mode only. It answers the bus's auth callout: it checks a
+# connection's ServiceAccount token with a TokenReview and signs a short session for the user the table
+# `<rask>-nats-permissions` binds to that account. It holds every signing seed in its pod.
 signer:
-  # The stand-in signer's image (`.docker/bus-signer.dockerfile`, binary `/bus-signer`), from the dev registry.
   image: localhost:5000/bus-signer:d89c84fb2
   replicas: 2
 
 nats:
-  # rask's `nats.url` names this Service (`nats://rask-nats:4222`). The name also fixes the JetStream claims
-  # (`rask-nats-js-rask-nats-<n>`), so a bus that leaves rask's release keeps its streams on the same volumes.
+  # Names the Service rask's `nats.url` dials, and the JetStream volumes: a new name starts the bus empty.
   fullnameOverride: rask-nats
-  # Operator mode: one operator, a SYS account and one APP account holding JetStream and every user rask's
-  # `nats.auth.users` lists, verified by the MEMORY resolver. The server config and the route credential are written by
-  # templates/external-secrets.yaml from what rask's dev OpenBao mints, so this needs rask installed first. Off, the
-  # server takes anyone and ignores a presented credential. A reload cannot switch modes, a pod restarted alone into
+  # Operator mode: every connection needs a credential rask's `nats.auth.users` declares. Its config comes from rask's dev
+  # OpenBao, so install rask first. Off, the server admits anyone. A reload cannot switch modes, a pod restarted alone into
   # operator mode cannot join the other two, and a new system account starts an empty JetStream (docs/OPERATORS.md § 7).
   auth:
     server: false
-  # Operator mode serves TLS on the client port, since each pod presents its ServiceAccount token in CONNECT: the CA is
-  # the one templates/tls.yaml makes and keeps (`<fullname>-ca`, `ca.crt`, the ConfigMap rask's `nats.ca.configMap`
-  # names), and the chart writes it into nats-box's context and the client port's `tls` block.
+  # In operator mode the client port serves TLS, since each pod presents its ServiceAccount token in CONNECT. The CA is
+  # templates/tls.yaml's, and rask's `nats.ca.configMap` names it.
   tlsCA:
     enabled:
       $tplYaml: |
@@ -46,8 +33,6 @@ nats:
       $tplYaml: |
         {{- if .Values.auth.server }}{{ include "nats.fullname" . }}-ca{{ end }}
   config:
-    # Operator mode: the client port serves the certificate templates/tls.yaml makes for the Service's names. Route
-    # traffic stays as `cluster` sets it.
     nats:
       tls:
         enabled:
@@ -56,25 +41,21 @@ nats:
         secretName:
           $tplYaml: |
             {{- if .Values.auth.server }}{{ include "nats.fullname" . }}-tls{{ end }}
-        # A client may open with its TLS handshake, before the server's greeting, and rask's do: one that waits for the
-        # greeting takes the server's unencrypted word for whether to encrypt, and would send its token in the clear to
-        # whoever answered without it. `auto` serves both, since the development object store's client waits.
+        # rask's clients open with the TLS handshake: one that waits for the server's greeting would send its token in the
+        # clear to whoever answers without TLS. `auto` also serves the development object store's client, which waits.
         merge:
           handshake_first: auto
-    # JetStream on a file store; the PVC size is each server's max_file_store bound.
+    # The volume's size is also each server's `max_file_store`.
     jetstream:
       enabled: true
       fileStore:
         pvc:
           size: 1Gi
-    # Three nodes, the raft quorum minimum: rask's work queues are JetStream streams, so a single node loses
-    # in-flight work with it. The key is `config.cluster.*`; the nats chart has no `replicaCount`. rask's
-    # `nats.streamReplicas` must not exceed it.
+    # rask's `nats.streamReplicas` must not exceed this.
     cluster:
       enabled: true
       replicas: 3
-      # Operator mode moves the routes into an included file carrying the route credential, with the authorization
-      # they are checked against; off, both evaluate to nothing. `$tplYaml` runs against the nats chart's own values.
+      # In operator mode the routes come from an included file that carries their credential.
       merge:
         auth:
           $tplYamlSpread: |
@@ -86,21 +67,17 @@ nats:
             {{- if .Values.auth.server }}
             - { op: remove, path: /routes }
             {{- end }}
-    # Operator mode: operator, system_account and the MEMORY resolver, from the included file.
     merge:
       auth:
         $tplYamlSpread: |
           {{- if .Values.auth.server }}
           $include: ../nats-auth/server.conf
           {{- end }}
-  # Memory-bounded: the broker's memory tracks in-flight messages and raft state, per node. The nats chart takes
-  # container overrides as a `merge` into the Container spec.
   container:
     merge:
       resources:
         requests: { cpu: 50m, memory: 128Mi }
         limits: { memory: 512Mi }
-    # Operator mode: the two included files, mounted beside the config; the reloader watches them through it.
     patch:
       - $tplYamlSpread: |
           {{- if .Values.auth.server }}
@@ -112,20 +89,18 @@ nats:
           {{- if .Values.auth.server }}
           - { op: add, path: /spec/volumes/-, value: { name: nats-auth, secret: { secretName: {{ include "nats.fullname" . }}-auth } } }
           {{- end }}
-  # The config reloader is an inotify loop.
   reloader:
     merge:
       resources:
         requests: { cpu: 10m, memory: 16Mi }
         limits: { memory: 64Mi }
-  # Its own identity, not `default`, with no API token: the server, its reloader and nats-box never call the
-  # Kubernetes API.
+  # A grant to the `default` account would reach every pod that names none.
   serviceAccount:
     enabled: true
     merge:
       automountServiceAccountToken: false
   natsBox:
-    # Operator mode: the read-only `monitor` user, as a creds file an ExternalSecret writes.
+    # In operator mode nats-box is the read-only user `monitor`.
     contexts:
       default:
         creds:
@@ -137,9 +112,7 @@ nats:
       merge:
         automountServiceAccountToken: false
     container:
-      # The one nats-box the estate runs, the release the stream Job (chart/templates/nats-stream-job.yaml) and the dev
-      # OpenBao's mint (`mintImage`) run too, so an operator reads the bus with the CLI the Job converges it with. The
-      # chart's own default is 0.20.0.
+      # Keep it at the release the stream Job and the openbao fixture's `mintImage` run.
       image:
         tag: 0.20.2
       merge:

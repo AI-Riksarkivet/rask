@@ -1,9 +1,6 @@
-"""What the winning maintenance policy says about ONE dataset: its retention, its cadence, and which work may be due.
+"""What the maintenance policy governing a table says to do with one of its datasets: retention, cadence, and which work may be due.
 
-#50/#84: a per-table, namespace or project policy, a row of the catalog's database, is resolved winner-takes-all
-(``maintenance_policies.governing_policy``): the record that matched supplies EVERY field, and a field it
-leaves unset gets the default rather than the value of the record it shadowed. A dataset no record matches keeps the
-global defaults. A dataset's tier is not read here: it is a namespace property the catalog judges (ADR 0160).
+One policy supplies every setting; one it leaves unset takes the default, never another policy's value.
 """
 
 import logging
@@ -17,8 +14,7 @@ from pydantic import BaseModel
 from lakehouse.records import maintenance_policies
 from lakehouse.records.maintenance_policies import PolicyRecord
 from maintenance.services.due import DueQuestion
-from maintenance.services.expiry import ExpiryPolicy
-from maintenance.services.naming import PolicyOwners
+from maintenance.services.expiry import ExpiryPolicy, Skip
 
 
 if TYPE_CHECKING:
@@ -29,11 +25,11 @@ log = logging.getLogger(__name__)
 
 
 class DatasetPlan(BaseModel):
-    """What the resolved policy says to do with ONE dataset this tick. ``skipped`` set means not this tick."""
+    """What the governing policy says to do with one dataset in this pass."""
 
-    #: ``policy_interval`` (the cadence has not elapsed), or ``None`` to maintain.
-    skipped: str | None = None
-    #: The matched policy record, or ``None`` when no record applies (or one could not be read).
+    #: Why this pass leaves the dataset alone, or `None` to maintain it.
+    skipped: Skip | None = None
+    #: The governing policy, or `None` for the defaults.
     policy: PolicyRecord | None = None
     older_than: timedelta | None = None
     retain_versions: int | None = None
@@ -42,13 +38,13 @@ class DatasetPlan(BaseModel):
     optimize_indices_enabled: bool = True
     target_rows_per_fragment: int | None = None
 
-    def expiry_policy(self, *, min_reclaimable: int, staged_grace: timedelta) -> ExpiryPolicy:
+    def expiry_policy(self, *, min_reclaimable: int, readable_for: timedelta) -> ExpiryPolicy:
         return ExpiryPolicy(
             older_than=self.older_than,
             retain_versions=self.retain_versions,
             cleanup_enabled=self.cleanup_enabled,
             min_reclaimable=min_reclaimable,
-            staged_grace=staged_grace,
+            readable_for=readable_for,
         )
 
     def due_question(self, *, table: str, uuid: str, location: str) -> DueQuestion:
@@ -63,7 +59,7 @@ class DatasetPlan(BaseModel):
         )
 
     def _winner(self, table: str) -> str | None:
-        """Which record won, as a person reads it: the table's own is named as the table is named now."""
+        """The object the governing policy is set on, by name; the table's own under the name the table has now."""
         if self.policy is None:
             return None
         if self.policy.kind == "table":
@@ -71,27 +67,14 @@ class DatasetPlan(BaseModel):
         return self.policy.id or None
 
 
-def _age_bound(settings: maintenance_policies.PolicySettings, *, default: timedelta) -> timedelta | None:
-    """The age a version must reach before expiry may take it.
-
-    ``retain_versions: N`` alone means exactly keep-last-N: an age bound on top would keep everything younger than the
-    global default and make the policy a no-op on fresh datasets.
-    """
-    if settings.retention_days is not None:
-        return timedelta(days=settings.retention_days)
-    if settings.retain_versions is not None:
-        return None
-    return default
-
-
 def plan_from_policy(policy: PolicyRecord | None, *, older_than: timedelta) -> DatasetPlan:
-    """The plan one resolved record makes, ``None`` meaning the global defaults."""
+    """The plan `policy` makes, or the defaults' with none; `older_than` is the default retention."""
     if policy is None:
         return DatasetPlan(older_than=older_than)
     settings = policy.settings
     return DatasetPlan(
         policy=policy,
-        older_than=_age_bound(settings, default=older_than),
+        older_than=settings.age_bound(default=older_than),
         retain_versions=settings.retain_versions,
         cleanup_enabled=settings.cleanup_enabled,
         compact_enabled=settings.compact_enabled,
@@ -101,27 +84,24 @@ def plan_from_policy(policy: PolicyRecord | None, *, older_than: timedelta) -> D
 
 
 class PlanContext(BaseModel):
-    """What resolving one dataset's plan reads: this tick's policies, its clock, and the default retention."""
+    """What one dataset's plan is made of: the policy that governs its table, the pass's clock, and the default retention."""
 
-    policies: list[PolicyRecord]
+    #: `None` for the defaults.
+    policy: PolicyRecord | None
     now: datetime
     older_than: timedelta
 
 
-def resolve_plan(uri: str, *, context: PlanContext, owners: PolicyOwners) -> DatasetPlan:
-    """This dataset's plan, without the cadence: what the event lane asks between ticks.
-
-    ``owners`` are the uuids of the dataset's table and of its namespaces, whose records may govern it.
-    """
-    policy = maintenance_policies.resolve_policy(context.policies, uri, table_uuid=owners.table_uuid, namespace_uuids=owners.namespace_uuids)
-    return plan_from_policy(policy, older_than=context.older_than)
+def resolve_plan(context: PlanContext) -> DatasetPlan:
+    """The plan of a table's datasets, without the cadence."""
+    return plan_from_policy(context.policy, older_than=context.older_than)
 
 
 def last_maintained(policy: PolicyRecord, *, database: Database, table_uuid: str, uri: str) -> datetime | None:
-    """When a pass last maintained this dataset under ``policy``, or ``None`` when none did or the database cannot say.
+    """When a pass last maintained this dataset under `policy`, or `None` when none did.
 
-    A stamp the database fails to give maintains, never the other way, or a lost stamp would silence maintenance for
-    as long as it was lost; it is logged.
+    A stamp that cannot be read is logged and answered `None`, so the dataset is maintained now: reading it as recent
+    would stop maintenance for as long as the reads fail.
     """
     try:
         return database.read_blocking(partial(maintenance_policies.last_stamp, record=policy, table_uuid=table_uuid, uri=uri))
@@ -130,8 +110,8 @@ def last_maintained(policy: PolicyRecord, *, database: Database, table_uuid: str
         return None
 
 
-def cadence_skip(policy: PolicyRecord, *, database: Database, table_uuid: str, uri: str, now: datetime) -> str | None:
-    """``policy_interval`` while the policy's ``compact_interval_hours`` has not elapsed since this dataset's stamp."""
+def cadence_skip(policy: PolicyRecord, *, database: Database, table_uuid: str, uri: str, now: datetime) -> Skip | None:
+    """`policy_interval` while the policy's `compact_interval_hours` has not elapsed since this dataset's stamp."""
     interval = policy.settings.compact_interval_hours
     if interval is None:
         return None

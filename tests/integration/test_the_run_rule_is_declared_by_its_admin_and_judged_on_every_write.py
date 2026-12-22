@@ -1,11 +1,4 @@
-"""A namespace's `rask.requires_run` binds every write beneath it to name its run, only an admin declares it, and every
-write is judged under it.
-
-ADR 0156 C8 and ADR 0211, against the catalog as deployed over real pylance, in a registered warehouse: a loopback Dex
-signs callers in and a real OpenFGA decides on a store of the test's own, so who may act IS the claim here and each
-caller holds only the rungs named. A namespace named `served` that declares nothing is judged by what it declares, never by
-its name.
-"""
+"""A project's admin can require that every write under a namespace names the run it came from (`rask.requires_run`)."""
 
 import json
 import logging
@@ -35,8 +28,7 @@ LEDGER = f"{WAREHOUSE}$ledger"
 
 @pytest.fixture
 def warehouse(governed_catalog: GovernedCatalog, monkeypatch: pytest.MonkeyPatch) -> WarehouseRecord:
-    """Warehouse ``WAREHOUSE`` of project ``PROJECT`` on its bucket, as its create door provisions one, drops under it
-    kept a week."""
+    """Warehouse `WAREHOUSE` of project `PROJECT`, where a drop can be undone for a week."""
     monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7")
     get_settings.cache_clear()
     return governed_catalog.serve_warehouse({"id": WAREHOUSE, "project": PROJECT})
@@ -44,10 +36,7 @@ def warehouse(governed_catalog: GovernedCatalog, monkeypatch: pytest.MonkeyPatch
 
 @pytest.fixture
 def grants(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord) -> GovernedCatalog:
-    """The catalog as deployed, with ``warehouse`` and its project edge as the warehouse create door leaves them.
-
-    alice administers the project; bob may only create namespaces in its warehouse.
-    """
+    """Alice administers the project. Bob may only create namespaces in its warehouse."""
     del warehouse
     catalog = governed_catalog
     catalog.store.write(
@@ -59,14 +48,13 @@ def grants(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord) -> Gov
 
 
 def _namespace_object(warehouse: WarehouseRecord, name: str) -> str:
-    """The FGA object the catalog governs the namespace ``name`` as: ``namespace:<uuid>`` (ADR 0173 §8), read where the
-    catalog keeps it, since a grant is written before the caller may describe it."""
+    """The namespace's object in OpenFGA, read from the store because the caller may not describe it yet."""
     ns = served_warehouses.catalog_of(get_settings(), warehouse)
     return fga_ids.namespace_object(object_uuids.require_namespace_uuid(ns, name.split("$")))
 
 
 def _top_level(client: TestClient, name: str, properties: dict[str, str] | None = None) -> int:
-    """Create ``name`` directly in the warehouse, where the warehouse's ``can_create_namespace`` is what is asked."""
+    """Create the namespace `name` directly in the warehouse."""
     body: dict[str, object] = {"properties": properties} if properties is not None else {}
     return client.post(f"/v1/namespace/{name}/create", json=body).status_code
 
@@ -91,7 +79,7 @@ def _refused(resp: httpx2.Response, code: int) -> None:
 
 
 def test_only_the_projects_admin_declares_or_drops_the_run_rule(grants: GovernedCatalog, warehouse: WarehouseRecord) -> None:
-    """On a create in the warehouse, a nested create and an Overwrite: bob is refused PermissionDenied (15), alice lands it."""
+    """Bob is refused on a create in the warehouse, on one inside a namespace and on an Overwrite. Alice may do all three."""
     client = grants.client
     grants.act_as("bob")
     _refused(client.post(f"/v1/namespace/{SALES}/create", json={"properties": RULE}), 15)
@@ -110,9 +98,11 @@ def test_only_the_projects_admin_declares_or_drops_the_run_rule(grants: Governed
 
 
 def test_a_declaration_names_no_reserved_key_but_the_run_rule_as_true(grants: GovernedCatalog) -> None:
-    """A value other than "true", or another reserved key, the uuid the catalog mints among them ([[LH-519]]), is
-    InvalidInput (13) in the warehouse and beneath it; a nested namespace may repeat the rule; an ExistOk naming the rule
-    on a kept namespace that does not declare it is NamespaceAlreadyExists (2)."""
+    """A namespace may repeat the rule of the one above it.
+
+    An `ExistOk` create that asks for the rule is refused when the namespace exists without it. Keeping the namespace and
+    answering 200 would tell the caller that the rule holds.
+    """
     client = grants.client
     grants.act_as("alice")
     forged = {UUID_PROPERTY: "00000000-0000-4000-8000-000000000000"}
@@ -129,7 +119,7 @@ def test_a_declaration_names_no_reserved_key_but_the_run_rule_as_true(grants: Go
     assert (kept.status_code, kept.json()["code"]) == (409, 2), "ExistOk kept the namespace, so the rule it named never landed"
 
 
-#: The run a write under the rule names (ADR 0156 C2): an input the writer may read, at a version.
+#: The run a write names, with an input table and its version. The writer must be allowed to read the input.
 _RUN: Final = frozendict(
     {
         "x-rask-run-id": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07",
@@ -141,9 +131,7 @@ _RUN: Final = frozendict(
 
 
 def test_a_write_names_its_run_where_a_namespace_above_it_requires_one(grants: GovernedCatalog, caplog: pytest.LogCaptureFixture) -> None:
-    """Without the writer rung the write is PermissionDenied (15). Under ``sales``, which declares the rule, and under
-    ``sales$lane``, which inherits it, an insert naming no run is InvalidInput (13) and one naming its run lands; under
-    ``served``, which declares nothing, both land. Each decision is audited with the rule it was judged under."""
+    """`sales` declares the rule and `sales$lane` inherits it. `served` declares nothing, so it takes a write without a run."""
     client = grants.client
     grants.act_as("alice")
     assert _top_level(client, SALES, RULE) == 200
@@ -151,7 +139,7 @@ def test_a_write_names_its_run_where_a_namespace_above_it_requires_one(grants: G
     assert _top_level(client, f"{WAREHOUSE}$src") == 200
     assert client.post(f"/v1/namespace/{SALES}$lane/create", json={}).status_code == 200
     spaces = (SALES, f"{SALES}$lane", f"{WAREHOUSE}$served")
-    # The run's input is a table alice may read: a name that holds no table grants nothing to read.
+    # The input must exist, because nobody may read a table that does not.
     assert client.post(f"/v1/table/{WAREHOUSE}$src$a/create?mode=create", content=ROWS, headers=ARROW).status_code == 200
     for ns in spaces:
         assert client.post(f"/v1/table/{ns}$t/create?mode=create", content=ROWS, headers={**ARROW, **_RUN}).status_code == 200
@@ -172,7 +160,6 @@ def test_a_write_names_its_run_where_a_namespace_above_it_requires_one(grants: G
         for r in caplog.records
         if r.name == AUDIT_LOGGER and r.__dict__.get("audit.action") == "write_judge" and r.__dict__.get("audit.op") == "insert"
     ]
-    # The judgement is audited under the written table's name (``Write.obj``), a refusal under the run rule as an allow is.
     assert judged == [
         (f"table:{SALES}$t", "true", "deny"),
         (f"table:{SALES}$lane$t", "true", "deny"),
@@ -184,8 +171,7 @@ def test_a_write_names_its_run_where_a_namespace_above_it_requires_one(grants: G
 
 
 def test_a_recoverable_drop_and_its_undrop_keep_the_run_rule_and_the_uuid(grants: GovernedCatalog, warehouse: WarehouseRecord) -> None:
-    """An owner who may drop and undrop is not an admin, so the round trip must bring the rule back with the namespace,
-    and the namespace comes back as itself, under the uuid it was created with ([[LH-519]])."""
+    """The namespace's owner is no admin. If the rule were lost here, the owner could remove it with a drop and an undrop."""
     client = grants.client
     grants.act_as("alice")
     assert _top_level(client, LEDGER, RULE) == 200

@@ -1,23 +1,7 @@
-"""The tick that deletes for good each hidden branch past its deadline, and settles each step a request left owed on a
-hidden branch's row ([[LH-429]], [[LH-619]]).
+"""Deletes for good each deleted branch that can no longer be restored, and finishes what a stopped request left half done.
 
-A recoverable branch delete hides the branch and keeps its bytes, under a row of ``rask.hidden_branches``
-(`catalog.services.hidden_branch_rows`). This tick ends that: for every row owing nothing past its deadline it runs
-Lance's own branch delete at the table's location, releases the tag held on the version the branch was cut from, and
-deletes the row (`catalog.services.tables.hidden_branches.purge`), a branch nested inside another first, as the delete
-door removes them. A row a hide, restore or purge has owed its step for longer than a request's lease is a request cut
-part-way, and is completed or undone (`hidden_branches.settle`) before the deadlines are read, except a restore while
-an erasure of the table is in flight, which is deleted for good as the restore door refuses one then; a restore it completes
-brings back the hidden branches inside the one restored as the door would. Each hide it completes and each branch it
-brings back is announced as the doors announce them, owed with the row write that makes it true
-(`hidden_branches.Telling`), naming the table as it is named now and no actor, since no request is left to name one. A
-branch a pass cannot end
-or settle (the store did not answer, other work holds the table's history) keeps its row for the next pass, is logged
-and is counted on ``catalog.branch_trash.failed``.
-
-Each pass reads at most :data:`BATCH_LIMIT` rows of each kind, by an index whose predicate is its filter, so a pass costs
-the same however many branches are kept. It runs on the catalog's own timer (`catalog.api.timers`), once a window
-whatever the replica count.
+A deleted branch is hidden, with its data kept, until a deadline. A request that hides, restores or purges one may stop
+partway; once its lease has passed, the tick completes or undoes it. A branch that fails is left to the next tick.
 """
 
 import logging
@@ -41,13 +25,11 @@ from lakehouse.database import Database
 
 log = logging.getLogger(__name__)
 
-#: How many rows of each kind one pass reads; the rest wait one period.
+#: How many unfinished and how many expired branches one tick takes; the rest wait for the next.
 BATCH_LIMIT: Final = 200
 
 _meter = metrics.get_meter("lance.catalog")
-_purged = _meter.create_counter(
-    "catalog.branch_trash.purged", unit="{branch}", description="Hidden branches deleted for good once past their deadline ([[LH-429]])."
-)
+_purged = _meter.create_counter("catalog.branch_trash.purged", unit="{branch}", description="Hidden branches deleted for good once past their deadline.")
 _settled = _meter.create_counter(
     "catalog.branch_trash.settled",
     unit="{branch}",
@@ -69,7 +51,7 @@ class BranchTrashTick(BaseModel):
 
 
 async def tick(ctx: Tick) -> BranchTrashTick:
-    """Settle every step a request left owed past its lease, then delete for good every hidden branch past its deadline."""
+    """Settle what stopped requests left owed, then delete every hidden branch past its deadline."""
     database = app_wire(ctx.request, "database", Database)
     async with database.reading() as session:
         lapsed = await hidden_branch_rows.left_owed(session, older_than=request_lease.LEASE, limit=BATCH_LIMIT)
@@ -94,23 +76,23 @@ async def tick(ctx: Tick) -> BranchTrashTick:
 
 
 def _settle_one(ctx: Tick, database: Database, *, hidden: HiddenBranch, now: datetime, telling: hidden_branches.Telling) -> hidden_branches.Settled:
-    """Settle ``hidden``'s row: a restore a request left unfinished is deleted for good while an erasure of the table is
-    in flight, as the restore door refuses one then, and every other step is settled. BLOCKING IO."""
+    """Complete or undo the step left owed on `hidden`. Blocks.
+
+    An unfinished restore is deleted for good while the table is being erased: the branch could bring back erased rows.
+    """
     if hidden.owed_step == "restore" and erasure_release.erasure_in_flight(database, hidden.table_uuid):
         return "purged" if hidden_branches.purge(ctx.storage_options, database, hidden=hidden, telling=telling) else "gone"
     return hidden_branches.settle(ctx.storage_options, database, hidden=hidden, now=now, telling=telling)
 
 
 async def _telling(ctx: Tick, database: Database, branch: HiddenBranch) -> hidden_branches.Telling:
-    """How the timer announces what it does to ``branch``: as the catalog acting on its own, naming the table as it is
-    named now, read before the step runs in the threadpool."""
+    """How changes to `branch` are announced: with the table's current name, and no actor."""
     table_name = await run_in_threadpool(_named_now, database, branch)
     return await hidden_branches.telling(ctx.control, table_uuid=branch.table_uuid, table_name=table_name, actor=None)
 
 
 def _named_now(database: Database, branch: HiddenBranch) -> str | None:
-    """``branch``'s table as it is named now, or ``None`` where its row cannot be read: an unread row costs the event its
-    name, never the event."""
+    """The current name of the branch's table, or `None` where it cannot be read, so that the change is still announced."""
     try:
         return table_claims.current_name(database, branch.location, branch.table_uuid)
     except LanceNamespaceError as exc:
@@ -119,8 +101,7 @@ def _named_now(database: Database, branch: HiddenBranch) -> str | None:
 
 
 async def _attempted[R](hidden: HiddenBranch, step: Callable[..., R], *, ctx: Tick, database: Database, done: BranchTrashTick) -> R | None:
-    """What ``step`` answered for ``hidden``'s row, run in the threadpool with ``telling=`` how the timer announces it,
-    or ``None`` where either failed, which is logged and counted."""
+    """Run `step` for `hidden` in the threadpool, and return its answer, or `None` where it failed."""
     try:
         return await run_in_threadpool(partial(step, telling=await _telling(ctx, database, hidden)))
     except Exception as exc:  # noqa: BLE001 — one branch a pass cannot end must not stop the others; the next pass tries it again

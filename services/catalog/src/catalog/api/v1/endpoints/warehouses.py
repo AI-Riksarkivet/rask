@@ -1,30 +1,13 @@
-"""Admin control-plane endpoints: warehouse provisioning, lifecycle, protection and deletion (#3-A).
+"""The endpoints that create, list, suspend, protect, check and delete warehouses.
 
-A *warehouse* = one physically separate S3 bucket owned by a project (the FGA model's catalog-root type), holding its
-own directory catalog. These routes are the **control plane**: an authorized project-admin provisions a bucket at
-RUNTIME (not from a bucket list fixed in the chart's values), and its id is the first segment of every name beneath it
-([[LH-593]], ADR 0206), so a table named ``<warehouse>$<namespace>$<table>`` lands in that warehouse's bucket —
-physically isolated from every other tenant's. Physical multi-tenancy: one project may hold many warehouses, and a
-table's bytes live in the bucket its name's warehouse owns, never in a neighbour's.
-
-Authorization is DELIBERATELY stronger than the data plane: warehouse-create gates on the project's
-`can_create_warehouse` (= admin) — the model action that until now was defined but never enforced — not the
-writer-tier create-on-parent that guards tables/namespaces. There is exactly ONE door and no exception:
-the project must already EXIST (`require_project_exists`, a 404 naming `POST /management/v1/projects`), and that
-route is where a tenant and its first admin are minted together, so
-creating a warehouse never grants its creator tenant admin.
-
-DELETE is the mirror image (Decision 3): bottom-up, gated on the PROJECT's `can_administer` because
-destroying a tenant's storage is a tenant-level act, refusing 409 while the warehouse holds any namespace. `cascade`,
-bucket `purge_bucket` and `force` are three SEPARATE opt-ins that never share a default — see
-`delete_warehouse`.
+A warehouse is one bucket of one project, and its id is the first part of the name of everything in it.
 """
 
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import aclosing, suppress
+from contextlib import aclosing
 from functools import partial
-from typing import Annotated, Final
+from typing import Annotated, Any, Final
 
 from anyio import from_thread
 from fastapi import APIRouter, Depends, Query, Request
@@ -37,6 +20,7 @@ from lance_namespace import (
     LanceNamespace,
     LanceNamespaceError,
     NamespaceAlreadyExistsError,
+    NamespaceNotEmptyError,
     NamespaceNotFoundError,
     PermissionDeniedError,
     ServiceUnavailableError,
@@ -58,10 +42,10 @@ from catalog.api.dependencies import (
     VendorDep,
     namespace_for_root,
 )
-from catalog.api.pagination import ListLimit, listing_token, read_listing_token
+from catalog.api.pagination import ListingTokensDep, ListLimit
 from catalog.api.security import Caller, CurrentToken, actor_of, record_actor_of
 from catalog.core import native
-from catalog.core.config import CatalogStorageSettings, CatalogStore, Settings
+from catalog.core.config import CatalogStorageSettings, Settings
 from catalog.core.identifiers import parse_identifier
 from catalog.core.lineage_emit import DEREGISTER_TABLE
 from catalog.core.not_found import WarehouseNotFoundError
@@ -76,7 +60,18 @@ from catalog.schemas import (
     WarehouseListing,
     WarehouseResponse,
 )
-from catalog.services import declaration, delete_runs, granted_creates, namespace_subtrees, storage_probe, trash_doors, warehouse_removal, warehouses
+from catalog.services import (
+    declaration,
+    delete_runs,
+    granted_creates,
+    namespace_subtrees,
+    request_lease,
+    storage_probe,
+    table_rows,
+    trash_doors,
+    warehouse_removal,
+    warehouses,
+)
 from catalog.services import projects as project_registry
 from catalog.services.announcement_intents import Announcement, ControlMessage, Unregistered, WarehouseEnded, unidentified_table_deregistered
 from catalog.services.events_owed import OwedEvent
@@ -95,7 +90,7 @@ from catalog.services.vend_probe import (
     ProbeReport,
     summarize_probe,
 )
-from catalog.services.warehouses import BucketClaim, WantedWarehouse
+from catalog.services.warehouses import BucketClaim, Provisioned, WantedWarehouse
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids, fga_writes
@@ -111,23 +106,20 @@ from lakehouse.storage.uri import split_s3_uri
 
 log = logging.getLogger(__name__)
 
-#: The probe checks whose failure is a verdict on the STORE: it ignored a credential's scope, a conditional put, or
-#: the write tier's Deny. Every other failing check (`issue`, `write_inside`, `read_inside`, `issue_write_tier`,
-#: `staged_manifest`, `cleanup`, `store_answered`) means the probe could not reach the store or its STS, which says
-#: nothing about the store.
+#: The checks whose failure means the store does not keep a guarantee the catalog needs. Any other failure means the
+#: store could not be asked.
 _CONFORMANCE_CHECKS: Final = frozenset({SCOPE_CHECK, CAS_RESERVE, CAS_CHECK, ENCRYPTED_WRITE, FINAL_MANIFEST_CHECK, REF_CHECK})
 
 management_router = APIRouter(prefix="/management/v1/warehouses", tags=["warehouse"])
 
-# A bucket/warehouse id must be a DNS-safe S3 bucket name fragment — validated here so a malformed id
-# can't produce an un-createable bucket or a path-traversing registry key. The pattern is SHARED
-# (`catalog.core.identifiers`): it lived here, in projects.py and in policies.py as three copies of one
-# sentence, and they had already diverged on the `$`-vs-`\Z` anchor (an id ending in a newline was
-# refused by one door and accepted by another).
+#: What the page tokens of the two listings here are sealed for.
+_LISTING: Final = "warehouses"
+_TRASH_LISTING: Final = "warehouse-trash"
+
 _ID_RE = CONTROL_ID_RE
-#: The verb, on the estate root, of the identity that reconciles the warehouses git declares (ADR 0235).
+#: Held on the estate by the identity that applies the warehouses declared in git (ADR 0235).
 _DECLARES: Final = "can_declare_warehouses"
-#: The verb, on the estate root, that lets a create take over a bucket that stands with no warehouse's mark.
+#: Held on the estate by who may give a project a bucket that already stands and carries no warehouse's mark.
 _ADOPTS_BUCKET: Final = "can_adopt_bucket"
 
 
@@ -147,31 +139,26 @@ async def create_warehouse(
     vendor: VendorDep,
     body: CreateWarehouseRequest,
 ) -> WarehouseResponse:
-    """Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+    """Create a warehouse and its bucket.
 
-    Order (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` — 404 naming
-    ``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so
-    it runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`
-    makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
-    idempotent.
+    Requires `can_create_warehouse` on the project, and `can_administer` too when `protected` is sent; the caller becomes
+    the warehouse's owner. The bucket is created, named after the warehouse unless `bucket` says otherwise, and its store
+    is tested first. Sending the request again is safe: a warehouse that stands is changed only in the fields that are
+    sent, and one that was deleted with its data kept is brought back.
 
-    **A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on
-    ``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's
-    declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
-    warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
-    and left as it stood, unless the create says ``adopt``.
+    A bucket that already exists is taken only when it was made for this warehouse. `adopt_bucket` takes another that
+    belongs to no warehouse, and requires `can_adopt_bucket` on the estate.
 
-    **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
-    it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
-    row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
-    ``can_adopt_bucket`` on the estate root besides the create's own gate.
+    `managed_by: git` creates a warehouse that is managed by a declaration. It requires `can_declare_warehouses` on the
+    estate instead, and grants the caller nothing. A warehouse that is not managed that way is taken over only with `adopt`.
 
-    **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
-    or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
-    store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
-    withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
-    call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
-    over by the next create after a request's lease, which judges the bucket by its mark.
+    Refused with 400 when an id is malformed or reserved, when `endpoint` names another object store, or when the store
+    fails its test, which `POST /management/v1/warehouses/{warehouse_id}/validate` describes. It is refused with 403 when
+    the warehouse is managed by a declaration and the request is not, 404 when the project does not exist, 406 when the
+    warehouse stands in another object store and the request sends no `endpoint`, and 409 when the id or the bucket belongs
+    to another warehouse, the warehouse has another bucket, or the bucket or the warehouse stands and may be taken over only
+    as described above. 409 with code 14 means that the warehouse is being created or deleted by another request, and 503
+    that the store could not be tested: send the request again.
     """
     wanted = wanted_warehouse(context.settings, body)
     await hierarchy.require_project_exists(database, wanted.project)
@@ -179,11 +166,9 @@ async def create_warehouse(
         await door_gates.require_relation(context, relation=_DECLARES, obj=context.settings.fga_root_object)
     else:
         await door_gates.require_can_create_warehouse(context, project=wanted.project)
-        # A declaration naming the warehouse's deletion protection asks what the protection door asks ([[LH-548]]).
         if body.protected is not None:
             await _require_project_admin(context, project=wanted.project)
-    # Taking over a bucket the catalog did not make hands its bytes to this project, so it is the estate's call, asked on
-    # the estate root on top of the create's own gate.
+    # Taking over a bucket gives its data to this project, so a project's own administrator may not decide it.
     if body.adopt_bucket:
         await door_gates.require_relation(context, relation=_ADOPTS_BUCKET, obj=context.settings.fga_root_object)
     record = await establish_warehouse(
@@ -193,15 +178,11 @@ async def create_warehouse(
 
 
 def wanted_warehouse(settings: Settings, body: CreateWarehouseRequest) -> WantedWarehouse:
-    """What ``body`` asks of the warehouse it names: its id, project and bucket, each a control id, and the fields a create
-    owns, each ``None`` where it names nothing; the protection it asks for is its caller's, set by
-    :func:`establish_warehouse`.
+    """The warehouse a create asks for. A field the request leaves out is `None`, and its protection is not carried over.
 
     Raises:
-        InvalidInputError: An id is malformed, the id is the estate's own warehouse, or the endpoint is not the estate's
-            object store ([[LH-205]]): another store needs a credential the catalog resolves and consumes on every open,
-            provision and vend, and no door consumes one, so admitting it would have the estate's own key signed toward a
-            host the caller chose.
+        InvalidInputError: An id is malformed or the estate's own, or the endpoint is not the estate's object store. The
+            catalog would sign with its own key toward a host the caller chose.
     """
     warehouse_id = _validate_id(body.id, what="warehouse id")
     project = _validate_id(body.project, what="project id")
@@ -223,7 +204,6 @@ def wanted_warehouse(settings: Settings, body: CreateWarehouseRequest) -> Wanted
         endpoint=body.endpoint,
         delete_mode=profile.mode if profile is not None else None,
         trash_grace_days=profile.grace_days if profile is not None else None,
-        primary=body.primary,
         claim=claim,
     )
 
@@ -239,56 +219,40 @@ async def establish_warehouse(
     vendor: CredentialVendor,
     author: Author | None,
 ) -> WarehouseRecord:
-    """Make the warehouse ``body`` names, or converge the one that stands onto it; the warehouse as written.
+    """Create a warehouse, or change the standing one to match, for a caller already authorized.
 
-    What the create door does once its caller is authorized, and what the catalog does for a warehouse git declares
-    ([[XC-213]]): refuse an id or a bucket another warehouse holds, hold the warehouse's row (the one that stands or is
-    kept deleted, or a claim filed on the id and the bucket where no row holds them), provision the bucket under its
-    mark and probe its store, then write the warehouse's row, give it its row in its own catalog and seed its grants,
-    in that one transaction (:func:`_write`), and announce it.
-
-    Once the hold commits, every exit either converges (the write ends the hold with the row it writes) or withdraws
-    it: every refusal the row can decide is raised before the hold commits, and any failure from the filing on, its own
-    commit's included, withdraws whatever this create's attempt holds (:func:`_withdraw`, which changes nothing where it
-    holds nothing). Only a create that stops (its pod ended, or the request was cancelled) or whose withdrawal fails
-    leaves the hold, for a request's lease, past which the next create of the warehouse takes it over or the catalog's
-    timer withdraws it; meanwhile a delete of the warehouse is refused 409 code 14. The probe refuses a store that ignores
-    credential scope, a conditional put or the write tier's policy (400) and one it cannot reach (503), so no such
-    warehouse is ever written ([[LH-481]], [[LH-511]]). ``wanted`` is ``body``'s (:func:`wanted_warehouse`), in a project its caller found in the registry.
-    ``context.token`` is the caller granted ``owner`` on it; a warehouse made as git's, by the declaration or by a create
-    that claims it, grants its maker nothing, and its project's admins own it through the project.
+    The create first holds the warehouse's row, so that no other create or delete of it touches the store meanwhile. Then
+    the bucket is made and tested, and the row and the grants are written in one transaction. A failure ends the hold and
+    removes a bucket made here when its store failed the test. A create that is killed leaves the hold until its lease
+    passes, when the next create or the catalog's timer ends it.
 
     Raises:
-        NamespaceAlreadyExistsError: The id or the bucket is another warehouse's, or the id is this one's on another
-            bucket, or the bucket stands in the store without this warehouse's mark and is not adopted.
-        ProjectNotFoundError: The project is gone, or its delete has started.
+        NamespaceAlreadyExistsError: The id or the bucket is another warehouse's, the warehouse has another bucket, or the
+            bucket stands without this warehouse's mark and is not adopted.
+        ProjectNotFoundError: The project is gone, or it is being deleted.
         PermissionDeniedError: Git declares the warehouse and the create does not claim it.
-        NotDeclaredByGitError: The create claims the warehouse without adopting it, and it stands unmarked or is kept
-            deleted.
-        InvalidInputError: The bucket is reserved, or its store failed the probe.
-        UnsupportedOperationError: A re-POST naming no endpoint keeps a standing row that names another store.
-        ServiceUnavailableError: The store or its STS could not be probed.
-        ConcurrentModificationError: The warehouse is being deleted, another create of it holds its row, this create's
-            hold was taken over past the lease, or another write held its row past the wait; retry.
+        NotDeclaredByGitError: The create claims a warehouse git does not declare, without adopting it.
+        InvalidInputError: The bucket is reserved, or its store failed the test.
+        UnsupportedOperationError: The standing warehouse names another store, and the create names none.
+        ServiceUnavailableError: The store could not be tested.
+        ConcurrentModificationError: Another request is creating or deleting the warehouse, or took this one's hold over.
     """
-    warehouse_id, project, bucket = wanted.id, wanted.project, wanted.bucket
     attempt = warehouses.new_claim_attempt()
     try:
-        # The filing is inside: its commit can fail after it applied (the connection lost as it answered), and that hold
-        # is withdrawn by its attempt like any other.
+        # Inside the `try`, since a commit whose answer was lost may still have made the hold.
         taken = await _refuse_a_taken_id_or_bucket(database, wanted, settings=context.settings, owner=context.token, attempt=attempt)
-        record, owed = await _establish(request, context, body, wanted=wanted, taken=taken, database=database, control=control, vendor=vendor, author=author)
+        replaced, record, owed = await _establish(
+            request, context, body, wanted=wanted, taken=taken, database=database, control=control, vendor=vendor, author=author
+        )
     except Exception:
-        # A claim left would hold the id and the bucket for nothing, and a warehouse's row left held would refuse its
-        # delete. A cancellation is no ``Exception``: its hold is left to the lease (above).
-        await _withdraw(database, warehouse_id, attempt)
+        await _withdraw(database, wanted.id, attempt)
         raise
-    log.info("warehouse_created", extra={"warehouse": warehouse_id, "bucket": bucket, "project": project})
+    _log_established(replaced, record)
     await control.send(*owed)
     return record
 
 
-async def _establish(  # noqa: PLR0913 — the request, the warehouse, what holds it, and what writes and announces it
+async def _establish(
     request: Request,
     context: AuthzContext,
     body: CreateWarehouseRequest,
@@ -299,45 +263,99 @@ async def _establish(  # noqa: PLR0913 — the request, the warehouse, what hold
     control: CatalogControl,
     vendor: CredentialVendor,
     author: Author | None,
-) -> tuple[WarehouseRecord, list[OwedEvent | None]]:
-    """Provision the bucket under what ``taken`` holds, probe its store, and write the warehouse; the warehouse as written
-    and the events owed."""
+) -> tuple[WarehouseRecord | None, WarehouseRecord, list[OwedEvent | None]]:
+    """Make and test the bucket, and write the warehouse. Answers the warehouse replaced, the one written and the events owed."""
     warehouse_id, project, bucket = wanted.id, wanted.project, wanted.bucket
-    # A warehouse's own row holding the bucket for this id is the authority, so it marks the bucket whatever it carries;
-    # this create holds that row, so no delete ends it and frees the bucket for another warehouse before the mark.
-    # Under this create's own claim the bucket is admitted on its mark, or as one this create made, or, when the create
-    # adopts it, while it carries none.
+    # A warehouse that has this bucket in its row may mark it whatever it carries. A new one must find its own mark on it,
+    # make it, or adopt it unmarked.
     held = taken.held
     claim = BucketClaim.HELD if not held.is_claim else BucketClaim.ADOPT if body.adopt_bucket else BucketClaim.MARKED
     provision = partial(warehouses.provision_bucket, bucket, context.settings.storage_options(), warehouse_id=warehouse_id, claim=claim)
-    await run_in_threadpool(provision)
-    await _require_a_conforming_store(context.settings, vendor, f"s3://{bucket}", warehouse_id=warehouse_id, author=author)
+    provisioned = await run_in_threadpool(provision)
+    try:
+        await _require_a_conforming_store(context.settings, vendor, f"s3://{bucket}", warehouse_id=warehouse_id, author=author)
+    except Exception:
+        await _give_back(database, context.settings, held, provisioned=provisioned)
+        raise
     actor = author.actor if author is not None else None
     if body.protected is not None:
         wanted = wanted.model_copy(update={"protection": ProtectionChange(protected=body.protected, by=actor or ANONYMOUS)})
 
     async def owe(session: AsyncSession, replaced: WarehouseRecord | None, record: WarehouseRecord) -> list[OwedEvent | None]:
-        # Owed with the warehouse's row and its grants, so none is announced unless all commit.
-        created = await owe_control(
-            control,
-            session,
-            action="warehouse_created",
-            object_type="warehouse",
-            object_id=fga_ids.warehouse_object(warehouse_id),
-            actor=actor,
-            extra={"bucket": bucket, "project": project},
-        )
-        if (replaced.protected if replaced is not None else False) == record.protected:
-            return [created]
-        return [created, await _owe_protection(control, session, warehouse_id=warehouse_id, actor=actor, protected=record.protected)]
+        owed: list[OwedEvent | None] = []
+        changed = _changed_settings(replaced, record) if replaced is not None else {}
+        if replaced is None or changed:
+            event = await owe_control(
+                control,
+                session,
+                action="warehouse_updated" if changed else "warehouse_created",
+                object_type="warehouse",
+                object_id=fga_ids.warehouse_object(warehouse_id),
+                actor=actor,
+                extra={"bucket": bucket, "project": project, **changed},
+            )
+            owed.append(event)
+        if _protection_changed(replaced, record):
+            owed.append(await _owe_protection(control, session, warehouse_id=warehouse_id, actor=actor, protected=record.protected))
+        return owed
 
     return await _write(request, context, wanted, database=database, author=author, judged=held, owe=owe)
 
 
+#: The settings a create may change on a warehouse that stands, as the API names them. Protection has events of its own.
+_SETTINGS: Final = ("delete_profile", "endpoint", "managed_by")
+
+
+def _changed_settings(replaced: WarehouseRecord, record: WarehouseRecord) -> dict[str, dict[str, Any]]:
+    """The settings a create changed, as they were (`before`) and as they are (`after`). Empty where it changed none.
+
+    None of them is a secret: an endpoint that carries a credential is refused before the row is written.
+    """
+    before, after = (WarehouseResponse.of(each).model_dump(mode="json", include=set(_SETTINGS)) for each in (replaced, record))
+    changed = [name for name in _SETTINGS if before[name] != after[name]]
+    if not changed:
+        return {}
+    return {"before": {name: before[name] for name in changed}, "after": {name: after[name] for name in changed}}
+
+
+def _protection_changed(replaced: WarehouseRecord | None, record: WarehouseRecord) -> bool:
+    """Whether a create changed the warehouse's protection. A new warehouse starts without it."""
+    return (replaced is not None and replaced.protected) != record.protected
+
+
+def _log_established(replaced: WarehouseRecord | None, record: WarehouseRecord) -> None:
+    """Log what a create did, by the rule its events follow: nothing for one that changed nothing."""
+    named = {"warehouse": record.id, "bucket": record.bucket, "project": record.project}
+    if replaced is None:
+        log.info("warehouse_created", extra=named)
+    elif changed := _changed_settings(replaced, record):
+        log.info("warehouse_updated", extra=named | {"settings": sorted(changed["after"])})
+    if _protection_changed(replaced, record):
+        log.info("warehouse_protection_set", extra={"warehouse": record.id, "protected": record.protected})
+
+
+async def _give_back(database: Database, settings: Settings, held: WarehouseRecord, *, provisioned: Provisioned) -> None:
+    """Remove a bucket this create made, or take the mark off one it adopted, after its store failed the test.
+
+    A failure here is logged. Nothing is done once another create took the row over, since it may have registered the
+    bucket.
+    """
+    if provisioned is Provisioned.FOUND:
+        return
+    undo = warehouses.remove_made_bucket if provisioned is Provisioned.MADE else partial(warehouses.unmark_bucket, warehouse_id=held.id)
+    try:
+        async with database.reading() as session:
+            row = await warehouses.warehouse_row(session, held.id)
+        if row is None or row.holding_attempt != held.holding_attempt:
+            return
+        await run_in_threadpool(undo, held.bucket, settings.storage_options())
+    except Exception as exc:  # noqa: BLE001 — the probe's refusal is what the caller is told
+        extra = {"warehouse": held.id, "bucket": held.bucket, "provisioned": provisioned.value, "error": str(exc)[:300]}
+        log.warning("warehouse_bucket_not_given_back", extra=extra)
+
+
 async def _withdraw(database: Database, warehouse_id: str, attempt: str) -> None:
-    """Withdraw a failed create's hold on the row of ``warehouse_id``, by its ``attempt``, best effort: the caller is
-    answering the failure that brought it here, and a hold left behind is taken over by the next create of the
-    warehouse, or withdrawn by the catalog's timer, once a request's lease has passed."""
+    """End a failed create's hold on the warehouse's row. A failure here is logged, and the hold ends with its lease."""
     try:
         async with database.filing() as session:
             withdrawn = await warehouses.withdraw_hold(session, warehouse_id, attempt)
@@ -345,70 +363,47 @@ async def _withdraw(database: Database, warehouse_id: str, attempt: str) -> None
         log.warning("warehouse_claim_not_withdrawn", extra={"warehouse": warehouse_id, "error": str(exc)[:300]})
         return
     if not withdrawn:
-        # The attempt held nothing: the create was refused before its hold committed, or another create took the hold
-        # over past the lease, or the catalog's timer withdrew it. Debug, since every refused create ends here.
+        # Every create refused before it held the row ends here.
         log.debug("warehouse_claim_already_gone", extra={"warehouse": warehouse_id, "attempt": attempt})
 
 
 class _Taken(BaseModel):
-    """What holds a create's id once it has claimed it: the warehouse that stands, or the row that does not."""
+    """The row a create holds: a standing warehouse, one deleted with its data kept, or the create's own claim."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: The id's row, holding the create's bucket: the warehouse as it stands, one deleted with its bytes kept, or a
-    #: create's claim, this create's or another's of the same warehouse.
     held: WarehouseRecord
 
     @property
     def standing(self) -> WarehouseRecord | None:
-        """The warehouse as it stands, ``None`` for one new or deleted with its bytes kept."""
+        """The warehouse, or `None` for one that is new or deleted."""
         return self.held if self.held.deleted_at is None else None
 
 
 async def _refuse_a_taken_id_or_bucket(database: Database, wanted: WantedWarehouse, *, settings: Settings, owner: Caller | None, attempt: str) -> _Taken:
-    """Refuse a create that would take another warehouse's id or bucket, move a warehouse to another bucket, or that
-    the warehouse holding the id does not admit: one claiming nothing over a warehouse git declares, or one claiming
-    for git, without adopting, a warehouse its doors manage or one deleted with its bytes kept.
+    """Hold the warehouse's row for this create, or refuse it before anything touches the store.
 
-    Decided before the bucket is provisioned or probed, so a refusal touches no store. The create first holds the id's
-    row as ``attempt`` (``warehouses.file_claim``): the warehouse's own, or, where no row holds the id or the bucket, a
-    claim it files on both, so the table's constraints decide a create racing this one here. Another create of the same
-    warehouse meeting the hold is told to retry, and a hold its create kept past a request's lease is taken over. A
-    warehouse deleted with its
-    bytes kept still holds its id and its bucket for its project: a create of the same id, project and bucket brings it
-    back, and any other create naming either is refused, so no other project registers a bucket holding this project's
-    data.
-
-    Returns:
-        The id's row, holding the create's bucket: the warehouse that stands, one deleted with its bytes kept, or a claim.
+    A warehouse deleted with its data kept still holds its id and its bucket, so no other project can register a bucket
+    that holds this project's data. A create of the same id, project and bucket brings it back. A refused create leaves no
+    hold.
 
     Raises:
-        NamespaceAlreadyExistsError: The id or the bucket belongs to another warehouse, or the id to this project's
-            warehouse on another bucket.
+        NamespaceAlreadyExistsError: The id or the bucket is another warehouse's, or the warehouse has another bucket.
         PermissionDeniedError: Git declares the warehouse, and the create does not claim it.
-        NotDeclaredByGitError: The create claims the warehouse without adopting it, and it stands unmarked or is kept
-            deleted.
-        InvalidInputError: The bucket is reserved platform storage.
-        UnsupportedOperationError: A re-POST naming no endpoint keeps a standing row that names another store.
-        ProjectNotFoundError: The project is gone, or its delete has started.
-        ConcurrentModificationError: The warehouse is being deleted, another create of it holds its row, another write
-            held its row past the wait, or the row the claim met went before it was read; retry.
-
-    Every refusal is raised inside the filing, so a refused create leaves no hold.
+        NotDeclaredByGitError: The create claims a warehouse git does not declare, without adopting it.
+        InvalidInputError: The bucket is reserved.
+        UnsupportedOperationError: The standing warehouse names another store, and the create names none.
+        ProjectNotFoundError: The project is gone, or it is being deleted.
+        ConcurrentModificationError: Another request is creating or deleting the warehouse, or held its row too long.
     """
     warehouse_id, bucket = wanted.id, wanted.bucket
-    # Reserved-bucket guard: the shared catalog root/registry bucket and the platform's own buckets are PLATFORM storage;
-    # a warehouse over one would make its project the bucket's "owner" and let a later project-policy set govern every
-    # tenant's data in it.
+    # A warehouse on a reserved bucket would put the data of every project under this one's rules.
     if bucket in settings.reserved_bucket_set:
         raise InvalidInputError(
             f"bucket {bucket!r} is reserved platform storage (the catalog root or registry, or a platform bucket) and cannot back a warehouse"
         )
-    # A filing: the claim applies nothing of the warehouse, so a deadline passing after it answers a create that applied
-    # nothing, and the same create retried acts under the claim.
     async with database.filing() as session, waiting_at_most(session, what=f"warehouse {warehouse_id!r}"):
-        # The project's row is held while the claim is filed, so a delete of the project starting meanwhile waits for the
-        # claim and then finds it.
+        # Holding the project's row makes a delete of the project wait, and then find this claim.
         if await project_registry.hold_project(session, wanted.project) is None:
             raise hierarchy.project_not_found(wanted.project)
         await warehouses.file_claim(session, wanted, attempt=attempt)
@@ -417,27 +412,17 @@ async def _refuse_a_taken_id_or_bucket(database: Database, wanted: WantedWarehou
         if (taken := _taken_by(held, holder, wanted)) is not None:
             raise taken
         if held is None:
-            # The insert met a row it took no lock on, which went before the read: a claim its create withdrew, or a
-            # warehouse a purge ended. Nothing holds the id now, so the same create sent again files its claim.
+            # The row that met the insert was gone by the read.
             raise ConcurrentModificationError(f"warehouse {warehouse_id!r} was being created or deleted as this create claimed it; retry")
-        # Only the create whose attempt holds the row touches the store: making the bucket and marking it are two store
-        # calls, and another create reading the bucket between them could not tell it from one nobody marked. So another
-        # create of the warehouse is told to retry before any store call, and withdraws nothing; once the holder has
-        # finished it converges on the warehouse that stands, and past the lease it takes the row over.
+        # Making the bucket and marking it are two calls, and a create that read the bucket between them would take it for
+        # one that belongs to nobody. So only the holder of the row touches the store.
         if held.holding_attempt != attempt:
             raise ConcurrentModificationError(f"a create of warehouse {warehouse_id!r} is in progress; retry")
-        # Every refusal the row can decide is raised here, inside the filing, so it rolls the hold back with it: once the
-        # hold commits, the create only converges or withdraws it (:func:`establish_warehouse`).
-        # A create that claims nothing changes no warehouse git declares ([[XC-213]]), whoever makes it, a stack that
-        # authenticates nobody included; one that claims it is judged before the bucket is provisioned or probed. A
-        # warehouse deleted with its bytes kept is its project's own, so bringing it back as git's is an adoption; a
-        # claim is its create's, as git's where that create claimed the warehouse for git.
         obj = fga_ids.warehouse_object(warehouse_id)
         if wanted.claim is None:
             refuse_what_git_declares(held.managed_by, obj=obj, token=owner)
         judge_claim(held.managed_by, wanted.claim, obj=obj)
-        # [[LH-205]] A re-POST that names no endpoint carries the standing one forward, and `provision_bucket` always
-        # reaches the ESTATE's store, so a row naming another store is refused unless the re-POST re-points it.
+        # The bucket is always made in the estate's store, whatever store the standing row names.
         taken_by = _Taken(held=held)
         if taken_by.standing is not None and wanted.endpoint is None:
             require_estate_store(taken_by.standing.endpoint, estate=settings.s3_endpoint, subject=f"warehouse {warehouse_id!r}")
@@ -447,22 +432,16 @@ async def _refuse_a_taken_id_or_bucket(database: Database, wanted: WantedWarehou
 def _taken_by(
     held: WarehouseRecord | None, holder: WarehouseRecord | None, wanted: WantedWarehouse
 ) -> NamespaceAlreadyExistsError | ConcurrentModificationError | None:
-    """The refusal of a create of ``wanted`` while ``held`` holds its id and ``holder`` its bucket, each a deleted
-    warehouse's row included, or ``None`` while neither is another warehouse's nor being deleted: the one answer a create
-    is given whether it read the rows first or met them at its insert.
-    """
-    # A delete ending the warehouse holds it until it has: a create acting on it meanwhile would stand on bytes and grants
-    # the delete is removing.
+    """The refusal of a create whose id is held by `held` and its bucket by `holder`, or `None` when it may go on."""
     if held is not None and held.is_being_deleted:
         return ConcurrentModificationError(f"warehouse {wanted.id!r} is being deleted; create it once its delete has finished")
-    # Cross-tenant takeover guard: `can_create_warehouse` gates on the caller-named `project`, so an admin of ANY project
-    # could otherwise re-POST an EXISTING warehouse id under their own project, and the seed would make their project's
-    # admins owners of the victim's warehouse and every table under it.
+    # The caller was authorized on the project it named. Without this check, an administrator of any project could take
+    # over another project's warehouse by naming its id.
     if held is not None and held.project != wanted.project and held.is_claim:
         return NamespaceAlreadyExistsError(f"warehouse {wanted.id!r} is being created in another project")
     if held is not None and held.project != wanted.project:
         return NamespaceAlreadyExistsError(f"warehouse {wanted.id!r} is already registered to another project")
-    # A warehouse keeps its bucket: moving it would leave the bytes under the old one held by nothing.
+    # Moving a warehouse to another bucket would leave the data in the old one held by nothing.
     if held is not None and held.bucket != wanted.bucket and held.is_claim:
         return NamespaceAlreadyExistsError(f"warehouse {wanted.id!r} is being created on bucket {held.bucket!r}, and a warehouse keeps its bucket")
     if held is not None and held.bucket != wanted.bucket:
@@ -470,9 +449,7 @@ def _taken_by(
             f"warehouse {wanted.id!r} is the warehouse of bucket {held.bucket!r}, and a warehouse keeps its bucket: create it on "
             f"{held.bucket!r}, or delete it with ?purge_bucket=true first"
         )
-    # Cross-project BUCKET guard, through the other key: `bucket` is caller-chosen and provisioning an existing bucket is
-    # a silent no-op, so without it a project registers its warehouse over another's bucket and its policy governs that
-    # project's data. A bucket backs one warehouse (ADR 0230 §1), a deleted one whose bytes it keeps included.
+    # The same takeover through the bucket, which the caller names too.
     if holder is not None and holder.id != wanted.id:
         if holder.project != wanted.project and holder.is_claim:
             return NamespaceAlreadyExistsError(f"bucket {wanted.bucket!r} is claimed by a create under way in another project")
@@ -488,31 +465,24 @@ def _taken_by(
 async def _require_a_conforming_store(
     settings: CatalogStorageSettings, vendor: CredentialVendor, root_uri: str, *, warehouse_id: str, author: Author | None
 ) -> None:
-    """Probe the store under ``root_uri`` before the record makes it routable ([[LH-481]], ADR 0089).
+    """Test the bucket's store before the warehouse is written.
 
-    Every Lance commit rests on the store refusing a second conditional put, every vended credential on it honouring
-    the session policy, and managed versioning on it refusing a writer the final manifest and every ref ([[LH-511]]); a
-    store that accepts any of them and ignores it fails silently, with a 200 on every write.
-    The probe `POST …/validate` runs is run here too, so such a warehouse is refused rather than found later by a
-    client. A `skip` (this deployment vends no direct credentials) proves nothing and refuses nothing. A refusal here
-    withdraws the create's hold (:func:`establish_warehouse`), so the same create retried holds the row afresh.
-
-    TWO ANSWERS, because the two failures need different things from the caller. A store that broke a guarantee is
-    the request's problem, 400, and retrying changes nothing. A probe that could not reach the store or its STS learned
-    nothing about it, 503, and the retry is the right move; a GitOps re-POST of a live warehouse must not read a store
-    blip as a verdict on its store.
+    Lance commits are safe only on a store that refuses a second conditional write, and credentials are confined only by one
+    that applies their policy. A store that ignores either answers every write with success, so nothing else would show it.
+    A deployment that issues no storage credentials skips the checks, and the store passes.
 
     Raises:
-        InvalidInputError: The store failed a conformance check.
-        ServiceUnavailableError: The store or its STS could not be probed.
+        InvalidInputError: The store failed a check.
+        ServiceUnavailableError: The store, or the service that issues its credentials, could not be asked.
     """
     bucket = split_s3_uri(root_uri)[0]
     creator = role_session_name(author.subject if author is not None else ANONYMOUS)
     probe = partial(storage_probe.run_scope_probe, root_uri, vendor=vendor, store_endpoint=settings.s3_endpoint, session_name=creator)
     report = summarize_probe(await run_in_threadpool(probe))
     failed = [c.name for c in report.checks if c.outcome == "fail"]
+    details = {c.name: c.detail[:300] for c in report.checks if c.outcome == "fail"}
     if broken := [name for name in failed if name in _CONFORMANCE_CHECKS]:
-        log.warning("warehouse_store_failed_probe", extra={"warehouse": warehouse_id, "bucket": bucket, "failed": broken})
+        log.warning("warehouse_store_failed_probe", extra={"warehouse": warehouse_id, "bucket": bucket, "failed": broken, "details": details})
         raise InvalidInputError(
             f"warehouse {warehouse_id!r} was not registered: its object store failed the storage probe ({', '.join(broken)}). "
             "A Lance warehouse needs a store that enforces vended-credential scope, refuses a second conditional write, "
@@ -520,11 +490,11 @@ async def _require_a_conforming_store(
             "vends name (the catalog's role granted kms:Decrypt and kms:GenerateDataKey on the key)."
         )
     if failed:
-        log.warning("warehouse_store_unprobed", extra={"warehouse": warehouse_id, "bucket": bucket, "failed": failed})
+        log.warning("warehouse_store_unprobed", extra={"warehouse": warehouse_id, "bucket": bucket, "failed": failed, "details": details})
         raise ServiceUnavailableError(f"warehouse {warehouse_id!r} was not registered: its object store could not be probed ({', '.join(failed)}); retry")
 
 
-async def _write(  # noqa: PLR0913 — the warehouse, who writes it, what stood, and what announces it
+async def _write(
     request: Request,
     context: AuthzContext,
     wanted: WantedWarehouse,
@@ -533,23 +503,16 @@ async def _write(  # noqa: PLR0913 — the warehouse, who writes it, what stood,
     author: Author | None,
     judged: WarehouseRecord,
     owe: Callable[[AsyncSession, WarehouseRecord | None, WarehouseRecord], Awaitable[list[OwedEvent | None]]],
-) -> tuple[WarehouseRecord, list[OwedEvent | None]]:
-    """Write the warehouse ``wanted`` names, give it its row in its own catalog, seed its grants and owe what announces
-    them (``owe``, given the warehouse the write replaced, ``None`` for a new one, and the warehouse as written), in one
-    transaction; the warehouse as written and the events owed.
+) -> tuple[WarehouseRecord | None, WarehouseRecord, list[OwedEvent | None]]:
+    """Write the warehouse, its root namespace, its grants and the events that announce it, in one transaction.
 
-    The row is written first, so the database decides a race before anything else is touched: of two creates naming one
-    bucket the second waits on the first's row and is refused, having written no catalog row and no tuple (ADR 0230 §1,
-    §6). The grants are written before the commit and taken back from a new warehouse whose create fails, as
-    :func:`catalog.services.granted_creates.create_with_grants` orders it. ``judged`` is the id's row the create was
-    admitted on, which the create holds: a converging create writes only what it names onto the warehouse that stands,
-    against the row as it stands, so a deactivation or an arming landing beside it is kept, and ends its hold in the
-    same write.
+    The database row is written first, so that of two creates racing for one bucket the loser has written nothing else.
+    `judged` is the row the create holds, and `owe` is given the warehouse that was replaced (`None` for a new one) and the
+    one written. The grants of a new warehouse are taken back when the create fails.
 
     Raises:
-        ProjectNotFoundError: The project is gone, or its delete has started.
-        ConcurrentModificationError: Another write held the warehouse's row or bucket past the wait, or the create's hold
-            lapsed and was taken over or withdrawn; retry.
+        ProjectNotFoundError: The project is gone, or it is being deleted.
+        ConcurrentModificationError: Another request held the row too long, or took this create's hold over.
     """
     obj = fga_ids.warehouse_object(wanted.id)
 
@@ -560,8 +523,7 @@ async def _write(  # noqa: PLR0913 — the warehouse, who writes it, what stood,
         return (replaced, record), new
 
     async def grant(written: tuple[WarehouseRecord | None, WarehouseRecord]) -> None:
-        # A caller's warehouse seeds its creator's grants, its project edge and its maintainers; one made as git's seeds
-        # the edge and the maintainers alone, and its project's admins own it through the project.
+        # A warehouse declared in git has no owner of its own. Its project's administrators own it through the project.
         record = written[1]
         if context.token is not None and wanted.claim is None:
             await warehouse_grants.seed_warehouse(context, warehouse_id=record.id, project=record.project)
@@ -571,41 +533,38 @@ async def _write(  # noqa: PLR0913 — the warehouse, who writes it, what stood,
             )
 
     async def stands(session: AsyncSession) -> bool:
-        # A deleted warehouse's row, which a refused revive's rollback put back, holds no grant.
         return await warehouse_records.get_warehouse(session, wanted.id) is not None
 
     async def take_back() -> None:
         actor = author.subject if author is not None else ANONYMOUS
         await object_grants.take_back_created(context.settings, context.client, obj=obj, actor=actor)
 
-    async def owing(session: AsyncSession, written: tuple[WarehouseRecord | None, WarehouseRecord], _granted: None) -> list[OwedEvent | None]:
+    async def owing(
+        session: AsyncSession,
+        written: tuple[WarehouseRecord | None, WarehouseRecord],
+        *,
+        granted: None,  # noqa: ARG001
+    ) -> list[OwedEvent | None]:
         return await owe(session, *written)
 
-    (_replaced, record), _new, _granted, owed = await granted_creates.create_with_grants(
+    (replaced, record), _new, _granted, owed = await granted_creates.create_with_grants(
         database, key=obj, write=write, grant=grant, stands=stands, take_back=take_back, owe=owing
     )
-    return record, owed
+    return replaced, record, owed
 
 
 async def _put_row(session: AsyncSession, wanted: WantedWarehouse, *, judged: WarehouseRecord) -> tuple[WarehouseRecord | None, WarehouseRecord, bool]:
-    """A create's row: make the warehouse out of the row ``judged`` it was admitted on and holds where that row does not
-    stand (a claim, or a warehouse deleted with its bytes kept), or converge the one that stands; the warehouse replaced,
-    the warehouse written, and whether it is new. The project's row is held first, so a delete of the project starting
-    meanwhile waits for this transaction and then finds the warehouse.
+    """Write the warehouse's row. Answers the warehouse replaced, the one written, and whether it is new.
 
     Raises:
-        ProjectNotFoundError: The project is gone, or its delete has started.
-        NotDeclaredByGitError: The create claims, without adopting it, a warehouse that stands unmarked or is kept deleted.
-        PermissionDeniedError: The create claims nothing, and git has declared the warehouse since the create's reads.
-        ConcurrentModificationError: This create's hold on the row lapsed and was taken over or withdrawn; retry.
+        ProjectNotFoundError: The project is gone, or it is being deleted.
+        NotDeclaredByGitError: The create claims a warehouse git does not declare, without adopting it.
+        PermissionDeniedError: The create claims nothing, and git has declared the warehouse since it was read.
+        ConcurrentModificationError: This create's hold ended before it could write.
     """
+    # Holding the project's row makes a delete of the project wait, and then find this warehouse.
     if await project_registry.hold_project(session, wanted.project) is None:
         raise hierarchy.project_not_found(wanted.project)
-    # This create held the row past the lease where it no longer holds it, and another create took it over or the timer
-    # withdrew it, so it writes nothing. That is sound: all it did meanwhile was make and mark the bucket for this
-    # warehouse id, which the taker admits by its mark, or leave it standing unmarked, which the taker judges as any
-    # bucket the catalog did not make; a mark the store refused removes a bucket this create made only while no create
-    # has marked it.
     lapsed = ConcurrentModificationError(f"warehouse {wanted.id!r} was taken over by another create while this one ran; retry")
     if judged.deleted_at is None:
         if (converged := await warehouses.converge(session, wanted, judged=judged)) is None:
@@ -614,9 +573,6 @@ async def _put_row(session: AsyncSession, wanted: WantedWarehouse, *, judged: Wa
         return replaced, record, False
     if (removed := await warehouses.remove_deleted(session, wanted, judged=judged)) is None:
         raise lapsed
-    # The row that does not stand becomes the warehouse, as git's only where the claim was git's or the create adopts it:
-    # a kept row is its project's own. The row removed held the id and the bucket until now, under this transaction, so
-    # no other row can hold either.
     judge_claim(removed.managed_by, wanted.claim, obj=fga_ids.warehouse_object(wanted.id))
     if (record := await warehouses.add(session, wanted)) is None:
         raise InternalError(f"warehouse {wanted.id!r} was held by this create and then found taken")
@@ -624,35 +580,44 @@ async def _put_row(session: AsyncSession, wanted: WantedWarehouse, *, judged: Wa
 
 
 @management_router.get("", response_model_exclude_none=True)
-async def list_warehouses(*, context: AuthzContextDep, database: DatabaseDep, limit: ListLimit, page_token: str | None = None) -> WarehouseListing:
-    """A page of the warehouses the caller can read, in their order of creation, and the token that resumes after it.
-    Governed like the metadata feeds: with FGA on, each warehouse a page considers is judged on ``can_get_metadata``
-    ([[LH-223]]), so the listing never discloses another tenant's bucket names. Each page reads its candidates by key,
-    from the token on, and no more of them than it judges."""
+async def list_warehouses(
+    *, context: AuthzContextDep, database: DatabaseDep, tokens: ListingTokensDep, limit: ListLimit, page_token: str | None = None
+) -> WarehouseListing:
+    """List the warehouses the caller may see, oldest first.
+
+    Only those the caller holds `can_get_metadata` on are answered. A page may be short, or empty, while more warehouses
+    follow: read on while the answer has a `page_token`.
+    """
+    authz = decisions.authorization(context)
+    seen = await visible_pages.seen_by(authz, context, "warehouse")
+    among = None if seen is None else {fga_ids.warehouse_id(obj) for obj in seen}
 
     async def fetch(after: ListingKey | None, size: int) -> list[tuple[ListingKey, WarehouseRecord]]:
         async with database.reading() as session:
-            return [(warehouses.listing_key(record), record) for record in await warehouses.warehouse_page(session, after=after, limit=size)]
+            found = await warehouses.warehouse_page(session, after=after, limit=size, among=among)
+        return [(warehouses.listing_key(record), record) for record in found]
 
     async def judged_on(records: Sequence[WarehouseRecord]) -> list[str | None]:
         return [fga_ids.warehouse_object(record.id) for record in records]
 
     page, last = await visible_pages.judged_rows(
-        decisions.authorization(context),
+        authz,
         relation="can_get_metadata",
         fetch=fetch,
         objects_of=judged_on,
-        after=read_listing_token(page_token, ListingKey),
+        after=tokens.read(_LISTING, page_token, ListingKey),
         limit=limit,
     )
-    return WarehouseListing(warehouses=[WarehouseResponse.of(record) for record in page], page_token=listing_token(last))
+    return WarehouseListing(warehouses=[WarehouseResponse.of(record) for record in page], page_token=tokens.seal(_LISTING, last))
 
 
 @management_router.get("/{warehouse_id}", response_model_exclude_none=True)
 async def get_warehouse(*, warehouse_id: str, context: AuthzContextDep, database: DatabaseDep) -> WarehouseResponse:
-    """One warehouse — reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage). One git declares is also
-    read by the identity that reconciles the declaration, to find where it drifted (ADR 0235); that identity is refused
-    every other warehouse as any caller without the rung is."""
+    """Read a warehouse.
+
+    Requires `can_get_metadata` on the warehouse. One that is managed by a declaration can also be read by the identity that
+    applies the declaration. Refused with 404 when the caller may read it and it does not exist.
+    """
     refused: PermissionDeniedError | None = None
     try:
         await door_gates.require_relation(context, relation="can_get_metadata", obj=fga_ids.warehouse_object(warehouse_id))
@@ -673,24 +638,18 @@ async def list_warehouse_trash(
     warehouse_id: str,
     context: AuthzContextDep,
     database: DatabaseDep,
+    tokens: ListingTokensDep,
     limit: ListLimit,
     namespace: Annotated[str | None, Query(description="List only what was dropped beneath this namespace name.")] = None,
     page_token: str | None = None,
 ) -> TrashListing:
-    """Every recoverable drop under this warehouse its caller holds a grant on: the way back to a dropped object whose
-    name is lost, and what is waiting to be purged ([[LH-556]]).
+    """List the dropped tables and namespaces of a warehouse.
 
-    The undrop and tasks doors are addressed by name; this is the door that answers the names. The route asks
-    ``can_get_metadata`` on the warehouse, as its namespace listing does, and each trashed table and namespace is judged
-    on its own uuid (``table:<uuid>``, ``namespace:<uuid>``), the object its grants are held by and the undrop and tasks
-    doors ask on (``decisions.require_trashed``): the warehouse's rung opens upward from any one child, so it says nothing
-    about the siblings, and a listing judges its own candidates ([[LH-223]]). A record naming no uuid holds no grant and
-    is listed to no one ([[LH-534]]).
+    Requires `can_get_metadata` on the warehouse, and answers only the dropped objects the caller holds it on too, by name.
+    Each entry has the name and `uuid` that an undrop takes, and the time after which it cannot be restored. A page may be
+    short, or empty, while more objects follow: read on while the answer has a `page_token`.
 
-    The candidates are the trash a delete of this warehouse would end (``warehouses.trash_owned_by``), and with
-    ``namespace`` what was dropped beneath that namespace of this warehouse. They are read a page's worth at a time in the
-    order of their names and then their uuids, the key the opaque page token resumes after (``trash_doors.listing_key``,
-    `lance_docs/ns_catalog/spec.yaml` PageToken), so a page costs about the drops it serves or passes over.
+    Refused with 403 when the warehouse does not exist, as without the permission.
     """
     await door_gates.require_relation(context, relation="can_get_metadata", obj=fga_ids.warehouse_object(warehouse_id))
     async with database.reading() as session:
@@ -698,27 +657,27 @@ async def list_warehouse_trash(
     if record is None:
         raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
     beneath = namespace or warehouse_id
-    # A namespace outside the warehouse holds none of its drops, and no name holds a NUL (nor can Postgres text carry one).
+    # Postgres refuses a text that holds a NUL.
     if (beneath != warehouse_id and not beneath.startswith(f"{warehouse_id}{CATALOG_DELIMITER}")) or "\x00" in beneath:
         return TrashListing(objects=[], page_token=None)
 
-    async def fetch(after: str | None, size: int) -> list[tuple[str, TrashRecord]]:
+    async def fetch(after: trash_doors.ListingKey | None, size: int) -> list[tuple[trash_doors.ListingKey, TrashRecord]]:
         async with database.reading() as session:
-            found = await trash.page_beneath(session, beneath, after=trash_doors.listing_after(after) if after else None, limit=size)
-        return [(trash_doors.listing_key(r), r) for r in found]
+            found = await trash.page_beneath(session, beneath, after=(after.name, after.uuid) if after is not None else None, limit=size)
+        return [(trash_doors.ListingKey.of(r), r) for r in found]
 
     async def judged_on(records: Sequence[TrashRecord]) -> list[str | None]:
         return [fga_ids.object_of(r.kind, r.uuid) for r in records]
 
-    page, next_token = await visible_pages.judged_rows(
+    page, last = await visible_pages.judged_rows(
         decisions.authorization(context),
         relation="can_get_metadata",
         fetch=fetch,
         objects_of=judged_on,
-        after=page_token or None,
+        after=tokens.read(_TRASH_LISTING, page_token, trash_doors.ListingKey),
         limit=limit,
     )
-    return TrashListing(objects=[trash_doors.entry(r) for r in page], page_token=next_token)
+    return TrashListing(objects=[trash_doors.entry(r) for r in page], page_token=tokens.seal(_TRASH_LISTING, last))
 
 
 async def _set_warehouse_status(
@@ -729,14 +688,10 @@ async def _set_warehouse_status(
     database: Database,
     control: CatalogControl,
 ) -> WarehouseResponse:
-    """Shared deactivate/activate: admin-gate on the warehouse's OWN project, flip ``status``, persist.
+    """Authorize the caller on the warehouse's own project, and set its status.
 
-    Lifecycle is a platform-admin op (same rung as create): a project admin may quarantine or restore a
-    warehouse they own. Fail-closed: the row is read first (needed to gate on the REAL owning project, not
-    a caller-supplied one). NO EXISTENCE ORACLE (audit #4): a caller who is not the warehouse's project admin
-    gets the SAME 404 as a missing warehouse — the not-found and permission-denied outcomes are made
-    indistinguishable so an unauthorized user cannot probe which warehouse ids exist. Status is read LIVE by
-    the resolver, so no cache invalidation is needed — the very next routed request sees the new status."""
+    A caller without the permission is told the warehouse does not exist, so that nobody can find out which ids do.
+    """
     async with database.reading() as session:
         record = await warehouse_records.get_warehouse(session, warehouse_id)
     if record is None:
@@ -746,8 +701,6 @@ async def _set_warehouse_status(
         try:
             await door_gates.require_can_create_warehouse(context, project=record.project)
         except PermissionDeniedError as exc:
-            # Collapse denied → not-found so existence is not disclosed to a non-admin (audit #4). A legitimate
-            # admin of the warehouse's own project still passes; anyone else sees exactly a missing-warehouse 404.
             raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}") from exc
 
     await admit_change(context, manager=record.managed_by, obj=fga_ids.warehouse_object(warehouse_id), verb=_DECLARES, at_its_door=may_create)
@@ -755,36 +708,32 @@ async def _set_warehouse_status(
     return WarehouseResponse.of(updated)
 
 
-async def change_warehouse_status(  # noqa: PLR0913 — the warehouse, the status, who sets it and the record they were admitted on
+async def change_warehouse_status(
     database: Database, control: CatalogControl, warehouse_id: str, *, status: WarehouseStatus, actor: str | None, judged: WarehouseRecord | None = None
 ) -> WarehouseRecord:
-    """Deactivate or activate warehouse ``warehouse_id`` and announce it, in one transaction; the warehouse as written.
-
-    What both status doors do once their caller is authorized, and what the catalog does for a warehouse whose status
-    drifted from what git declares ([[XC-213]]).
+    """Set a warehouse's status and announce a change of it, in one transaction, for a caller already authorized.
 
     Raises:
-        WarehouseNotFoundError: The warehouse does not stand.
+        WarehouseNotFoundError: The warehouse does not exist.
     """
     async with database.writing() as session:
-        updated = await warehouses.set_status(session, warehouse_id, status=status, judged=judged)
-        owed = (
-            await owe_control(
-                control,
-                session,
-                action="warehouse_deactivated" if status is WarehouseStatus.DEACTIVATED else "warehouse_activated",
-                object_type="warehouse",
-                object_id=fga_ids.warehouse_object(warehouse_id),
-                actor=actor,
-            )
-            if updated is not None
-            else None
+        written = await warehouses.set_status(session, warehouse_id, status=status, judged=judged)
+        if written is None:
+            raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
+        before, after = written
+        if before.status == after.status:
+            return after
+        owed = await owe_control(
+            control,
+            session,
+            action="warehouse_deactivated" if status is WarehouseStatus.DEACTIVATED else "warehouse_activated",
+            object_type="warehouse",
+            object_id=fga_ids.warehouse_object(warehouse_id),
+            actor=actor,
         )
-    if updated is None:
-        raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
     log.info("warehouse_status_changed", extra={"warehouse": warehouse_id, "status": status})
     await control.send(owed)
-    return updated
+    return after
 
 
 @management_router.post("/{warehouse_id}/deactivate", response_model_exclude_none=True)
@@ -795,9 +744,15 @@ async def deactivate_warehouse(
     database: DatabaseDep,
     control: ControlEmitterDep,
 ) -> WarehouseResponse:
-    """Quarantine a warehouse (#3-A lifecycle): the resolver then refuses EVERY op on a name beneath it
-    (403), so no new tables are created and existing ones are suspended — the tenant-offboarding first step.
-    Admin-gated on the warehouse's project. Idempotent (re-deactivating is a no-op)."""
+    """Suspend a warehouse.
+
+    Requires `can_create_warehouse` on its project. Until it is activated again, every operation on a namespace or table in
+    it is refused with 403, except revoking a grant. Its data and grants stay. A warehouse that is already suspended is
+    answered as it is.
+
+    Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+    a declaration, which only the identity that applies the declaration may change.
+    """
     return await _set_warehouse_status(warehouse_id, WarehouseStatus.DEACTIVATED, context=context, database=database, control=control)
 
 
@@ -809,39 +764,31 @@ async def activate_warehouse(
     database: DatabaseDep,
     control: ControlEmitterDep,
 ) -> WarehouseResponse:
-    """Reactivate a quarantined warehouse (#3-A lifecycle) — restores routing to the names beneath it.
-    Admin-gated on the warehouse's project. Idempotent."""
+    """Put a suspended warehouse back in use.
+
+    Requires `can_create_warehouse` on its project. A warehouse that is already active is answered as it is.
+
+    Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+    a declaration, which only the identity that applies the declaration may change.
+    """
     return await _set_warehouse_status(warehouse_id, WarehouseStatus.ACTIVE, context=context, database=database, control=control)
 
 
 async def _require_project_admin(context: AuthzContext, *, project: str) -> None:
-    """Refuse a caller without ``can_administer`` on ``project``: the authority over its warehouses' destruction, and so
-    over the lock on it."""
+    """Refuse a caller who does not administer the project."""
     await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
 
 
 async def changeable_warehouse(warehouse_id: str, context: AuthzContextDep, database: DatabaseDep) -> WarehouseRecord:
-    """The standing warehouse ``warehouse_id``, for a caller who may change it: one who administers its project
-    (:func:`_require_project_admin`) while its own doors manage it, and the identity that reconciles the estate's
-    declaration while git declares it (ADR 0235, ``declared.admit_change``).
+    """The warehouse, for a caller who may change it.
 
-    The row is read first, since the gate is on the warehouse's own project and never on one the caller names. NO
-    EXISTENCE ORACLE (audit #4): a caller who is not the project's admin is answered exactly the missing warehouse's 404,
-    so nobody can probe which warehouse ids exist; an outage or a missing caller still answers 503 or 401.
-
-    Args:
-        warehouse_id: The warehouse the route's path names.
-        context: The request's authorization context: the OpenFGA client, the settings and the caller.
-        database: The catalog's database.
-
-    Returns:
-        The warehouse.
+    That is an administrator of its project, or, for a warehouse git declares, the identity that applies the declaration. Any
+    other caller is told the warehouse does not exist, so that nobody can find out which ids do.
 
     Raises:
-        InvalidInputError: The id is not a warehouse id.
-        WarehouseNotFoundError: The warehouse is absent, or its caller does not administer its project.
-        PermissionDeniedError: Git declares the warehouse, and its caller administers its project without being the
-            identity that reconciles the declaration.
+        InvalidInputError: The id is malformed.
+        WarehouseNotFoundError: The warehouse does not exist, or the caller may not administer its project.
+        PermissionDeniedError: The caller administers the project, and git declares the warehouse.
     """
     _validate_id(warehouse_id, what="warehouse id")
     async with database.reading() as session:
@@ -850,8 +797,7 @@ async def changeable_warehouse(warehouse_id: str, context: AuthzContextDep, data
 
 
 async def _changeable(record: WarehouseRecord | None, warehouse_id: str, context: AuthzContext) -> WarehouseRecord:
-    """``record`` for a caller who may change it (:func:`changeable_warehouse`), answered the missing warehouse's 404
-    where it is absent or its own door refuses the caller."""
+    """The record, for a caller who may change it as `changeable_warehouse` says."""
     if record is None:
         raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
 
@@ -872,27 +818,14 @@ ChangeableWarehouseDep = Annotated[WarehouseRecord, Depends(changeable_warehouse
 async def release_warehouse(
     record: Annotated[WarehouseRecord, Depends(changeable_warehouse)], context: AuthzContextDep, database: DatabaseDep
 ) -> WarehouseResponse:
-    """Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
-    its data, its grants, its status and its deletion protection. The grants the declaring identity made on it are the
-    doors' from then on: its record of them is forgotten with the mark.
+    """Stop managing a warehouse by a declaration.
 
-    The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
-    naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
-    delete started and stopped is released too, and its project's admin finishes that delete.
-    \f
+    Requires `can_declare_warehouses` on the estate. The warehouse keeps its namespaces, data, grants, status and protection,
+    and from then on its project's administrators change and delete it. A warehouse that no declaration manages is answered
+    as it is, to an administrator of its project.
 
-    Args:
-        record: The warehouse, its caller admitted to change it (:func:`changeable_warehouse`).
-        context: The request's authorization context.
-        database: The catalog's database.
-
-    Returns:
-        The warehouse as it stands.
-
-    Raises:
-        WarehouseNotFoundError: The warehouse is absent, its caller may not change it, or it was deleted before the write.
-        PermissionDeniedError: Git declares the warehouse, and its caller is not the identity that reconciles it.
-        ConcurrentModificationError: A delete of the warehouse is running; retry.
+    Refused with 403 when the caller administers the project and the warehouse is managed by a declaration, 404 when the
+    warehouse does not exist or the caller may not change it, and 409 while it is being deleted.
     """
     if record.managed_by is None:
         return WarehouseResponse.of(record)
@@ -915,30 +848,13 @@ async def set_warehouse_protection(
     token: CurrentToken,
     control: ControlEmitterDep,
 ) -> ProtectionResponse:
-    """Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with ``force=true``.
+    """Protect a warehouse from being deleted, or stop protecting it.
 
-    Gated on ``project#can_administer`` of the warehouse's own project, read from its record: arming or clearing the
-    lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
-    without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
-    nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
-    warehouse keeps who armed it. Announced as
-    ``warehouse_protected`` or ``warehouse_unprotected`` on every call, as the table and namespace doors announce theirs.
-    \f
+    Requires `can_administer` on its project. While it is protected, deleting it is refused with 409 unless the request sends
+    `force=true`. Protecting it again keeps the name of who did so first.
 
-    Args:
-        warehouse_id: The warehouse to protect or clear.
-        body: The protection to set.
-        record: The warehouse, its caller admitted to change it (:func:`changeable_warehouse`).
-        database: The catalog's database.
-        token: The verified caller.
-        control: Where control events go.
-
-    Returns:
-        The warehouse's id and the protection now set.
-
-    Raises:
-        WarehouseNotFoundError: The warehouse is absent, its caller does not administer its project, or it moved to
-            another project before the write.
+    Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+    a declaration, which only the identity that applies the declaration may change.
     """
     actor = actor_of(token)
     change = ProtectionChange(protected=body.protected, by=record_actor_of(token))
@@ -946,7 +862,7 @@ async def set_warehouse_protection(
     return ProtectionResponse(id=warehouse_id, protected=body.protected)
 
 
-async def protect_warehouse(  # noqa: PLR0913 — the warehouse, the change, who makes it and the record they were admitted on
+async def protect_warehouse(
     database: Database,
     control: CatalogControl,
     warehouse_id: str,
@@ -956,25 +872,24 @@ async def protect_warehouse(  # noqa: PLR0913 — the warehouse, the change, who
     actor: str | None,
     judged: WarehouseRecord | None = None,
 ) -> None:
-    """Arm or clear ``project``'s warehouse ``warehouse_id``'s deletion protection and announce it, in one transaction.
-
-    What the protection door does once its caller is authorized, and what the catalog does for a warehouse whose
-    protection drifted from what git declares ([[XC-213]]).
+    """Set a warehouse's protection and announce a change of it, in one transaction, for a caller already authorized.
 
     Raises:
-        WarehouseNotFoundError: No such warehouse of ``project`` stands.
+        WarehouseNotFoundError: The project has no such warehouse.
     """
     async with database.writing() as session:
         written = await warehouses.set_protection(session, warehouse_id, project=project, change=change, judged=judged)
-        owed = await _owe_protection(control, session, warehouse_id=warehouse_id, actor=actor, protected=change.protected) if written is not None else None
-    if written is None:
-        raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
+        if written is None:
+            raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
+        if not _protection_changed(*written):
+            return
+        owed = await _owe_protection(control, session, warehouse_id=warehouse_id, actor=actor, protected=change.protected)
     log.info("warehouse_protection_set", extra={"warehouse": warehouse_id, "protected": change.protected})
     await control.send(owed)
 
 
 async def _owe_protection(control: CatalogControl, session: AsyncSession, *, warehouse_id: str, actor: str | None, protected: bool) -> OwedEvent | None:
-    """Owe, in ``session``'s transaction, that ``actor`` armed or cleared the warehouse's deletion protection."""
+    """Record, in the session's transaction, the event of a change of protection."""
     return await owe_control(
         control,
         session,
@@ -985,29 +900,11 @@ async def _owe_protection(control: CatalogControl, session: AsyncSession, *, war
     )
 
 
-# --------------------------------------------------------------------------- #
-# Deletion: bottom-up, and a container refuses while full.
-# --------------------------------------------------------------------------- #
+async def _cascade_subtrees(ns: LanceNamespace, held: list[str], *, database: Database, force: bool) -> list[warehouse_removal.NamespaceSubtree]:
+    """List everything in the warehouse's namespaces, and refuse when any of it is protected and `force` is not set.
 
-
-async def _cascade_subtrees(
-    ns: LanceNamespace, settings: CatalogStore, held: list[str], *, database: Database, force: bool
-) -> list[warehouse_removal.NamespaceSubtree]:
-    """Every namespace ``held`` directly in the warehouse with its subtree, enumerated and held to its protection before
-    anything is removed.
-
-    ALL OF THEM FIRST, so a refusal changes nothing: a protected table in the last namespace must not be found
-    after the first namespace is gone. The walker and the protection pre-flight are the namespace door's, so a
-    cascade through either door enumerates and refuses alike, and ``force`` turns the subtree's locks exactly as it
-    turns the warehouse's.
-
-    A namespace the backend no longer has is drift, not an error: it went between the listing and this walk (a
-    concurrent drop), and its empty subtree lets the cascade still end what the catalog keeps for it. The `dir` backend lists such a namespace as empty while the root holds a ``__manifest`` and
-    refuses the listing ``NamespaceNotFound`` while it holds none (measured on pylance 13.0.0), so both read as an empty
-    subtree.
-
-    A table no uuid identifies is listed apart (:class:`catalog.services.governed_object.UnidentifiedTable`): it holds no
-    protection to judge and nothing to end, and the cascade detaches it with the rest, as the namespace door's does.
+    All of it is listed and checked before anything is removed. A namespace that went since is kept with an empty subtree, so
+    that the delete still ends the records the catalog holds for it.
     """
     subtrees: list[warehouse_removal.NamespaceSubtree] = []
     for name in held:
@@ -1028,8 +925,8 @@ async def _cascade_subtrees(
 
 
 def _a_refusal(exc: BaseException) -> bool:
-    """Whether ``exc`` is a guard's refusal, a spec error answered 4xx, as opposed to a failure of a store or of OpenFGA."""
-    return isinstance(exc, LanceNamespaceError) and status_for(int(exc.code)) < 500
+    """Whether a check refused the step before it changed anything, and no store or landed step failed."""
+    return isinstance(exc, LanceNamespaceError) and not isinstance(exc, request_lease.ChangeLanded) and status_for(int(exc.code)) < 500
 
 
 @management_router.delete("/{warehouse_id}")
@@ -1046,88 +943,48 @@ async def delete_warehouse(
     purge_bucket: bool = False,
     force: bool = False,
 ) -> DeleteWarehouseResponse:
-    """Delete a warehouse: its namespaces (on ``?cascade=true``), its trash and its tuples, and end its row; its BUCKET
-    goes only if asked, and its row with it.
+    """Delete a warehouse.
 
-    Gated on ``project#can_administer``, NOT on a relation of the
-    warehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own
-    admin bar rather than a rung someone could hold on this one warehouse.
+    Requires `can_administer` on its project. The warehouse must be empty and unprotected, unless the request says otherwise:
 
-    Order, and every step is load-bearing:
+    - `cascade=true` removes its namespaces and tables with it, and what is in its trash can no longer be restored.
+    - `purge_bucket=true` deletes the bucket and all its data for good. Without it the bucket and the data stay, and
+      both the id and the bucket stay reserved: creating the same warehouse again brings it back, and deleting it again
+      with `purge_bucket=true` frees them.
+    - `force=true` also deletes a protected warehouse and, with `cascade=true`, the protected namespaces and tables in
+      it.
 
-    A warehouse git declares is deleted only by the identity that reconciles the declaration (ADR 0235), and only
-    while it is empty and unprotected: ``cascade``, ``purge_bucket`` and ``force`` are refused 400 for it, and so is
-    a warehouse whose trash still holds a dropped object (409 naming them), whose undrop the delete would end.
+    A warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when
+    it is empty: these three options are refused with 400 for it.
 
-    1. The warehouse must stand (404), read by :func:`_to_delete`; with ``?purge_bucket=true`` it may also be one an
-       earlier delete ended with its bytes kept, whose purge this delete is.
-    2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized
-       caller never learns whether the warehouse is protected or what it holds — a 409 listing another
-       tenant's namespace names is a disclosure a 403 must beat to.
-    3. Deletion protection (Decision 5) refuses 409 unless ``force=true``. ``force`` overrides the
-       PROTECTION ONLY — step 2 has already run, identically, with or without it.
-    4. Emptiness: a warehouse still holding namespaces refuses 409 **naming them**; a refusal that does not
-       say what blocks it just moves the search to the user. ``?cascade=true`` removes exactly those, with
-       everything in them. Before anything is removed, every namespace's subtree is enumerated and held to
-       its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless
-       ``force=true``, and that refusal changes nothing.
-    5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge
-       (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction
-       that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).
-       The warehouse's own trash is ended first
-       (``warehouses.trash_owned_by``): each trashed object's kept grants,
-       policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the
-       warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each
-       namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before
-       the next: every table detached (:func:`warehouse_removal.detach_table`; the bytes stay unless step 7 purges them) and the
-       namespaces dropped deepest first, and only then what each object held ended, its records before its grants
-       (``object_grants.end_removed_subtree``), and the warehouse's own row in its catalog last.
-       ``namespaces_dropped`` names every namespace removed, nested ones included. The `dir` backend drops a
-       namespace Restrict whatever ``behavior`` says (measured: ``behavior="Cascade"`` is ignored, not
-       refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not
-       yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
-       so re-issuing the call finishes it.
-    6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
-       other, unchanged in its protection and in git's declaration of it since the checks above, and held by no create
-       of the warehouse (409 code 14 otherwise, with nothing changed: a create of it holds its row while it provisions
-       and probes the bucket and writes the warehouse, or, where it stopped, for a request's lease and a tick of the
-       catalog's timer), so no create, no door's change and no tick's adoption acts on the warehouse until the
-       delete has ended it. Last, after the bucket's purge (step 7), the tuples on ``warehouse:<id>`` and the row end in
-       one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
-       the warehouse marked for the re-issue that finishes it.
-    7. **Bytes only on ``?purge_bucket=true``.** A catalog entry is recoverable, a customer's bucket is not, so the two
-       never share a default. A purge of reserved platform storage refuses BEFORE the cascade
-       (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked
-       deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds
-       this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.
+    Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+    the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
+    first attempt finished: look at the warehouse, then use a new key.
 
-    Routing reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its
-    bucket.
+    Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
+    or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
+    `purge_bucket`, data of dropped tables that is still to be deleted. A purge is refused with 409 when a clone outside the
+    warehouse reads one of its tables. 409 with code 14 means that another request is creating, changing or deleting it.
+
+    A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
+    delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
+    `tables_removed`, `trash_ended`). What is left keeps its grants, and nothing new can be added to the warehouse. Send
+    the request again to finish.
     """
-    # Asked before the record is read: a replay under the caller's key answers the first delete and reads nothing, so a
-    # warehouse registered under the id since is never the one a resent delete removes.
+    # Before the warehouse is read, so that a delete sent twice never removes one created under the id in between.
     converge = await keyed.begin(target=fga_ids.warehouse_object(warehouse_id), takeover="unknown")
     if converge.replay is not None:
         return DeleteWarehouseResponse.model_validate(converge.replay.body)
     record = await _to_delete(warehouse_id, context, database, purge_bucket=purge_bucket)
     if record.managed_by == GIT and (cascade or purge_bucket or force):
-        # Only the identity that reconciles the declaration reaches here, and it holds no rung on what the warehouse
-        # holds: its delete ends an empty, unprotected warehouse and keeps the bucket.
+        # The identity that applies the declaration holds no permission on what is in the warehouse.
         raise InvalidInputError(
             f"warehouse {warehouse_id!r} is declared in git, so its delete takes no `cascade`, `purge_bucket` or `force`: it ends an empty, "
             "unprotected warehouse and keeps its bucket. Release it to its own doors to delete what it holds"
         )
     so = context.settings.storage_options()
     asked = _DeleteAsked(warehouse_id=warehouse_id, cascade=cascade, purge_bucket=purge_bucket, force=force)
-    plan = await _planned(record, asked, request=request, settings=context.settings, database=database, so=so)
-    if record.managed_by == GIT and plan.trashed:
-        # Ending a dropped table's trash record ends its undrop, which is its owner's to give up.
-        waiting = sorted(entry.id for entry in plan.trashed)
-        raise hierarchy.ContainerHoldsError(
-            f"warehouse '{warehouse_id}' is declared in git and its trash still holds {len(waiting)} dropped object(s): {', '.join(waiting)}. "
-            "Its delete ends an empty warehouse: purge or undrop them first, or release the warehouse to its own doors.",
-            holds=waiting,
-        )
+    plan = await _planned(record, asked, request=request, settings=context.settings, database=database)
     run = await _start_delete(database, record, by=caller_subject(context.token), purging=purge_bucket)
     ns_conn = plan.ns_conn
     async with run.handed_back_on_failure():
@@ -1135,7 +992,9 @@ async def delete_warehouse(
             warehouse_id=warehouse_id,
             project=record.project,
             bucket=record.bucket,
+            status=record.status,
             purge_bucket=purge_bucket,
+            force=force,
             so=so,
             run=run,
             subtrees=plan.subtrees,
@@ -1163,7 +1022,6 @@ async def delete_warehouse(
                     "forced": force,
                 },
             )
-            # Owed with the row's ending, with what the delete dropped and purged, under the id the planned event was filed with.
             await filing.sent(owed)
     answer = DeleteWarehouseResponse(
         id=warehouse_id,
@@ -1179,14 +1037,10 @@ async def delete_warehouse(
 
 
 async def _start_delete(database: Database, record: WarehouseRecord, *, by: str, purging: bool) -> DeleteRun:
-    """Mark the warehouse ``record`` as being deleted by ``by`` before the delete's first destructive step, so no create
-    acts on it until the delete has ended it ([[LH-617]]), and name on the mark the attempt that runs it, so no other delete
-    runs beside it (``delete_runs``); a re-issue keeps the first starter.
+    """Mark the warehouse as being deleted, before anything is removed, so that no create or other delete touches it.
 
     Raises:
-        ConcurrentModificationError: The warehouse is no longer the one the delete read and judged (made again, ended by
-            another delete, protected, or declared in git since), another delete of it runs, a create of it holds its row
-            while it touches the store, or a create or a grant held its row past the wait; retry.
+        ConcurrentModificationError: The warehouse changed since it was read, or another request is creating or deleting it.
     """
     attempt = delete_runs.new_attempt()
     async with database.writing() as session, waiting_at_most(session, what=f"warehouse {record.id!r}"):
@@ -1194,29 +1048,26 @@ async def _start_delete(database: Database, record: WarehouseRecord, *, by: str,
             raise ConcurrentModificationError(
                 f"warehouse {record.id!r} changed while it was deleted, a create of it is under way, or another delete of it runs; retry"
             )
-    return DeleteRun(kind="warehouse", object_id=record.id, attempt=attempt, database=database)
+    return DeleteRun(kind="warehouse", object_id=record.id, attempt=attempt, database=database, set_the_mark=record.deleting_by is None)
 
 
 async def _to_delete(warehouse_id: str, context: AuthzContext, database: Database, *, purge_bucket: bool) -> WarehouseRecord:
-    """The warehouse a delete removes, for a caller who may change it (:func:`changeable_warehouse`): the one that
-    stands, or, with ``purge_bucket``, also one an earlier delete ended with its bytes kept, whose purge ends its row.
+    """The warehouse to delete, for a caller who may change it. With `purge_bucket`, also one deleted with its data kept.
 
     Raises:
-        InvalidInputError: The id is not a warehouse id.
-        WarehouseNotFoundError: No such warehouse, or its caller does not administer its project.
-        PermissionDeniedError: Git declares the warehouse, and its caller is not the identity that reconciles it.
+        InvalidInputError: The id is malformed.
+        WarehouseNotFoundError: The warehouse does not exist, or the caller may not administer its project.
+        PermissionDeniedError: The caller administers the project, and git declares the warehouse.
     """
     _validate_id(warehouse_id, what="warehouse id")
     async with database.reading() as session:
         record = await (warehouses.warehouse_row if purge_bucket else warehouse_records.get_warehouse)(session, warehouse_id)
-    # A create's claim is no warehouse, and its bucket may be one the create was not admitted to: a purge of it could
-    # empty a bucket the catalog never took. The create retried finishes it, or, refused, withdraws it.
+    # A create's claim may name a bucket the create was never allowed to take, which a purge would empty.
     return await _changeable(None if record is not None and record.is_claim else record, warehouse_id, context)
 
 
 async def _owe_the_end(session: AsyncSession, landed: _Landed, *, filing: Filing, announced: _DeleteAnnouncements) -> OwedEvent | None:
-    """Owe ``warehouse_deleted`` in the transaction that ends the warehouse's row, with what the delete dropped and purged,
-    under the id the planned event was filed with."""
+    """Record the event of the warehouse's end, with what was really dropped and purged, under the planned event's id."""
     planned = announced.planned
     actual = planned.model_copy(update={"extra": {**planned.extra, "namespaces_dropped": landed.namespaces_dropped, "objects_purged": landed.purged}})
     return await filing.owe(session, announced.deleted.model_copy(update={"message": ControlMessage(event=actual)}))
@@ -1225,42 +1076,36 @@ async def _owe_the_end(session: AsyncSession, landed: _Landed, *, filing: Filing
 async def _run_the_cascade(
     steps: AsyncGenerator[_Step], delete: _WarehouseDelete, *, announced: _DeleteAnnouncements, filing: Filing
 ) -> tuple[_Landed, OwedEvent | None]:
-    """Run a warehouse delete's ``steps``, announcing each detached table: what landed and the end it owed, or the partial
-    refusal."""
+    """Run the steps of a delete and announce each table it detaches. Answers what landed and the event owed for the end.
+
+    Raises:
+        PartiallyAppliedError: A step failed after others landed, or in a way that may have landed itself.
+        AttemptTakenOverError: Another request runs the delete now.
+        LanceNamespaceError: A check refused the first step, and nothing changed.
+    """
     landed = _Landed()
     owed: OwedEvent | None = None
     try:
-        # Each step is counted as it lands, so a failure part-way reports what landed before it.
         async with aclosing(steps):
             async for step in steps:
                 landed = landed.added(step.landed)
                 owed = step.owed or owed
                 await _announce_a_detached_table(step, announced=announced, filing=filing)
     except Exception as exc:
-        # Partial-failure honesty (Decision 3), the half a raised error would otherwise erase: once the first
-        # table is detached, a later step CAN still fail (an OpenFGA outage on the revoke, a registry
-        # blip) — and the caller then gets a problem body that says nothing about what is already
-        # gone. The error is deliberately NOT swallowed (fail-closed; every primitive is idempotent, so the
-        # recovery path is to re-issue the same call), but what DID land is recorded here or it is lost.
         if isinstance(exc, fga_writes.RevokeInterruptedError):
-            # The object whose revoke the outage stopped lost these before it.
             landed = landed.added(_Landed(revoked=len(exc.removed)))
         if isinstance(exc, AttemptTakenOverError):
-            # The attempt that runs the delete now finishes what this one landed; a re-issue would only meet it.
             log.warning("warehouse_delete_taken_over", extra={"warehouse": delete.warehouse_id, "landed": landed.model_dump()})
             raise
-        if _a_refusal(exc) and not (landed.namespaces_dropped or landed.tables_removed or landed.trash_ended or landed.revoked):
-            # A GUARD'S REFUSAL BEFORE ANY STEP LANDED is the answer, under its own code ([[LH-572]]): a guard refuses before
-            # its step writes, so nothing is partial. A failure of the store or of OpenFGA is reported as partial even with
-            # nothing counted, since the step it stopped may have landed (a clone's row detached, then its tag's delete
-            # failed), and a re-issue is what finishes it.
+        if _a_refusal(exc) and landed == _Landed():
+            delete.run.changed_nothing()
             raise
-        raise _partially_deleted(landed, delete) from exc
+        raise _partially_deleted(landed, delete, exc) from exc
     return landed, owed
 
 
 async def _announce_a_detached_table(step: _Step, *, announced: _DeleteAnnouncements, filing: Filing) -> None:
-    """Send the deregister announcement of the table ``step`` detached, if it detached one."""
+    """Announce the table the step detached, if it detached one."""
     if step.detached is not None:
         await filing.send(announced.detached[step.detached])
 
@@ -1277,15 +1122,17 @@ class _DeleteAsked(BaseModel):
 
 
 class _WarehouseDelete(BaseModel):
-    """A warehouse delete that passed every refusal, what it removes, and the attempt running it on the database the rows
-    its objects hold are in."""
+    """A delete that passed every check: what it removes, and the attempt that runs it."""
 
     model_config = ConfigDict(frozen=True)
 
     warehouse_id: str
     project: str
     bucket: str
+    #: As it was when the delete was planned.
+    status: WarehouseStatus
     purge_bucket: bool
+    force: bool
     so: StorageOptions
     run: DeleteRun
     subtrees: list[warehouse_removal.NamespaceSubtree]
@@ -1293,24 +1140,23 @@ class _WarehouseDelete(BaseModel):
 
     @property
     def database(self) -> Database:
-        """The catalog's database, which holds the warehouse's row and its objects'."""
+        """The database that holds the rows of the warehouse and its objects."""
         return self.run.database
 
 
 class _DeleteAnnouncements(BaseModel):
-    """What a warehouse delete files before it changes anything."""
+    """The events a delete files before it changes anything."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: A deregister marker per table the delete means to detach, by the table's segments: a ``table_deregistered`` for one
-    #: no uuid identifies.
+    #: One per table the delete means to detach, by the parts of the table's name.
     detached: dict[tuple[str, ...], Announcement]
     planned: CatalogControlEvent
     deleted: Announcement
 
 
 class _Landed(BaseModel):
-    """What a warehouse delete has landed, so a failure part-way reports it rather than what was planned."""
+    """What a delete has removed so far."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -1318,68 +1164,56 @@ class _Landed(BaseModel):
     tables_removed: list[str] = []
     trash_ended: list[str] = []
     revoked: int = 0
+    #: Whether the warehouse's own entry left its index. No namespace can be created in it without one.
+    entry_removed: bool = False
     bucket_purged: bool = False
     purged: int = 0
 
     def added(self, step: _Landed) -> _Landed:
-        """What landed with ``step`` landed too."""
+        """This and what the step removed."""
         return _Landed(
             namespaces_dropped=[*self.namespaces_dropped, *step.namespaces_dropped],
             tables_removed=[*self.tables_removed, *step.tables_removed],
             trash_ended=[*self.trash_ended, *step.trash_ended],
             revoked=self.revoked + step.revoked,
+            entry_removed=self.entry_removed or step.entry_removed,
             bucket_purged=self.bucket_purged or step.bucket_purged,
             purged=self.purged + step.purged,
         )
 
 
 class _Step(BaseModel):
-    """One step a warehouse delete landed, and the segments of the table it detached, which its caller announces."""
+    """One step of a delete that landed, with the name of the table it detached, to be announced."""
 
     model_config = ConfigDict(frozen=True)
 
     landed: _Landed
     detached: tuple[str, ...] | None = None
-    #: The warehouse's end, owed in the transaction that ended its row: the last step's.
+    #: The event of the warehouse's end, on the last step.
     owed: OwedEvent | None = None
 
 
 class _DeletePlan(BaseModel):
-    """What a delete that passed every refusal removes: through the warehouse's store, its subtrees and its trash."""
+    """What a delete removes. `ns_conn` is `None` for a warehouse in another store, which is never opened."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
-    # The connection is an opaque collaborator, not a value pydantic can judge.
     ns_conn: SkipValidation[LanceNamespace | None]
     subtrees: list[warehouse_removal.NamespaceSubtree]
     trashed: list[TrashRecord]
 
 
-async def _planned(
-    record: WarehouseRecord, asked: _DeleteAsked, *, request: Request, settings: Settings, database: Database, so: StorageOptions
-) -> _DeletePlan:
-    """:func:`_plan_the_delete`, told to retry where its reads of the warehouse's store fail because another delete is
-    removing what they read.
+async def _planned(record: WarehouseRecord, asked: _DeleteAsked, *, request: Request, settings: Settings, database: Database) -> _DeletePlan:
+    """Plan the delete, telling the caller to retry when another request removes what is being read.
 
-    A replica whose connection holds the warehouse's namespace catalog as it stood before another delete's cascade lists
-    namespaces and tables that delete has removed, and its reads of them meet objects that delete's purge has deleted
-    (measured on the deployed estate 2026-12-20, helm rev 280: NotFound on a ``__manifest`` data file, raised as
-    :class:`InternalError`), and a replica holding no connection builds one against a bucket that delete has already
-    deleted (``NoSuchBucket``, raised by the build as :class:`OSError`). A plan that listed the warehouse's tables or
-    namespaces before that delete's cascade detached them describes them after, and the backend answers each absent
-    (measured on the deployed estate 2026-12-20, helm rev 281: :class:`TableNotFoundError` on a listed table, which
-    answered the plan's caller 404 while the warehouse still stood), and so does a table a drop removed after the listing.
-    A table or namespace the plan listed and then finds absent was removed since, so it is a change of the warehouse's
-    contents whatever the row shows. A failed read of the store the plan cannot tell from a store fault before its mark,
-    so the row decides: a warehouse whose delete another attempt runs, or that is gone or made again since, is answered as
-    :func:`_start_delete` answers it; any other failure stands.
+    Another delete may remove a listed table before it is described, or a manifest or the bucket itself before it is read.
+    The last two look like a failure of the store (`InternalError` or `OSError`), so the warehouse's row decides which it was.
 
     Raises:
-        ConcurrentModificationError: An object the plan listed was removed before it read it, or a read of the store
-            failed while another attempt deletes the warehouse, or after the warehouse changed; retry.
+        ConcurrentModificationError: The warehouse or something in it was removed or changed meanwhile.
     """
     try:
-        return await _plan_the_delete(record, asked, request=request, settings=settings, database=database, so=so)
+        return await _plan_the_delete(record, asked, request=request, settings=settings, database=database)
     except (TableNotFoundError, NamespaceNotFoundError) as exc:
         raise ConcurrentModificationError(f"warehouse {record.id!r} changed while it was deleted; retry") from exc
     except (InternalError, OSError) as exc:
@@ -1390,16 +1224,15 @@ async def _planned(
         raise
 
 
-async def _plan_the_delete(
-    record: WarehouseRecord, asked: _DeleteAsked, *, request: Request, settings: Settings, database: Database, so: StorageOptions
-) -> _DeletePlan:
-    """Every refusal a delete makes before it changes anything; the store's connection, the subtrees and the trash it removes."""
-    warehouse_id = asked.warehouse_id
-    # Everything below discloses the warehouse's CONTENTS (the 409 names its namespaces) or its protection
-    # state, so it runs only once the caller has read the record through `administered_warehouse`, which authorizes it.
-    hierarchy.require_not_protected(record.protected, kind="warehouse", obj_id=warehouse_id, force=asked.force)
+async def _plan_the_delete(record: WarehouseRecord, asked: _DeleteAsked, *, request: Request, settings: Settings, database: Database) -> _DeletePlan:
+    """Run every check of a delete before anything changes, and list what it removes.
 
-    # A record naming another store cannot be opened ([[LH-205]]), so nothing is listed in it and only its record goes.
+    The refusals name what the warehouse holds, so the caller must already be authorized.
+    """
+    warehouse_id = asked.warehouse_id
+    hierarchy.require_not_protected(protected=record.protected, kind="warehouse", obj_id=warehouse_id, force=asked.force)
+
+    # A warehouse in another store cannot be opened, so only its record goes.
     in_estate_store = names_the_estate_store(record.endpoint, estate=settings.s3_endpoint)
     ns_conn = await namespace_for_root(request, settings, record.root_uri, endpoint=record.endpoint or None) if in_estate_store else None
     held = await warehouse_removal.namespaces_in(ns_conn, warehouse_id) if ns_conn is not None else []
@@ -1411,56 +1244,75 @@ async def _plan_the_delete(
         )
 
     if asked.purge_bucket:
-        # Before the cascade, so a refusal still costs nothing: the bottom-up rule applies to the bytes too.
         warehouse_removal.require_bucket_purgeable(settings, record)
 
-    # [[LH-205]] The cascade opens the warehouse's store and the purge empties a bucket through the
-    # ESTATE's client, so for a record naming another store the one would sign toward that host with the
-    # estate's key and the other would delete the estate's same-named bucket. Asked for, either is refused here,
-    # before the first step lands, so the caller gets the refusal and not a report of a cascade that listed
-    # nothing. A plain delete touches no store and stays open: it is how such a record is retired.
+    # For a warehouse in another store, a cascade would send the estate's key to that host and a purge would empty the
+    # estate's own bucket of the same name. A plain delete touches no store, and is how such a warehouse is removed.
     if asked.cascade or asked.purge_bucket:
         require_estate_store(record.endpoint, estate=settings.s3_endpoint, subject=f"warehouse {warehouse_id!r}")
 
-    # The warehouse's OWN endpoint ([[LH-067]]): a cascade that opened the estate's store would find none of
-    # this warehouse's namespaces and report a clean delete having removed nothing.
-    subtrees = await _cascade_subtrees(ns_conn, settings, held, database=database, force=asked.force) if ns_conn is not None else []
-    # The warehouse's own trash: the records whose names begin with its id.
+    subtrees = await _cascade_subtrees(ns_conn, held, database=database, force=asked.force) if ns_conn is not None else []
     async with database.reading() as session:
         trashed = await warehouses.trash_owned_by(session, warehouse_id)
+    if not asked.cascade:
+        _require_no_trash_to_give_up(record, trashed)
     if asked.purge_bucket:
         await warehouse_removal.require_no_outside_clones(ns_conn, settings, subtrees=subtrees, trashed=trashed)
     else:
-        _require_no_bytes_awaiting_the_purge(warehouse_id, trashed)
+        _require_no_bytes_awaiting_the_purge(warehouse_id, trashed, status=record.status)
     return _DeletePlan(ns_conn=ns_conn, subtrees=subtrees, trashed=trashed)
 
 
-def _require_no_bytes_awaiting_the_purge(warehouse_id: str, trashed: Sequence[TrashRecord]) -> None:
-    """Refuse a delete that keeps its bucket while a destroyed table's bytes wait there for the purge.
-
-    The delete ends every record of the warehouse, and maintenance reads no deleted warehouse's bucket, so those bytes
-    would stay for good, named by nothing, where a later register could attach them. A delete that purges its bucket
-    takes them with it.
+def _require_no_trash_to_give_up(record: WarehouseRecord, trashed: Sequence[TrashRecord]) -> None:
+    """Refuse a delete while the trash holds something that could be restored, or anything at all for one git declares.
 
     Raises:
-        ContainerHoldsError: Such tables stand, named in ``holds``; nothing changed.
+        HeldInTrashError: The trash holds such objects, named in `holds`.
+    """
+    declared = record.managed_by == GIT
+    waiting = sorted({entry.id for entry in trashed if declared or entry.is_restorable})
+    if not waiting:
+        return
+    way_out = (
+        "Its delete ends an empty warehouse: purge or undrop them first, or release the warehouse to its own doors."
+        if declared
+        else "Undrop them first, or pass ?cascade=true to end their recovery with the warehouse."
+    )
+    raise hierarchy.HeldInTrashError(
+        f"warehouse '{record.id}'{' is declared in git and' if declared else ''} still holds {len(waiting)} dropped object(s) in its trash: "
+        f"{', '.join(waiting)}. {way_out}",
+        holds=waiting,
+    )
+
+
+def _require_no_bytes_awaiting_the_purge(warehouse_id: str, trashed: Sequence[TrashRecord], *, status: WarehouseStatus) -> None:
+    """Refuse a delete that keeps the bucket while data of dropped tables is still to be deleted from it.
+
+    Nothing would delete that data once the warehouse is gone, and a later register could attach it. Maintenance leaves
+    the data of a deactivated warehouse alone, so there the caller is told to activate it.
+
+    Raises:
+        BytesAwaitingPurgeError: Such data is left. `holds` names the tables.
     """
     waiting = sorted(entry.id for entry in trashed if entry.is_residue)
     if waiting:
-        raise hierarchy.ContainerHoldsError(
+        way_out = (
+            "Maintenance deletes nothing while the warehouse is deactivated: activate it and retry once they are gone"
+            if status is WarehouseStatus.DEACTIVATED
+            else "Retry once they are gone"
+        )
+        raise hierarchy.BytesAwaitingPurgeError(
             f"warehouse '{warehouse_id}' still holds the bytes of {len(waiting)} destroyed table(s), which maintenance has yet to delete: "
-            f"{', '.join(waiting)}. Retry once they are gone, or pass ?purge_bucket=true to delete them with the bucket.",
+            f"{', '.join(waiting)}. {way_out}, or pass ?purge_bucket=true to delete them with the bucket.",
             holds=waiting,
         )
 
 
 async def _what_the_delete_announces(delete: _WarehouseDelete, *, announcer: Announcer, token: Caller | None, uuids: ObjectUuids) -> _DeleteAnnouncements:
-    """What a warehouse delete files before it changes anything, read while what it names still stands."""
-    # A delete that fails part-way still announces what it did once the store shows it ([[LH-576]]): a marker is landed
-    # once that table is registered under no name and kept by no trash record (`Unregistered`), and `warehouse_deleted`
-    # once no warehouse of the id stands. Its limit: the store cannot tell which actor retired a table, so another's
-    # deregister or destroying drop after this door died satisfies it too, and this door's event goes out as well, under
-    # its own ids.
+    """The events of a delete, built while what they name still exists.
+
+    Nothing tells who ended a table, so when this request stops and another ends one of the tables, both are announced.
+    """
     detached: dict[tuple[str, ...], Announcement] = {}
     for subtree in delete.subtrees:
         for item in subtree.descendants:
@@ -1474,7 +1326,6 @@ async def _what_the_delete_announces(delete: _WarehouseDelete, *, announcer: Ann
                         uuids=await uuids.table(item.segments, uuid=item.uuid),
                     ),
                 )
-        # A table no uuid identifies is announced as the estate admin's deregister announces one: by name, on the control lane.
         for table in subtree.unidentified:
             detached[tuple(table.segments)] = unidentified_table_deregistered(table.segments, location=table.location, actor=actor_of(token))
     planned = CatalogControlEvent(
@@ -1497,34 +1348,31 @@ async def _what_the_delete_announces(delete: _WarehouseDelete, *, announcer: Ann
 async def _cascade_the_delete(
     delete: _WarehouseDelete, ns_conn: LanceNamespace | None, *, context: AuthzContext, owe: Callable[[AsyncSession, _Landed], Awaitable[OwedEvent | None]]
 ) -> AsyncGenerator[_Step]:
-    """Remove what the warehouse holds in the order :func:`delete_warehouse` states, its record last, yielding each step as
-    it lands; ``owe`` writes the warehouse's end, given what landed before it, in the transaction that ends its row."""
+    """Remove what the warehouse holds, then its grants and its row, yielding each step as it lands.
+
+    `owe` records the event of the end, given what landed before it, in the transaction that ends the row.
+    """
     so_far = _Landed()
     async with aclosing(_empty_the_warehouse(delete, ns_conn, context=context)) as emptying:
         async for step in emptying:
             so_far = so_far.added(step.landed)
             yield step
-    # The warehouse's grants and its row end LAST, in one transaction holding the row. The row is what the door is
-    # addressed by, so a failure before it keeps the warehouse for the re-issue that finishes it; and a create converging
-    # onto the warehouse meanwhile waits on the row and then finds none standing, so no grant it would seed outlives the
-    # delete (ADR 0230 §6). A purge removes the row with the bytes; a delete keeping them keeps it as the bucket's claim.
+    # The row goes last, since the request is sent again by its id to finish a delete that failed. The grants go in the same
+    # transaction, so that none a create writes meanwhile outlives the delete.
     revoked = 0
     owed: OwedEvent | None = None
     try:
         async with delete.database.writing() as session, waiting_at_most(session, what=f"warehouse {delete.warehouse_id!r}"):
-            # A row this attempt no longer runs is not this delete's to end: another attempt took it over, or ended it and a
-            # create may stand there since.
             if not await warehouses.hold_for_ending(session, delete.warehouse_id, delete.run.attempt):
                 raise delete.run.taken_over()
             await _require_nothing_dropped_since_the_plan(session, delete)
+            await delete.run.require_running_in(session)
             revoked = await object_grants.revoke_removed_object(context, fga_ids.warehouse_object(delete.warehouse_id))
             await (warehouses.remove if delete.purge_bucket else warehouses.mark_deleted)(session, delete.warehouse_id, delete.run.attempt)
-            # With its row's end: a warehouse brought back or made again under the id holds none of the old one's grants,
-            # so no record of the declaring identity's names a rung on it.
             await declaration.forget_grants_on(session, fga_ids.warehouse_object(delete.warehouse_id))
             owed = await owe(session, so_far)
     except Exception:
-        # A row whose ending failed after its grants went: the partial answer counts what the store lost.
+        # The grants are gone although the transaction failed, so the answer counts them.
         if revoked:
             yield _Step(landed=_Landed(revoked=revoked))
         raise
@@ -1532,28 +1380,28 @@ async def _cascade_the_delete(
 
 
 async def _require_nothing_dropped_since_the_plan(session: AsyncSession, delete: _WarehouseDelete) -> None:
-    """Refuse to end the warehouse's row while the trash holds an object of it, judged in the transaction holding the row.
+    """Refuse to end the warehouse when something of it was dropped while the delete ran.
 
-    The delete ended every record its plan read, so one standing here was dropped since. A drop marks its object before
-    it removes the name, so whichever of the two the cascade met, the mark is read here. Ended with the row, a destroyed
-    table's bytes would stay for good, and a recoverable drop's record would be one maintenance refuses.
+    Its trash entry would outlive the warehouse, and its data would never be deleted. The answer is final only in the
+    transaction that ends the warehouse's row, with the row held.
 
     Raises:
-        ContainerHoldsError: A destroyed table's bytes wait for the purge and the delete keeps its bucket.
-        ConcurrentModificationError: An object was dropped while the warehouse was deleted; the re-issue ends its record.
+        BytesAwaitingPurgeError: The delete keeps the bucket, and data of a dropped table is still to be deleted.
+        ConcurrentModificationError: Something was dropped. The request sent again removes it with the rest.
     """
     dropped = await warehouses.trash_owned_by(session, delete.warehouse_id)
     if not delete.purge_bucket:
-        _require_no_bytes_awaiting_the_purge(delete.warehouse_id, dropped)
+        _require_no_bytes_awaiting_the_purge(delete.warehouse_id, dropped, status=delete.status)
     if dropped:
         raise ConcurrentModificationError(f"{len(dropped)} object(s) of warehouse {delete.warehouse_id!r} were dropped while it was deleted; retry")
 
 
 async def _empty_the_warehouse(delete: _WarehouseDelete, ns_conn: LanceNamespace | None, *, context: AuthzContext) -> AsyncGenerator[_Step]:
-    """Remove everything the warehouse holds and its catalog row, and purge its bucket where asked, yielding each step as
-    it lands: all a delete does before the warehouse's own grants and row end."""
-    # Every step that changes another store first asks whether this attempt still runs the delete (`delete_runs`), so an
-    # attempt taken over changes nothing more of a warehouse the one that took it over ended and a create made again.
+    """Remove the trash, the namespaces and tables, and the bucket when asked, yielding each step as it lands.
+
+    `require_running` comes before every change. A request that lost the delete to another must not touch a warehouse that
+    was created again since.
+    """
     for entry in delete.trashed:
         async with aclosing(_end_trashed(entry, delete, context=context)) as ending:
             async for step in ending:
@@ -1562,12 +1410,13 @@ async def _empty_the_warehouse(delete: _WarehouseDelete, ns_conn: LanceNamespace
         async with aclosing(_remove_every_subtree(delete, ns_conn, context=context)) as removing:
             async for step in removing:
                 yield step
-        # The warehouse's own row last, once every namespace beneath it is gone.
+        # Asked again when the row ends. Asked here too, so that the refusal comes while the warehouse is still whole.
+        async with delete.database.reading() as session:
+            await _require_nothing_dropped_since_the_plan(session, delete)
         await delete.run.require_running()
-        with suppress(NamespaceNotFoundError):
-            await run_in_threadpool(native.call, ns_conn, "drop_namespace", DropNamespaceRequest(id=[delete.warehouse_id]))
-    # A namespace an earlier attempt removed is named by nothing but its `parent` edge on this warehouse, so its subtree
-    # is ended from there before the warehouse's own grants go.
+        yield _Step(landed=_Landed(entry_removed=await _drop_its_own_entry(delete, ns_conn)))
+    # A namespace that an earlier attempt removed is found only through its link to this warehouse, which goes with the
+    # warehouse's own grants.
     ended = {fga_ids.namespace_object(subtree.uuid) for subtree in delete.subtrees if subtree.uuid is not None}
     for orphan in await object_grants.orphaned_children(context, delete.database, fga_ids.warehouse_object(delete.warehouse_id), ended=ended):
         async with aclosing(_end_subtree_grants(delete, context=context, root_uuid=orphan, removed=[])) as ending:
@@ -1575,14 +1424,37 @@ async def _empty_the_warehouse(delete: _WarehouseDelete, ns_conn: LanceNamespace
                 yield step
 
     if delete.purge_bucket:
-        # Asked before each delete request of the purge, on the event loop the purge's thread was started from.
         still_running = partial(from_thread.run, delete.run.require_running)
         purged = await run_in_threadpool(partial(warehouses.purge_bucket, delete.bucket, delete.so, before_each_delete=still_running))
         yield _Step(landed=_Landed(purged=purged, bucket_purged=True))
 
 
+async def _drop_its_own_entry(delete: _WarehouseDelete, ns_conn: LanceNamespace) -> bool:
+    """Remove the warehouse's own entry from its index. `False` when an earlier attempt did.
+
+    Raises:
+        ContainerHoldsError: The index still holds tables, named in `holds`. The plan lists tables by their namespaces, so it
+            misses one whose namespace is gone.
+        NamespaceNotEmptyError: The index holds something else.
+    """
+    try:
+        await run_in_threadpool(native.call, ns_conn, "drop_namespace", DropNamespaceRequest(id=[delete.warehouse_id]))
+    except NamespaceNotFoundError:
+        return False
+    except NamespaceNotEmptyError as exc:
+        async with delete.database.reading() as session:
+            tables = await table_rows.standing_beneath(session, delete.warehouse_id)
+        if not tables:
+            raise
+        raise hierarchy.ContainerHoldsError(
+            f"warehouse {delete.warehouse_id!r} still holds {len(tables)} table(s): {', '.join(tables)}. Drop them, then delete it again",
+            holds=tables,
+        ) from exc
+    return True
+
+
 async def _remove_every_subtree(delete: _WarehouseDelete, ns_conn: LanceNamespace, *, context: AuthzContext) -> AsyncGenerator[_Step]:
-    """Remove each namespace of the warehouse with everything in it, one fully before the next, yielding each step."""
+    """Remove the warehouse's namespaces one after another with everything in them, yielding each step."""
     for subtree in delete.subtrees:
         async with aclosing(_remove_subtree(subtree, delete, ns_conn, context=context)) as removing:
             async for step in removing:
@@ -1590,10 +1462,8 @@ async def _remove_every_subtree(delete: _WarehouseDelete, ns_conn: LanceNamespac
 
 
 async def _end_trashed(entry: TrashRecord, delete: _WarehouseDelete, *, context: AuthzContext) -> AsyncGenerator[_Step]:
-    """End one trashed object of the warehouse, its kept grants first, yielding each step as it lands."""
+    """End one object in the trash, its grants first, yielding each step as it lands."""
     kind, canonical = str(entry.kind or "table"), entry.id
-    # A trashed object's grants are held by the uuid its record keeps ([[LH-524]]). Counted as the revoke lands,
-    # so a failure in the records after it still reports these tuples.
     trashed_uuid = entry.uuid
     if trashed_uuid is not None:
         obj = fga_ids.object_of(kind, trashed_uuid)
@@ -1610,35 +1480,29 @@ async def _remove_subtree(
     subtree: warehouse_removal.NamespaceSubtree, delete: _WarehouseDelete, ns_conn: LanceNamespace, *, context: AuthzContext
 ) -> AsyncGenerator[_Step]:
     """Remove one namespace of the warehouse with everything in it, yielding each step as it lands."""
-    # What this cascade removes of the subtree: every namespace, and each table it detaches itself. A listed
-    # table that left before its turn ([[LH-586]]) is announced by no one here and ended by no step below.
+    # A listed table that left before its turn is not added, so its records and grants stay.
     removed = [item for item in subtree.descendants if item.kind == "namespace"]
     for item in subtree.descendants:
         if item.kind != "table":
             continue
-        # What the announcement names the table by, read while it still stands (ADR 0173 §10).
         await delete.run.require_running()
         if await warehouse_removal.detach_table(
-            ns_conn, context.settings, delete.database, segments=item.segments, purge=delete.purge_bucket, table_uuid=item.uuid
+            ns_conn, context.settings, delete.database, segments=item.segments, purge=delete.purge_bucket, force=delete.force, table_uuid=item.uuid
         ):
             removed.append(item)
             yield _Step(landed=_Landed(tables_removed=[fga_ids.canonical_object_id(item.segments)]), detached=tuple(item.segments))
-    # A table no uuid identifies has nothing to end and no lineage marker, which names a table by its uuid ([[LH-166]]): its
-    # `table_deregistered` is sent as it goes.
     for unidentified in subtree.unidentified:
         await delete.run.require_running()
         if await namespace_subtrees.detach_unidentified_table(
             ns_conn, context.settings, delete.database, table=unidentified, forget_base_record=delete.purge_bucket
         ):
             yield _Step(landed=_Landed(tables_removed=[fga_ids.canonical_object_id(unidentified.segments)]), detached=tuple(unidentified.segments))
-    # The namespaces deepest first, then what each object held ended.
     for namespace in subtree.namespaces:
         await delete.run.require_running()
         try:
             await run_in_threadpool(native.call, ns_conn, "drop_namespace", DropNamespaceRequest(id=namespace))
         except NamespaceNotFoundError:
-            # Drift, or an earlier attempt's work: the namespace went before its turn, and refusing
-            # here would leave records and grants nobody can end, so the catalog's own records still go.
+            # It went before its turn. Refusing here would leave records and grants that nobody can end.
             log.warning("warehouse_cascade_namespace_absent", extra={"warehouse": delete.warehouse_id, "namespace": namespace})
         yield _Step(landed=_Landed(namespaces_dropped=[fga_ids.canonical_object_id(namespace)]))
     async with aclosing(_end_subtree_grants(delete, context=context, root_uuid=subtree.uuid, removed=removed)) as ending:
@@ -1649,8 +1513,7 @@ async def _remove_subtree(
 async def _end_subtree_grants(
     delete: _WarehouseDelete, *, context: AuthzContext, root_uuid: str | None, removed: list[GovernedObject]
 ) -> AsyncGenerator[_Step]:
-    """End what each object of a removed subtree held (``object_grants.end_removed_subtree``), asking before each object
-    whether this attempt still runs the delete, since a subtree's objects are unbounded in number."""
+    """End the records and grants of everything removed with a namespace, yielding each step as it lands."""
     await delete.run.require_running()
     async with aclosing(object_grants.end_removed_subtree(context, database=delete.database, root_uuid=root_uuid, removed=removed)) as ending:
         async for count in ending:
@@ -1658,8 +1521,8 @@ async def _end_subtree_grants(
             await delete.run.require_running()
 
 
-def _partially_deleted(landed: _Landed, delete: _WarehouseDelete) -> PartiallyAppliedError:
-    """The refusal a delete that failed part-way answers, naming what landed before it, logged with the failure."""
+def _partially_deleted(landed: _Landed, delete: _WarehouseDelete, failure: Exception) -> PartiallyAppliedError:
+    """Log a delete that failed half way, and build the 503 that lists what was removed."""
     log.error(
         "warehouse_delete_partial",
         extra={
@@ -1672,18 +1535,9 @@ def _partially_deleted(landed: _Landed, delete: _WarehouseDelete) -> PartiallyAp
             "tuples_revoked": landed.revoked,
             "bucket_purged": landed.bucket_purged,
         },
-        exc_info=True,
+        exc_info=failure,
     )
-    # AND TELL THE CALLER, not only the log. The log records what landed for an operator; the
-    # caller got a problem body that said nothing, so it could not tell a delete that did nothing
-    # from one that destroyed three namespaces and then failed — and those need different next
-    # actions. The outcome rides as RFC 9457 extension members, which is what lets a 5xx say
-    # something true about the caller's own objects while `detail` stays redacted.
-    #
-    # ServiceUnavailable rather than the original error, and that is the honest code: every
-    # primitive here is idempotent, so the recovery is to re-issue the SAME call — which is
-    # precisely what a 503 asks a client to do. The cause is chained, so the real failure is still
-    # in the traceback and the log.
+    # What landed goes in `extensions`, since the message of a 5xx is not shown to the caller.
     return PartiallyAppliedError(
         f"warehouse {delete.warehouse_id!r} was PARTIALLY deleted: {len(landed.namespaces_dropped)} namespace(s) dropped, "
         f"{len(landed.tables_removed)} table(s) removed, {len(landed.trash_ended)} trashed object(s) ended and {landed.revoked} tuple(s) "
@@ -1709,28 +1563,16 @@ async def validate_warehouse_credentials(
     database: DatabaseDep,
     vendor: VendorDep,
 ) -> ProbeReport:
-    """Prove this warehouse's vended credentials are actually SCOPED, by using one.
+    """Test that a warehouse's object store confines the credentials issued for it.
 
-    THE CONTROL THIS ASSERTS IS THE WHOLE STORAGE POSTURE. `core/vending.py::build_session_policy`
-    restricts every credential to one bucket + prefix, and the goal names STS as the answer for
-    storage — so if the object store ACCEPTS the inline session policy and IGNORES it, every credential
-    the estate has ever vended reached the whole bucket, every log line reads normal, and no audit
-    record could reconstruct which of them over-reached. Nothing asserted it: every vending defect in
-    this estate's history was found by a client failing later, never by the catalog.
+    Requires `can_create_warehouse` on its project. The test issues credentials for a new path under `_validate/` in the
+    bucket, writes and reads there, and tries what the store must refuse: writing outside the path, writing an object a
+    second time when the write says it must be new, and, with a writer's credentials, writing a final manifest or a tag or
+    branch. What it wrote is removed. Every check is reported, also after one failed, and the answer is 200 either way:
+    read `outcome`. `enforced` is left out when the store could not be asked.
 
-    IT WRITES, and that is the point — a policy document can be inspected without learning anything
-    about the store that receives it. The probe vends a real credential for `_validate/<uuid4>` under
-    the warehouse's own root, writes and reads inside it, then attempts a write to the PARENT prefix
-    which MUST be refused. Under a second credential, vended at the WRITE tier for the same prefix, it stages a
-    manifest and attempts a final manifest and a put under `_refs/`, which MUST both be refused ([[LH-511]]). It removes
-    what it made. The refusals are the finding.
-
-    Admin-gated on the warehouse's own project and collapsing denied → 404, the same
-    no-existence-oracle rule the lifecycle doors follow (audit #4): this door writes to a tenant's
-    bucket, so its gate is the create/lifecycle rung and not a read one.
-
-    Reports every check even after one fails (see :func:`summarize_probe`) — an over-permissive store
-    and an unreachable one need different answers, and a first-failure exit cannot tell them apart.
+    Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 406 when it is in
+    another object store than the catalog's.
     """
     async with database.reading() as session:
         record = await warehouse_records.get_warehouse(session, warehouse_id)
@@ -1740,8 +1582,7 @@ async def validate_warehouse_credentials(
         await door_gates.require_can_create_warehouse(context, project=record.project)
     except PermissionDeniedError as exc:
         raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}") from exc
-    # [[LH-205]] The probe vends through the estate's STS and writes through the estate's client, so for
-    # a record naming another store it would vend and write against the wrong store entirely.
+    # The test always reaches the estate's store, so it would say nothing about another.
     require_estate_store(record.endpoint, estate=context.settings.s3_endpoint, subject=f"warehouse {warehouse_id!r}")
 
     subject = caller_subject(context.token)

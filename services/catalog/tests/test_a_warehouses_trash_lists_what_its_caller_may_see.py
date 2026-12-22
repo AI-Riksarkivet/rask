@@ -1,13 +1,6 @@
-"""A warehouse's trash lists each trashed table and namespace its caller holds a grant on, and nothing else ([[LH-556]]).
+"""A warehouse's trash lists the recoverable drops beneath it that its caller holds `can_get_metadata` on.
 
-`GET /management/v1/warehouses/{warehouse_id}/trash` answers every recoverable drop under the warehouse, so a caller who
-has lost a dropped object's name finds it again, with its kind, the name it held, its uuid (which an undrop names when
-several held one name) and its deadline. It asks `can_get_metadata` on each trashed object's own uuid, as the undrop and
-tasks doors ask on the one they are addressed by, and fills its page from what the caller may see; another warehouse's
-trash is never in it. `?namespace=` lists what was dropped beneath that name.
-
-Against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a
-store of the test's own ([[LH-235]]).
+A page is filled from what the caller may see, and another warehouse's trash is never in it.
 """
 
 from datetime import UTC
@@ -36,7 +29,7 @@ def _ok(catalog: Any, method: str, path: str, **kwargs: Any) -> Any:  # noqa: AN
 
 
 def _table(catalog: Any, name: str) -> str:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """``name`` created with one row; the uuid the catalog minted for it."""
+    """Create `name` with one row and answer the uuid the catalog minted for it."""
     body = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
     _ok(catalog, "POST", f"/v1/table/{name}/create", content=body, headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE})
     return str(_ok(catalog, "POST", f"/v1/table/{name}/describe", json={}).json()["properties"][UUID_PROPERTY])
@@ -44,11 +37,10 @@ def _table(catalog: Any, name: str) -> str:  # noqa: ANN401 — the conftest's G
 
 @pytest.fixture
 def estate(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> tuple[Any, dict[str, str]]:
-    """acme's two warehouses, each on its bucket as its create door provisions one, alice its admin.
+    """acme's two warehouses, alice their admin, and the uuid of each dropped object by its name inside its warehouse.
 
-    In ``wh-here``: ``sales``, from which ``sales$mine`` and ``sales$shared`` (bob reads it) were dropped, and ``gone``, a
-    namespace dropped with its table ``gone$t``. In ``wh-elsewhere``: ``far``, from which ``far$t`` was dropped. Answers the
-    catalog and each dropped object's uuid by its name inside its warehouse.
+    `wh-here` lost `sales$mine`, `sales$shared` (which bob reads), and the namespace `gone` with its table `gone$t`.
+    `wh-elsewhere` lost `far$t`.
     """
     monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7")
     catalog = request.getfixturevalue("governed_catalog")
@@ -72,9 +64,9 @@ def estate(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> t
 
 
 def _listed(catalog: Any, caller: str, namespace: str | None) -> list[tuple[str, str, str]]:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """Every entry the trash answers ``caller``, walked a page of one at a time, as ``(kind, name, uuid)``.
+    """Every entry the trash answers `caller`, as `(kind, name, uuid)`, read a page of one at a time.
 
-    Bounded at one page per trash record the estate holds, plus the last: a cursor that does not advance fails the walk.
+    The walk is bounded, so a cursor that does not advance fails it.
     """
     entries: list[tuple[str, str, str]] = []
     params: dict[str, str | int] = {"limit": 1} | ({"namespace": namespace} if namespace else {})
@@ -90,7 +82,7 @@ def _listed(catalog: Any, caller: str, namespace: str | None) -> list[tuple[str,
     raise AssertionError(f"the listing did not end within six pages: {entries}")
 
 
-#: Every drop under ``wh-here``, as ``(kind, name, the name its uuid is kept under)``.
+#: Every drop under `wh-here`, as `(kind, name, the name its uuid is kept under)`.
 EVERY_DROP_HERE = [
     ("namespace", f"{HERE}$gone", "gone"),
     ("table", f"{HERE}$sales$mine", "sales$mine"),
@@ -122,8 +114,7 @@ def test_the_trash_lists_exactly_the_drops_its_caller_holds_a_grant_on(
 
 
 def test_each_drop_time_is_answered_as_its_row_keeps_it(estate: tuple[Any, dict[str, str]], catalog_database: PostgresDatabase) -> None:
-    """A drop's two instants are answered as ``isoformat`` text in UTC (``+00:00``, not ``Z``), to the microsecond its
-    row keeps."""
+    """A drop's two instants are answered as `isoformat` text in UTC, ending `+00:00`, to the microsecond."""
     catalog, uuids = estate
     kept = seeding.read_trash(catalog_database.url, uuids["sales$shared"])
     assert kept is not None
@@ -136,20 +127,16 @@ def test_each_drop_time_is_answered_as_its_row_keeps_it(estate: tuple[Any, dict[
 
 
 @pytest.mark.parametrize(
-    ("params", "answer"),
+    "params",
     [
-        pytest.param({"page_token": "not a token"}, (400, 13), id="a-token-the-listing-did-not-give-is-refused"),
-        pytest.param({"page_token": f"{HERE}$gone\x00 00000000-0000-0000-0000-000000000000"}, (400, 13), id="a-token-holding-a-nul-is-refused"),
-        pytest.param({"namespace": f"{HERE}$go\x00ne"}, (200, []), id="a-namespace-holding-a-nul-holds-no-drop"),
+        pytest.param({"page_token": "not a token"}, id="a-token-the-listing-did-not-give"),
+        pytest.param({"namespace": f"{HERE}$go\x00ne"}, id="a-namespace-holding-a-nul"),
     ],
 )
-def test_what_names_no_drop_is_answered_without_reaching_the_database(
-    estate: tuple[Any, dict[str, str]], params: dict[str, str], answer: tuple[int, Any]
-) -> None:
-    """A page token resumes after a name and a uuid the listing gave, and no name holds a NUL, which Postgres text cannot
-    carry either: such a token is refused as the spec's invalid input, and such a namespace holds nothing."""
+def test_a_listing_the_database_cannot_be_asked_for_is_refused(estate: tuple[Any, dict[str, str]], params: dict[str, str]) -> None:
+    """Postgres text cannot carry a NUL."""
     catalog, _uuids = estate
 
     page = catalog.client.get(f"/management/v1/warehouses/{HERE}/trash", params=params, headers=catalog.bearer(ADMIN))
 
-    assert (page.status_code, page.json()["code"] if page.status_code == 400 else page.json()["objects"]) == answer, page.text
+    assert (page.status_code, page.json()["code"]) == (400, 13), page.text

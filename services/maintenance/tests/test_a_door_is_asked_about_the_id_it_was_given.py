@@ -1,10 +1,7 @@
-"""Every catalog door maintenance asks is asked about the id it was given, whatever characters the id holds.
+"""Maintenance asks the catalog about a table whose name may hold `?`, `#`, `%` or a space.
 
-A name holds `?`, `#`, `%` and spaces (`catalog.core.identifiers.require_names`), and a door's path carries the id. Sent
-bare, `?` and `#` end the path, so the table is never vended or disarmed, and a literal `%41` is decoded by the
-catalog to `A`, so the disarm reaches another table. Driven through the door client's real
-HTTP pipeline with the catalog behind respx: what is asserted is the path on the wire, which the catalog decodes back
-(`catalog.api.path_reading`). One route answers the whole host, so a wrongly built path is compared, not unrouted.
+The name travels in the request's path. Sent as it stands, `?` and `#` would end the path, and `%41` would reach the
+catalog as `A` and name another table.
 """
 
 from collections.abc import Callable
@@ -61,7 +58,7 @@ def test_a_vend_is_asked_for_the_table_its_id_names(table_id: str, on_the_wire: 
             id="disarm",
         ),
         pytest.param(
-            lambda: credentials.end_trash("table", "u?1/../2", SETTINGS),
+            lambda: credentials.end_trash("table", "u?1/../2", SETTINGS, event={}),
             "DELETE",
             {"tuples_revoked": 0},
             "/management/v1/trash/table/u%3F1%2F..%2F2",

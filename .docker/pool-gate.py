@@ -1,22 +1,7 @@
-"""Measure, at BUILD time, the thread pools the lakehouse image bounds, under the environment the image ships.
+"""Fail the lakehouse image's build when OpenBLAS or pyarrow would run more than `WIDTH` threads.
 
-Run as `python /tmp/pool-gate.py` from the lakehouse dockerfile, after the import gate. A non-zero exit fails the build.
-
-**Why this exists** ([[LH-250]]). numpy's OpenBLAS and pyarrow's CPU pool size themselves to the CPUs a process can
-see, which a cgroup CPU quota does not reduce, so on a wide node a lakehouse pod runs both node-wide under a 1-CPU
-quota. Both read `OMP_NUM_THREADS`, which the image sets beside the reading that sized it
-(`.docker/rest-catalog.dockerfile`). The gate measures the pools against the width the lakehouse gives them: an image
-that drops the variable fails on any builder, and one that widens it, or a library that stops reading it, fails on a
-builder that sees more CPUs than that width. On a builder with no more, both pools are that narrow whatever is set.
-
-It judges the image's environment, not a pod's: a pod spec that sets `OMP_NUM_THREADS`, or the `OPENBLAS_NUM_THREADS`
-that OpenBLAS reads first, overrides it, and the chart sets neither. Lance's own pools are not judged here. They size to
-the cgroup quota (`lance_docs/PROVENANCE.md` § The thread pools), and a build runs under none.
-
-Reproduce the build's verdict on the host, where the workspace venv carries both libraries:
-
-    OMP_NUM_THREADS=1 .venv/bin/python .docker/pool-gate.py    # passes, as the image does
-    .venv/bin/python .docker/pool-gate.py                      # fails: the variable is undeclared
+Both size their pool to the CPUs of the node, whatever the pod's quota, unless `OMP_NUM_THREADS` is set. On a builder with
+one CPU, only a missing or malformed variable is caught.
 """
 
 import importlib
@@ -24,7 +9,7 @@ import os
 import sys
 
 
-#: How many threads each pool may run: a lakehouse pod gets one CPU, so a wider pool only contends with Lance's.
+#: Threads each pool may run. A wider pool would compete with Lance's threads for the pod's CPU.
 WIDTH = 1
 
 
@@ -44,9 +29,9 @@ def main() -> int:
 
 
 def measure() -> dict[str, int]:
-    """How many threads each pool runs: OpenBLAS's are the calling thread and the workers it starts as numpy loads it."""
+    """Return how many threads each pool runs. OpenBLAS also computes on the thread that calls it, so that one is counted."""
     before = _thread_count()
-    # Loaded between the two counts, never at module top: OpenBLAS starts its workers as numpy loads it.
+    # Imported here, because OpenBLAS starts its threads when numpy loads it.
     importlib.import_module("numpy")
     openblas_workers = _thread_count() - before
     import pyarrow

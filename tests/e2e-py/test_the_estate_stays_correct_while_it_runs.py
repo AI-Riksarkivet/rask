@@ -1,30 +1,7 @@
-"""Phase 1's soak: minutes after the acceptance, the estate still reads its drive as the criteria did (XC-090).
+"""Minutes after a pipeline ran, the estate still answers for it as it did then: its versions, provenance and commit feed.
 
-The acceptance holds one drive of the bring-your-own scenario to the criteria the moment it ends. An estate left running
-goes on acting on what that drive made: maintenance runs its tables' passes, the relay delivers what the catalog owes
-the bus, each service's bus connection is rebuilt, secrets are re-read. An acceptance run keeps its drive with
-`--keep-drive PATH` (`kept_drive`), and minutes later this module reads that drive again and holds the estate to two
-claims, reported together:
-
-1. Lance holds exactly the commits the drive made, each carrying the run it named and who committed it, and the
-   catalog's provenance door exactly one edge for each input those commits name (criterion 1);
-2. the catalog's commit feed names every version on every ref of the drive's tables, and serves exactly the rows it
-   served when the drive was kept (criterion 4): no version below the tip is unannounced, and nothing was announced
-   again.
-
-These are the readings XC-090's closes-when names versions_below_tip and unknown_to_graph, taken where provenance and
-events are kept: the commits' `rask.*` properties, the catalog's provenance records, and the commit topic's stream the
-catalog's feed serves (ADR 0231). Each is present before it is compared, because the kept drive committed versions that
-name an input and was announced: a soak that reads an emptied tenant fails rather than passing on nothing.
-
-WHAT IS NOT CLAIMED, and why. Only the drive's two tables are read: criterion 5's drill tables commit enough versions for
-maintenance to expire old ones, and criterion 2's objects are its own. Nobody's inbox is read: whether a person is told
-is a notifier's claim, and a notifier is a client the lakehouse does not run (XC-188).
-
-The estate runs `LANCE_E2E_SOAK_SECONDS` from the moment the drive was kept, five minutes unless the run says otherwise. The
-e2e-stack lane soaks for no time at all, so keeping and resuming a drive runs on every push; the deployed estate soaks for
-the five minutes: `bash scripts/e2e_live.sh -m phase1 --require-live --chaos --keep-drive PATH`, then five minutes later
-`bash scripts/e2e_live.sh -m soak --require-live --soak PATH`, which removes the kept tenant and PATH once the soak passes.
+An estate left running goes on acting on those tables with maintenance passes, event relays and reconnects. The run comes
+from an earlier session's `--keep-drive PATH`, and this one takes `--soak PATH` at least `LANCE_E2E_SOAK_SECONDS` later.
 """
 
 from collections import Counter
@@ -51,9 +28,8 @@ pytestmark = [
 
 @pytest.fixture(scope="module")
 def kept(request: pytest.FixtureRequest) -> Iterator[tuple[Tenant, KeptDrive]]:
-    """The drive kept at `--soak`, and its tenant signed in again, once the estate has run `SOAK_SECONDS` since. The
-    tenant and the record at `--soak` are removed once every test here has passed, so the next acceptance may keep a
-    drive there; both are kept for a reader of what failed otherwise."""
+    """The kept run and its tenant, signed in again. Both are removed once the tests pass, and stay to be read if one
+    fails."""
     path = Path(str(request.config.getoption("--soak")))
     tenant, drive = kept_drive.resume(path)
     soaked = datetime.now(UTC) - drive.kept_at
@@ -68,8 +44,7 @@ def kept(request: pytest.FixtureRequest) -> Iterator[tuple[Tenant, KeptDrive]]:
 
 
 def test_the_estate_left_running_still_reads_the_drive_as_the_criteria_did(kept: tuple[Tenant, KeptDrive]) -> None:
-    """One reading of every surface, then every finding at once: a soak needs a kept drive to repeat, so it reports all that
-    differ, each by the claim it breaks."""
+    """Every difference is reported at once, since repeating the soak needs a new kept run."""
     tenant, drive = kept
     tables = (drive.run.raw_table, drive.run.cleaned_table)
     history = history_of(tenant.pipeline, tables)

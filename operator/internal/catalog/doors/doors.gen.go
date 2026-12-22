@@ -210,15 +210,16 @@ func (e WarehouseStatus) Valid() bool {
 	}
 }
 
-// AccessExpandDifference “base but not subtract“ — the exclusion operator, the one shape a tuple table cannot show.
+// AccessExpandDifference Those in `base` who are not in `subtract`.
 type AccessExpandDifference struct {
 	Base     *AccessExpandNode `json:"base"`
 	Subtract *AccessExpandNode `json:"subtract"`
 }
 
-// AccessExpandLeaf A terminal of the userset tree — exactly one of the three is populated. “users“ are literal
-// subjects, “computed“ a same-object rung (“owner“ implying “writer“), “tuple_to_userset“ the
-// hop to a parent object.
+// AccessExpandLeaf An end of the tree, with one of three fields set.
+//
+// `users` lists subjects, `computed` names another relation of the same object, and `tuple_to_userset` a step to related
+// objects.
 type AccessExpandLeaf struct {
 	Computed       *string                     `json:"computed"`
 	Continues      *bool                       `json:"continues"`
@@ -227,9 +228,7 @@ type AccessExpandLeaf struct {
 	Users          *[]string                   `json:"users"`
 }
 
-// AccessExpandNode One node of the OpenFGA userset tree, keeping the model's own vocabulary. Flattening “union“ /
-// “intersection“ / “difference“ away would discard precisely the operator that explains a
-// surprising grant, so the shape is preserved verbatim. “truncated“ marks a depth-capped branch.
+// AccessExpandNode One node of the tree, which combines its children by `union`, `intersection` or `difference`, or is a `leaf`.
 type AccessExpandNode struct {
 	Cycle        *bool                   `json:"cycle"`
 	Difference   *AccessExpandDifference `json:"difference"`
@@ -240,17 +239,19 @@ type AccessExpandNode struct {
 	Union        *[]AccessExpandNode     `json:"union"`
 }
 
-// AccessExpandTupleToUserset A “X from Y“ edge: “tupleset“ is the relation walked (e.g. “namespace:db1#parent“) and
-// “computed“ the relations read on whatever it points at.
+// AccessExpandTupleToUserset A step to related objects.
+//
+// `tupleset` is the relation followed, such as `namespace:<uuid>#parent`, and `computed` the relations that count on the
+// objects it leads to.
 type AccessExpandTupleToUserset struct {
 	Computed *[]string `json:"computed,omitempty"`
 	Tupleset *string   `json:"tupleset"`
 }
 
-// AccessGrantRequest Grant or revoke ONE base rung to a subject. “user“ may be a bare id (“alice“ → “user:alice“)
-// or a fully-qualified userset (“role:<id>#assignee“); “relation“ must
-// be a grantable base rung the compiled model defines on the type (owner/writer/reader/maintainer) — never
-// a derived “can_*“ action nor the structural “parent“ edge.
+// AccessGrantRequest Grant or revoke one relation.
+//
+// `user` is a principal (`dex~alice`) or a userset (`role:<id>#assignee`). `relation` is one that can be granted on this kind of
+// object, such as `reader` or `owner`; an action (`can_*`) and the `parent` relation cannot.
 type AccessGrantRequest struct {
 	Relation string `json:"relation"`
 	User     string `json:"user"`
@@ -266,8 +267,9 @@ type AccessGrantResponse struct {
 	User     string  `json:"user"`
 }
 
-// AssigneeRequest One assignee of a role: a principal (“dex~gina“), its “user:“ id, or another role of the same project
-// (“role:<id>#assignee“).
+// AssigneeRequest Who to add to a role or remove from it.
+//
+// `user` is a principal (`dex~gina`), its `user:` id, or another role of the same project (`role:<id>#assignee`).
 type AssigneeRequest struct {
 	User string `json:"user"`
 }
@@ -307,7 +309,7 @@ type BoostQuery_NegativeBoost struct {
 	union json.RawMessage
 }
 
-// CreateProjectRequest The create payload: the tenant's id, and who administers it when a machine creates it.
+// CreateProjectRequest A project to create.
 type CreateProjectRequest struct {
 	Admin     *string                        `json:"admin"`
 	Adopt     *bool                          `json:"adopt,omitempty"`
@@ -327,7 +329,6 @@ type CreateWarehouseRequest struct {
 	Endpoint      *string                          `json:"endpoint"`
 	Id            string                           `json:"id"`
 	ManagedBy     *CreateWarehouseRequestManagedBy `json:"managed_by"`
-	Primary       *bool                            `json:"primary,omitempty"`
 	Project       string                           `json:"project"`
 	Protected     *bool                            `json:"protected"`
 }
@@ -335,7 +336,7 @@ type CreateWarehouseRequest struct {
 // CreateWarehouseRequestManagedBy defines model for CreateWarehouseRequest.ManagedBy.
 type CreateWarehouseRequestManagedBy string
 
-// DeclaredGrant One rung the declaring identity asked for on an object and has not let go (ADR 0235 §8).
+// DeclaredGrant A grant the identity that applies the git declaration asked for on an object and has not withdrawn.
 type DeclaredGrant struct {
 	Grantee  string `json:"grantee"`
 	Held     bool   `json:"held"`
@@ -343,39 +344,32 @@ type DeclaredGrant struct {
 	Written  bool   `json:"written"`
 }
 
-// DeclaredGrantList The rungs the declaring identity asked for on one object, ordered by grantee and relation.
+// DeclaredGrantList The declared grants on one object, ordered by grantee and relation.
 type DeclaredGrantList struct {
 	Grants []DeclaredGrant `json:"grants"`
 }
 
-// DeleteMode What a drop under a warehouse does (ADR 0146), as its row's “delete_mode“ keeps it.
+// DeleteMode What dropping a table in a warehouse does.
 type DeleteMode string
 
-// DeleteProfile What a drop under a warehouse does (ADR 0146): “hard“ destroys the table at once; “soft“ keeps it
-// recoverable for “grace_days“, after which its grants are revoked and its bytes wait for the purge; “estate“
-// clears the warehouse's own profile, so it takes the estate's “LANCE_TRASH_GRACE_DAYS“.
+// DeleteProfile What a drop in the warehouse does.
+//
+// `hard` destroys the table at once. `soft` keeps it recoverable for `grace_days`, after which its grants are revoked and
+// its data waits to be purged. `estate` removes the warehouse's own profile, so the estate's default applies.
 type DeleteProfile struct {
 	GraceDays *float32 `json:"grace_days"`
 
-	// Mode What a drop under a warehouse does (ADR 0146), as its row's ``delete_mode`` keeps it.
+	// Mode What dropping a table in a warehouse does.
 	Mode DeleteMode `json:"mode"`
 }
 
-// DeleteProjectResponse What the delete actually removed: the retired tenant and how many FGA tuples went with it.
-//
-// The count is reported rather than assumed — an operator retiring a tenant needs to see that the authz
-// side really happened (“0“ on an FGA-off stack is a fact, not a silent success).
+// DeleteProjectResponse The deleted project, and how many grants were revoked with it.
 type DeleteProjectResponse struct {
 	Project       string `json:"project"`
 	TuplesRevoked int    `json:"tuples_revoked"`
 }
 
-// DeleteWarehouseResponse What the delete ACTUALLY did — reported step by step, never assumed.
-//
-// A warehouse delete touches four independent stores (the native namespaces, OpenFGA, the registry, the
-// bucket) and only three of them run by default. Reporting each separately is what makes a partial
-// failure diagnosable instead of a lie: “bucket_purged=false“ names bytes that are still there, and
-// “tuples_revoked“ is a count OpenFGA really returned.
+// DeleteWarehouseResponse What the delete removed, step by step.
 type DeleteWarehouseResponse struct {
 	Bucket            string   `json:"bucket"`
 	BucketPurged      bool     `json:"bucket_purged"`
@@ -453,7 +447,7 @@ type MatchQuery_Boost struct {
 	union json.RawMessage
 }
 
-// Member One direct grant on this tenant.
+// Member One direct grant on the project.
 type Member struct {
 	ManagedBy MemberManagedBy `json:"managed_by"`
 	Relation  Rung            `json:"relation"`
@@ -503,9 +497,7 @@ type ProblemDetails struct {
 	Type     string  `json:"type"`
 }
 
-// ProjectResponse A tenant: its name, the warehouses that stand in it, its effective FGA admins (“[]“ when FGA is off, and
-// “[]“ with “admins_unanswered“ when OpenFGA did not answer: degraded, never fabricated), and its deletion
-// protection.
+// ProjectResponse A project, its warehouses and its admins.
 type ProjectResponse struct {
 	Admins           []string                  `json:"admins"`
 	AdminsUnanswered *bool                     `json:"admins_unanswered,omitempty"`
@@ -519,13 +511,14 @@ type ProjectResponse struct {
 // ProjectResponseManagedBy defines model for ProjectResponse.ManagedBy.
 type ProjectResponseManagedBy string
 
-// ProjectWarehouse One warehouse of the project: what an estate observer needs at a glance.
+// ProjectWarehouse One warehouse of a project.
 type ProjectWarehouse struct {
 	Bucket string `json:"bucket"`
 	Id     string `json:"id"`
 
-	// Status Whether a warehouse serves: ``deactivated`` is offboarding's first step, after which every operation beneath it is
-	// refused and nothing rewrites its data.
+	// Status Whether a warehouse is in use.
+	//
+	// While it is deactivated, every operation on its tables and namespaces is refused, except a revoke.
 	Status WarehouseStatus `json:"status"`
 }
 
@@ -536,8 +529,10 @@ type ProtectionResponse struct {
 	SetBy     *string `json:"set_by"`
 }
 
-// Role A role and its direct assignees, each the FGA user string a revoke sends back (“user:<principal>“, or
-// “role:<id>#assignee“ for a nested role). The assignees are left out of a listing.
+// Role A role and who is in it directly.
+//
+// An assignee is a user (`user:<principal>`) or another role (`role:<id>#assignee`), in the form a revoke takes. A listing
+// leaves the assignees out.
 type Role struct {
 	Assignees   *[]string          `json:"assignees"`
 	CreatedAt   time.Time          `json:"created_at"`
@@ -552,7 +547,7 @@ type Role struct {
 // RoleManagedBy defines model for Role.ManagedBy.
 type RoleManagedBy string
 
-// RoleCreateRequest A role to mint in a project ([[LH-557]]): its name, unique in the project, and what it is for.
+// RoleCreateRequest A role to create in a project. Its name is unique there.
 type RoleCreateRequest struct {
 	Adopt       *bool                       `json:"adopt,omitempty"`
 	Description *string                     `json:"description"`
@@ -563,14 +558,14 @@ type RoleCreateRequest struct {
 // RoleCreateRequestManagedBy defines model for RoleCreateRequest.ManagedBy.
 type RoleCreateRequestManagedBy string
 
-// RoleDeleted What one delete of a role did: the role, and how many tuples on it and naming it went with it.
+// RoleDeleted The deleted role, and how many grants to it and on it were revoked.
 type RoleDeleted struct {
-	// Role A project's role: ``role:<id>`` in OpenFGA is this ``id``.
+	// Role A project's role. In a grant it is written `role:<id>`.
 	Role          RoleRecord `json:"role"`
 	TuplesRevoked int        `json:"tuples_revoked"`
 }
 
-// RoleRecord A project's role: “role:<id>“ in OpenFGA is this “id“.
+// RoleRecord A project's role. In a grant it is written `role:<id>`.
 type RoleRecord struct {
 	CreatedAt   time.Time            `json:"created_at"`
 	CreatedBy   string               `json:"created_by"`
@@ -587,11 +582,7 @@ type RoleRecordManagedBy string
 // Rung defines model for Rung.
 type Rung string
 
-// SetProtectionRequest The one field the protection doors write. Setting is idempotent; clearing removes the flag.
-//
-// ONE definition for the table, namespace and warehouse doors, so the contract names one schema: a copy per
-// endpoint module makes FastAPI qualify each name with its module path
-// (“catalog__api__v1__endpoints__tables__SetProtectionRequest“), which every generated client then carries.
+// SetProtectionRequest Whether a delete is refused. Sending the same value again changes nothing.
 type SetProtectionRequest struct {
 	Protected bool `json:"protected"`
 }
@@ -604,63 +595,67 @@ type WarehouseResponse struct {
 	Endpoint      *string                     `json:"endpoint"`
 	Id            string                      `json:"id"`
 	ManagedBy     *WarehouseResponseManagedBy `json:"managed_by,omitempty"`
-	Primary       *bool                       `json:"primary"`
 	Project       string                      `json:"project"`
 	Protected     *bool                       `json:"protected"`
 	ProtectedBy   *string                     `json:"protected_by"`
 	RootUri       string                      `json:"root_uri"`
 
-	// Status Whether a warehouse serves: ``deactivated`` is offboarding's first step, after which every operation beneath it is
-	// refused and nothing rewrites its data.
+	// Status Whether a warehouse is in use.
+	//
+	// While it is deactivated, every operation on its tables and namespaces is refused, except a revoke.
 	Status WarehouseStatus `json:"status"`
 }
 
 // WarehouseResponseManagedBy defines model for WarehouseResponse.ManagedBy.
 type WarehouseResponseManagedBy string
 
-// WarehouseStatus Whether a warehouse serves: “deactivated“ is offboarding's first step, after which every operation beneath it is
-// refused and nothing rewrites its data.
+// WarehouseStatus Whether a warehouse is in use.
+//
+// While it is deactivated, every operation on its tables and namespaces is refused, except a revoke.
 type WarehouseStatus string
 
 // NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams defines parameters for NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet.
 type NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams defines parameters for GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost.
 type GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams defines parameters for RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost.
 type RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Uuid The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them.
+	Uuid *string `form:"uuid,omitempty" json:"uuid,omitempty"`
+
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // CreateProjectManagementV1ProjectsPostParams defines parameters for CreateProjectManagementV1ProjectsPost.
 type CreateProjectManagementV1ProjectsPostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams defines parameters for ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet.
 type ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams defines parameters for GrantProjectAccessManagementV1ProjectsIdAccessGrantPost.
 type GrantProjectAccessManagementV1ProjectsIdAccessGrantPostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams defines parameters for RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost.
 type RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
@@ -668,106 +663,106 @@ type RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostParams struct {
 type DeleteProjectManagementV1ProjectsProjectIdDeleteParams struct {
 	Force *bool `form:"force,omitempty" json:"force,omitempty"`
 
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 
-	// IdempotencyKey Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands.
+	// IdempotencyKey Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between.
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
 }
 
 // GetProjectManagementV1ProjectsProjectIdGetParams defines parameters for GetProjectManagementV1ProjectsProjectIdGet.
 type GetProjectManagementV1ProjectsProjectIdGetParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams defines parameters for RevokeMemberManagementV1ProjectsProjectIdMembersDelete.
 type RevokeMemberManagementV1ProjectsProjectIdMembersDeleteParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // ListMembersManagementV1ProjectsProjectIdMembersGetParams defines parameters for ListMembersManagementV1ProjectsProjectIdMembersGet.
 type ListMembersManagementV1ProjectsProjectIdMembersGetParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // GrantMemberManagementV1ProjectsProjectIdMembersPutParams defines parameters for GrantMemberManagementV1ProjectsProjectIdMembersPut.
 type GrantMemberManagementV1ProjectsProjectIdMembersPutParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams defines parameters for SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost.
 type SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams defines parameters for ReleaseProjectManagementV1ProjectsProjectIdReleasePost.
 type ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // CreateRoleManagementV1ProjectsProjectIdRolesPostParams defines parameters for CreateRoleManagementV1ProjectsProjectIdRolesPost.
 type CreateRoleManagementV1ProjectsProjectIdRolesPostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams defines parameters for DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete.
 type DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams defines parameters for GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet.
 type GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams defines parameters for UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete.
 type UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams defines parameters for AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut.
 type AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams defines parameters for ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost.
 type ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams defines parameters for WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet.
 type WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams defines parameters for GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost.
 type GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams defines parameters for RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost.
 type RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // CreateWarehouseManagementV1WarehousesPostParams defines parameters for CreateWarehouseManagementV1WarehousesPost.
 type CreateWarehouseManagementV1WarehousesPostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
@@ -777,40 +772,40 @@ type DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams struct {
 	PurgeBucket *bool `form:"purge_bucket,omitempty" json:"purge_bucket,omitempty"`
 	Force       *bool `form:"force,omitempty" json:"force,omitempty"`
 
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 
-	// IdempotencyKey Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands.
+	// IdempotencyKey Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between.
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
 }
 
 // GetWarehouseManagementV1WarehousesWarehouseIdGetParams defines parameters for GetWarehouseManagementV1WarehousesWarehouseIdGet.
 type GetWarehouseManagementV1WarehousesWarehouseIdGetParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams defines parameters for ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost.
 type ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams defines parameters for DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost.
 type DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams defines parameters for SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost.
 type SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
 // ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams defines parameters for ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost.
 type ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams struct {
-	// Delimiter Identifier separator. Must match the server's, which is returned in the refusal when it does not.
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
@@ -1101,15 +1096,30 @@ type ClientInterface interface {
 
 	// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet Namespace Declared Grants
 	//
-	// The rungs the declaring identity granted on the namespace, as the project's door answers them: the router admits
-	// that identity, and anyone else holding ``can_read_assignments`` there.
+	// List the grants on the namespace that git declares.
+	//
+	// Requires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that
+	// applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+	// identity made it: false where the subject already held it. Refused with 403 (code 15) for no such namespace, as
+	// without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
+	// 503 when a store does not answer.
 	//
 	// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet` operationId).
 	NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet(ctx context.Context, id string, params *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBody Grant Namespace Access
 	//
-	// Grant a base rung on the namespace to a subject — gated per rung (``can_grant_<relation>``).
+	// Grant one relation on the namespace to a user or to a role's assignees.
+	//
+	// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+	// only one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`.
+	//
+	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+	// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
+	// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+	// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
+	// answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1118,7 +1128,17 @@ type ClientInterface interface {
 
 	// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost Grant Namespace Access
 	//
-	// Grant a base rung on the namespace to a subject — gated per rung (``can_grant_<relation>``).
+	// Grant one relation on the namespace to a user or to a role's assignees.
+	//
+	// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+	// only one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`.
+	//
+	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+	// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
+	// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+	// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
+	// answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1127,7 +1147,18 @@ type ClientInterface interface {
 
 	// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithBody Revoke Namespace Access
 	//
-	// Revoke a base rung on the namespace from a subject — gated per rung, identically to grant.
+	// Revoke one relation on the namespace from a user or from a role's assignees.
+	//
+	// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no
+	// namespace has the name, the revoke acts on the dropped namespace that had it, because restoring it would bring the
+	// grant back. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them.
+	//
+	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
+	// it made, on the namespace that has the name and on every dropped one that had it.
+	//
+	// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+	// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1136,7 +1167,18 @@ type ClientInterface interface {
 
 	// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost Revoke Namespace Access
 	//
-	// Revoke a base rung on the namespace from a subject — gated per rung, identically to grant.
+	// Revoke one relation on the namespace from a user or from a role's assignees.
+	//
+	// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no
+	// namespace has the name, the revoke acts on the dropped namespace that had it, because restoring it would bring the
+	// grant back. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them.
+	//
+	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
+	// it made, on the namespace that has the name and on every dropped one that had it.
+	//
+	// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+	// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1145,18 +1187,15 @@ type ClientInterface interface {
 
 	// CreateProjectManagementV1ProjectsPostWithBody Create Project
 	//
-	// Mint a tenant: its row + the creator's ``admin`` tuple, in one transaction. Estate-admin gated.
+	// Create a project and make its creator an admin of it.
 	//
-	// The gate is ``can_create_project`` on the fixed root object, the estate admin's. Idempotent: re-POSTing an existing
-	// id keeps its ``created_at``/``created_by`` and its deletion protection and re-asserts the admin tuple (a duplicate
-	// FGA write is a no-op), so a retry converges instead of erroring. The grant is audited and published like any other
-	// ACL change, only when it was actually written; what the create announces is filed before the row, so a create that
-	// fails after it still announces it ([[LH-576]]).
+	// Requires `can_create_project` on the estate. A person becomes the project's admin and may not send `admin`; a machine
+	// must name a person in `admin`. Creating a project that already exists changes nothing but grants the admin again, so
+	// a retry is safe. Refused with 403 when git declares the existing project, and with 409 while it is being deleted.
 	//
-	// **A create that declares the project as git's** (``managed_by: git``, ADR 0235) is gated on ``can_declare_projects``
-	// there instead, the verb of the identity that reconciles the estate's declaration. It seeds no admin: the project's
-	// admins are grants git declares. A new project is made marked; one git already declares is answered as it stands;
-	// one made at its doors is refused 409 and left as it stood, unless the create says ``adopt``.
+	// With `managed_by: git` the project is one that git declares: the call requires `can_declare_projects` instead and
+	// grants no admin. If the project exists and git does not declare it, the call is refused with 409 and changes nothing,
+	// unless `adopt` is set.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1165,18 +1204,15 @@ type ClientInterface interface {
 
 	// CreateProjectManagementV1ProjectsPost Create Project
 	//
-	// Mint a tenant: its row + the creator's ``admin`` tuple, in one transaction. Estate-admin gated.
+	// Create a project and make its creator an admin of it.
 	//
-	// The gate is ``can_create_project`` on the fixed root object, the estate admin's. Idempotent: re-POSTing an existing
-	// id keeps its ``created_at``/``created_by`` and its deletion protection and re-asserts the admin tuple (a duplicate
-	// FGA write is a no-op), so a retry converges instead of erroring. The grant is audited and published like any other
-	// ACL change, only when it was actually written; what the create announces is filed before the row, so a create that
-	// fails after it still announces it ([[LH-576]]).
+	// Requires `can_create_project` on the estate. A person becomes the project's admin and may not send `admin`; a machine
+	// must name a person in `admin`. Creating a project that already exists changes nothing but grants the admin again, so
+	// a retry is safe. Refused with 403 when git declares the existing project, and with 409 while it is being deleted.
 	//
-	// **A create that declares the project as git's** (``managed_by: git``, ADR 0235) is gated on ``can_declare_projects``
-	// there instead, the verb of the identity that reconciles the estate's declaration. It seeds no admin: the project's
-	// admins are grants git declares. A new project is made marked; one git already declares is answered as it stands;
-	// one made at its doors is refused 409 and left as it stood, unless the create says ``adopt``.
+	// With `managed_by: git` the project is one that git declares: the call requires `can_declare_projects` instead and
+	// grants no admin. If the project exists and git does not declare it, the call is refused with 409 and changes nothing,
+	// unless `adopt` is set.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1185,20 +1221,31 @@ type ClientInterface interface {
 
 	// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet Project Declared Grants
 	//
-	// The rungs the declaring identity granted on the project and has not taken back, each with whether the store
-	// holds it (ADR 0235 §8): read by that identity, which holds no rung here, and by the project's security admin.
+	// List the grants on the project that git declares.
+	//
+	// Requires `can_read_assignments` on the project, or `can_declare_grants` on the estate, which the identity that applies
+	// git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+	// identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
+	// store does not answer.
 	//
 	// Corresponds with GET /management/v1/projects/{id}/access/declared (the `ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet` operationId).
 	ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet(ctx context.Context, id string, params *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBody Grant Project Access
 	//
-	// Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]), written while the
-	// grant holds the project's row, so no delete of it ends it meanwhile (``row_holds``).
+	// Grant one relation on the project to a user or to a role's assignees.
 	//
-	// The rung is ``decider`` (a service's own identity may then ask the decision door about the project's objects, and
-	// nothing beyond them), or one of the project's two data rungs, ``modifier`` and ``describer``, which reach every
-	// warehouse of the project ([[LH-570]]). Who belongs to the project is the members door's.
+	// The relations are `decider`, which lets a user ask what others may do on the project's objects and names a user only;
+	// `security_admin` and `role_creator`, over the project's grants and roles without its data; and `modifier` and
+	// `describer`, which reach every warehouse of the project. `admin` and `member` are granted at the project's members and
+	// refused here with 400 (code 13).
+	//
+	// Requires `can_grant_<relation>`. The identity that applies git's declaration needs `can_declare_grants` on the estate
+	// instead, and its grant is recorded as git's. Refused with 403 (code 15) for any other relation and for a grant that
+	// would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another project, 403
+	// (code 15) for no such project, as without the permission (404 for the identity that applies git's declaration), 409
+	// (code 14) once its deletion has started, 406 where authorization is off, and 503 when the authorization service does
+	// not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1207,12 +1254,19 @@ type ClientInterface interface {
 
 	// GrantProjectAccessManagementV1ProjectsIdAccessGrantPost Grant Project Access
 	//
-	// Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]), written while the
-	// grant holds the project's row, so no delete of it ends it meanwhile (``row_holds``).
+	// Grant one relation on the project to a user or to a role's assignees.
 	//
-	// The rung is ``decider`` (a service's own identity may then ask the decision door about the project's objects, and
-	// nothing beyond them), or one of the project's two data rungs, ``modifier`` and ``describer``, which reach every
-	// warehouse of the project ([[LH-570]]). Who belongs to the project is the members door's.
+	// The relations are `decider`, which lets a user ask what others may do on the project's objects and names a user only;
+	// `security_admin` and `role_creator`, over the project's grants and roles without its data; and `modifier` and
+	// `describer`, which reach every warehouse of the project. `admin` and `member` are granted at the project's members and
+	// refused here with 400 (code 13).
+	//
+	// Requires `can_grant_<relation>`. The identity that applies git's declaration needs `can_declare_grants` on the estate
+	// instead, and its grant is recorded as git's. Refused with 403 (code 15) for any other relation and for a grant that
+	// would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another project, 403
+	// (code 15) for no such project, as without the permission (404 for the identity that applies git's declaration), 409
+	// (code 14) once its deletion has started, 406 where authorization is off, and 503 when the authorization service does
+	// not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1221,7 +1275,13 @@ type ClientInterface interface {
 
 	// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBody Revoke Project Access
 	//
-	// Revoke a rung on the project from a subject, gated by :func:`require_project_revoke` ([[LH-563]]).
+	// Revoke one relation on the project from a user or from a role's assignees.
+	//
+	// Requires `can_revoke_grant`, which the project's security admins hold. The identity that applies git's declaration
+	// needs `can_declare_grants` on the estate instead, and removes only a grant it made. `admin` and `member` are revoked at
+	// the project's members and refused here with 400 (code 13). Refused with 406 where authorization is off, and 503 when
+	// the authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+	// Announced as `grant_revoked`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1230,7 +1290,13 @@ type ClientInterface interface {
 
 	// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost Revoke Project Access
 	//
-	// Revoke a rung on the project from a subject, gated by :func:`require_project_revoke` ([[LH-563]]).
+	// Revoke one relation on the project from a user or from a role's assignees.
+	//
+	// Requires `can_revoke_grant`, which the project's security admins hold. The identity that applies git's declaration
+	// needs `can_declare_grants` on the estate instead, and removes only a grant it made. `admin` and `member` are revoked at
+	// the project's members and refused here with 400 (code 13). Refused with 406 where authorization is off, and 503 when
+	// the authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+	// Announced as `grant_revoked`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1239,67 +1305,42 @@ type ClientInterface interface {
 
 	// DeleteProjectManagementV1ProjectsProjectIdDelete Delete Project
 	//
-	// Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,
-	// and drop its row.
+	// Delete an empty project, with its grants, its roles, its label definitions and its maintenance policy.
 	//
-	// Gated on ``project:<id>#can_administer`` while its own doors manage it, the tenant's OWN admin bar: the rungs that
-	// open its reads, the estate observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
-	// id shape (400) → existence and authz (both 404, :func:`project_to_delete`) → deletion protection (409) →
-	// emptiness (409) → the delete recorded on the project's row → revoke tuples → end its roles → end its maintenance
-	// policy → delete its row → audit + event.
+	// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+	// `can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.
 	//
-	// **A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started
-	// it, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has
-	// not reached, or the estate's owner finish it. Every later step is idempotent, and each attempt judges the protection
-	// and emptiness again as it records itself on the row: from the first record on, the project is absent to every other
-	// door (``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.
+	// Refused with 409 while the project is protected, unless `force=true`, and while it still has warehouses, which
+	// `holds` in the answer names. A deleted warehouse whose bucket still holds its data counts too. Delete each with
+	// `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the project.
 	//
-	// **One attempt runs it at a time** (``delete_runs``): a second delete while one runs is told to retry, and an attempt
-	// another took over past its lease changes nothing more and answers 409.
-	//
-	// **Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to
-	// empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
-	// role of a retired tenant keeps a grant.
-	//
-	// **Emptiness is bottom-up**: a project that warehouses name refuses 409 and NAMES them, one deleted with its bucket's
-	// bytes kept among them, which its purge removes — a refusal that does not say what blocks it just moves the search to
-	// the user. The database holds the same rule: a warehouse names its project by a foreign key. **There is deliberately no ``cascade`` parameter on this route at all.** A project cascade would
-	// reach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to
-	// destroy a tenant's storage transitively. Emptying goes one rung at a time through
-	// ``DELETE /management/v1/warehouses/{id}``, where the purge is its own separate opt-in.
-	//
-	// ``force=true`` overrides deletion PROTECTION only (Decision 5) — the FGA gate above ran first and runs
-	// identically with or without it, so forcing cannot delete a project the caller may not administer.
+	// If the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only
+	// the caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can
+	// finish it. A second delete while one runs is refused with 409; retry it later. A repeat with the same
+	// `Idempotency-Key` is answered as the first was and deletes nothing.
 	//
 	// Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProjectManagementV1ProjectsProjectIdDelete` operationId).
 	DeleteProjectManagementV1ProjectsProjectIdDelete(ctx context.Context, projectId string, params *DeleteProjectManagementV1ProjectsProjectIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetProjectManagementV1ProjectsProjectIdGet Get Project
 	//
-	// One tenant, in the list's shape, for the callers the list shows it to, the estate admin or a member of it; one
-	// git declares is also read by the identity that reconciles the declaration, to find where it drifted (ADR 0235).
+	// Describe one project, with its warehouses and its admins.
 	//
-	// Anyone else is answered the missing project's 404, so the door tells no caller which project ids exist (the rule
-	// :func:`administered_project` states), and the trail records the refusal on each door it asked.
+	// Answered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project
+	// git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
+	// does not exist.
 	//
 	// Corresponds with GET /management/v1/projects/{project_id} (the `GetProjectManagementV1ProjectsProjectIdGet` operationId).
 	GetProjectManagementV1ProjectsProjectIdGet(ctx context.Context, projectId string, params *GetProjectManagementV1ProjectsProjectIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody Revoke Member
 	//
-	// Revoke one tenant rung — gated identically to granting it.
+	// Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 	//
-	// REFUSES the last administrator: an ``admin`` after whose removal the project's ``admin`` tuples reach no
-	// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
-	// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
-	// exists to avoid. Named rather than discovered later.
-	//
-	// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
-	// state already holds.
-	//
-	// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
-	// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
-	// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
+	// Requires the same permission as granting it. Refused with 409 when it would leave the project without an
+	// administrator, counting the people who hold `admin` through a role. Revoking what the subject does not hold changes
+	// nothing. A caller with `can_declare_grants` revokes only what it granted itself; any other grant stays. With
+	// authorization switched off, or not answering, the answer is 503.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1308,19 +1349,12 @@ type ClientInterface interface {
 
 	// RevokeMemberManagementV1ProjectsProjectIdMembersDelete Revoke Member
 	//
-	// Revoke one tenant rung — gated identically to granting it.
+	// Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 	//
-	// REFUSES the last administrator: an ``admin`` after whose removal the project's ``admin`` tuples reach no
-	// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
-	// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
-	// exists to avoid. Named rather than discovered later.
-	//
-	// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
-	// state already holds.
-	//
-	// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
-	// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
-	// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
+	// Requires the same permission as granting it. Refused with 409 when it would leave the project without an
+	// administrator, counting the people who hold `admin` through a role. Revoking what the subject does not hold changes
+	// nothing. A caller with `can_declare_grants` revokes only what it granted itself; any other grant stays. With
+	// authorization switched off, or not answering, the answer is 503.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1329,30 +1363,26 @@ type ClientInterface interface {
 
 	// ListMembersManagementV1ProjectsProjectIdMembersGet List Members
 	//
-	// Who holds which rung directly on this tenant — gated on ``can_read_assignments``, and read by the declaring
-	// identity, which hands these rungs out here (ADR 0235 §8) and compares them with what git declares.
+	// Who holds `admin` or `member` directly on the project, and whether git declares each grant.
 	//
-	// DIRECT grants only. A person who holds a rung through a role is not listed: the role is, and it is revoked
-	// here; who is in it is the role's assignees door.
+	// Requires `can_read_assignments`, or `can_declare_grants` on the estate. A role is listed as itself; the people in it
+	// are listed by the role's assignees. The list is empty when authorization is switched off.
 	//
 	// Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembersManagementV1ProjectsProjectIdMembersGet` operationId).
 	ListMembersManagementV1ProjectsProjectIdMembersGet(ctx context.Context, projectId string, params *ListMembersManagementV1ProjectsProjectIdMembersGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody Grant Member
 	//
-	// Grant one tenant rung to one subject — gated PER RUNG (``can_grant_admin`` / ``can_grant_member``).
+	// Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 	//
-	// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
-	// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
-	// in it ([[LH-557]]).
+	// Requires `can_grant_admin` or `can_grant_member`, or `can_declare_grants` on the estate, whose holder may not grant to
+	// itself. A grant made with `can_declare_grants` is listed as declared by git; one that existed before stays as it was.
 	//
-	// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
-	// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
-	// on the second call. An ``admin`` is granted in one Write with the project's ``admin_revision``
-	// (:func:`project_admins.confer`), since it changes who administers the project.
-	//
-	// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-	// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
+	// Granting what the subject already holds changes nothing. A role of another project is refused with 400 (code 13),
+	// because that project decides who is in it, and so is a subject that is neither a user nor a role's assignees
+	// (`role:<id>#assignee`). Refused with 409 when the project's administrators are being changed by
+	// another request, or the project is being deleted, and with 404 when it was deleted meanwhile. With authorization
+	// switched off, or not answering, the answer is 503.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1361,19 +1391,16 @@ type ClientInterface interface {
 
 	// GrantMemberManagementV1ProjectsProjectIdMembersPut Grant Member
 	//
-	// Grant one tenant rung to one subject — gated PER RUNG (``can_grant_admin`` / ``can_grant_member``).
+	// Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 	//
-	// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
-	// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
-	// in it ([[LH-557]]).
+	// Requires `can_grant_admin` or `can_grant_member`, or `can_declare_grants` on the estate, whose holder may not grant to
+	// itself. A grant made with `can_declare_grants` is listed as declared by git; one that existed before stays as it was.
 	//
-	// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
-	// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
-	// on the second call. An ``admin`` is granted in one Write with the project's ``admin_revision``
-	// (:func:`project_admins.confer`), since it changes who administers the project.
-	//
-	// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-	// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
+	// Granting what the subject already holds changes nothing. A role of another project is refused with 400 (code 13),
+	// because that project decides who is in it, and so is a subject that is neither a user nor a role's assignees
+	// (`role:<id>#assignee`). Refused with 409 when the project's administrators are being changed by
+	// another request, or the project is being deleted, and with 404 when it was deleted meanwhile. With authorization
+	// switched off, or not answering, the answer is 503.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1382,13 +1409,13 @@ type ClientInterface interface {
 
 	// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBody Set Project Protection
 	//
-	// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with ``force=true``.
+	// Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 	//
-	// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
-	// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
-	// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
-	// Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
-	// ``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.
+	// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+	// `can_declare_projects` on the estate may change it, and its admins are refused with 403.
+	//
+	// A change is announced as a `project_protected` or `project_unprotected` event, and a call that changes nothing is not.
+	// Protecting a protected project keeps who protected it first.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1397,13 +1424,13 @@ type ClientInterface interface {
 
 	// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost Set Project Protection
 	//
-	// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with ``force=true``.
+	// Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 	//
-	// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
-	// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
-	// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
-	// Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
-	// ``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.
+	// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+	// `can_declare_projects` on the estate may change it, and its admins are refused with 403.
+	//
+	// A change is announced as a `project_protected` or `project_unprotected` event, and a call that changes nothing is not.
+	// Protecting a protected project keeps who protected it first.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1412,31 +1439,32 @@ type ClientInterface interface {
 
 	// ReleaseProjectManagementV1ProjectsProjectIdReleasePost Release Project
 	//
-	// Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
-	// its data, its grants and its deletion protection. The grants the declaring identity made on it are the doors' from
-	// then on: its record of them is forgotten with the mark, so no later declaration takes one back as its own.
+	// Stop a project from being declared in git, so that its own admins manage it again.
 	//
-	// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
-	// naming the project and keeps it. A project its own doors already manage is answered as it stands.
+	// The project keeps its warehouses, data, grants and deletion protection. A later declaration does not take back the
+	// grants that git had made on it. A project git does not declare is answered unchanged.
+	//
+	// Requires `can_declare_projects` on the estate while git declares the project, and `can_administer` on the project
+	// otherwise. An admin of a project git declares is refused with 403, and anyone else gets 404. Refused with 409 while
+	// the project holds a role git declares.
 	//
 	// Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
 	ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody Create Role
 	//
-	// Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.
+	// Create a role in a project, with nobody in it.
 	//
-	// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
-	// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
-	// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
-	// starts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from
-	// minting it.
+	// Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
+	// when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
+	// role of the name, and 400 when the name is not valid.
 	//
-	// A create with ``managed_by: git`` is the declaring identity's (``can_declare_roles`` on the estate root, ADR 0235)
-	// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
-	// description the create names: one git declares already, and one it does not only when the create says ``adopt``,
-	// which marks it with whoever is in it; without ``adopt`` such a role is refused 409 (code 2) and left as it stood.
-	// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+	// `managed_by: git` declares the role as managed from git. It requires `can_declare_roles` on the estate: without it
+	// a caller who may create roles in the project is refused with 403, and anyone else with 404. The project must be one
+	// that git declares, or it is refused with 409. When a declared role of the name exists, it is given the description
+	// sent and answered with 200. A role of the name that git does not declare is refused with 409 and left unchanged,
+	// unless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared
+	// too. A 409 with code 14 means the role changed during the call: send it again.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1445,19 +1473,18 @@ type ClientInterface interface {
 
 	// CreateRoleManagementV1ProjectsProjectIdRolesPost Create Role
 	//
-	// Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.
+	// Create a role in a project, with nobody in it.
 	//
-	// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
-	// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
-	// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
-	// starts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from
-	// minting it.
+	// Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
+	// when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
+	// role of the name, and 400 when the name is not valid.
 	//
-	// A create with ``managed_by: git`` is the declaring identity's (``can_declare_roles`` on the estate root, ADR 0235)
-	// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
-	// description the create names: one git declares already, and one it does not only when the create says ``adopt``,
-	// which marks it with whoever is in it; without ``adopt`` such a role is refused 409 (code 2) and left as it stood.
-	// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+	// `managed_by: git` declares the role as managed from git. It requires `can_declare_roles` on the estate: without it
+	// a caller who may create roles in the project is refused with 403, and anyone else with 404. The project must be one
+	// that git declares, or it is refused with 409. When a declared role of the name exists, it is given the description
+	// sent and answered with 200. A role of the name that git does not declare is refused with 409 and left unchanged,
+	// unless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared
+	// too. A 409 with code 14 means the role changed during the call: send it again.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1466,30 +1493,34 @@ type ClientInterface interface {
 
 	// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete Delete Role
 	//
-	// End a role, gated on its ``can_delete``, and on the project's ``can_grant_admin`` while the project's ``admin``
-	// reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`). A role git declares
-	// is ended by the declaring identity alone.
+	// Delete a role and every grant made to it.
 	//
-	// Refused 409 (code 14) while ending it would leave a project whose ``admin`` reaches nobody, before anything is revoked. An
-	// ending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it
-	// took is announced though the ending failed after it ([[LH-576]]).
+	// Requires `can_delete` on the role, and `can_grant_admin` on each project the role makes people admins of. A role git
+	// declares is deleted only by the identity that applies the declaration, with 403 for others who could otherwise delete
+	// it. Refused with 404 when the role does not exist or the caller may not delete it, and with 409 (code 14), before
+	// anything is revoked, when a project would be left without an admin. A delete that fails part-way may have revoked some
+	// of the grants; the role is still listed, and deleting it again finishes the work.
 	//
 	// Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete` operationId).
 	DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet Get Role
 	//
-	// One role and its direct assignees, gated on the role's ``can_read``.
+	// Return one role with the people and roles directly in it.
+	//
+	// Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
 	//
 	// Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet` operationId).
 	GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBody Unassign Role
 	//
-	// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+	// Remove a person or a role from a role.
 	//
-	// Refused 409 (code 14) when the project's ``admin`` would reach nobody without it
-	// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+	// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of.
+	// Removing someone who is not in the role changes nothing. Refused with 404 when the role does not exist or the caller may
+	// not change it, 403 when git declares the role and the caller is not the identity that applies the declaration, and 409
+	// (code 14) when a project would be left without an admin.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1498,10 +1529,12 @@ type ClientInterface interface {
 
 	// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete Unassign Role
 	//
-	// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+	// Remove a person or a role from a role.
 	//
-	// Refused 409 (code 14) when the project's ``admin`` would reach nobody without it
-	// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+	// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of.
+	// Removing someone who is not in the role changes nothing. Refused with 404 when the role does not exist or the caller may
+	// not change it, 403 when git declares the role and the caller is not the identity that applies the declaration, and 409
+	// (code 14) when a project would be left without an admin.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1510,12 +1543,16 @@ type ClientInterface interface {
 
 	// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBody Assign Role
 	//
-	// Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on
-	// the project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent. Who is in a role git
-	// declares is the declaring identity's alone to change.
+	// Add a person, or another role of the project, to a role.
 	//
-	// The assignment is one Write with the project's ``admin_revision`` (:func:`project_admins.confer`), judged on the
-	// read that found whether ``admin`` reaches the role.
+	// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
+	// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+	//
+	// Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
+	// access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
+	// assignee is neither a person nor another role of the project, when git declares this role but not that one, and when the
+	// roles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the
+	// call: send it again.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1524,12 +1561,16 @@ type ClientInterface interface {
 
 	// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut Assign Role
 	//
-	// Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on
-	// the project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent. Who is in a role git
-	// declares is the declaring identity's alone to change.
+	// Add a person, or another role of the project, to a role.
 	//
-	// The assignment is one Write with the project's ``admin_revision`` (:func:`project_admins.confer`), judged on the
-	// read that found whether ``admin`` reaches the role.
+	// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
+	// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+	//
+	// Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
+	// access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
+	// assignee is neither a person nor another role of the project, when git declares this role but not that one, and when the
+	// roles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the
+	// call: send it again.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1538,28 +1579,41 @@ type ClientInterface interface {
 
 	// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost Release Role
 	//
-	// Hand a role git declares back to its project's role doors (ADR 0235): its mark is cleared, and it keeps its
-	// assignees and every grant made to it.
+	// Stop managing a role from git, keeping the people in it and its grants.
 	//
-	// The declaring identity calls it when the declaration stops naming the role and keeps it; the catalog's converge
-	// releases every declared role once git names no declaring identity.
-	// A role its own doors already manage is answered as it stands, to whoever may fill it.
+	// Requires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does
+	// not declare, a caller holding `can_manage_assignees` is answered the role unchanged. Refused with 404 when the role does
+	// not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
+	// them in `holds`, while the role is in roles git declares: take it out of them first.
 	//
 	// Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost` operationId).
 	ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet Warehouse Declared Grants
 	//
-	// The rungs the declaring identity granted on the warehouse, as the project's door answers them: read by that
-	// identity and by whoever may manage the warehouse's grants.
+	// List the grants on the warehouse that git declares.
+	//
+	// Requires `can_read_assignments` on the warehouse, or `can_declare_grants` on the estate, which the identity that
+	// applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+	// identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
+	// store does not answer.
 	//
 	// Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet` operationId).
 	WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet(ctx context.Context, id string, params *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBody Grant Warehouse Access
 	//
-	// Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
-	// the grant holds the warehouse's row, so no delete of it ends it meanwhile (``row_holds``).
+	// Grant one relation on the warehouse to a user or to a role's assignees.
+	//
+	// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+	// only one it holds itself without a time limit, and never `owner`, `decider`, `manage_grants` or `pass_grants`.
+	//
+	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+	// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a warehouse and for a grant
+	// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+	// project, 403 (code 15) for no such warehouse, as without the permission (404 for the identity that applies git's
+	// declaration), 409 (code 14) once its deletion has started, 406 where authorization is off, and 503 when the
+	// authorization service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1568,8 +1622,17 @@ type ClientInterface interface {
 
 	// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost Grant Warehouse Access
 	//
-	// Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
-	// the grant holds the warehouse's row, so no delete of it ends it meanwhile (``row_holds``).
+	// Grant one relation on the warehouse to a user or to a role's assignees.
+	//
+	// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+	// only one it holds itself without a time limit, and never `owner`, `decider`, `manage_grants` or `pass_grants`.
+	//
+	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+	// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a warehouse and for a grant
+	// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+	// project, 403 (code 15) for no such warehouse, as without the permission (404 for the identity that applies git's
+	// declaration), 409 (code 14) once its deletion has started, 406 where authorization is off, and 503 when the
+	// authorization service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1578,7 +1641,12 @@ type ClientInterface interface {
 
 	// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithBody Revoke Warehouse Access
 	//
-	// Revoke a base rung on the warehouse from a subject, gated by :func:`require_warehouse_revoke` ([[LH-555]]).
+	// Revoke one relation on the warehouse from a user or from a role's assignees.
+	//
+	// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. The identity
+	// that applies git's declaration needs `can_declare_grants` on the estate instead, and removes only a grant it made.
+	// Refused with 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+	// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1587,7 +1655,12 @@ type ClientInterface interface {
 
 	// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost Revoke Warehouse Access
 	//
-	// Revoke a base rung on the warehouse from a subject, gated by :func:`require_warehouse_revoke` ([[LH-555]]).
+	// Revoke one relation on the warehouse from a user or from a role's assignees.
+	//
+	// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. The identity
+	// that applies git's declaration needs `can_declare_grants` on the estate instead, and removes only a grant it made.
+	// Refused with 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+	// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1596,31 +1669,26 @@ type ClientInterface interface {
 
 	// CreateWarehouseManagementV1WarehousesPostWithBody Create Warehouse
 	//
-	// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+	// Create a warehouse and its bucket.
 	//
-	// Order (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` — 404 naming
-	// ``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so
-	// it runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`
-	// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
-	// idempotent.
+	// Requires `can_create_warehouse` on the project, and `can_administer` too when `protected` is sent; the caller becomes
+	// the warehouse's owner. The bucket is created, named after the warehouse unless `bucket` says otherwise, and its store
+	// is tested first. Sending the request again is safe: a warehouse that stands is changed only in the fields that are
+	// sent, and one that was deleted with its data kept is brought back.
 	//
-	// **A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on
-	// ``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's
-	// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
-	// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
-	// and left as it stood, unless the create says ``adopt``.
+	// A bucket that already exists is taken only when it was made for this warehouse. `adopt_bucket` takes another that
+	// belongs to no warehouse, and requires `can_adopt_bucket` on the estate.
 	//
-	// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
-	// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
-	// row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
-	// ``can_adopt_bucket`` on the estate root besides the create's own gate.
+	// `managed_by: git` creates a warehouse that is managed by a declaration. It requires `can_declare_warehouses` on the
+	// estate instead, and grants the caller nothing. A warehouse that is not managed that way is taken over only with `adopt`.
 	//
-	// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
-	// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
-	// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
-	// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
-	// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
-	// over by the next create after a request's lease, which judges the bucket by its mark.
+	// Refused with 400 when an id is malformed or reserved, when `endpoint` names another object store, or when the store
+	// fails its test, which `POST /management/v1/warehouses/{warehouse_id}/validate` describes. It is refused with 403 when
+	// the warehouse is managed by a declaration and the request is not, 404 when the project does not exist, 406 when the
+	// warehouse stands in another object store and the request sends no `endpoint`, and 409 when the id or the bucket belongs
+	// to another warehouse, the warehouse has another bucket, or the bucket or the warehouse stands and may be taken over only
+	// as described above. 409 with code 14 means that the warehouse is being created or deleted by another request, and 503
+	// that the store could not be tested: send the request again.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1629,31 +1697,26 @@ type ClientInterface interface {
 
 	// CreateWarehouseManagementV1WarehousesPost Create Warehouse
 	//
-	// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+	// Create a warehouse and its bucket.
 	//
-	// Order (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` — 404 naming
-	// ``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so
-	// it runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`
-	// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
-	// idempotent.
+	// Requires `can_create_warehouse` on the project, and `can_administer` too when `protected` is sent; the caller becomes
+	// the warehouse's owner. The bucket is created, named after the warehouse unless `bucket` says otherwise, and its store
+	// is tested first. Sending the request again is safe: a warehouse that stands is changed only in the fields that are
+	// sent, and one that was deleted with its data kept is brought back.
 	//
-	// **A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on
-	// ``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's
-	// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
-	// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
-	// and left as it stood, unless the create says ``adopt``.
+	// A bucket that already exists is taken only when it was made for this warehouse. `adopt_bucket` takes another that
+	// belongs to no warehouse, and requires `can_adopt_bucket` on the estate.
 	//
-	// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
-	// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
-	// row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
-	// ``can_adopt_bucket`` on the estate root besides the create's own gate.
+	// `managed_by: git` creates a warehouse that is managed by a declaration. It requires `can_declare_warehouses` on the
+	// estate instead, and grants the caller nothing. A warehouse that is not managed that way is taken over only with `adopt`.
 	//
-	// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
-	// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
-	// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
-	// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
-	// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
-	// over by the next create after a request's lease, which judges the bucket by its mark.
+	// Refused with 400 when an id is malformed or reserved, when `endpoint` names another object store, or when the store
+	// fails its test, which `POST /management/v1/warehouses/{warehouse_id}/validate` describes. It is refused with 403 when
+	// the warehouse is managed by a declaration and the request is not, 404 when the project does not exist, 406 when the
+	// warehouse stands in another object store and the request sends no `endpoint`, and 409 when the id or the bucket belongs
+	// to another warehouse, the warehouse has another bucket, or the bucket or the warehouse stands and may be taken over only
+	// as described above. 409 with code 14 means that the warehouse is being created or deleted by another request, and 503
+	// that the store could not be tested: send the request again.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1662,103 +1725,82 @@ type ClientInterface interface {
 
 	// DeleteWarehouseManagementV1WarehousesWarehouseIdDelete Delete Warehouse
 	//
-	// Delete a warehouse: its namespaces (on ``?cascade=true``), its trash and its tuples, and end its row; its BUCKET
-	// goes only if asked, and its row with it.
+	// Delete a warehouse.
 	//
-	// Gated on ``project#can_administer``, NOT on a relation of the
-	// warehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own
-	// admin bar rather than a rung someone could hold on this one warehouse.
+	// Requires `can_administer` on its project. The warehouse must be empty and unprotected, unless the request says otherwise:
 	//
-	// Order, and every step is load-bearing:
+	// - `cascade=true` removes its namespaces and tables with it, and what is in its trash can no longer be restored.
+	// - `purge_bucket=true` deletes the bucket and all its data for good. Without it the bucket and the data stay, and
+	//   both the id and the bucket stay reserved: creating the same warehouse again brings it back, and deleting it again
+	//   with `purge_bucket=true` frees them.
+	// - `force=true` also deletes a protected warehouse and, with `cascade=true`, the protected namespaces and tables in
+	//   it.
 	//
-	// A warehouse git declares is deleted only by the identity that reconciles the declaration (ADR 0235), and only
-	// while it is empty and unprotected: ``cascade``, ``purge_bucket`` and ``force`` are refused 400 for it, and so is
-	// a warehouse whose trash still holds a dropped object (409 naming them), whose undrop the delete would end.
+	// A warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when
+	// it is empty: these three options are refused with 400 for it.
 	//
-	// 1. The warehouse must stand (404), read by :func:`_to_delete`; with ``?purge_bucket=true`` it may also be one an
-	//    earlier delete ended with its bytes kept, whose purge this delete is.
-	// 2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized
-	//    caller never learns whether the warehouse is protected or what it holds — a 409 listing another
-	//    tenant's namespace names is a disclosure a 403 must beat to.
-	// 3. Deletion protection (Decision 5) refuses 409 unless ``force=true``. ``force`` overrides the
-	//    PROTECTION ONLY — step 2 has already run, identically, with or without it.
-	// 4. Emptiness: a warehouse still holding namespaces refuses 409 **naming them**; a refusal that does not
-	//    say what blocks it just moves the search to the user. ``?cascade=true`` removes exactly those, with
-	//    everything in them. Before anything is removed, every namespace's subtree is enumerated and held to
-	//    its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless
-	//    ``force=true``, and that refusal changes nothing.
-	// 5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge
-	//    (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction
-	//    that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).
-	//    The warehouse's own trash is ended first
-	//    (``warehouses.trash_owned_by``): each trashed object's kept grants,
-	//    policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the
-	//    warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each
-	//    namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before
-	//    the next: every table detached (:func:`warehouse_removal.detach_table`; the bytes stay unless step 7 purges them) and the
-	//    namespaces dropped deepest first, and only then what each object held ended, its records before its grants
-	//    (``object_grants.end_removed_subtree``), and the warehouse's own row in its catalog last.
-	//    ``namespaces_dropped`` names every namespace removed, nested ones included. The `dir` backend drops a
-	//    namespace Restrict whatever ``behavior`` says (measured: ``behavior="Cascade"`` is ignored, not
-	//    refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not
-	//    yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
-	//    so re-issuing the call finishes it.
-	// 6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
-	//    other, unchanged in its protection and in git's declaration of it since the checks above, and held by no create
-	//    of the warehouse (409 code 14 otherwise, with nothing changed: a create of it holds its row while it provisions
-	//    and probes the bucket and writes the warehouse, or, where it stopped, for a request's lease and a tick of the
-	//    catalog's timer), so no create, no door's change and no tick's adoption acts on the warehouse until the
-	//    delete has ended it. Last, after the bucket's purge (step 7), the tuples on ``warehouse:<id>`` and the row end in
-	//    one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
-	//    the warehouse marked for the re-issue that finishes it.
-	// 7. **Bytes only on ``?purge_bucket=true``.** A catalog entry is recoverable, a customer's bucket is not, so the two
-	//    never share a default. A purge of reserved platform storage refuses BEFORE the cascade
-	//    (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked
-	//    deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds
-	//    this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.
+	// Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+	// the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
+	// first attempt finished: look at the warehouse, then use a new key.
 	//
-	// Routing reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its
-	// bucket.
+	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
+	// or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
+	// `purge_bucket`, data of dropped tables that is still to be deleted. A purge is refused with 409 when a clone outside the
+	// warehouse reads one of its tables. 409 with code 14 means that another request is creating, changing or deleting it.
+	//
+	// A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
+	// delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
+	// `tables_removed`, `trash_ended`). What is left keeps its grants, and nothing new can be added to the warehouse. Send
+	// the request again to finish.
 	//
 	// Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouseManagementV1WarehousesWarehouseIdDelete` operationId).
 	DeleteWarehouseManagementV1WarehousesWarehouseIdDelete(ctx context.Context, warehouseId string, params *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetWarehouseManagementV1WarehousesWarehouseIdGet Get Warehouse
 	//
-	// One warehouse — reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage). One git declares is also
-	// read by the identity that reconciles the declaration, to find where it drifted (ADR 0235); that identity is refused
-	// every other warehouse as any caller without the rung is.
+	// Read a warehouse.
+	//
+	// Requires `can_get_metadata` on the warehouse. One that is managed by a declaration can also be read by the identity that
+	// applies the declaration. Refused with 404 when the caller may read it and it does not exist.
 	//
 	// Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouseManagementV1WarehousesWarehouseIdGet` operationId).
 	GetWarehouseManagementV1WarehousesWarehouseIdGet(ctx context.Context, warehouseId string, params *GetWarehouseManagementV1WarehousesWarehouseIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost Activate Warehouse
 	//
-	// Reactivate a quarantined warehouse (#3-A lifecycle) — restores routing to the names beneath it.
-	// Admin-gated on the warehouse's project. Idempotent.
+	// Put a suspended warehouse back in use.
+	//
+	// Requires `can_create_warehouse` on its project. A warehouse that is already active is answered as it is.
+	//
+	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+	// a declaration, which only the identity that applies the declaration may change.
 	//
 	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost` operationId).
 	ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost(ctx context.Context, warehouseId string, params *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost Deactivate Warehouse
 	//
-	// Quarantine a warehouse (#3-A lifecycle): the resolver then refuses EVERY op on a name beneath it
-	// (403), so no new tables are created and existing ones are suspended — the tenant-offboarding first step.
-	// Admin-gated on the warehouse's project. Idempotent (re-deactivating is a no-op).
+	// Suspend a warehouse.
+	//
+	// Requires `can_create_warehouse` on its project. Until it is activated again, every operation on a namespace or table in
+	// it is refused with 403, except revoking a grant. Its data and grants stay. A warehouse that is already suspended is
+	// answered as it is.
+	//
+	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+	// a declaration, which only the identity that applies the declaration may change.
 	//
 	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost` operationId).
 	DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost(ctx context.Context, warehouseId string, params *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBody Set Warehouse Protection
 	//
-	// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with ``force=true``.
+	// Protect a warehouse from being deleted, or stop protecting it.
 	//
-	// Gated on ``project#can_administer`` of the warehouse's own project, read from its record: arming or clearing the
-	// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
-	// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
-	// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
-	// warehouse keeps who armed it. Announced as
-	// ``warehouse_protected`` or ``warehouse_unprotected`` on every call, as the table and namespace doors announce theirs.
+	// Requires `can_administer` on its project. While it is protected, deleting it is refused with 409 unless the request sends
+	// `force=true`. Protecting it again keeps the name of who did so first.
+	//
+	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+	// a declaration, which only the identity that applies the declaration may change.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1767,14 +1809,13 @@ type ClientInterface interface {
 
 	// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost Set Warehouse Protection
 	//
-	// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with ``force=true``.
+	// Protect a warehouse from being deleted, or stop protecting it.
 	//
-	// Gated on ``project#can_administer`` of the warehouse's own project, read from its record: arming or clearing the
-	// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
-	// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
-	// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
-	// warehouse keeps who armed it. Announced as
-	// ``warehouse_protected`` or ``warehouse_unprotected`` on every call, as the table and namespace doors announce theirs.
+	// Requires `can_administer` on its project. While it is protected, deleting it is refused with 409 unless the request sends
+	// `force=true`. Protecting it again keeps the name of who did so first.
+	//
+	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+	// a declaration, which only the identity that applies the declaration may change.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1783,13 +1824,14 @@ type ClientInterface interface {
 
 	// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost Release Warehouse
 	//
-	// Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
-	// its data, its grants, its status and its deletion protection. The grants the declaring identity made on it are the
-	// doors' from then on: its record of them is forgotten with the mark.
+	// Stop managing a warehouse by a declaration.
 	//
-	// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
-	// naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
-	// delete started and stopped is released too, and its project's admin finishes that delete.
+	// Requires `can_declare_warehouses` on the estate. The warehouse keeps its namespaces, data, grants, status and protection,
+	// and from then on its project's administrators change and delete it. A warehouse that no declaration manages is answered
+	// as it is, to an administrator of its project.
+	//
+	// Refused with 403 when the caller administers the project and the warehouse is managed by a declaration, 404 when the
+	// warehouse does not exist or the caller may not change it, and 409 while it is being deleted.
 	//
 	// Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost` operationId).
 	ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost(ctx context.Context, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1797,8 +1839,13 @@ type ClientInterface interface {
 
 // NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet Namespace Declared Grants
 //
-// The rungs the declaring identity granted on the namespace, as the project's door answers them: the router admits
-// that identity, and anyone else holding “can_read_assignments“ there.
+// List the grants on the namespace that git declares.
+//
+// Requires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that
+// applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+// identity made it: false where the subject already held it. Refused with 403 (code 15) for no such namespace, as
+// without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
+// 503 when a store does not answer.
 //
 // Corresponds with GET /management/v1/namespace/{id}/access/declared (the `NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet` operationId).
 func (c *Client) NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet(ctx context.Context, id string, params *NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -1815,7 +1862,17 @@ func (c *Client) NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGet
 
 // GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBody Grant Namespace Access
 //
-// Grant a base rung on the namespace to a subject — gated per rung (“can_grant_<relation>“).
+// Grant one relation on the namespace to a user or to a role's assignees.
+//
+// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+// only one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`.
+//
+// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
+// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
+// answers `changed: false`. Announced as `grant_added`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -1834,7 +1891,17 @@ func (c *Client) GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithB
 
 // GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost Grant Namespace Access
 //
-// Grant a base rung on the namespace to a subject — gated per rung (“can_grant_<relation>“).
+// Grant one relation on the namespace to a user or to a role's assignees.
+//
+// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+// only one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`.
+//
+// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
+// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
+// answers `changed: false`. Announced as `grant_added`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -1853,7 +1920,18 @@ func (c *Client) GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPost(ctx 
 
 // RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithBody Revoke Namespace Access
 //
-// Revoke a base rung on the namespace from a subject — gated per rung, identically to grant.
+// Revoke one relation on the namespace from a user or from a role's assignees.
+//
+// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no
+// namespace has the name, the revoke acts on the dropped namespace that had it, because restoring it would bring the
+// grant back. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them.
+//
+// The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
+// it made, on the namespace that has the name and on every dropped one that had it.
+//
+// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -1872,7 +1950,18 @@ func (c *Client) RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWit
 
 // RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost Revoke Namespace Access
 //
-// Revoke a base rung on the namespace from a subject — gated per rung, identically to grant.
+// Revoke one relation on the namespace from a user or from a role's assignees.
+//
+// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no
+// namespace has the name, the revoke acts on the dropped namespace that had it, because restoring it would bring the
+// grant back. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them.
+//
+// The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
+// it made, on the namespace that has the name and on every dropped one that had it.
+//
+// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -1891,18 +1980,15 @@ func (c *Client) RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost(ct
 
 // CreateProjectManagementV1ProjectsPostWithBody Create Project
 //
-// Mint a tenant: its row + the creator's “admin“ tuple, in one transaction. Estate-admin gated.
+// Create a project and make its creator an admin of it.
 //
-// The gate is “can_create_project“ on the fixed root object, the estate admin's. Idempotent: re-POSTing an existing
-// id keeps its “created_at“/“created_by“ and its deletion protection and re-asserts the admin tuple (a duplicate
-// FGA write is a no-op), so a retry converges instead of erroring. The grant is audited and published like any other
-// ACL change, only when it was actually written; what the create announces is filed before the row, so a create that
-// fails after it still announces it ([[LH-576]]).
+// Requires `can_create_project` on the estate. A person becomes the project's admin and may not send `admin`; a machine
+// must name a person in `admin`. Creating a project that already exists changes nothing but grants the admin again, so
+// a retry is safe. Refused with 403 when git declares the existing project, and with 409 while it is being deleted.
 //
-// **A create that declares the project as git's** (“managed_by: git“, ADR 0235) is gated on “can_declare_projects“
-// there instead, the verb of the identity that reconciles the estate's declaration. It seeds no admin: the project's
-// admins are grants git declares. A new project is made marked; one git already declares is answered as it stands;
-// one made at its doors is refused 409 and left as it stood, unless the create says “adopt“.
+// With `managed_by: git` the project is one that git declares: the call requires `can_declare_projects` instead and
+// grants no admin. If the project exists and git does not declare it, the call is refused with 409 and changes nothing,
+// unless `adopt` is set.
 //
 // Takes any type of body and a specified content type.
 //
@@ -1921,18 +2007,15 @@ func (c *Client) CreateProjectManagementV1ProjectsPostWithBody(ctx context.Conte
 
 // CreateProjectManagementV1ProjectsPost Create Project
 //
-// Mint a tenant: its row + the creator's “admin“ tuple, in one transaction. Estate-admin gated.
+// Create a project and make its creator an admin of it.
 //
-// The gate is “can_create_project“ on the fixed root object, the estate admin's. Idempotent: re-POSTing an existing
-// id keeps its “created_at“/“created_by“ and its deletion protection and re-asserts the admin tuple (a duplicate
-// FGA write is a no-op), so a retry converges instead of erroring. The grant is audited and published like any other
-// ACL change, only when it was actually written; what the create announces is filed before the row, so a create that
-// fails after it still announces it ([[LH-576]]).
+// Requires `can_create_project` on the estate. A person becomes the project's admin and may not send `admin`; a machine
+// must name a person in `admin`. Creating a project that already exists changes nothing but grants the admin again, so
+// a retry is safe. Refused with 403 when git declares the existing project, and with 409 while it is being deleted.
 //
-// **A create that declares the project as git's** (“managed_by: git“, ADR 0235) is gated on “can_declare_projects“
-// there instead, the verb of the identity that reconciles the estate's declaration. It seeds no admin: the project's
-// admins are grants git declares. A new project is made marked; one git already declares is answered as it stands;
-// one made at its doors is refused 409 and left as it stood, unless the create says “adopt“.
+// With `managed_by: git` the project is one that git declares: the call requires `can_declare_projects` instead and
+// grants no admin. If the project exists and git does not declare it, the call is refused with 409 and changes nothing,
+// unless `adopt` is set.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -1951,8 +2034,12 @@ func (c *Client) CreateProjectManagementV1ProjectsPost(ctx context.Context, para
 
 // ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet Project Declared Grants
 //
-// The rungs the declaring identity granted on the project and has not taken back, each with whether the store
-// holds it (ADR 0235 §8): read by that identity, which holds no rung here, and by the project's security admin.
+// List the grants on the project that git declares.
+//
+// Requires `can_read_assignments` on the project, or `can_declare_grants` on the estate, which the identity that applies
+// git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+// identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
+// store does not answer.
 //
 // Corresponds with GET /management/v1/projects/{id}/access/declared (the `ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet` operationId).
 func (c *Client) ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet(ctx context.Context, id string, params *ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -1969,12 +2056,19 @@ func (c *Client) ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGet(ct
 
 // GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBody Grant Project Access
 //
-// Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]), written while the
-// grant holds the project's row, so no delete of it ends it meanwhile (“row_holds“).
+// Grant one relation on the project to a user or to a role's assignees.
 //
-// The rung is “decider“ (a service's own identity may then ask the decision door about the project's objects, and
-// nothing beyond them), or one of the project's two data rungs, “modifier“ and “describer“, which reach every
-// warehouse of the project ([[LH-570]]). Who belongs to the project is the members door's.
+// The relations are `decider`, which lets a user ask what others may do on the project's objects and names a user only;
+// `security_admin` and `role_creator`, over the project's grants and roles without its data; and `modifier` and
+// `describer`, which reach every warehouse of the project. `admin` and `member` are granted at the project's members and
+// refused here with 400 (code 13).
+//
+// Requires `can_grant_<relation>`. The identity that applies git's declaration needs `can_declare_grants` on the estate
+// instead, and its grant is recorded as git's. Refused with 403 (code 15) for any other relation and for a grant that
+// would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another project, 403
+// (code 15) for no such project, as without the permission (404 for the identity that applies git's declaration), 409
+// (code 14) once its deletion has started, 406 where authorization is off, and 503 when the authorization service does
+// not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -1993,12 +2087,19 @@ func (c *Client) GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBody
 
 // GrantProjectAccessManagementV1ProjectsIdAccessGrantPost Grant Project Access
 //
-// Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]), written while the
-// grant holds the project's row, so no delete of it ends it meanwhile (“row_holds“).
+// Grant one relation on the project to a user or to a role's assignees.
 //
-// The rung is “decider“ (a service's own identity may then ask the decision door about the project's objects, and
-// nothing beyond them), or one of the project's two data rungs, “modifier“ and “describer“, which reach every
-// warehouse of the project ([[LH-570]]). Who belongs to the project is the members door's.
+// The relations are `decider`, which lets a user ask what others may do on the project's objects and names a user only;
+// `security_admin` and `role_creator`, over the project's grants and roles without its data; and `modifier` and
+// `describer`, which reach every warehouse of the project. `admin` and `member` are granted at the project's members and
+// refused here with 400 (code 13).
+//
+// Requires `can_grant_<relation>`. The identity that applies git's declaration needs `can_declare_grants` on the estate
+// instead, and its grant is recorded as git's. Refused with 403 (code 15) for any other relation and for a grant that
+// would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another project, 403
+// (code 15) for no such project, as without the permission (404 for the identity that applies git's declaration), 409
+// (code 14) once its deletion has started, 406 where authorization is off, and 503 when the authorization service does
+// not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2017,7 +2118,13 @@ func (c *Client) GrantProjectAccessManagementV1ProjectsIdAccessGrantPost(ctx con
 
 // RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBody Revoke Project Access
 //
-// Revoke a rung on the project from a subject, gated by :func:`require_project_revoke` ([[LH-563]]).
+// Revoke one relation on the project from a user or from a role's assignees.
+//
+// Requires `can_revoke_grant`, which the project's security admins hold. The identity that applies git's declaration
+// needs `can_declare_grants` on the estate instead, and removes only a grant it made. `admin` and `member` are revoked at
+// the project's members and refused here with 400 (code 13). Refused with 406 where authorization is off, and 503 when
+// the authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+// Announced as `grant_revoked`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2036,7 +2143,13 @@ func (c *Client) RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBo
 
 // RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost Revoke Project Access
 //
-// Revoke a rung on the project from a subject, gated by :func:`require_project_revoke` ([[LH-563]]).
+// Revoke one relation on the project from a user or from a role's assignees.
+//
+// Requires `can_revoke_grant`, which the project's security admins hold. The identity that applies git's declaration
+// needs `can_declare_grants` on the estate instead, and removes only a grant it made. `admin` and `member` are revoked at
+// the project's members and refused here with 400 (code 13). Refused with 406 where authorization is off, and 503 when
+// the authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+// Announced as `grant_revoked`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2055,37 +2168,19 @@ func (c *Client) RevokeProjectAccessManagementV1ProjectsIdAccessRevokePost(ctx c
 
 // DeleteProjectManagementV1ProjectsProjectIdDelete Delete Project
 //
-// Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,
-// and drop its row.
+// Delete an empty project, with its grants, its roles, its label definitions and its maintenance policy.
 //
-// Gated on “project:<id>#can_administer“ while its own doors manage it, the tenant's OWN admin bar: the rungs that
-// open its reads, the estate observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
-// id shape (400) → existence and authz (both 404, :func:`project_to_delete`) → deletion protection (409) →
-// emptiness (409) → the delete recorded on the project's row → revoke tuples → end its roles → end its maintenance
-// policy → delete its row → audit + event.
+// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+// `can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.
 //
-// **A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started
-// it, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has
-// not reached, or the estate's owner finish it. Every later step is idempotent, and each attempt judges the protection
-// and emptiness again as it records itself on the row: from the first record on, the project is absent to every other
-// door (“project_registry.get_project“), so no warehouse, role or grant is made for it meanwhile.
+// Refused with 409 while the project is protected, unless `force=true`, and while it still has warehouses, which
+// `holds` in the answer names. A deleted warehouse whose bucket still holds its data counts too. Delete each with
+// `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the project.
 //
-// **One attempt runs it at a time** (“delete_runs“): a second delete while one runs is told to retry, and an attempt
-// another took over past its lease changes nothing more and answers 409.
-//
-// **Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to
-// empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
-// role of a retired tenant keeps a grant.
-//
-// **Emptiness is bottom-up**: a project that warehouses name refuses 409 and NAMES them, one deleted with its bucket's
-// bytes kept among them, which its purge removes — a refusal that does not say what blocks it just moves the search to
-// the user. The database holds the same rule: a warehouse names its project by a foreign key. **There is deliberately no “cascade“ parameter on this route at all.** A project cascade would
-// reach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to
-// destroy a tenant's storage transitively. Emptying goes one rung at a time through
-// “DELETE /management/v1/warehouses/{id}“, where the purge is its own separate opt-in.
-//
-// “force=true“ overrides deletion PROTECTION only (Decision 5) — the FGA gate above ran first and runs
-// identically with or without it, so forcing cannot delete a project the caller may not administer.
+// If the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only
+// the caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can
+// finish it. A second delete while one runs is refused with 409; retry it later. A repeat with the same
+// `Idempotency-Key` is answered as the first was and deletes nothing.
 //
 // Corresponds with DELETE /management/v1/projects/{project_id} (the `DeleteProjectManagementV1ProjectsProjectIdDelete` operationId).
 func (c *Client) DeleteProjectManagementV1ProjectsProjectIdDelete(ctx context.Context, projectId string, params *DeleteProjectManagementV1ProjectsProjectIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2102,11 +2197,11 @@ func (c *Client) DeleteProjectManagementV1ProjectsProjectIdDelete(ctx context.Co
 
 // GetProjectManagementV1ProjectsProjectIdGet Get Project
 //
-// One tenant, in the list's shape, for the callers the list shows it to, the estate admin or a member of it; one
-// git declares is also read by the identity that reconciles the declaration, to find where it drifted (ADR 0235).
+// Describe one project, with its warehouses and its admins.
 //
-// Anyone else is answered the missing project's 404, so the door tells no caller which project ids exist (the rule
-// :func:`administered_project` states), and the trail records the refusal on each door it asked.
+// Answered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project
+// git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
+// does not exist.
 //
 // Corresponds with GET /management/v1/projects/{project_id} (the `GetProjectManagementV1ProjectsProjectIdGet` operationId).
 func (c *Client) GetProjectManagementV1ProjectsProjectIdGet(ctx context.Context, projectId string, params *GetProjectManagementV1ProjectsProjectIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2123,19 +2218,12 @@ func (c *Client) GetProjectManagementV1ProjectsProjectIdGet(ctx context.Context,
 
 // RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody Revoke Member
 //
-// Revoke one tenant rung — gated identically to granting it.
+// Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 //
-// REFUSES the last administrator: an “admin“ after whose removal the project's “admin“ tuples reach no
-// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
-// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
-// exists to avoid. Named rather than discovered later.
-//
-// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
-// state already holds.
-//
-// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
-// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
-// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
+// Requires the same permission as granting it. Refused with 409 when it would leave the project without an
+// administrator, counting the people who hold `admin` through a role. Revoking what the subject does not hold changes
+// nothing. A caller with `can_declare_grants` revokes only what it granted itself; any other grant stays. With
+// authorization switched off, or not answering, the answer is 503.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2154,19 +2242,12 @@ func (c *Client) RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody(
 
 // RevokeMemberManagementV1ProjectsProjectIdMembersDelete Revoke Member
 //
-// Revoke one tenant rung — gated identically to granting it.
+// Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 //
-// REFUSES the last administrator: an “admin“ after whose removal the project's “admin“ tuples reach no
-// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
-// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
-// exists to avoid. Named rather than discovered later.
-//
-// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
-// state already holds.
-//
-// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
-// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
-// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
+// Requires the same permission as granting it. Refused with 409 when it would leave the project without an
+// administrator, counting the people who hold `admin` through a role. Revoking what the subject does not hold changes
+// nothing. A caller with `can_declare_grants` revokes only what it granted itself; any other grant stays. With
+// authorization switched off, or not answering, the answer is 503.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2185,11 +2266,10 @@ func (c *Client) RevokeMemberManagementV1ProjectsProjectIdMembersDelete(ctx cont
 
 // ListMembersManagementV1ProjectsProjectIdMembersGet List Members
 //
-// Who holds which rung directly on this tenant — gated on “can_read_assignments“, and read by the declaring
-// identity, which hands these rungs out here (ADR 0235 §8) and compares them with what git declares.
+// Who holds `admin` or `member` directly on the project, and whether git declares each grant.
 //
-// DIRECT grants only. A person who holds a rung through a role is not listed: the role is, and it is revoked
-// here; who is in it is the role's assignees door.
+// Requires `can_read_assignments`, or `can_declare_grants` on the estate. A role is listed as itself; the people in it
+// are listed by the role's assignees. The list is empty when authorization is switched off.
 //
 // Corresponds with GET /management/v1/projects/{project_id}/members (the `ListMembersManagementV1ProjectsProjectIdMembersGet` operationId).
 func (c *Client) ListMembersManagementV1ProjectsProjectIdMembersGet(ctx context.Context, projectId string, params *ListMembersManagementV1ProjectsProjectIdMembersGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2206,19 +2286,16 @@ func (c *Client) ListMembersManagementV1ProjectsProjectIdMembersGet(ctx context.
 
 // GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody Grant Member
 //
-// Grant one tenant rung to one subject — gated PER RUNG (“can_grant_admin“ / “can_grant_member“).
+// Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 //
-// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
-// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
-// in it ([[LH-557]]).
+// Requires `can_grant_admin` or `can_grant_member`, or `can_declare_grants` on the estate, whose holder may not grant to
+// itself. A grant made with `can_declare_grants` is listed as declared by git; one that existed before stays as it was.
 //
-// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
-// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
-// on the second call. An “admin“ is granted in one Write with the project's “admin_revision“
-// (:func:`project_admins.confer`), since it changes who administers the project.
-//
-// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
+// Granting what the subject already holds changes nothing. A role of another project is refused with 400 (code 13),
+// because that project decides who is in it, and so is a subject that is neither a user nor a role's assignees
+// (`role:<id>#assignee`). Refused with 409 when the project's administrators are being changed by
+// another request, or the project is being deleted, and with 404 when it was deleted meanwhile. With authorization
+// switched off, or not answering, the answer is 503.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2237,19 +2314,16 @@ func (c *Client) GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody(ctx 
 
 // GrantMemberManagementV1ProjectsProjectIdMembersPut Grant Member
 //
-// Grant one tenant rung to one subject — gated PER RUNG (“can_grant_admin“ / “can_grant_member“).
+// Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 //
-// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
-// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
-// in it ([[LH-557]]).
+// Requires `can_grant_admin` or `can_grant_member`, or `can_declare_grants` on the estate, whose holder may not grant to
+// itself. A grant made with `can_declare_grants` is listed as declared by git; one that existed before stays as it was.
 //
-// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
-// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
-// on the second call. An “admin“ is granted in one Write with the project's “admin_revision“
-// (:func:`project_admins.confer`), since it changes who administers the project.
-//
-// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
+// Granting what the subject already holds changes nothing. A role of another project is refused with 400 (code 13),
+// because that project decides who is in it, and so is a subject that is neither a user nor a role's assignees
+// (`role:<id>#assignee`). Refused with 409 when the project's administrators are being changed by
+// another request, or the project is being deleted, and with 404 when it was deleted meanwhile. With authorization
+// switched off, or not answering, the answer is 503.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2268,13 +2342,13 @@ func (c *Client) GrantMemberManagementV1ProjectsProjectIdMembersPut(ctx context.
 
 // SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBody Set Project Protection
 //
-// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with “force=true“.
+// Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 //
-// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
-// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
-// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
-// Re-arming an armed project keeps who armed it. Announced as “project_protected“ or
-// “project_unprotected“ on every call, as the warehouse, namespace and table doors announce theirs.
+// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+// `can_declare_projects` on the estate may change it, and its admins are refused with 403.
+//
+// A change is announced as a `project_protected` or `project_unprotected` event, and a call that changes nothing is not.
+// Protecting a protected project keeps who protected it first.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2293,13 +2367,13 @@ func (c *Client) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost
 
 // SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost Set Project Protection
 //
-// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with “force=true“.
+// Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 //
-// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
-// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
-// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
-// Re-arming an armed project keeps who armed it. Announced as “project_protected“ or
-// “project_unprotected“ on every call, as the warehouse, namespace and table doors announce theirs.
+// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+// `can_declare_projects` on the estate may change it, and its admins are refused with 403.
+//
+// A change is announced as a `project_protected` or `project_unprotected` event, and a call that changes nothing is not.
+// Protecting a protected project keeps who protected it first.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2318,12 +2392,14 @@ func (c *Client) SetProjectProtectionManagementV1ProjectsProjectIdProtectionPost
 
 // ReleaseProjectManagementV1ProjectsProjectIdReleasePost Release Project
 //
-// Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
-// its data, its grants and its deletion protection. The grants the declaring identity made on it are the doors' from
-// then on: its record of them is forgotten with the mark, so no later declaration takes one back as its own.
+// Stop a project from being declared in git, so that its own admins manage it again.
 //
-// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
-// naming the project and keeps it. A project its own doors already manage is answered as it stands.
+// The project keeps its warehouses, data, grants and deletion protection. A later declaration does not take back the
+// grants that git had made on it. A project git does not declare is answered unchanged.
+//
+// Requires `can_declare_projects` on the estate while git declares the project, and `can_administer` on the project
+// otherwise. An admin of a project git declares is refused with 403, and anyone else gets 404. Refused with 409 while
+// the project holds a role git declares.
 //
 // Corresponds with POST /management/v1/projects/{project_id}/release (the `ReleaseProjectManagementV1ProjectsProjectIdReleasePost` operationId).
 func (c *Client) ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx context.Context, projectId string, params *ReleaseProjectManagementV1ProjectsProjectIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2340,19 +2416,18 @@ func (c *Client) ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx cont
 
 // CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody Create Role
 //
-// Mint a role in the project, gated on “can_create_role“: its “project“ edge, then its row.
+// Create a role in a project, with nobody in it.
 //
-// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
-// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
-// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
-// starts with no assignee: filling it is the security admins' (“can_manage_assignees“), a different authority from
-// minting it.
+// Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
+// when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
+// role of the name, and 400 when the name is not valid.
 //
-// A create with “managed_by: git“ is the declaring identity's (“can_declare_roles“ on the estate root, ADR 0235)
-// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
-// description the create names: one git declares already, and one it does not only when the create says “adopt“,
-// which marks it with whoever is in it; without “adopt“ such a role is refused 409 (code 2) and left as it stood.
-// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+// `managed_by: git` declares the role as managed from git. It requires `can_declare_roles` on the estate: without it
+// a caller who may create roles in the project is refused with 403, and anyone else with 404. The project must be one
+// that git declares, or it is refused with 409. When a declared role of the name exists, it is given the description
+// sent and answered with 200. A role of the name that git does not declare is refused with 409 and left unchanged,
+// unless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared
+// too. A 409 with code 14 means the role changed during the call: send it again.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2371,19 +2446,18 @@ func (c *Client) CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody(ctx co
 
 // CreateRoleManagementV1ProjectsProjectIdRolesPost Create Role
 //
-// Mint a role in the project, gated on “can_create_role“: its “project“ edge, then its row.
+// Create a role in a project, with nobody in it.
 //
-// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
-// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
-// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
-// starts with no assignee: filling it is the security admins' (“can_manage_assignees“), a different authority from
-// minting it.
+// Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
+// when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
+// role of the name, and 400 when the name is not valid.
 //
-// A create with “managed_by: git“ is the declaring identity's (“can_declare_roles“ on the estate root, ADR 0235)
-// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
-// description the create names: one git declares already, and one it does not only when the create says “adopt“,
-// which marks it with whoever is in it; without “adopt“ such a role is refused 409 (code 2) and left as it stood.
-// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+// `managed_by: git` declares the role as managed from git. It requires `can_declare_roles` on the estate: without it
+// a caller who may create roles in the project is refused with 403, and anyone else with 404. The project must be one
+// that git declares, or it is refused with 409. When a declared role of the name exists, it is given the description
+// sent and answered with 200. A role of the name that git does not declare is refused with 409 and left unchanged,
+// unless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared
+// too. A 409 with code 14 means the role changed during the call: send it again.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2402,13 +2476,13 @@ func (c *Client) CreateRoleManagementV1ProjectsProjectIdRolesPost(ctx context.Co
 
 // DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete Delete Role
 //
-// End a role, gated on its “can_delete“, and on the project's “can_grant_admin“ while the project's “admin“
-// reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`). A role git declares
-// is ended by the declaring identity alone.
+// Delete a role and every grant made to it.
 //
-// Refused 409 (code 14) while ending it would leave a project whose “admin“ reaches nobody, before anything is revoked. An
-// ending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it
-// took is announced though the ending failed after it ([[LH-576]]).
+// Requires `can_delete` on the role, and `can_grant_admin` on each project the role makes people admins of. A role git
+// declares is deleted only by the identity that applies the declaration, with 403 for others who could otherwise delete
+// it. Refused with 404 when the role does not exist or the caller may not delete it, and with 409 (code 14), before
+// anything is revoked, when a project would be left without an admin. A delete that fails part-way may have revoked some
+// of the grants; the role is still listed, and deleting it again finishes the work.
 //
 // Corresponds with DELETE /management/v1/projects/{project_id}/roles/{role_id} (the `DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete` operationId).
 func (c *Client) DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete(ctx context.Context, projectId string, roleId openapi_types.UUID, params *DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2425,7 +2499,9 @@ func (c *Client) DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete(ctx co
 
 // GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet Get Role
 //
-// One role and its direct assignees, gated on the role's “can_read“.
+// Return one role with the people and roles directly in it.
+//
+// Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
 //
 // Corresponds with GET /management/v1/projects/{project_id}/roles/{role_id} (the `GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet` operationId).
 func (c *Client) GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet(ctx context.Context, projectId string, roleId openapi_types.UUID, params *GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2442,10 +2518,12 @@ func (c *Client) GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet(ctx context.
 
 // UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBody Unassign Role
 //
-// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+// Remove a person or a role from a role.
 //
-// Refused 409 (code 14) when the project's “admin“ would reach nobody without it
-// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of.
+// Removing someone who is not in the role changes nothing. Refused with 404 when the role does not exist or the caller may
+// not change it, 403 when git declares the role and the caller is not the identity that applies the declaration, and 409
+// (code 14) when a project would be left without an admin.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2464,10 +2542,12 @@ func (c *Client) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDe
 
 // UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDelete Unassign Role
 //
-// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+// Remove a person or a role from a role.
 //
-// Refused 409 (code 14) when the project's “admin“ would reach nobody without it
-// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of.
+// Removing someone who is not in the role changes nothing. Refused with 404 when the role does not exist or the caller may
+// not change it, 403 when git declares the role and the caller is not the identity that applies the declaration, and 409
+// (code 14) when a project would be left without an admin.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2486,12 +2566,16 @@ func (c *Client) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDe
 
 // AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBody Assign Role
 //
-// Assign one principal or standing role of the project to the role, gated on its “can_manage_assignees“, and on
-// the project's “can_grant_admin“ while the project's “admin“ reaches the role. Idempotent. Who is in a role git
-// declares is the declaring identity's alone to change.
+// Add a person, or another role of the project, to a role.
 //
-// The assignment is one Write with the project's “admin_revision“ (:func:`project_admins.confer`), judged on the
-// read that found whether “admin“ reaches the role.
+// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
+// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+//
+// Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
+// access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
+// assignee is neither a person nor another role of the project, when git declares this role but not that one, and when the
+// roles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the
+// call: send it again.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2510,12 +2594,16 @@ func (c *Client) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutW
 
 // AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut Assign Role
 //
-// Assign one principal or standing role of the project to the role, gated on its “can_manage_assignees“, and on
-// the project's “can_grant_admin“ while the project's “admin“ reaches the role. Idempotent. Who is in a role git
-// declares is the declaring identity's alone to change.
+// Add a person, or another role of the project, to a role.
 //
-// The assignment is one Write with the project's “admin_revision“ (:func:`project_admins.confer`), judged on the
-// read that found whether “admin“ reaches the role.
+// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
+// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+//
+// Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
+// access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
+// assignee is neither a person nor another role of the project, when git declares this role but not that one, and when the
+// roles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the
+// call: send it again.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2534,12 +2622,12 @@ func (c *Client) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut(
 
 // ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost Release Role
 //
-// Hand a role git declares back to its project's role doors (ADR 0235): its mark is cleared, and it keeps its
-// assignees and every grant made to it.
+// Stop managing a role from git, keeping the people in it and its grants.
 //
-// The declaring identity calls it when the declaration stops naming the role and keeps it; the catalog's converge
-// releases every declared role once git names no declaring identity.
-// A role its own doors already manage is answered as it stands, to whoever may fill it.
+// Requires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does
+// not declare, a caller holding `can_manage_assignees` is answered the role unchanged. Refused with 404 when the role does
+// not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
+// them in `holds`, while the role is in roles git declares: take it out of them first.
 //
 // Corresponds with POST /management/v1/projects/{project_id}/roles/{role_id}/release (the `ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost` operationId).
 func (c *Client) ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost(ctx context.Context, projectId string, roleId openapi_types.UUID, params *ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2556,8 +2644,12 @@ func (c *Client) ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePost(
 
 // WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet Warehouse Declared Grants
 //
-// The rungs the declaring identity granted on the warehouse, as the project's door answers them: read by that
-// identity and by whoever may manage the warehouse's grants.
+// List the grants on the warehouse that git declares.
+//
+// Requires `can_read_assignments` on the warehouse, or `can_declare_grants` on the estate, which the identity that
+// applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+// identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
+// store does not answer.
 //
 // Corresponds with GET /management/v1/warehouse/{id}/access/declared (the `WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet` operationId).
 func (c *Client) WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet(ctx context.Context, id string, params *WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2574,8 +2666,17 @@ func (c *Client) WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGet
 
 // GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBody Grant Warehouse Access
 //
-// Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
-// the grant holds the warehouse's row, so no delete of it ends it meanwhile (“row_holds“).
+// Grant one relation on the warehouse to a user or to a role's assignees.
+//
+// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+// only one it holds itself without a time limit, and never `owner`, `decider`, `manage_grants` or `pass_grants`.
+//
+// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a warehouse and for a grant
+// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+// project, 403 (code 15) for no such warehouse, as without the permission (404 for the identity that applies git's
+// declaration), 409 (code 14) once its deletion has started, 406 where authorization is off, and 503 when the
+// authorization service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2594,8 +2695,17 @@ func (c *Client) GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithB
 
 // GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost Grant Warehouse Access
 //
-// Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
-// the grant holds the warehouse's row, so no delete of it ends it meanwhile (“row_holds“).
+// Grant one relation on the warehouse to a user or to a role's assignees.
+//
+// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+// only one it holds itself without a time limit, and never `owner`, `decider`, `manage_grants` or `pass_grants`.
+//
+// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a warehouse and for a grant
+// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+// project, 403 (code 15) for no such warehouse, as without the permission (404 for the identity that applies git's
+// declaration), 409 (code 14) once its deletion has started, 406 where authorization is off, and 503 when the
+// authorization service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2614,7 +2724,12 @@ func (c *Client) GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPost(ctx 
 
 // RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithBody Revoke Warehouse Access
 //
-// Revoke a base rung on the warehouse from a subject, gated by :func:`require_warehouse_revoke` ([[LH-555]]).
+// Revoke one relation on the warehouse from a user or from a role's assignees.
+//
+// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. The identity
+// that applies git's declaration needs `can_declare_grants` on the estate instead, and removes only a grant it made.
+// Refused with 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2633,7 +2748,12 @@ func (c *Client) RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWit
 
 // RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost Revoke Warehouse Access
 //
-// Revoke a base rung on the warehouse from a subject, gated by :func:`require_warehouse_revoke` ([[LH-555]]).
+// Revoke one relation on the warehouse from a user or from a role's assignees.
+//
+// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. The identity
+// that applies git's declaration needs `can_declare_grants` on the estate instead, and removes only a grant it made.
+// Refused with 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2652,31 +2772,26 @@ func (c *Client) RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost(ct
 
 // CreateWarehouseManagementV1WarehousesPostWithBody Create Warehouse
 //
-// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+// Create a warehouse and its bucket.
 //
-// Order (fail-closed): the request's shape (400), then the project must EXIST (“require_project_exists“ — 404 naming
-// “POST /management/v1/projects“ as the fix; existence is the registry's answer, identical for every caller, so
-// it runs before authz), THEN authorize “can_create_warehouse“ on the project, then :func:`establish_warehouse`
-// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
-// idempotent.
+// Requires `can_create_warehouse` on the project, and `can_administer` too when `protected` is sent; the caller becomes
+// the warehouse's owner. The bucket is created, named after the warehouse unless `bucket` says otherwise, and its store
+// is tested first. Sending the request again is safe: a warehouse that stands is changed only in the fields that are
+// sent, and one that was deleted with its data kept is brought back.
 //
-// **A create that declares the warehouse as git's** (“managed_by: git“, ADR 0235) is gated on
-// “can_declare_warehouses“ on the estate root instead, the verb of the identity that reconciles the estate's
-// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
-// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
-// and left as it stood, unless the create says “adopt“.
+// A bucket that already exists is taken only when it was made for this warehouse. `adopt_bucket` takes another that
+// belongs to no warehouse, and requires `can_adopt_bucket` on the estate.
 //
-// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
-// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
-// row, grant or catalog row written. “adopt_bucket“ takes over one that carries no mark, and asks
-// “can_adopt_bucket“ on the estate root besides the create's own gate.
+// `managed_by: git` creates a warehouse that is managed by a declaration. It requires `can_declare_warehouses` on the
+// estate instead, and grants the caller nothing. A warehouse that is not managed that way is taken over only with `adopt`.
 //
-// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
-// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
-// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
-// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
-// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
-// over by the next create after a request's lease, which judges the bucket by its mark.
+// Refused with 400 when an id is malformed or reserved, when `endpoint` names another object store, or when the store
+// fails its test, which `POST /management/v1/warehouses/{warehouse_id}/validate` describes. It is refused with 403 when
+// the warehouse is managed by a declaration and the request is not, 404 when the project does not exist, 406 when the
+// warehouse stands in another object store and the request sends no `endpoint`, and 409 when the id or the bucket belongs
+// to another warehouse, the warehouse has another bucket, or the bucket or the warehouse stands and may be taken over only
+// as described above. 409 with code 14 means that the warehouse is being created or deleted by another request, and 503
+// that the store could not be tested: send the request again.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2695,31 +2810,26 @@ func (c *Client) CreateWarehouseManagementV1WarehousesPostWithBody(ctx context.C
 
 // CreateWarehouseManagementV1WarehousesPost Create Warehouse
 //
-// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+// Create a warehouse and its bucket.
 //
-// Order (fail-closed): the request's shape (400), then the project must EXIST (“require_project_exists“ — 404 naming
-// “POST /management/v1/projects“ as the fix; existence is the registry's answer, identical for every caller, so
-// it runs before authz), THEN authorize “can_create_warehouse“ on the project, then :func:`establish_warehouse`
-// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
-// idempotent.
+// Requires `can_create_warehouse` on the project, and `can_administer` too when `protected` is sent; the caller becomes
+// the warehouse's owner. The bucket is created, named after the warehouse unless `bucket` says otherwise, and its store
+// is tested first. Sending the request again is safe: a warehouse that stands is changed only in the fields that are
+// sent, and one that was deleted with its data kept is brought back.
 //
-// **A create that declares the warehouse as git's** (“managed_by: git“, ADR 0235) is gated on
-// “can_declare_warehouses“ on the estate root instead, the verb of the identity that reconciles the estate's
-// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
-// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
-// and left as it stood, unless the create says “adopt“.
+// A bucket that already exists is taken only when it was made for this warehouse. `adopt_bucket` takes another that
+// belongs to no warehouse, and requires `can_adopt_bucket` on the estate.
 //
-// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
-// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
-// row, grant or catalog row written. “adopt_bucket“ takes over one that carries no mark, and asks
-// “can_adopt_bucket“ on the estate root besides the create's own gate.
+// `managed_by: git` creates a warehouse that is managed by a declaration. It requires `can_declare_warehouses` on the
+// estate instead, and grants the caller nothing. A warehouse that is not managed that way is taken over only with `adopt`.
 //
-// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
-// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
-// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
-// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
-// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
-// over by the next create after a request's lease, which judges the bucket by its mark.
+// Refused with 400 when an id is malformed or reserved, when `endpoint` names another object store, or when the store
+// fails its test, which `POST /management/v1/warehouses/{warehouse_id}/validate` describes. It is refused with 403 when
+// the warehouse is managed by a declaration and the request is not, 404 when the project does not exist, 406 when the
+// warehouse stands in another object store and the request sends no `endpoint`, and 409 when the id or the bucket belongs
+// to another warehouse, the warehouse has another bucket, or the bucket or the warehouse stands and may be taken over only
+// as described above. 409 with code 14 means that the warehouse is being created or deleted by another request, and 503
+// that the store could not be tested: send the request again.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2738,63 +2848,33 @@ func (c *Client) CreateWarehouseManagementV1WarehousesPost(ctx context.Context, 
 
 // DeleteWarehouseManagementV1WarehousesWarehouseIdDelete Delete Warehouse
 //
-// Delete a warehouse: its namespaces (on “?cascade=true“), its trash and its tuples, and end its row; its BUCKET
-// goes only if asked, and its row with it.
+// Delete a warehouse.
 //
-// Gated on “project#can_administer“, NOT on a relation of the
-// warehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own
-// admin bar rather than a rung someone could hold on this one warehouse.
+// Requires `can_administer` on its project. The warehouse must be empty and unprotected, unless the request says otherwise:
 //
-// Order, and every step is load-bearing:
+//   - `cascade=true` removes its namespaces and tables with it, and what is in its trash can no longer be restored.
+//   - `purge_bucket=true` deletes the bucket and all its data for good. Without it the bucket and the data stay, and
+//     both the id and the bucket stay reserved: creating the same warehouse again brings it back, and deleting it again
+//     with `purge_bucket=true` frees them.
+//   - `force=true` also deletes a protected warehouse and, with `cascade=true`, the protected namespaces and tables in
+//     it.
 //
-// A warehouse git declares is deleted only by the identity that reconciles the declaration (ADR 0235), and only
-// while it is empty and unprotected: “cascade“, “purge_bucket“ and “force“ are refused 400 for it, and so is
-// a warehouse whose trash still holds a dropped object (409 naming them), whose undrop the delete would end.
+// A warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when
+// it is empty: these three options are refused with 400 for it.
 //
-//  1. The warehouse must stand (404), read by :func:`_to_delete`; with “?purge_bucket=true“ it may also be one an
-//     earlier delete ended with its bytes kept, whose purge this delete is.
-//  2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized
-//     caller never learns whether the warehouse is protected or what it holds — a 409 listing another
-//     tenant's namespace names is a disclosure a 403 must beat to.
-//  3. Deletion protection (Decision 5) refuses 409 unless “force=true“. “force“ overrides the
-//     PROTECTION ONLY — step 2 has already run, identically, with or without it.
-//  4. Emptiness: a warehouse still holding namespaces refuses 409 **naming them**; a refusal that does not
-//     say what blocks it just moves the search to the user. “?cascade=true“ removes exactly those, with
-//     everything in them. Before anything is removed, every namespace's subtree is enumerated and held to
-//     its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless
-//     “force=true“, and that refusal changes nothing.
-//  5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge
-//     (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction
-//     that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).
-//     The warehouse's own trash is ended first
-//     (“warehouses.trash_owned_by“): each trashed object's kept grants,
-//     policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the
-//     warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each
-//     namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before
-//     the next: every table detached (:func:`warehouse_removal.detach_table`; the bytes stay unless step 7 purges them) and the
-//     namespaces dropped deepest first, and only then what each object held ended, its records before its grants
-//     (“object_grants.end_removed_subtree“), and the warehouse's own row in its catalog last.
-//     “namespaces_dropped“ names every namespace removed, nested ones included. The `dir` backend drops a
-//     namespace Restrict whatever “behavior“ says (measured: “behavior="Cascade"“ is ignored, not
-//     refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not
-//     yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
-//     so re-issuing the call finishes it.
-//  6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
-//     other, unchanged in its protection and in git's declaration of it since the checks above, and held by no create
-//     of the warehouse (409 code 14 otherwise, with nothing changed: a create of it holds its row while it provisions
-//     and probes the bucket and writes the warehouse, or, where it stopped, for a request's lease and a tick of the
-//     catalog's timer), so no create, no door's change and no tick's adoption acts on the warehouse until the
-//     delete has ended it. Last, after the bucket's purge (step 7), the tuples on “warehouse:<id>“ and the row end in
-//     one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
-//     the warehouse marked for the re-issue that finishes it.
-//  7. **Bytes only on “?purge_bucket=true“.** A catalog entry is recoverable, a customer's bucket is not, so the two
-//     never share a default. A purge of reserved platform storage refuses BEFORE the cascade
-//     (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked
-//     deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds
-//     this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.
+// Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+// the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
+// first attempt finished: look at the warehouse, then use a new key.
 //
-// Routing reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its
-// bucket.
+// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
+// or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
+// `purge_bucket`, data of dropped tables that is still to be deleted. A purge is refused with 409 when a clone outside the
+// warehouse reads one of its tables. 409 with code 14 means that another request is creating, changing or deleting it.
+//
+// A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
+// delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
+// `tables_removed`, `trash_ended`). What is left keeps its grants, and nothing new can be added to the warehouse. Send
+// the request again to finish.
 //
 // Corresponds with DELETE /management/v1/warehouses/{warehouse_id} (the `DeleteWarehouseManagementV1WarehousesWarehouseIdDelete` operationId).
 func (c *Client) DeleteWarehouseManagementV1WarehousesWarehouseIdDelete(ctx context.Context, warehouseId string, params *DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2811,9 +2891,10 @@ func (c *Client) DeleteWarehouseManagementV1WarehousesWarehouseIdDelete(ctx cont
 
 // GetWarehouseManagementV1WarehousesWarehouseIdGet Get Warehouse
 //
-// One warehouse — reader-gated on “warehouse:<id>“ (fail-closed on an OpenFGA outage). One git declares is also
-// read by the identity that reconciles the declaration, to find where it drifted (ADR 0235); that identity is refused
-// every other warehouse as any caller without the rung is.
+// Read a warehouse.
+//
+// Requires `can_get_metadata` on the warehouse. One that is managed by a declaration can also be read by the identity that
+// applies the declaration. Refused with 404 when the caller may read it and it does not exist.
 //
 // Corresponds with GET /management/v1/warehouses/{warehouse_id} (the `GetWarehouseManagementV1WarehousesWarehouseIdGet` operationId).
 func (c *Client) GetWarehouseManagementV1WarehousesWarehouseIdGet(ctx context.Context, warehouseId string, params *GetWarehouseManagementV1WarehousesWarehouseIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2830,8 +2911,12 @@ func (c *Client) GetWarehouseManagementV1WarehousesWarehouseIdGet(ctx context.Co
 
 // ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost Activate Warehouse
 //
-// Reactivate a quarantined warehouse (#3-A lifecycle) — restores routing to the names beneath it.
-// Admin-gated on the warehouse's project. Idempotent.
+// Put a suspended warehouse back in use.
+//
+// Requires `can_create_warehouse` on its project. A warehouse that is already active is answered as it is.
+//
+// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+// a declaration, which only the identity that applies the declaration may change.
 //
 // Corresponds with POST /management/v1/warehouses/{warehouse_id}/activate (the `ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost` operationId).
 func (c *Client) ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost(ctx context.Context, warehouseId string, params *ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2848,9 +2933,14 @@ func (c *Client) ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePost(
 
 // DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost Deactivate Warehouse
 //
-// Quarantine a warehouse (#3-A lifecycle): the resolver then refuses EVERY op on a name beneath it
-// (403), so no new tables are created and existing ones are suspended — the tenant-offboarding first step.
-// Admin-gated on the warehouse's project. Idempotent (re-deactivating is a no-op).
+// Suspend a warehouse.
+//
+// Requires `can_create_warehouse` on its project. Until it is activated again, every operation on a namespace or table in
+// it is refused with 403, except revoking a grant. Its data and grants stay. A warehouse that is already suspended is
+// answered as it is.
+//
+// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+// a declaration, which only the identity that applies the declaration may change.
 //
 // Corresponds with POST /management/v1/warehouses/{warehouse_id}/deactivate (the `DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost` operationId).
 func (c *Client) DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePost(ctx context.Context, warehouseId string, params *DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2867,14 +2957,13 @@ func (c *Client) DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivateP
 
 // SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBody Set Warehouse Protection
 //
-// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with “force=true“.
+// Protect a warehouse from being deleted, or stop protecting it.
 //
-// Gated on “project#can_administer“ of the warehouse's own project, read from its record: arming or clearing the
-// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
-// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
-// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
-// warehouse keeps who armed it. Announced as
-// “warehouse_protected“ or “warehouse_unprotected“ on every call, as the table and namespace doors announce theirs.
+// Requires `can_administer` on its project. While it is protected, deleting it is refused with 409 unless the request sends
+// `force=true`. Protecting it again keeps the name of who did so first.
+//
+// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+// a declaration, which only the identity that applies the declaration may change.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2893,14 +2982,13 @@ func (c *Client) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtecti
 
 // SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPost Set Warehouse Protection
 //
-// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with “force=true“.
+// Protect a warehouse from being deleted, or stop protecting it.
 //
-// Gated on “project#can_administer“ of the warehouse's own project, read from its record: arming or clearing the
-// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
-// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
-// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
-// warehouse keeps who armed it. Announced as
-// “warehouse_protected“ or “warehouse_unprotected“ on every call, as the table and namespace doors announce theirs.
+// Requires `can_administer` on its project. While it is protected, deleting it is refused with 409 unless the request sends
+// `force=true`. Protecting it again keeps the name of who did so first.
+//
+// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+// a declaration, which only the identity that applies the declaration may change.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2919,13 +3007,14 @@ func (c *Client) SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtecti
 
 // ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost Release Warehouse
 //
-// Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
-// its data, its grants, its status and its deletion protection. The grants the declaring identity made on it are the
-// doors' from then on: its record of them is forgotten with the mark.
+// Stop managing a warehouse by a declaration.
 //
-// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
-// naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
-// delete started and stopped is released too, and its project's admin finishes that delete.
+// Requires `can_declare_warehouses` on the estate. The warehouse keeps its namespaces, data, grants, status and protection,
+// and from then on its project's administrators change and delete it. A warehouse that no declaration manages is answered
+// as it is, to an administrator of its project.
+//
+// Refused with 403 when the caller administers the project and the warehouse is managed by a declaration, 404 when the
+// warehouse does not exist or the caller may not change it, and 409 while it is being deleted.
 //
 // Corresponds with POST /management/v1/warehouses/{warehouse_id}/release (the `ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost` operationId).
 func (c *Client) ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePost(ctx context.Context, warehouseId string, params *ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -3120,6 +3209,18 @@ func NewRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostRequestWithB
 		// styled parameters, preserving literal commas as delimiters
 		// per the OpenAPI spec (e.g. "color=blue,black,brown").
 		var rawQueryFragments []string
+
+		if params.Uuid != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "uuid", *params.Uuid, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
 
 		if params.Delimiter != nil {
 
@@ -5110,8 +5211,13 @@ type ClientWithResponsesInterface interface {
 
 	// NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetWithResponse Namespace Declared Grants
 	//
-	// The rungs the declaring identity granted on the namespace, as the project's door answers them: the router admits
-	// that identity, and anyone else holding ``can_read_assignments`` there.
+	// List the grants on the namespace that git declares.
+	//
+	// Requires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that
+	// applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+	// identity made it: false where the subject already held it. Refused with 403 (code 15) for no such namespace, as
+	// without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
+	// 503 when a store does not answer.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5120,7 +5226,17 @@ type ClientWithResponsesInterface interface {
 
 	// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBodyWithResponse Grant Namespace Access
 	//
-	// Grant a base rung on the namespace to a subject — gated per rung (``can_grant_<relation>``).
+	// Grant one relation on the namespace to a user or to a role's assignees.
+	//
+	// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+	// only one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`.
+	//
+	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+	// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
+	// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+	// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
+	// answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5129,7 +5245,17 @@ type ClientWithResponsesInterface interface {
 
 	// GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithResponse Grant Namespace Access
 	//
-	// Grant a base rung on the namespace to a subject — gated per rung (``can_grant_<relation>``).
+	// Grant one relation on the namespace to a user or to a role's assignees.
+	//
+	// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+	// only one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`.
+	//
+	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+	// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
+	// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+	// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
+	// answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5138,7 +5264,18 @@ type ClientWithResponsesInterface interface {
 
 	// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithBodyWithResponse Revoke Namespace Access
 	//
-	// Revoke a base rung on the namespace from a subject — gated per rung, identically to grant.
+	// Revoke one relation on the namespace from a user or from a role's assignees.
+	//
+	// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no
+	// namespace has the name, the revoke acts on the dropped namespace that had it, because restoring it would bring the
+	// grant back. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them.
+	//
+	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
+	// it made, on the namespace that has the name and on every dropped one that had it.
+	//
+	// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+	// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5147,7 +5284,18 @@ type ClientWithResponsesInterface interface {
 
 	// RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithResponse Revoke Namespace Access
 	//
-	// Revoke a base rung on the namespace from a subject — gated per rung, identically to grant.
+	// Revoke one relation on the namespace from a user or from a role's assignees.
+	//
+	// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no
+	// namespace has the name, the revoke acts on the dropped namespace that had it, because restoring it would bring the
+	// grant back. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them.
+	//
+	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
+	// it made, on the namespace that has the name and on every dropped one that had it.
+	//
+	// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+	// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5156,18 +5304,15 @@ type ClientWithResponsesInterface interface {
 
 	// CreateProjectManagementV1ProjectsPostWithBodyWithResponse Create Project
 	//
-	// Mint a tenant: its row + the creator's ``admin`` tuple, in one transaction. Estate-admin gated.
+	// Create a project and make its creator an admin of it.
 	//
-	// The gate is ``can_create_project`` on the fixed root object, the estate admin's. Idempotent: re-POSTing an existing
-	// id keeps its ``created_at``/``created_by`` and its deletion protection and re-asserts the admin tuple (a duplicate
-	// FGA write is a no-op), so a retry converges instead of erroring. The grant is audited and published like any other
-	// ACL change, only when it was actually written; what the create announces is filed before the row, so a create that
-	// fails after it still announces it ([[LH-576]]).
+	// Requires `can_create_project` on the estate. A person becomes the project's admin and may not send `admin`; a machine
+	// must name a person in `admin`. Creating a project that already exists changes nothing but grants the admin again, so
+	// a retry is safe. Refused with 403 when git declares the existing project, and with 409 while it is being deleted.
 	//
-	// **A create that declares the project as git's** (``managed_by: git``, ADR 0235) is gated on ``can_declare_projects``
-	// there instead, the verb of the identity that reconciles the estate's declaration. It seeds no admin: the project's
-	// admins are grants git declares. A new project is made marked; one git already declares is answered as it stands;
-	// one made at its doors is refused 409 and left as it stood, unless the create says ``adopt``.
+	// With `managed_by: git` the project is one that git declares: the call requires `can_declare_projects` instead and
+	// grants no admin. If the project exists and git does not declare it, the call is refused with 409 and changes nothing,
+	// unless `adopt` is set.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5176,18 +5321,15 @@ type ClientWithResponsesInterface interface {
 
 	// CreateProjectManagementV1ProjectsPostWithResponse Create Project
 	//
-	// Mint a tenant: its row + the creator's ``admin`` tuple, in one transaction. Estate-admin gated.
+	// Create a project and make its creator an admin of it.
 	//
-	// The gate is ``can_create_project`` on the fixed root object, the estate admin's. Idempotent: re-POSTing an existing
-	// id keeps its ``created_at``/``created_by`` and its deletion protection and re-asserts the admin tuple (a duplicate
-	// FGA write is a no-op), so a retry converges instead of erroring. The grant is audited and published like any other
-	// ACL change, only when it was actually written; what the create announces is filed before the row, so a create that
-	// fails after it still announces it ([[LH-576]]).
+	// Requires `can_create_project` on the estate. A person becomes the project's admin and may not send `admin`; a machine
+	// must name a person in `admin`. Creating a project that already exists changes nothing but grants the admin again, so
+	// a retry is safe. Refused with 403 when git declares the existing project, and with 409 while it is being deleted.
 	//
-	// **A create that declares the project as git's** (``managed_by: git``, ADR 0235) is gated on ``can_declare_projects``
-	// there instead, the verb of the identity that reconciles the estate's declaration. It seeds no admin: the project's
-	// admins are grants git declares. A new project is made marked; one git already declares is answered as it stands;
-	// one made at its doors is refused 409 and left as it stood, unless the create says ``adopt``.
+	// With `managed_by: git` the project is one that git declares: the call requires `can_declare_projects` instead and
+	// grants no admin. If the project exists and git does not declare it, the call is refused with 409 and changes nothing,
+	// unless `adopt` is set.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5196,8 +5338,12 @@ type ClientWithResponsesInterface interface {
 
 	// ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetWithResponse Project Declared Grants
 	//
-	// The rungs the declaring identity granted on the project and has not taken back, each with whether the store
-	// holds it (ADR 0235 §8): read by that identity, which holds no rung here, and by the project's security admin.
+	// List the grants on the project that git declares.
+	//
+	// Requires `can_read_assignments` on the project, or `can_declare_grants` on the estate, which the identity that applies
+	// git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+	// identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
+	// store does not answer.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5206,12 +5352,19 @@ type ClientWithResponsesInterface interface {
 
 	// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBodyWithResponse Grant Project Access
 	//
-	// Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]), written while the
-	// grant holds the project's row, so no delete of it ends it meanwhile (``row_holds``).
+	// Grant one relation on the project to a user or to a role's assignees.
 	//
-	// The rung is ``decider`` (a service's own identity may then ask the decision door about the project's objects, and
-	// nothing beyond them), or one of the project's two data rungs, ``modifier`` and ``describer``, which reach every
-	// warehouse of the project ([[LH-570]]). Who belongs to the project is the members door's.
+	// The relations are `decider`, which lets a user ask what others may do on the project's objects and names a user only;
+	// `security_admin` and `role_creator`, over the project's grants and roles without its data; and `modifier` and
+	// `describer`, which reach every warehouse of the project. `admin` and `member` are granted at the project's members and
+	// refused here with 400 (code 13).
+	//
+	// Requires `can_grant_<relation>`. The identity that applies git's declaration needs `can_declare_grants` on the estate
+	// instead, and its grant is recorded as git's. Refused with 403 (code 15) for any other relation and for a grant that
+	// would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another project, 403
+	// (code 15) for no such project, as without the permission (404 for the identity that applies git's declaration), 409
+	// (code 14) once its deletion has started, 406 where authorization is off, and 503 when the authorization service does
+	// not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5220,12 +5373,19 @@ type ClientWithResponsesInterface interface {
 
 	// GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithResponse Grant Project Access
 	//
-	// Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]), written while the
-	// grant holds the project's row, so no delete of it ends it meanwhile (``row_holds``).
+	// Grant one relation on the project to a user or to a role's assignees.
 	//
-	// The rung is ``decider`` (a service's own identity may then ask the decision door about the project's objects, and
-	// nothing beyond them), or one of the project's two data rungs, ``modifier`` and ``describer``, which reach every
-	// warehouse of the project ([[LH-570]]). Who belongs to the project is the members door's.
+	// The relations are `decider`, which lets a user ask what others may do on the project's objects and names a user only;
+	// `security_admin` and `role_creator`, over the project's grants and roles without its data; and `modifier` and
+	// `describer`, which reach every warehouse of the project. `admin` and `member` are granted at the project's members and
+	// refused here with 400 (code 13).
+	//
+	// Requires `can_grant_<relation>`. The identity that applies git's declaration needs `can_declare_grants` on the estate
+	// instead, and its grant is recorded as git's. Refused with 403 (code 15) for any other relation and for a grant that
+	// would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another project, 403
+	// (code 15) for no such project, as without the permission (404 for the identity that applies git's declaration), 409
+	// (code 14) once its deletion has started, 406 where authorization is off, and 503 when the authorization service does
+	// not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5234,7 +5394,13 @@ type ClientWithResponsesInterface interface {
 
 	// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBodyWithResponse Revoke Project Access
 	//
-	// Revoke a rung on the project from a subject, gated by :func:`require_project_revoke` ([[LH-563]]).
+	// Revoke one relation on the project from a user or from a role's assignees.
+	//
+	// Requires `can_revoke_grant`, which the project's security admins hold. The identity that applies git's declaration
+	// needs `can_declare_grants` on the estate instead, and removes only a grant it made. `admin` and `member` are revoked at
+	// the project's members and refused here with 400 (code 13). Refused with 406 where authorization is off, and 503 when
+	// the authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+	// Announced as `grant_revoked`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5243,7 +5409,13 @@ type ClientWithResponsesInterface interface {
 
 	// RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithResponse Revoke Project Access
 	//
-	// Revoke a rung on the project from a subject, gated by :func:`require_project_revoke` ([[LH-563]]).
+	// Revoke one relation on the project from a user or from a role's assignees.
+	//
+	// Requires `can_revoke_grant`, which the project's security admins hold. The identity that applies git's declaration
+	// needs `can_declare_grants` on the estate instead, and removes only a grant it made. `admin` and `member` are revoked at
+	// the project's members and refused here with 400 (code 13). Refused with 406 where authorization is off, and 503 when
+	// the authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+	// Announced as `grant_revoked`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5252,37 +5424,19 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse Delete Project
 	//
-	// Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,
-	// and drop its row.
+	// Delete an empty project, with its grants, its roles, its label definitions and its maintenance policy.
 	//
-	// Gated on ``project:<id>#can_administer`` while its own doors manage it, the tenant's OWN admin bar: the rungs that
-	// open its reads, the estate observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
-	// id shape (400) → existence and authz (both 404, :func:`project_to_delete`) → deletion protection (409) →
-	// emptiness (409) → the delete recorded on the project's row → revoke tuples → end its roles → end its maintenance
-	// policy → delete its row → audit + event.
+	// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+	// `can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.
 	//
-	// **A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started
-	// it, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has
-	// not reached, or the estate's owner finish it. Every later step is idempotent, and each attempt judges the protection
-	// and emptiness again as it records itself on the row: from the first record on, the project is absent to every other
-	// door (``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.
+	// Refused with 409 while the project is protected, unless `force=true`, and while it still has warehouses, which
+	// `holds` in the answer names. A deleted warehouse whose bucket still holds its data counts too. Delete each with
+	// `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the project.
 	//
-	// **One attempt runs it at a time** (``delete_runs``): a second delete while one runs is told to retry, and an attempt
-	// another took over past its lease changes nothing more and answers 409.
-	//
-	// **Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to
-	// empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
-	// role of a retired tenant keeps a grant.
-	//
-	// **Emptiness is bottom-up**: a project that warehouses name refuses 409 and NAMES them, one deleted with its bucket's
-	// bytes kept among them, which its purge removes — a refusal that does not say what blocks it just moves the search to
-	// the user. The database holds the same rule: a warehouse names its project by a foreign key. **There is deliberately no ``cascade`` parameter on this route at all.** A project cascade would
-	// reach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to
-	// destroy a tenant's storage transitively. Emptying goes one rung at a time through
-	// ``DELETE /management/v1/warehouses/{id}``, where the purge is its own separate opt-in.
-	//
-	// ``force=true`` overrides deletion PROTECTION only (Decision 5) — the FGA gate above ran first and runs
-	// identically with or without it, so forcing cannot delete a project the caller may not administer.
+	// If the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only
+	// the caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can
+	// finish it. A second delete while one runs is refused with 409; retry it later. A repeat with the same
+	// `Idempotency-Key` is answered as the first was and deletes nothing.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5291,11 +5445,11 @@ type ClientWithResponsesInterface interface {
 
 	// GetProjectManagementV1ProjectsProjectIdGetWithResponse Get Project
 	//
-	// One tenant, in the list's shape, for the callers the list shows it to, the estate admin or a member of it; one
-	// git declares is also read by the identity that reconciles the declaration, to find where it drifted (ADR 0235).
+	// Describe one project, with its warehouses and its admins.
 	//
-	// Anyone else is answered the missing project's 404, so the door tells no caller which project ids exist (the rule
-	// :func:`administered_project` states), and the trail records the refusal on each door it asked.
+	// Answered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project
+	// git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
+	// does not exist.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5304,19 +5458,12 @@ type ClientWithResponsesInterface interface {
 
 	// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBodyWithResponse Revoke Member
 	//
-	// Revoke one tenant rung — gated identically to granting it.
+	// Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 	//
-	// REFUSES the last administrator: an ``admin`` after whose removal the project's ``admin`` tuples reach no
-	// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
-	// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
-	// exists to avoid. Named rather than discovered later.
-	//
-	// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
-	// state already holds.
-	//
-	// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
-	// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
-	// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
+	// Requires the same permission as granting it. Refused with 409 when it would leave the project without an
+	// administrator, counting the people who hold `admin` through a role. Revoking what the subject does not hold changes
+	// nothing. A caller with `can_declare_grants` revokes only what it granted itself; any other grant stays. With
+	// authorization switched off, or not answering, the answer is 503.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5325,19 +5472,12 @@ type ClientWithResponsesInterface interface {
 
 	// RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse Revoke Member
 	//
-	// Revoke one tenant rung — gated identically to granting it.
+	// Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 	//
-	// REFUSES the last administrator: an ``admin`` after whose removal the project's ``admin`` tuples reach no
-	// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
-	// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
-	// exists to avoid. Named rather than discovered later.
-	//
-	// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
-	// state already holds.
-	//
-	// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
-	// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
-	// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
+	// Requires the same permission as granting it. Refused with 409 when it would leave the project without an
+	// administrator, counting the people who hold `admin` through a role. Revoking what the subject does not hold changes
+	// nothing. A caller with `can_declare_grants` revokes only what it granted itself; any other grant stays. With
+	// authorization switched off, or not answering, the answer is 503.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5346,11 +5486,10 @@ type ClientWithResponsesInterface interface {
 
 	// ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse List Members
 	//
-	// Who holds which rung directly on this tenant — gated on ``can_read_assignments``, and read by the declaring
-	// identity, which hands these rungs out here (ADR 0235 §8) and compares them with what git declares.
+	// Who holds `admin` or `member` directly on the project, and whether git declares each grant.
 	//
-	// DIRECT grants only. A person who holds a rung through a role is not listed: the role is, and it is revoked
-	// here; who is in it is the role's assignees door.
+	// Requires `can_read_assignments`, or `can_declare_grants` on the estate. A role is listed as itself; the people in it
+	// are listed by the role's assignees. The list is empty when authorization is switched off.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5359,19 +5498,16 @@ type ClientWithResponsesInterface interface {
 
 	// GrantMemberManagementV1ProjectsProjectIdMembersPutWithBodyWithResponse Grant Member
 	//
-	// Grant one tenant rung to one subject — gated PER RUNG (``can_grant_admin`` / ``can_grant_member``).
+	// Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 	//
-	// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
-	// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
-	// in it ([[LH-557]]).
+	// Requires `can_grant_admin` or `can_grant_member`, or `can_declare_grants` on the estate, whose holder may not grant to
+	// itself. A grant made with `can_declare_grants` is listed as declared by git; one that existed before stays as it was.
 	//
-	// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
-	// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
-	// on the second call. An ``admin`` is granted in one Write with the project's ``admin_revision``
-	// (:func:`project_admins.confer`), since it changes who administers the project.
-	//
-	// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-	// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
+	// Granting what the subject already holds changes nothing. A role of another project is refused with 400 (code 13),
+	// because that project decides who is in it, and so is a subject that is neither a user nor a role's assignees
+	// (`role:<id>#assignee`). Refused with 409 when the project's administrators are being changed by
+	// another request, or the project is being deleted, and with 404 when it was deleted meanwhile. With authorization
+	// switched off, or not answering, the answer is 503.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5380,19 +5516,16 @@ type ClientWithResponsesInterface interface {
 
 	// GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse Grant Member
 	//
-	// Grant one tenant rung to one subject — gated PER RUNG (``can_grant_admin`` / ``can_grant_member``).
+	// Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 	//
-	// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
-	// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
-	// in it ([[LH-557]]).
+	// Requires `can_grant_admin` or `can_grant_member`, or `can_declare_grants` on the estate, whose holder may not grant to
+	// itself. A grant made with `can_declare_grants` is listed as declared by git; one that existed before stays as it was.
 	//
-	// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
-	// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
-	// on the second call. An ``admin`` is granted in one Write with the project's ``admin_revision``
-	// (:func:`project_admins.confer`), since it changes who administers the project.
-	//
-	// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-	// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
+	// Granting what the subject already holds changes nothing. A role of another project is refused with 400 (code 13),
+	// because that project decides who is in it, and so is a subject that is neither a user nor a role's assignees
+	// (`role:<id>#assignee`). Refused with 409 when the project's administrators are being changed by
+	// another request, or the project is being deleted, and with 404 when it was deleted meanwhile. With authorization
+	// switched off, or not answering, the answer is 503.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5401,13 +5534,13 @@ type ClientWithResponsesInterface interface {
 
 	// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBodyWithResponse Set Project Protection
 	//
-	// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with ``force=true``.
+	// Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 	//
-	// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
-	// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
-	// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
-	// Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
-	// ``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.
+	// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+	// `can_declare_projects` on the estate may change it, and its admins are refused with 403.
+	//
+	// A change is announced as a `project_protected` or `project_unprotected` event, and a call that changes nothing is not.
+	// Protecting a protected project keeps who protected it first.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5416,13 +5549,13 @@ type ClientWithResponsesInterface interface {
 
 	// SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse Set Project Protection
 	//
-	// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with ``force=true``.
+	// Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 	//
-	// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
-	// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
-	// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
-	// Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
-	// ``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.
+	// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+	// `can_declare_projects` on the estate may change it, and its admins are refused with 403.
+	//
+	// A change is announced as a `project_protected` or `project_unprotected` event, and a call that changes nothing is not.
+	// Protecting a protected project keeps who protected it first.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5431,12 +5564,14 @@ type ClientWithResponsesInterface interface {
 
 	// ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse Release Project
 	//
-	// Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
-	// its data, its grants and its deletion protection. The grants the declaring identity made on it are the doors' from
-	// then on: its record of them is forgotten with the mark, so no later declaration takes one back as its own.
+	// Stop a project from being declared in git, so that its own admins manage it again.
 	//
-	// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
-	// naming the project and keeps it. A project its own doors already manage is answered as it stands.
+	// The project keeps its warehouses, data, grants and deletion protection. A later declaration does not take back the
+	// grants that git had made on it. A project git does not declare is answered unchanged.
+	//
+	// Requires `can_declare_projects` on the estate while git declares the project, and `can_administer` on the project
+	// otherwise. An admin of a project git declares is refused with 403, and anyone else gets 404. Refused with 409 while
+	// the project holds a role git declares.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5445,19 +5580,18 @@ type ClientWithResponsesInterface interface {
 
 	// CreateRoleManagementV1ProjectsProjectIdRolesPostWithBodyWithResponse Create Role
 	//
-	// Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.
+	// Create a role in a project, with nobody in it.
 	//
-	// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
-	// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
-	// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
-	// starts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from
-	// minting it.
+	// Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
+	// when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
+	// role of the name, and 400 when the name is not valid.
 	//
-	// A create with ``managed_by: git`` is the declaring identity's (``can_declare_roles`` on the estate root, ADR 0235)
-	// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
-	// description the create names: one git declares already, and one it does not only when the create says ``adopt``,
-	// which marks it with whoever is in it; without ``adopt`` such a role is refused 409 (code 2) and left as it stood.
-	// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+	// `managed_by: git` declares the role as managed from git. It requires `can_declare_roles` on the estate: without it
+	// a caller who may create roles in the project is refused with 403, and anyone else with 404. The project must be one
+	// that git declares, or it is refused with 409. When a declared role of the name exists, it is given the description
+	// sent and answered with 200. A role of the name that git does not declare is refused with 409 and left unchanged,
+	// unless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared
+	// too. A 409 with code 14 means the role changed during the call: send it again.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5466,19 +5600,18 @@ type ClientWithResponsesInterface interface {
 
 	// CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse Create Role
 	//
-	// Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.
+	// Create a role in a project, with nobody in it.
 	//
-	// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
-	// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
-	// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
-	// starts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from
-	// minting it.
+	// Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
+	// when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
+	// role of the name, and 400 when the name is not valid.
 	//
-	// A create with ``managed_by: git`` is the declaring identity's (``can_declare_roles`` on the estate root, ADR 0235)
-	// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
-	// description the create names: one git declares already, and one it does not only when the create says ``adopt``,
-	// which marks it with whoever is in it; without ``adopt`` such a role is refused 409 (code 2) and left as it stood.
-	// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+	// `managed_by: git` declares the role as managed from git. It requires `can_declare_roles` on the estate: without it
+	// a caller who may create roles in the project is refused with 403, and anyone else with 404. The project must be one
+	// that git declares, or it is refused with 409. When a declared role of the name exists, it is given the description
+	// sent and answered with 200. A role of the name that git does not declare is refused with 409 and left unchanged,
+	// unless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared
+	// too. A 409 with code 14 means the role changed during the call: send it again.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5487,13 +5620,13 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteWithResponse Delete Role
 	//
-	// End a role, gated on its ``can_delete``, and on the project's ``can_grant_admin`` while the project's ``admin``
-	// reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`). A role git declares
-	// is ended by the declaring identity alone.
+	// Delete a role and every grant made to it.
 	//
-	// Refused 409 (code 14) while ending it would leave a project whose ``admin`` reaches nobody, before anything is revoked. An
-	// ending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it
-	// took is announced though the ending failed after it ([[LH-576]]).
+	// Requires `can_delete` on the role, and `can_grant_admin` on each project the role makes people admins of. A role git
+	// declares is deleted only by the identity that applies the declaration, with 403 for others who could otherwise delete
+	// it. Refused with 404 when the role does not exist or the caller may not delete it, and with 409 (code 14), before
+	// anything is revoked, when a project would be left without an admin. A delete that fails part-way may have revoked some
+	// of the grants; the role is still listed, and deleting it again finishes the work.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5502,7 +5635,9 @@ type ClientWithResponsesInterface interface {
 
 	// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse Get Role
 	//
-	// One role and its direct assignees, gated on the role's ``can_read``.
+	// Return one role with the people and roles directly in it.
+	//
+	// Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5511,10 +5646,12 @@ type ClientWithResponsesInterface interface {
 
 	// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBodyWithResponse Unassign Role
 	//
-	// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+	// Remove a person or a role from a role.
 	//
-	// Refused 409 (code 14) when the project's ``admin`` would reach nobody without it
-	// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+	// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of.
+	// Removing someone who is not in the role changes nothing. Refused with 404 when the role does not exist or the caller may
+	// not change it, 403 when git declares the role and the caller is not the identity that applies the declaration, and 409
+	// (code 14) when a project would be left without an admin.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5523,10 +5660,12 @@ type ClientWithResponsesInterface interface {
 
 	// UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithResponse Unassign Role
 	//
-	// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+	// Remove a person or a role from a role.
 	//
-	// Refused 409 (code 14) when the project's ``admin`` would reach nobody without it
-	// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+	// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of.
+	// Removing someone who is not in the role changes nothing. Refused with 404 when the role does not exist or the caller may
+	// not change it, 403 when git declares the role and the caller is not the identity that applies the declaration, and 409
+	// (code 14) when a project would be left without an admin.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5535,12 +5674,16 @@ type ClientWithResponsesInterface interface {
 
 	// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBodyWithResponse Assign Role
 	//
-	// Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on
-	// the project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent. Who is in a role git
-	// declares is the declaring identity's alone to change.
+	// Add a person, or another role of the project, to a role.
 	//
-	// The assignment is one Write with the project's ``admin_revision`` (:func:`project_admins.confer`), judged on the
-	// read that found whether ``admin`` reaches the role.
+	// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
+	// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+	//
+	// Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
+	// access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
+	// assignee is neither a person nor another role of the project, when git declares this role but not that one, and when the
+	// roles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the
+	// call: send it again.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5549,12 +5692,16 @@ type ClientWithResponsesInterface interface {
 
 	// AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithResponse Assign Role
 	//
-	// Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on
-	// the project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent. Who is in a role git
-	// declares is the declaring identity's alone to change.
+	// Add a person, or another role of the project, to a role.
 	//
-	// The assignment is one Write with the project's ``admin_revision`` (:func:`project_admins.confer`), judged on the
-	// read that found whether ``admin`` reaches the role.
+	// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
+	// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+	//
+	// Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
+	// access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
+	// assignee is neither a person nor another role of the project, when git declares this role but not that one, and when the
+	// roles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the
+	// call: send it again.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5563,12 +5710,12 @@ type ClientWithResponsesInterface interface {
 
 	// ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse Release Role
 	//
-	// Hand a role git declares back to its project's role doors (ADR 0235): its mark is cleared, and it keeps its
-	// assignees and every grant made to it.
+	// Stop managing a role from git, keeping the people in it and its grants.
 	//
-	// The declaring identity calls it when the declaration stops naming the role and keeps it; the catalog's converge
-	// releases every declared role once git names no declaring identity.
-	// A role its own doors already manage is answered as it stands, to whoever may fill it.
+	// Requires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does
+	// not declare, a caller holding `can_manage_assignees` is answered the role unchanged. Refused with 404 when the role does
+	// not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
+	// them in `holds`, while the role is in roles git declares: take it out of them first.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5577,8 +5724,12 @@ type ClientWithResponsesInterface interface {
 
 	// WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetWithResponse Warehouse Declared Grants
 	//
-	// The rungs the declaring identity granted on the warehouse, as the project's door answers them: read by that
-	// identity and by whoever may manage the warehouse's grants.
+	// List the grants on the warehouse that git declares.
+	//
+	// Requires `can_read_assignments` on the warehouse, or `can_declare_grants` on the estate, which the identity that
+	// applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+	// identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
+	// store does not answer.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5587,8 +5738,17 @@ type ClientWithResponsesInterface interface {
 
 	// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBodyWithResponse Grant Warehouse Access
 	//
-	// Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
-	// the grant holds the warehouse's row, so no delete of it ends it meanwhile (``row_holds``).
+	// Grant one relation on the warehouse to a user or to a role's assignees.
+	//
+	// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+	// only one it holds itself without a time limit, and never `owner`, `decider`, `manage_grants` or `pass_grants`.
+	//
+	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+	// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a warehouse and for a grant
+	// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+	// project, 403 (code 15) for no such warehouse, as without the permission (404 for the identity that applies git's
+	// declaration), 409 (code 14) once its deletion has started, 406 where authorization is off, and 503 when the
+	// authorization service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5597,8 +5757,17 @@ type ClientWithResponsesInterface interface {
 
 	// GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithResponse Grant Warehouse Access
 	//
-	// Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
-	// the grant holds the warehouse's row, so no delete of it ends it meanwhile (``row_holds``).
+	// Grant one relation on the warehouse to a user or to a role's assignees.
+	//
+	// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+	// only one it holds itself without a time limit, and never `owner`, `decider`, `manage_grants` or `pass_grants`.
+	//
+	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+	// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a warehouse and for a grant
+	// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+	// project, 403 (code 15) for no such warehouse, as without the permission (404 for the identity that applies git's
+	// declaration), 409 (code 14) once its deletion has started, 406 where authorization is off, and 503 when the
+	// authorization service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5607,7 +5776,12 @@ type ClientWithResponsesInterface interface {
 
 	// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithBodyWithResponse Revoke Warehouse Access
 	//
-	// Revoke a base rung on the warehouse from a subject, gated by :func:`require_warehouse_revoke` ([[LH-555]]).
+	// Revoke one relation on the warehouse from a user or from a role's assignees.
+	//
+	// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. The identity
+	// that applies git's declaration needs `can_declare_grants` on the estate instead, and removes only a grant it made.
+	// Refused with 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+	// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5616,7 +5790,12 @@ type ClientWithResponsesInterface interface {
 
 	// RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithResponse Revoke Warehouse Access
 	//
-	// Revoke a base rung on the warehouse from a subject, gated by :func:`require_warehouse_revoke` ([[LH-555]]).
+	// Revoke one relation on the warehouse from a user or from a role's assignees.
+	//
+	// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. The identity
+	// that applies git's declaration needs `can_declare_grants` on the estate instead, and removes only a grant it made.
+	// Refused with 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+	// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5625,31 +5804,26 @@ type ClientWithResponsesInterface interface {
 
 	// CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse Create Warehouse
 	//
-	// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+	// Create a warehouse and its bucket.
 	//
-	// Order (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` — 404 naming
-	// ``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so
-	// it runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`
-	// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
-	// idempotent.
+	// Requires `can_create_warehouse` on the project, and `can_administer` too when `protected` is sent; the caller becomes
+	// the warehouse's owner. The bucket is created, named after the warehouse unless `bucket` says otherwise, and its store
+	// is tested first. Sending the request again is safe: a warehouse that stands is changed only in the fields that are
+	// sent, and one that was deleted with its data kept is brought back.
 	//
-	// **A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on
-	// ``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's
-	// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
-	// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
-	// and left as it stood, unless the create says ``adopt``.
+	// A bucket that already exists is taken only when it was made for this warehouse. `adopt_bucket` takes another that
+	// belongs to no warehouse, and requires `can_adopt_bucket` on the estate.
 	//
-	// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
-	// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
-	// row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
-	// ``can_adopt_bucket`` on the estate root besides the create's own gate.
+	// `managed_by: git` creates a warehouse that is managed by a declaration. It requires `can_declare_warehouses` on the
+	// estate instead, and grants the caller nothing. A warehouse that is not managed that way is taken over only with `adopt`.
 	//
-	// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
-	// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
-	// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
-	// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
-	// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
-	// over by the next create after a request's lease, which judges the bucket by its mark.
+	// Refused with 400 when an id is malformed or reserved, when `endpoint` names another object store, or when the store
+	// fails its test, which `POST /management/v1/warehouses/{warehouse_id}/validate` describes. It is refused with 403 when
+	// the warehouse is managed by a declaration and the request is not, 404 when the project does not exist, 406 when the
+	// warehouse stands in another object store and the request sends no `endpoint`, and 409 when the id or the bucket belongs
+	// to another warehouse, the warehouse has another bucket, or the bucket or the warehouse stands and may be taken over only
+	// as described above. 409 with code 14 means that the warehouse is being created or deleted by another request, and 503
+	// that the store could not be tested: send the request again.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5658,31 +5832,26 @@ type ClientWithResponsesInterface interface {
 
 	// CreateWarehouseManagementV1WarehousesPostWithResponse Create Warehouse
 	//
-	// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+	// Create a warehouse and its bucket.
 	//
-	// Order (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` — 404 naming
-	// ``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so
-	// it runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`
-	// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
-	// idempotent.
+	// Requires `can_create_warehouse` on the project, and `can_administer` too when `protected` is sent; the caller becomes
+	// the warehouse's owner. The bucket is created, named after the warehouse unless `bucket` says otherwise, and its store
+	// is tested first. Sending the request again is safe: a warehouse that stands is changed only in the fields that are
+	// sent, and one that was deleted with its data kept is brought back.
 	//
-	// **A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on
-	// ``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's
-	// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
-	// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
-	// and left as it stood, unless the create says ``adopt``.
+	// A bucket that already exists is taken only when it was made for this warehouse. `adopt_bucket` takes another that
+	// belongs to no warehouse, and requires `can_adopt_bucket` on the estate.
 	//
-	// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
-	// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
-	// row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
-	// ``can_adopt_bucket`` on the estate root besides the create's own gate.
+	// `managed_by: git` creates a warehouse that is managed by a declaration. It requires `can_declare_warehouses` on the
+	// estate instead, and grants the caller nothing. A warehouse that is not managed that way is taken over only with `adopt`.
 	//
-	// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
-	// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
-	// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
-	// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
-	// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
-	// over by the next create after a request's lease, which judges the bucket by its mark.
+	// Refused with 400 when an id is malformed or reserved, when `endpoint` names another object store, or when the store
+	// fails its test, which `POST /management/v1/warehouses/{warehouse_id}/validate` describes. It is refused with 403 when
+	// the warehouse is managed by a declaration and the request is not, 404 when the project does not exist, 406 when the
+	// warehouse stands in another object store and the request sends no `endpoint`, and 409 when the id or the bucket belongs
+	// to another warehouse, the warehouse has another bucket, or the bucket or the warehouse stands and may be taken over only
+	// as described above. 409 with code 14 means that the warehouse is being created or deleted by another request, and 503
+	// that the store could not be tested: send the request again.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5691,63 +5860,33 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteWithResponse Delete Warehouse
 	//
-	// Delete a warehouse: its namespaces (on ``?cascade=true``), its trash and its tuples, and end its row; its BUCKET
-	// goes only if asked, and its row with it.
+	// Delete a warehouse.
 	//
-	// Gated on ``project#can_administer``, NOT on a relation of the
-	// warehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own
-	// admin bar rather than a rung someone could hold on this one warehouse.
+	// Requires `can_administer` on its project. The warehouse must be empty and unprotected, unless the request says otherwise:
 	//
-	// Order, and every step is load-bearing:
+	// - `cascade=true` removes its namespaces and tables with it, and what is in its trash can no longer be restored.
+	// - `purge_bucket=true` deletes the bucket and all its data for good. Without it the bucket and the data stay, and
+	//   both the id and the bucket stay reserved: creating the same warehouse again brings it back, and deleting it again
+	//   with `purge_bucket=true` frees them.
+	// - `force=true` also deletes a protected warehouse and, with `cascade=true`, the protected namespaces and tables in
+	//   it.
 	//
-	// A warehouse git declares is deleted only by the identity that reconciles the declaration (ADR 0235), and only
-	// while it is empty and unprotected: ``cascade``, ``purge_bucket`` and ``force`` are refused 400 for it, and so is
-	// a warehouse whose trash still holds a dropped object (409 naming them), whose undrop the delete would end.
+	// A warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when
+	// it is empty: these three options are refused with 400 for it.
 	//
-	// 1. The warehouse must stand (404), read by :func:`_to_delete`; with ``?purge_bucket=true`` it may also be one an
-	//    earlier delete ended with its bytes kept, whose purge this delete is.
-	// 2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized
-	//    caller never learns whether the warehouse is protected or what it holds — a 409 listing another
-	//    tenant's namespace names is a disclosure a 403 must beat to.
-	// 3. Deletion protection (Decision 5) refuses 409 unless ``force=true``. ``force`` overrides the
-	//    PROTECTION ONLY — step 2 has already run, identically, with or without it.
-	// 4. Emptiness: a warehouse still holding namespaces refuses 409 **naming them**; a refusal that does not
-	//    say what blocks it just moves the search to the user. ``?cascade=true`` removes exactly those, with
-	//    everything in them. Before anything is removed, every namespace's subtree is enumerated and held to
-	//    its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless
-	//    ``force=true``, and that refusal changes nothing.
-	// 5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge
-	//    (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction
-	//    that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).
-	//    The warehouse's own trash is ended first
-	//    (``warehouses.trash_owned_by``): each trashed object's kept grants,
-	//    policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the
-	//    warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each
-	//    namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before
-	//    the next: every table detached (:func:`warehouse_removal.detach_table`; the bytes stay unless step 7 purges them) and the
-	//    namespaces dropped deepest first, and only then what each object held ended, its records before its grants
-	//    (``object_grants.end_removed_subtree``), and the warehouse's own row in its catalog last.
-	//    ``namespaces_dropped`` names every namespace removed, nested ones included. The `dir` backend drops a
-	//    namespace Restrict whatever ``behavior`` says (measured: ``behavior="Cascade"`` is ignored, not
-	//    refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not
-	//    yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
-	//    so re-issuing the call finishes it.
-	// 6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
-	//    other, unchanged in its protection and in git's declaration of it since the checks above, and held by no create
-	//    of the warehouse (409 code 14 otherwise, with nothing changed: a create of it holds its row while it provisions
-	//    and probes the bucket and writes the warehouse, or, where it stopped, for a request's lease and a tick of the
-	//    catalog's timer), so no create, no door's change and no tick's adoption acts on the warehouse until the
-	//    delete has ended it. Last, after the bucket's purge (step 7), the tuples on ``warehouse:<id>`` and the row end in
-	//    one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
-	//    the warehouse marked for the re-issue that finishes it.
-	// 7. **Bytes only on ``?purge_bucket=true``.** A catalog entry is recoverable, a customer's bucket is not, so the two
-	//    never share a default. A purge of reserved platform storage refuses BEFORE the cascade
-	//    (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked
-	//    deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds
-	//    this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.
+	// Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+	// the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
+	// first attempt finished: look at the warehouse, then use a new key.
 	//
-	// Routing reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its
-	// bucket.
+	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
+	// or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
+	// `purge_bucket`, data of dropped tables that is still to be deleted. A purge is refused with 409 when a clone outside the
+	// warehouse reads one of its tables. 409 with code 14 means that another request is creating, changing or deleting it.
+	//
+	// A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
+	// delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
+	// `tables_removed`, `trash_ended`). What is left keeps its grants, and nothing new can be added to the warehouse. Send
+	// the request again to finish.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5756,9 +5895,10 @@ type ClientWithResponsesInterface interface {
 
 	// GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse Get Warehouse
 	//
-	// One warehouse — reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage). One git declares is also
-	// read by the identity that reconciles the declaration, to find where it drifted (ADR 0235); that identity is refused
-	// every other warehouse as any caller without the rung is.
+	// Read a warehouse.
+	//
+	// Requires `can_get_metadata` on the warehouse. One that is managed by a declaration can also be read by the identity that
+	// applies the declaration. Refused with 404 when the caller may read it and it does not exist.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5767,8 +5907,12 @@ type ClientWithResponsesInterface interface {
 
 	// ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostWithResponse Activate Warehouse
 	//
-	// Reactivate a quarantined warehouse (#3-A lifecycle) — restores routing to the names beneath it.
-	// Admin-gated on the warehouse's project. Idempotent.
+	// Put a suspended warehouse back in use.
+	//
+	// Requires `can_create_warehouse` on its project. A warehouse that is already active is answered as it is.
+	//
+	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+	// a declaration, which only the identity that applies the declaration may change.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5777,9 +5921,14 @@ type ClientWithResponsesInterface interface {
 
 	// DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostWithResponse Deactivate Warehouse
 	//
-	// Quarantine a warehouse (#3-A lifecycle): the resolver then refuses EVERY op on a name beneath it
-	// (403), so no new tables are created and existing ones are suspended — the tenant-offboarding first step.
-	// Admin-gated on the warehouse's project. Idempotent (re-deactivating is a no-op).
+	// Suspend a warehouse.
+	//
+	// Requires `can_create_warehouse` on its project. Until it is activated again, every operation on a namespace or table in
+	// it is refused with 403, except revoking a grant. Its data and grants stay. A warehouse that is already suspended is
+	// answered as it is.
+	//
+	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+	// a declaration, which only the identity that applies the declaration may change.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5788,14 +5937,13 @@ type ClientWithResponsesInterface interface {
 
 	// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBodyWithResponse Set Warehouse Protection
 	//
-	// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with ``force=true``.
+	// Protect a warehouse from being deleted, or stop protecting it.
 	//
-	// Gated on ``project#can_administer`` of the warehouse's own project, read from its record: arming or clearing the
-	// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
-	// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
-	// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
-	// warehouse keeps who armed it. Announced as
-	// ``warehouse_protected`` or ``warehouse_unprotected`` on every call, as the table and namespace doors announce theirs.
+	// Requires `can_administer` on its project. While it is protected, deleting it is refused with 409 unless the request sends
+	// `force=true`. Protecting it again keeps the name of who did so first.
+	//
+	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+	// a declaration, which only the identity that applies the declaration may change.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5804,14 +5952,13 @@ type ClientWithResponsesInterface interface {
 
 	// SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithResponse Set Warehouse Protection
 	//
-	// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with ``force=true``.
+	// Protect a warehouse from being deleted, or stop protecting it.
 	//
-	// Gated on ``project#can_administer`` of the warehouse's own project, read from its record: arming or clearing the
-	// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
-	// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
-	// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
-	// warehouse keeps who armed it. Announced as
-	// ``warehouse_protected`` or ``warehouse_unprotected`` on every call, as the table and namespace doors announce theirs.
+	// Requires `can_administer` on its project. While it is protected, deleting it is refused with 409 unless the request sends
+	// `force=true`. Protecting it again keeps the name of who did so first.
+	//
+	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+	// a declaration, which only the identity that applies the declaration may change.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5820,13 +5967,14 @@ type ClientWithResponsesInterface interface {
 
 	// ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse Release Warehouse
 	//
-	// Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
-	// its data, its grants, its status and its deletion protection. The grants the declaring identity made on it are the
-	// doors' from then on: its record of them is forgotten with the mark.
+	// Stop managing a warehouse by a declaration.
 	//
-	// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
-	// naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
-	// delete started and stopped is released too, and its project's admin finishes that delete.
+	// Requires `can_declare_warehouses` on the estate. The warehouse keeps its namespaces, data, grants, status and protection,
+	// and from then on its project's administrators change and delete it. A warehouse that no declaration manages is answered
+	// as it is, to an administrator of its project.
+	//
+	// Refused with 403 when the caller administers the project and the warehouse is managed by a declaration, 404 when the
+	// warehouse does not exist or the caller may not change it, and 409 while it is being deleted.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -7913,8 +8061,13 @@ func (r ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostResponse) Co
 
 // NamespaceDeclaredGrantsManagementV1NamespaceIdAccessDeclaredGetWithResponse Namespace Declared Grants
 //
-// The rungs the declaring identity granted on the namespace, as the project's door answers them: the router admits
-// that identity, and anyone else holding “can_read_assignments“ there.
+// List the grants on the namespace that git declares.
+//
+// Requires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that
+// applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+// identity made it: false where the subject already held it. Refused with 403 (code 15) for no such namespace, as
+// without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
+// 503 when a store does not answer.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -7929,7 +8082,17 @@ func (c *ClientWithResponses) NamespaceDeclaredGrantsManagementV1NamespaceIdAcce
 
 // GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithBodyWithResponse Grant Namespace Access
 //
-// Grant a base rung on the namespace to a subject — gated per rung (“can_grant_<relation>“).
+// Grant one relation on the namespace to a user or to a role's assignees.
+//
+// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+// only one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`.
+//
+// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
+// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
+// answers `changed: false`. Announced as `grant_added`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -7944,7 +8107,17 @@ func (c *ClientWithResponses) GrantNamespaceAccessManagementV1NamespaceIdAccessG
 
 // GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostWithResponse Grant Namespace Access
 //
-// Grant a base rung on the namespace to a subject — gated per rung (“can_grant_<relation>“).
+// Grant one relation on the namespace to a user or to a role's assignees.
+//
+// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+// only one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`.
+//
+// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
+// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
+// answers `changed: false`. Announced as `grant_added`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -7959,7 +8132,18 @@ func (c *ClientWithResponses) GrantNamespaceAccessManagementV1NamespaceIdAccessG
 
 // RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithBodyWithResponse Revoke Namespace Access
 //
-// Revoke a base rung on the namespace from a subject — gated per rung, identically to grant.
+// Revoke one relation on the namespace from a user or from a role's assignees.
+//
+// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no
+// namespace has the name, the revoke acts on the dropped namespace that had it, because restoring it would bring the
+// grant back. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them.
+//
+// The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
+// it made, on the namespace that has the name and on every dropped one that had it.
+//
+// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -7974,7 +8158,18 @@ func (c *ClientWithResponses) RevokeNamespaceAccessManagementV1NamespaceIdAccess
 
 // RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithResponse Revoke Namespace Access
 //
-// Revoke a base rung on the namespace from a subject — gated per rung, identically to grant.
+// Revoke one relation on the namespace from a user or from a role's assignees.
+//
+// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no
+// namespace has the name, the revoke acts on the dropped namespace that had it, because restoring it would bring the
+// grant back. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them.
+//
+// The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
+// it made, on the namespace that has the name and on every dropped one that had it.
+//
+// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -7989,18 +8184,15 @@ func (c *ClientWithResponses) RevokeNamespaceAccessManagementV1NamespaceIdAccess
 
 // CreateProjectManagementV1ProjectsPostWithBodyWithResponse Create Project
 //
-// Mint a tenant: its row + the creator's “admin“ tuple, in one transaction. Estate-admin gated.
+// Create a project and make its creator an admin of it.
 //
-// The gate is “can_create_project“ on the fixed root object, the estate admin's. Idempotent: re-POSTing an existing
-// id keeps its “created_at“/“created_by“ and its deletion protection and re-asserts the admin tuple (a duplicate
-// FGA write is a no-op), so a retry converges instead of erroring. The grant is audited and published like any other
-// ACL change, only when it was actually written; what the create announces is filed before the row, so a create that
-// fails after it still announces it ([[LH-576]]).
+// Requires `can_create_project` on the estate. A person becomes the project's admin and may not send `admin`; a machine
+// must name a person in `admin`. Creating a project that already exists changes nothing but grants the admin again, so
+// a retry is safe. Refused with 403 when git declares the existing project, and with 409 while it is being deleted.
 //
-// **A create that declares the project as git's** (“managed_by: git“, ADR 0235) is gated on “can_declare_projects“
-// there instead, the verb of the identity that reconciles the estate's declaration. It seeds no admin: the project's
-// admins are grants git declares. A new project is made marked; one git already declares is answered as it stands;
-// one made at its doors is refused 409 and left as it stood, unless the create says “adopt“.
+// With `managed_by: git` the project is one that git declares: the call requires `can_declare_projects` instead and
+// grants no admin. If the project exists and git does not declare it, the call is refused with 409 and changes nothing,
+// unless `adopt` is set.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8015,18 +8207,15 @@ func (c *ClientWithResponses) CreateProjectManagementV1ProjectsPostWithBodyWithR
 
 // CreateProjectManagementV1ProjectsPostWithResponse Create Project
 //
-// Mint a tenant: its row + the creator's “admin“ tuple, in one transaction. Estate-admin gated.
+// Create a project and make its creator an admin of it.
 //
-// The gate is “can_create_project“ on the fixed root object, the estate admin's. Idempotent: re-POSTing an existing
-// id keeps its “created_at“/“created_by“ and its deletion protection and re-asserts the admin tuple (a duplicate
-// FGA write is a no-op), so a retry converges instead of erroring. The grant is audited and published like any other
-// ACL change, only when it was actually written; what the create announces is filed before the row, so a create that
-// fails after it still announces it ([[LH-576]]).
+// Requires `can_create_project` on the estate. A person becomes the project's admin and may not send `admin`; a machine
+// must name a person in `admin`. Creating a project that already exists changes nothing but grants the admin again, so
+// a retry is safe. Refused with 403 when git declares the existing project, and with 409 while it is being deleted.
 //
-// **A create that declares the project as git's** (“managed_by: git“, ADR 0235) is gated on “can_declare_projects“
-// there instead, the verb of the identity that reconciles the estate's declaration. It seeds no admin: the project's
-// admins are grants git declares. A new project is made marked; one git already declares is answered as it stands;
-// one made at its doors is refused 409 and left as it stood, unless the create says “adopt“.
+// With `managed_by: git` the project is one that git declares: the call requires `can_declare_projects` instead and
+// grants no admin. If the project exists and git does not declare it, the call is refused with 409 and changes nothing,
+// unless `adopt` is set.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8041,8 +8230,12 @@ func (c *ClientWithResponses) CreateProjectManagementV1ProjectsPostWithResponse(
 
 // ProjectDeclaredGrantsManagementV1ProjectsIdAccessDeclaredGetWithResponse Project Declared Grants
 //
-// The rungs the declaring identity granted on the project and has not taken back, each with whether the store
-// holds it (ADR 0235 §8): read by that identity, which holds no rung here, and by the project's security admin.
+// List the grants on the project that git declares.
+//
+// Requires `can_read_assignments` on the project, or `can_declare_grants` on the estate, which the identity that applies
+// git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+// identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
+// store does not answer.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8057,12 +8250,19 @@ func (c *ClientWithResponses) ProjectDeclaredGrantsManagementV1ProjectsIdAccessD
 
 // GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithBodyWithResponse Grant Project Access
 //
-// Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]), written while the
-// grant holds the project's row, so no delete of it ends it meanwhile (“row_holds“).
+// Grant one relation on the project to a user or to a role's assignees.
 //
-// The rung is “decider“ (a service's own identity may then ask the decision door about the project's objects, and
-// nothing beyond them), or one of the project's two data rungs, “modifier“ and “describer“, which reach every
-// warehouse of the project ([[LH-570]]). Who belongs to the project is the members door's.
+// The relations are `decider`, which lets a user ask what others may do on the project's objects and names a user only;
+// `security_admin` and `role_creator`, over the project's grants and roles without its data; and `modifier` and
+// `describer`, which reach every warehouse of the project. `admin` and `member` are granted at the project's members and
+// refused here with 400 (code 13).
+//
+// Requires `can_grant_<relation>`. The identity that applies git's declaration needs `can_declare_grants` on the estate
+// instead, and its grant is recorded as git's. Refused with 403 (code 15) for any other relation and for a grant that
+// would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another project, 403
+// (code 15) for no such project, as without the permission (404 for the identity that applies git's declaration), 409
+// (code 14) once its deletion has started, 406 where authorization is off, and 503 when the authorization service does
+// not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8077,12 +8277,19 @@ func (c *ClientWithResponses) GrantProjectAccessManagementV1ProjectsIdAccessGran
 
 // GrantProjectAccessManagementV1ProjectsIdAccessGrantPostWithResponse Grant Project Access
 //
-// Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]), written while the
-// grant holds the project's row, so no delete of it ends it meanwhile (“row_holds“).
+// Grant one relation on the project to a user or to a role's assignees.
 //
-// The rung is “decider“ (a service's own identity may then ask the decision door about the project's objects, and
-// nothing beyond them), or one of the project's two data rungs, “modifier“ and “describer“, which reach every
-// warehouse of the project ([[LH-570]]). Who belongs to the project is the members door's.
+// The relations are `decider`, which lets a user ask what others may do on the project's objects and names a user only;
+// `security_admin` and `role_creator`, over the project's grants and roles without its data; and `modifier` and
+// `describer`, which reach every warehouse of the project. `admin` and `member` are granted at the project's members and
+// refused here with 400 (code 13).
+//
+// Requires `can_grant_<relation>`. The identity that applies git's declaration needs `can_declare_grants` on the estate
+// instead, and its grant is recorded as git's. Refused with 403 (code 15) for any other relation and for a grant that
+// would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another project, 403
+// (code 15) for no such project, as without the permission (404 for the identity that applies git's declaration), 409
+// (code 14) once its deletion has started, 406 where authorization is off, and 503 when the authorization service does
+// not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8097,7 +8304,13 @@ func (c *ClientWithResponses) GrantProjectAccessManagementV1ProjectsIdAccessGran
 
 // RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithBodyWithResponse Revoke Project Access
 //
-// Revoke a rung on the project from a subject, gated by :func:`require_project_revoke` ([[LH-563]]).
+// Revoke one relation on the project from a user or from a role's assignees.
+//
+// Requires `can_revoke_grant`, which the project's security admins hold. The identity that applies git's declaration
+// needs `can_declare_grants` on the estate instead, and removes only a grant it made. `admin` and `member` are revoked at
+// the project's members and refused here with 400 (code 13). Refused with 406 where authorization is off, and 503 when
+// the authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+// Announced as `grant_revoked`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8112,7 +8325,13 @@ func (c *ClientWithResponses) RevokeProjectAccessManagementV1ProjectsIdAccessRev
 
 // RevokeProjectAccessManagementV1ProjectsIdAccessRevokePostWithResponse Revoke Project Access
 //
-// Revoke a rung on the project from a subject, gated by :func:`require_project_revoke` ([[LH-563]]).
+// Revoke one relation on the project from a user or from a role's assignees.
+//
+// Requires `can_revoke_grant`, which the project's security admins hold. The identity that applies git's declaration
+// needs `can_declare_grants` on the estate instead, and removes only a grant it made. `admin` and `member` are revoked at
+// the project's members and refused here with 400 (code 13). Refused with 406 where authorization is off, and 503 when
+// the authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+// Announced as `grant_revoked`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8127,37 +8346,19 @@ func (c *ClientWithResponses) RevokeProjectAccessManagementV1ProjectsIdAccessRev
 
 // DeleteProjectManagementV1ProjectsProjectIdDeleteWithResponse Delete Project
 //
-// Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,
-// and drop its row.
+// Delete an empty project, with its grants, its roles, its label definitions and its maintenance policy.
 //
-// Gated on “project:<id>#can_administer“ while its own doors manage it, the tenant's OWN admin bar: the rungs that
-// open its reads, the estate observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
-// id shape (400) → existence and authz (both 404, :func:`project_to_delete`) → deletion protection (409) →
-// emptiness (409) → the delete recorded on the project's row → revoke tuples → end its roles → end its maintenance
-// policy → delete its row → audit + event.
+// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+// `can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.
 //
-// **A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started
-// it, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has
-// not reached, or the estate's owner finish it. Every later step is idempotent, and each attempt judges the protection
-// and emptiness again as it records itself on the row: from the first record on, the project is absent to every other
-// door (“project_registry.get_project“), so no warehouse, role or grant is made for it meanwhile.
+// Refused with 409 while the project is protected, unless `force=true`, and while it still has warehouses, which
+// `holds` in the answer names. A deleted warehouse whose bucket still holds its data counts too. Delete each with
+// `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the project.
 //
-// **One attempt runs it at a time** (“delete_runs“): a second delete while one runs is told to retry, and an attempt
-// another took over past its lease changes nothing more and answers 409.
-//
-// **Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to
-// empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
-// role of a retired tenant keeps a grant.
-//
-// **Emptiness is bottom-up**: a project that warehouses name refuses 409 and NAMES them, one deleted with its bucket's
-// bytes kept among them, which its purge removes — a refusal that does not say what blocks it just moves the search to
-// the user. The database holds the same rule: a warehouse names its project by a foreign key. **There is deliberately no “cascade“ parameter on this route at all.** A project cascade would
-// reach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to
-// destroy a tenant's storage transitively. Emptying goes one rung at a time through
-// “DELETE /management/v1/warehouses/{id}“, where the purge is its own separate opt-in.
-//
-// “force=true“ overrides deletion PROTECTION only (Decision 5) — the FGA gate above ran first and runs
-// identically with or without it, so forcing cannot delete a project the caller may not administer.
+// If the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only
+// the caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can
+// finish it. A second delete while one runs is refused with 409; retry it later. A repeat with the same
+// `Idempotency-Key` is answered as the first was and deletes nothing.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8172,11 +8373,11 @@ func (c *ClientWithResponses) DeleteProjectManagementV1ProjectsProjectIdDeleteWi
 
 // GetProjectManagementV1ProjectsProjectIdGetWithResponse Get Project
 //
-// One tenant, in the list's shape, for the callers the list shows it to, the estate admin or a member of it; one
-// git declares is also read by the identity that reconciles the declaration, to find where it drifted (ADR 0235).
+// Describe one project, with its warehouses and its admins.
 //
-// Anyone else is answered the missing project's 404, so the door tells no caller which project ids exist (the rule
-// :func:`administered_project` states), and the trail records the refusal on each door it asked.
+// Answered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project
+// git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
+// does not exist.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8191,19 +8392,12 @@ func (c *ClientWithResponses) GetProjectManagementV1ProjectsProjectIdGetWithResp
 
 // RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBodyWithResponse Revoke Member
 //
-// Revoke one tenant rung — gated identically to granting it.
+// Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 //
-// REFUSES the last administrator: an “admin“ after whose removal the project's “admin“ tuples reach no
-// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
-// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
-// exists to avoid. Named rather than discovered later.
-//
-// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
-// state already holds.
-//
-// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
-// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
-// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
+// Requires the same permission as granting it. Refused with 409 when it would leave the project without an
+// administrator, counting the people who hold `admin` through a role. Revoking what the subject does not hold changes
+// nothing. A caller with `can_declare_grants` revokes only what it granted itself; any other grant stays. With
+// authorization switched off, or not answering, the answer is 503.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8218,19 +8412,12 @@ func (c *ClientWithResponses) RevokeMemberManagementV1ProjectsProjectIdMembersDe
 
 // RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithResponse Revoke Member
 //
-// Revoke one tenant rung — gated identically to granting it.
+// Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
 //
-// REFUSES the last administrator: an “admin“ after whose removal the project's “admin“ tuples reach no
-// person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
-// administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
-// exists to avoid. Named rather than discovered later.
-//
-// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
-// state already holds.
-//
-// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
-// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
-// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
+// Requires the same permission as granting it. Refused with 409 when it would leave the project without an
+// administrator, counting the people who hold `admin` through a role. Revoking what the subject does not hold changes
+// nothing. A caller with `can_declare_grants` revokes only what it granted itself; any other grant stays. With
+// authorization switched off, or not answering, the answer is 503.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8245,11 +8432,10 @@ func (c *ClientWithResponses) RevokeMemberManagementV1ProjectsProjectIdMembersDe
 
 // ListMembersManagementV1ProjectsProjectIdMembersGetWithResponse List Members
 //
-// Who holds which rung directly on this tenant — gated on “can_read_assignments“, and read by the declaring
-// identity, which hands these rungs out here (ADR 0235 §8) and compares them with what git declares.
+// Who holds `admin` or `member` directly on the project, and whether git declares each grant.
 //
-// DIRECT grants only. A person who holds a rung through a role is not listed: the role is, and it is revoked
-// here; who is in it is the role's assignees door.
+// Requires `can_read_assignments`, or `can_declare_grants` on the estate. A role is listed as itself; the people in it
+// are listed by the role's assignees. The list is empty when authorization is switched off.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8264,19 +8450,16 @@ func (c *ClientWithResponses) ListMembersManagementV1ProjectsProjectIdMembersGet
 
 // GrantMemberManagementV1ProjectsProjectIdMembersPutWithBodyWithResponse Grant Member
 //
-// Grant one tenant rung to one subject — gated PER RUNG (“can_grant_admin“ / “can_grant_member“).
+// Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 //
-// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
-// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
-// in it ([[LH-557]]).
+// Requires `can_grant_admin` or `can_grant_member`, or `can_declare_grants` on the estate, whose holder may not grant to
+// itself. A grant made with `can_declare_grants` is listed as declared by git; one that existed before stays as it was.
 //
-// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
-// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
-// on the second call. An “admin“ is granted in one Write with the project's “admin_revision“
-// (:func:`project_admins.confer`), since it changes who administers the project.
-//
-// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
+// Granting what the subject already holds changes nothing. A role of another project is refused with 400 (code 13),
+// because that project decides who is in it, and so is a subject that is neither a user nor a role's assignees
+// (`role:<id>#assignee`). Refused with 409 when the project's administrators are being changed by
+// another request, or the project is being deleted, and with 404 when it was deleted meanwhile. With authorization
+// switched off, or not answering, the answer is 503.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8291,19 +8474,16 @@ func (c *ClientWithResponses) GrantMemberManagementV1ProjectsProjectIdMembersPut
 
 // GrantMemberManagementV1ProjectsProjectIdMembersPutWithResponse Grant Member
 //
-// Grant one tenant rung to one subject — gated PER RUNG (“can_grant_admin“ / “can_grant_member“).
+// Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
 //
-// A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
-// refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
-// in it ([[LH-557]]).
+// Requires `can_grant_admin` or `can_grant_member`, or `can_declare_grants` on the estate, whose holder may not grant to
+// itself. A grant made with `can_declare_grants` is listed as declared by git; one that existed before stays as it was.
 //
-// Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
-// OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
-// on the second call. An “admin“ is granted in one Write with the project's “admin_revision“
-// (:func:`project_admins.confer`), since it changes who administers the project.
-//
-// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
+// Granting what the subject already holds changes nothing. A role of another project is refused with 400 (code 13),
+// because that project decides who is in it, and so is a subject that is neither a user nor a role's assignees
+// (`role:<id>#assignee`). Refused with 409 when the project's administrators are being changed by
+// another request, or the project is being deleted, and with 404 when it was deleted meanwhile. With authorization
+// switched off, or not answering, the answer is 503.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8318,13 +8498,13 @@ func (c *ClientWithResponses) GrantMemberManagementV1ProjectsProjectIdMembersPut
 
 // SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithBodyWithResponse Set Project Protection
 //
-// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with “force=true“.
+// Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 //
-// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
-// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
-// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
-// Re-arming an armed project keeps who armed it. Announced as “project_protected“ or
-// “project_unprotected“ on every call, as the warehouse, namespace and table doors announce theirs.
+// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+// `can_declare_projects` on the estate may change it, and its admins are refused with 403.
+//
+// A change is announced as a `project_protected` or `project_unprotected` event, and a call that changes nothing is not.
+// Protecting a protected project keeps who protected it first.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8339,13 +8519,13 @@ func (c *ClientWithResponses) SetProjectProtectionManagementV1ProjectsProjectIdP
 
 // SetProjectProtectionManagementV1ProjectsProjectIdProtectionPostWithResponse Set Project Protection
 //
-// Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with “force=true“.
+// Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
 //
-// Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
-// authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
-// the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
-// Re-arming an armed project keeps who armed it. Announced as “project_protected“ or
-// “project_unprotected“ on every call, as the warehouse, namespace and table doors announce theirs.
+// Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+// `can_declare_projects` on the estate may change it, and its admins are refused with 403.
+//
+// A change is announced as a `project_protected` or `project_unprotected` event, and a call that changes nothing is not.
+// Protecting a protected project keeps who protected it first.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8360,12 +8540,14 @@ func (c *ClientWithResponses) SetProjectProtectionManagementV1ProjectsProjectIdP
 
 // ReleaseProjectManagementV1ProjectsProjectIdReleasePostWithResponse Release Project
 //
-// Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
-// its data, its grants and its deletion protection. The grants the declaring identity made on it are the doors' from
-// then on: its record of them is forgotten with the mark, so no later declaration takes one back as its own.
+// Stop a project from being declared in git, so that its own admins manage it again.
 //
-// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
-// naming the project and keeps it. A project its own doors already manage is answered as it stands.
+// The project keeps its warehouses, data, grants and deletion protection. A later declaration does not take back the
+// grants that git had made on it. A project git does not declare is answered unchanged.
+//
+// Requires `can_declare_projects` on the estate while git declares the project, and `can_administer` on the project
+// otherwise. An admin of a project git declares is refused with 403, and anyone else gets 404. Refused with 409 while
+// the project holds a role git declares.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8380,19 +8562,18 @@ func (c *ClientWithResponses) ReleaseProjectManagementV1ProjectsProjectIdRelease
 
 // CreateRoleManagementV1ProjectsProjectIdRolesPostWithBodyWithResponse Create Role
 //
-// Mint a role in the project, gated on “can_create_role“: its “project“ edge, then its row.
+// Create a role in a project, with nobody in it.
 //
-// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
-// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
-// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
-// starts with no assignee: filling it is the security admins' (“can_manage_assignees“), a different authority from
-// minting it.
+// Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
+// when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
+// role of the name, and 400 when the name is not valid.
 //
-// A create with “managed_by: git“ is the declaring identity's (“can_declare_roles“ on the estate root, ADR 0235)
-// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
-// description the create names: one git declares already, and one it does not only when the create says “adopt“,
-// which marks it with whoever is in it; without “adopt“ such a role is refused 409 (code 2) and left as it stood.
-// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+// `managed_by: git` declares the role as managed from git. It requires `can_declare_roles` on the estate: without it
+// a caller who may create roles in the project is refused with 403, and anyone else with 404. The project must be one
+// that git declares, or it is refused with 409. When a declared role of the name exists, it is given the description
+// sent and answered with 200. A role of the name that git does not declare is refused with 409 and left unchanged,
+// unless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared
+// too. A 409 with code 14 means the role changed during the call: send it again.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8407,19 +8588,18 @@ func (c *ClientWithResponses) CreateRoleManagementV1ProjectsProjectIdRolesPostWi
 
 // CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse Create Role
 //
-// Mint a role in the project, gated on “can_create_role“: its “project“ edge, then its row.
+// Create a role in a project, with nobody in it.
 //
-// A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
-// when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
-// between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
-// starts with no assignee: filling it is the security admins' (“can_manage_assignees“), a different authority from
-// minting it.
+// Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
+// when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
+// role of the name, and 400 when the name is not valid.
 //
-// A create with “managed_by: git“ is the declaring identity's (“can_declare_roles“ on the estate root, ADR 0235)
-// and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
-// description the create names: one git declares already, and one it does not only when the create says “adopt“,
-// which marks it with whoever is in it; without “adopt“ such a role is refused 409 (code 2) and left as it stood.
-// A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+// `managed_by: git` declares the role as managed from git. It requires `can_declare_roles` on the estate: without it
+// a caller who may create roles in the project is refused with 403, and anyone else with 404. The project must be one
+// that git declares, or it is refused with 409. When a declared role of the name exists, it is given the description
+// sent and answered with 200. A role of the name that git does not declare is refused with 409 and left unchanged,
+// unless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared
+// too. A 409 with code 14 means the role changed during the call: send it again.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8434,13 +8614,13 @@ func (c *ClientWithResponses) CreateRoleManagementV1ProjectsProjectIdRolesPostWi
 
 // DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDeleteWithResponse Delete Role
 //
-// End a role, gated on its “can_delete“, and on the project's “can_grant_admin“ while the project's “admin“
-// reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`). A role git declares
-// is ended by the declaring identity alone.
+// Delete a role and every grant made to it.
 //
-// Refused 409 (code 14) while ending it would leave a project whose “admin“ reaches nobody, before anything is revoked. An
-// ending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it
-// took is announced though the ending failed after it ([[LH-576]]).
+// Requires `can_delete` on the role, and `can_grant_admin` on each project the role makes people admins of. A role git
+// declares is deleted only by the identity that applies the declaration, with 403 for others who could otherwise delete
+// it. Refused with 404 when the role does not exist or the caller may not delete it, and with 409 (code 14), before
+// anything is revoked, when a project would be left without an admin. A delete that fails part-way may have revoked some
+// of the grants; the role is still listed, and deleting it again finishes the work.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8455,7 +8635,9 @@ func (c *ClientWithResponses) DeleteRoleManagementV1ProjectsProjectIdRolesRoleId
 
 // GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse Get Role
 //
-// One role and its direct assignees, gated on the role's “can_read“.
+// Return one role with the people and roles directly in it.
+//
+// Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8470,10 +8652,12 @@ func (c *ClientWithResponses) GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet
 
 // UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithBodyWithResponse Unassign Role
 //
-// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+// Remove a person or a role from a role.
 //
-// Refused 409 (code 14) when the project's “admin“ would reach nobody without it
-// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of.
+// Removing someone who is not in the role changes nothing. Refused with 404 when the role does not exist or the caller may
+// not change it, 403 when git declares the role and the caller is not the identity that applies the declaration, and 409
+// (code 14) when a project would be left without an admin.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8488,10 +8672,12 @@ func (c *ClientWithResponses) UnassignRoleManagementV1ProjectsProjectIdRolesRole
 
 // UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDeleteWithResponse Unassign Role
 //
-// Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+// Remove a person or a role from a role.
 //
-// Refused 409 (code 14) when the project's “admin“ would reach nobody without it
-// (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of.
+// Removing someone who is not in the role changes nothing. Refused with 404 when the role does not exist or the caller may
+// not change it, 403 when git declares the role and the caller is not the identity that applies the declaration, and 409
+// (code 14) when a project would be left without an admin.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8506,12 +8692,16 @@ func (c *ClientWithResponses) UnassignRoleManagementV1ProjectsProjectIdRolesRole
 
 // AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithBodyWithResponse Assign Role
 //
-// Assign one principal or standing role of the project to the role, gated on its “can_manage_assignees“, and on
-// the project's “can_grant_admin“ while the project's “admin“ reaches the role. Idempotent. Who is in a role git
-// declares is the declaring identity's alone to change.
+// Add a person, or another role of the project, to a role.
 //
-// The assignment is one Write with the project's “admin_revision“ (:func:`project_admins.confer`), judged on the
-// read that found whether “admin“ reaches the role.
+// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
+// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+//
+// Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
+// access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
+// assignee is neither a person nor another role of the project, when git declares this role but not that one, and when the
+// roles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the
+// call: send it again.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8526,12 +8716,16 @@ func (c *ClientWithResponses) AssignRoleManagementV1ProjectsProjectIdRolesRoleId
 
 // AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutWithResponse Assign Role
 //
-// Assign one principal or standing role of the project to the role, gated on its “can_manage_assignees“, and on
-// the project's “can_grant_admin“ while the project's “admin“ reaches the role. Idempotent. Who is in a role git
-// declares is the declaring identity's alone to change.
+// Add a person, or another role of the project, to a role.
 //
-// The assignment is one Write with the project's “admin_revision“ (:func:`project_admins.confer`), judged on the
-// read that found whether “admin“ reaches the role.
+// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
+// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+//
+// Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
+// access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
+// assignee is neither a person nor another role of the project, when git declares this role but not that one, and when the
+// roles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the
+// call: send it again.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8546,12 +8740,12 @@ func (c *ClientWithResponses) AssignRoleManagementV1ProjectsProjectIdRolesRoleId
 
 // ReleaseRoleManagementV1ProjectsProjectIdRolesRoleIdReleasePostWithResponse Release Role
 //
-// Hand a role git declares back to its project's role doors (ADR 0235): its mark is cleared, and it keeps its
-// assignees and every grant made to it.
+// Stop managing a role from git, keeping the people in it and its grants.
 //
-// The declaring identity calls it when the declaration stops naming the role and keeps it; the catalog's converge
-// releases every declared role once git names no declaring identity.
-// A role its own doors already manage is answered as it stands, to whoever may fill it.
+// Requires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does
+// not declare, a caller holding `can_manage_assignees` is answered the role unchanged. Refused with 404 when the role does
+// not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
+// them in `holds`, while the role is in roles git declares: take it out of them first.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8566,8 +8760,12 @@ func (c *ClientWithResponses) ReleaseRoleManagementV1ProjectsProjectIdRolesRoleI
 
 // WarehouseDeclaredGrantsManagementV1WarehouseIdAccessDeclaredGetWithResponse Warehouse Declared Grants
 //
-// The rungs the declaring identity granted on the warehouse, as the project's door answers them: read by that
-// identity and by whoever may manage the warehouse's grants.
+// List the grants on the warehouse that git declares.
+//
+// Requires `can_read_assignments` on the warehouse, or `can_declare_grants` on the estate, which the identity that
+// applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+// identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
+// store does not answer.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8582,8 +8780,17 @@ func (c *ClientWithResponses) WarehouseDeclaredGrantsManagementV1WarehouseIdAcce
 
 // GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithBodyWithResponse Grant Warehouse Access
 //
-// Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
-// the grant holds the warehouse's row, so no delete of it ends it meanwhile (“row_holds“).
+// Grant one relation on the warehouse to a user or to a role's assignees.
+//
+// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+// only one it holds itself without a time limit, and never `owner`, `decider`, `manage_grants` or `pass_grants`.
+//
+// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a warehouse and for a grant
+// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+// project, 403 (code 15) for no such warehouse, as without the permission (404 for the identity that applies git's
+// declaration), 409 (code 14) once its deletion has started, 406 where authorization is off, and 503 when the
+// authorization service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8598,8 +8805,17 @@ func (c *ClientWithResponses) GrantWarehouseAccessManagementV1WarehouseIdAccessG
 
 // GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostWithResponse Grant Warehouse Access
 //
-// Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
-// the grant holds the warehouse's row, so no delete of it ends it meanwhile (“row_holds“).
+// Grant one relation on the warehouse to a user or to a role's assignees.
+//
+// Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+// only one it holds itself without a time limit, and never `owner`, `decider`, `manage_grants` or `pass_grants`.
+//
+// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a warehouse and for a grant
+// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+// project, 403 (code 15) for no such warehouse, as without the permission (404 for the identity that applies git's
+// declaration), 409 (code 14) once its deletion has started, 406 where authorization is off, and 503 when the
+// authorization service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8614,7 +8830,12 @@ func (c *ClientWithResponses) GrantWarehouseAccessManagementV1WarehouseIdAccessG
 
 // RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithBodyWithResponse Revoke Warehouse Access
 //
-// Revoke a base rung on the warehouse from a subject, gated by :func:`require_warehouse_revoke` ([[LH-555]]).
+// Revoke one relation on the warehouse from a user or from a role's assignees.
+//
+// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. The identity
+// that applies git's declaration needs `can_declare_grants` on the estate instead, and removes only a grant it made.
+// Refused with 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8629,7 +8850,12 @@ func (c *ClientWithResponses) RevokeWarehouseAccessManagementV1WarehouseIdAccess
 
 // RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithResponse Revoke Warehouse Access
 //
-// Revoke a base rung on the warehouse from a subject, gated by :func:`require_warehouse_revoke` ([[LH-555]]).
+// Revoke one relation on the warehouse from a user or from a role's assignees.
+//
+// Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. The identity
+// that applies git's declaration needs `can_declare_grants` on the estate instead, and removes only a grant it made.
+// Refused with 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8644,31 +8870,26 @@ func (c *ClientWithResponses) RevokeWarehouseAccessManagementV1WarehouseIdAccess
 
 // CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse Create Warehouse
 //
-// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+// Create a warehouse and its bucket.
 //
-// Order (fail-closed): the request's shape (400), then the project must EXIST (“require_project_exists“ — 404 naming
-// “POST /management/v1/projects“ as the fix; existence is the registry's answer, identical for every caller, so
-// it runs before authz), THEN authorize “can_create_warehouse“ on the project, then :func:`establish_warehouse`
-// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
-// idempotent.
+// Requires `can_create_warehouse` on the project, and `can_administer` too when `protected` is sent; the caller becomes
+// the warehouse's owner. The bucket is created, named after the warehouse unless `bucket` says otherwise, and its store
+// is tested first. Sending the request again is safe: a warehouse that stands is changed only in the fields that are
+// sent, and one that was deleted with its data kept is brought back.
 //
-// **A create that declares the warehouse as git's** (“managed_by: git“, ADR 0235) is gated on
-// “can_declare_warehouses“ on the estate root instead, the verb of the identity that reconciles the estate's
-// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
-// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
-// and left as it stood, unless the create says “adopt“.
+// A bucket that already exists is taken only when it was made for this warehouse. `adopt_bucket` takes another that
+// belongs to no warehouse, and requires `can_adopt_bucket` on the estate.
 //
-// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
-// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
-// row, grant or catalog row written. “adopt_bucket“ takes over one that carries no mark, and asks
-// “can_adopt_bucket“ on the estate root besides the create's own gate.
+// `managed_by: git` creates a warehouse that is managed by a declaration. It requires `can_declare_warehouses` on the
+// estate instead, and grants the caller nothing. A warehouse that is not managed that way is taken over only with `adopt`.
 //
-// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
-// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
-// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
-// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
-// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
-// over by the next create after a request's lease, which judges the bucket by its mark.
+// Refused with 400 when an id is malformed or reserved, when `endpoint` names another object store, or when the store
+// fails its test, which `POST /management/v1/warehouses/{warehouse_id}/validate` describes. It is refused with 403 when
+// the warehouse is managed by a declaration and the request is not, 404 when the project does not exist, 406 when the
+// warehouse stands in another object store and the request sends no `endpoint`, and 409 when the id or the bucket belongs
+// to another warehouse, the warehouse has another bucket, or the bucket or the warehouse stands and may be taken over only
+// as described above. 409 with code 14 means that the warehouse is being created or deleted by another request, and 503
+// that the store could not be tested: send the request again.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8683,31 +8904,26 @@ func (c *ClientWithResponses) CreateWarehouseManagementV1WarehousesPostWithBodyW
 
 // CreateWarehouseManagementV1WarehousesPostWithResponse Create Warehouse
 //
-// Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+// Create a warehouse and its bucket.
 //
-// Order (fail-closed): the request's shape (400), then the project must EXIST (“require_project_exists“ — 404 naming
-// “POST /management/v1/projects“ as the fix; existence is the registry's answer, identical for every caller, so
-// it runs before authz), THEN authorize “can_create_warehouse“ on the project, then :func:`establish_warehouse`
-// makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
-// idempotent.
+// Requires `can_create_warehouse` on the project, and `can_administer` too when `protected` is sent; the caller becomes
+// the warehouse's owner. The bucket is created, named after the warehouse unless `bucket` says otherwise, and its store
+// is tested first. Sending the request again is safe: a warehouse that stands is changed only in the fields that are
+// sent, and one that was deleted with its data kept is brought back.
 //
-// **A create that declares the warehouse as git's** (“managed_by: git“, ADR 0235) is gated on
-// “can_declare_warehouses“ on the estate root instead, the verb of the identity that reconciles the estate's
-// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
-// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
-// and left as it stood, unless the create says “adopt“.
+// A bucket that already exists is taken only when it was made for this warehouse. `adopt_bucket` takes another that
+// belongs to no warehouse, and requires `can_adopt_bucket` on the estate.
 //
-// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
-// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
-// row, grant or catalog row written. “adopt_bucket“ takes over one that carries no mark, and asks
-// “can_adopt_bucket“ on the estate root besides the create's own gate.
+// `managed_by: git` creates a warehouse that is managed by a declaration. It requires `can_declare_warehouses` on the
+// estate instead, and grants the caller nothing. A warehouse that is not managed that way is taken over only with `adopt`.
 //
-// **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
-// or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
-// store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
-// withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
-// call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
-// over by the next create after a request's lease, which judges the bucket by its mark.
+// Refused with 400 when an id is malformed or reserved, when `endpoint` names another object store, or when the store
+// fails its test, which `POST /management/v1/warehouses/{warehouse_id}/validate` describes. It is refused with 403 when
+// the warehouse is managed by a declaration and the request is not, 404 when the project does not exist, 406 when the
+// warehouse stands in another object store and the request sends no `endpoint`, and 409 when the id or the bucket belongs
+// to another warehouse, the warehouse has another bucket, or the bucket or the warehouse stands and may be taken over only
+// as described above. 409 with code 14 means that the warehouse is being created or deleted by another request, and 503
+// that the store could not be tested: send the request again.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8722,63 +8938,33 @@ func (c *ClientWithResponses) CreateWarehouseManagementV1WarehousesPostWithRespo
 
 // DeleteWarehouseManagementV1WarehousesWarehouseIdDeleteWithResponse Delete Warehouse
 //
-// Delete a warehouse: its namespaces (on “?cascade=true“), its trash and its tuples, and end its row; its BUCKET
-// goes only if asked, and its row with it.
+// Delete a warehouse.
 //
-// Gated on “project#can_administer“, NOT on a relation of the
-// warehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own
-// admin bar rather than a rung someone could hold on this one warehouse.
+// Requires `can_administer` on its project. The warehouse must be empty and unprotected, unless the request says otherwise:
 //
-// Order, and every step is load-bearing:
+//   - `cascade=true` removes its namespaces and tables with it, and what is in its trash can no longer be restored.
+//   - `purge_bucket=true` deletes the bucket and all its data for good. Without it the bucket and the data stay, and
+//     both the id and the bucket stay reserved: creating the same warehouse again brings it back, and deleting it again
+//     with `purge_bucket=true` frees them.
+//   - `force=true` also deletes a protected warehouse and, with `cascade=true`, the protected namespaces and tables in
+//     it.
 //
-// A warehouse git declares is deleted only by the identity that reconciles the declaration (ADR 0235), and only
-// while it is empty and unprotected: “cascade“, “purge_bucket“ and “force“ are refused 400 for it, and so is
-// a warehouse whose trash still holds a dropped object (409 naming them), whose undrop the delete would end.
+// A warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when
+// it is empty: these three options are refused with 400 for it.
 //
-//  1. The warehouse must stand (404), read by :func:`_to_delete`; with “?purge_bucket=true“ it may also be one an
-//     earlier delete ended with its bytes kept, whose purge this delete is.
-//  2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized
-//     caller never learns whether the warehouse is protected or what it holds — a 409 listing another
-//     tenant's namespace names is a disclosure a 403 must beat to.
-//  3. Deletion protection (Decision 5) refuses 409 unless “force=true“. “force“ overrides the
-//     PROTECTION ONLY — step 2 has already run, identically, with or without it.
-//  4. Emptiness: a warehouse still holding namespaces refuses 409 **naming them**; a refusal that does not
-//     say what blocks it just moves the search to the user. “?cascade=true“ removes exactly those, with
-//     everything in them. Before anything is removed, every namespace's subtree is enumerated and held to
-//     its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless
-//     “force=true“, and that refusal changes nothing.
-//  5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge
-//     (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction
-//     that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).
-//     The warehouse's own trash is ended first
-//     (“warehouses.trash_owned_by“): each trashed object's kept grants,
-//     policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the
-//     warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each
-//     namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before
-//     the next: every table detached (:func:`warehouse_removal.detach_table`; the bytes stay unless step 7 purges them) and the
-//     namespaces dropped deepest first, and only then what each object held ended, its records before its grants
-//     (“object_grants.end_removed_subtree“), and the warehouse's own row in its catalog last.
-//     “namespaces_dropped“ names every namespace removed, nested ones included. The `dir` backend drops a
-//     namespace Restrict whatever “behavior“ says (measured: “behavior="Cascade"“ is ignored, not
-//     refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not
-//     yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
-//     so re-issuing the call finishes it.
-//  6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
-//     other, unchanged in its protection and in git's declaration of it since the checks above, and held by no create
-//     of the warehouse (409 code 14 otherwise, with nothing changed: a create of it holds its row while it provisions
-//     and probes the bucket and writes the warehouse, or, where it stopped, for a request's lease and a tick of the
-//     catalog's timer), so no create, no door's change and no tick's adoption acts on the warehouse until the
-//     delete has ended it. Last, after the bucket's purge (step 7), the tuples on “warehouse:<id>“ and the row end in
-//     one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
-//     the warehouse marked for the re-issue that finishes it.
-//  7. **Bytes only on “?purge_bucket=true“.** A catalog entry is recoverable, a customer's bucket is not, so the two
-//     never share a default. A purge of reserved platform storage refuses BEFORE the cascade
-//     (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked
-//     deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds
-//     this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.
+// Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+// the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
+// first attempt finished: look at the warehouse, then use a new key.
 //
-// Routing reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its
-// bucket.
+// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
+// or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
+// `purge_bucket`, data of dropped tables that is still to be deleted. A purge is refused with 409 when a clone outside the
+// warehouse reads one of its tables. 409 with code 14 means that another request is creating, changing or deleting it.
+//
+// A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
+// delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
+// `tables_removed`, `trash_ended`). What is left keeps its grants, and nothing new can be added to the warehouse. Send
+// the request again to finish.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8793,9 +8979,10 @@ func (c *ClientWithResponses) DeleteWarehouseManagementV1WarehousesWarehouseIdDe
 
 // GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse Get Warehouse
 //
-// One warehouse — reader-gated on “warehouse:<id>“ (fail-closed on an OpenFGA outage). One git declares is also
-// read by the identity that reconciles the declaration, to find where it drifted (ADR 0235); that identity is refused
-// every other warehouse as any caller without the rung is.
+// Read a warehouse.
+//
+// Requires `can_get_metadata` on the warehouse. One that is managed by a declaration can also be read by the identity that
+// applies the declaration. Refused with 404 when the caller may read it and it does not exist.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8810,8 +8997,12 @@ func (c *ClientWithResponses) GetWarehouseManagementV1WarehousesWarehouseIdGetWi
 
 // ActivateWarehouseManagementV1WarehousesWarehouseIdActivatePostWithResponse Activate Warehouse
 //
-// Reactivate a quarantined warehouse (#3-A lifecycle) — restores routing to the names beneath it.
-// Admin-gated on the warehouse's project. Idempotent.
+// Put a suspended warehouse back in use.
+//
+// Requires `can_create_warehouse` on its project. A warehouse that is already active is answered as it is.
+//
+// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+// a declaration, which only the identity that applies the declaration may change.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8826,9 +9017,14 @@ func (c *ClientWithResponses) ActivateWarehouseManagementV1WarehousesWarehouseId
 
 // DeactivateWarehouseManagementV1WarehousesWarehouseIdDeactivatePostWithResponse Deactivate Warehouse
 //
-// Quarantine a warehouse (#3-A lifecycle): the resolver then refuses EVERY op on a name beneath it
-// (403), so no new tables are created and existing ones are suspended — the tenant-offboarding first step.
-// Admin-gated on the warehouse's project. Idempotent (re-deactivating is a no-op).
+// Suspend a warehouse.
+//
+// Requires `can_create_warehouse` on its project. Until it is activated again, every operation on a namespace or table in
+// it is refused with 403, except revoking a grant. Its data and grants stay. A warehouse that is already suspended is
+// answered as it is.
+//
+// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+// a declaration, which only the identity that applies the declaration may change.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -8843,14 +9039,13 @@ func (c *ClientWithResponses) DeactivateWarehouseManagementV1WarehousesWarehouse
 
 // SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithBodyWithResponse Set Warehouse Protection
 //
-// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with “force=true“.
+// Protect a warehouse from being deleted, or stop protecting it.
 //
-// Gated on “project#can_administer“ of the warehouse's own project, read from its record: arming or clearing the
-// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
-// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
-// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
-// warehouse keeps who armed it. Announced as
-// “warehouse_protected“ or “warehouse_unprotected“ on every call, as the table and namespace doors announce theirs.
+// Requires `can_administer` on its project. While it is protected, deleting it is refused with 409 unless the request sends
+// `force=true`. Protecting it again keeps the name of who did so first.
+//
+// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+// a declaration, which only the identity that applies the declaration may change.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8865,14 +9060,13 @@ func (c *ClientWithResponses) SetWarehouseProtectionManagementV1WarehousesWareho
 
 // SetWarehouseProtectionManagementV1WarehousesWarehouseIdProtectionPostWithResponse Set Warehouse Protection
 //
-// Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with “force=true“.
+// Protect a warehouse from being deleted, or stop protecting it.
 //
-// Gated on “project#can_administer“ of the warehouse's own project, read from its record: arming or clearing the
-// lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
-// without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
-// nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
-// warehouse keeps who armed it. Announced as
-// “warehouse_protected“ or “warehouse_unprotected“ on every call, as the table and namespace doors announce theirs.
+// Requires `can_administer` on its project. While it is protected, deleting it is refused with 409 unless the request sends
+// `force=true`. Protecting it again keeps the name of who did so first.
+//
+// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+// a declaration, which only the identity that applies the declaration may change.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8887,13 +9081,14 @@ func (c *ClientWithResponses) SetWarehouseProtectionManagementV1WarehousesWareho
 
 // ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse Release Warehouse
 //
-// Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
-// its data, its grants, its status and its deletion protection. The grants the declaring identity made on it are the
-// doors' from then on: its record of them is forgotten with the mark.
+// Stop managing a warehouse by a declaration.
 //
-// The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
-// naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
-// delete started and stopped is released too, and its project's admin finishes that delete.
+// Requires `can_declare_warehouses` on the estate. The warehouse keeps its namespaces, data, grants, status and protection,
+// and from then on its project's administrators change and delete it. A warehouse that no declaration manages is answered
+// as it is, to an administrator of its project.
+//
+// Refused with 403 when the caller administers the project and the warehouse is managed by a declaration, 404 when the
+// warehouse does not exist or the caller may not change it, and 409 while it is being deleted.
 //
 // Returns a wrapper object for the known response body format(s).
 //

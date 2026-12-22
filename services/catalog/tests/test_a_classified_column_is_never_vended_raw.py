@@ -1,19 +1,10 @@
-"""A classified column is never vended raw, however a writer reshapes the table ([[LH-058]], [[LH-207]]).
+"""A classified column is never vended raw, however a writer reshapes the table.
 
-A vended credential's unit is an object, and Lance stores columns written together in one data file, so a table carrying
-a label on any field is served through the catalog and never handed a direct credential. Both vend doors answer it:
-``/management/v1/table/{id}/credentials`` and the spec's ``DescribeTable(vend_credentials=true)``. A writer holding only
-``can_write_data`` must not be able to turn a classified table into a directly vendable one. Measured on pylance 13.0.0:
-a same-type ``alter_columns`` re-mints the field id and drops its metadata, ``add_columns({"leak": "secret"})`` copies
-the values unlabelled, and ``drop_columns`` leaves every earlier version readable from the same data file.
+Lance stores columns written together in one data file, so a label on any field keeps the whole table from a direct
+credential. A credential for any ref reads every ref's files, so a label on any ref does too.
 
-A credential for any ref reads every ref's files: a stock client opens a branch with the table's credential
-(``checkout_version((branch, None))``), and a branch reads its parent's fragments through a base on the table root
-(`lance_docs/lance/format/table/layout.md` § Shallow Clone). So a label on any ref holds the table back.
-
-Every decision is the real model's, on a store of this test's own: alice owns ``lance_catalog$db`` and ``lance_catalog$db$t`` and may apply the
-label ``pii``; bob is a writer on ``lance_catalog$db``. The vendor records every call, since a credential minted and then discarded is
-still a grant at the store.
+A writer could otherwise shed the label: in pylance a same-type `alter_columns` drops the field's metadata, `add_columns`
+copies the values unlabelled, and `drop_columns` leaves earlier versions readable from the same file.
 """
 
 import logging
@@ -37,7 +28,7 @@ PII = {"rask.classification": "pii"}
 
 @pytest.fixture
 def table(governed_catalog: Any) -> Iterator[tuple[Any, RecordingVendor]]:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """alice's ``lance_catalog$db$t`` (``id``, ``secret``, ``payload.ssn``), bob a writer on ``lance_catalog$db``, and the recording vendor."""
+    """alice's table, bob a writer on its namespace, and a vendor that records every call: a credential minted and discarded is a grant."""
     catalog = governed_catalog
     vendor = RecordingVendor()
     catalog.client.app.dependency_overrides[get_vendor] = lambda: vendor
@@ -143,9 +134,8 @@ def test_a_classified_table_stays_unvendable_raw_whatever_a_writer_does(
 def test_a_classified_table_whose_open_fails_is_vended_to_no_one(
     table: tuple[Any, RecordingVendor], door: str, body: dict[str, Any] | None, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The labels are read off the table's open, so an open that fails says nothing about them ([[LH-572]]): a table
-    holding a committed version that does not open is refused, never vended as though it held no label. A 500's body is
-    redacted whatever raised it, so the vend's own refusal is told from a crash by the line it logs."""
+    """The labels are read off the table's open, so an open that fails says nothing about them. A 500's body is redacted, so
+    only the log line tells the vend's own refusal from a crash."""
     catalog, vendor = table
     _label(catalog, "secret")
     location = catalog.client.post(f"{TABLE}/describe", json={}, headers=catalog.bearer("alice")).json()["location"]
@@ -170,10 +160,8 @@ def test_a_classified_table_whose_open_fails_is_vended_to_no_one(
 def test_a_table_whose_branches_cannot_be_listed_is_vended_no_credential(
     table: tuple[Any, RecordingVendor], door: str, answered_as: tuple[int, str | None, int | None]
 ) -> None:
-    """A label on any ref holds the table back, so a branch set that cannot be listed says nothing about the labels:
-    main is served through the catalog, and a vend for a branch, which cannot be told to exist, is refused
-    ([[LH-572]]). The branch file is one Lance cannot parse, which fails the listing with a RuntimeError (measured on
-    pylance 13.0.0)."""
+    """An unlisted branch may hold a label, so main is served through the catalog, and a vend for a branch, which cannot be
+    told to exist, is refused. The branch file is one Lance cannot parse, which fails the listing with a `RuntimeError`."""
     catalog, vendor = table
     made = catalog.client.post(f"{TABLE}/branches/create", json={"name": "work"}, headers=catalog.bearer("alice"))
     assert made.status_code == 200, made.text
@@ -187,9 +175,8 @@ def test_a_table_whose_branches_cannot_be_listed_is_vended_no_credential(
 
 
 def test_the_maintenance_identity_is_vended_the_maintain_tier_of_a_classified_table(table: tuple[Any, RecordingVendor]) -> None:
-    """[[LH-219]] The maintain tier opens to the maintenance identity alone, whose own session reads every byte, and the
-    cleanup it signs is root-scoped. Answered server-mediated there, a classified table would never have a version
-    reclaimed, since maintenance signs a rewrite with this vend or not at all."""
+    """Maintenance's own session already reads every byte, and it signs a cleanup with this vend or not at all: answered
+    server-mediated, a classified table would never have a version reclaimed."""
     catalog, vendor = table
     _label(catalog, "secret")
     catalog.store.write((catalog.person("sweep"), "maintenance", "warehouse:lance_catalog"))
@@ -201,7 +188,7 @@ def test_the_maintenance_identity_is_vended_the_maintain_tier_of_a_classified_ta
 
 
 def test_a_writer_cannot_create_a_table_carrying_a_label(table: tuple[Any, RecordingVendor]) -> None:
-    # A label decides how a table's bytes leave the store, so setting one at create asks what setting one later asks.
+    # Setting a label at create asks what setting one later asks.
     catalog, _ = table
     field = pa.field("secret", pa.string(), metadata={b"rask.classification": b"pii"})
     rows = encode_arrow_stream(pa.table({"secret": pa.array(["a"])}, schema=pa.schema([field])))

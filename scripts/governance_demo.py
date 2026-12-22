@@ -1,26 +1,14 @@
 #!/usr/bin/env python3
-"""Governance demo — narrate the lance-ns dataops/governance loop end to end.
+"""Walk through the catalog's governance and print each step: who may read, who wrote, and what a table came from.
 
-A runnable story (not just a smoke test): it drives the full governance stack and prints,
-step by step, how the three axes meet on one identity (``table:<id>``):
+Run it on a stack of its own with `dagger call governance-chain --demo`, or on a running one with
+`uv run scripts/governance_demo.py`. It exits 1 when a check fails.
 
-  who-may   (OpenFGA)      — alice owns what she creates; bob, with no grant, is denied
-  what/when (Lance)        — the raw/cleaned tables are real Lance datasets
-  how/who   (OpenLineage)  — the catalog records alice as the *verified* creator; a promote
-                             run's commit links cleaned ← raw (the catalog's provenance)
-
-Run it through the stack that already exists: `dagger call governance-chain --demo`.
-Or, against a stack you stood up yourself:
-
-    uv run scripts/governance_demo.py
-
-Config via env (defaults target the local governance stack):
-    CATALOG_URL   (default http://localhost:2333)
-    DEX_URL       (default http://localhost:5556/dex)
-    DEX_CLIENT_SECRET  the confidential sign-in client `rask-web`'s secret (default the dev Dex's, `lance-catalog-secret`)
-    ESTATE_WAREHOUSE   the warehouse the demo's namespace is created in (default the estate's own, `lance_catalog`)
-
-Exits non-zero if any governance invariant does not hold.
+Environment:
+    CATALOG_URL        default http://localhost:2333
+    DEX_URL            default http://localhost:5556/dex
+    DEX_CLIENT_SECRET  the secret of the sign-in client `rask-web`, default the development Dex's
+    ESTATE_WAREHOUSE   the warehouse the demo's namespace is created in, default `lance_catalog`
 """
 
 import json
@@ -40,7 +28,7 @@ from lakehouse.events.lineage_events import AUTHOR_FACET
 CATALOG = os.environ.get("CATALOG_URL", "http://localhost:2333").rstrip("/")
 DEX = os.environ.get("DEX_URL", "http://localhost:5556/dex").rstrip("/")
 DEX_CLIENT_SECRET = os.environ.get("DEX_CLIENT_SECRET", "lance-catalog-secret")
-#: Every name's first segment is its warehouse; the estate's own is the id of the catalog's RASK_FGA_DEFAULT_WAREHOUSE_OBJECT.
+#: The first segment of every name is its warehouse.
 ESTATE_WAREHOUSE = os.environ.get("ESTATE_WAREHOUSE", "lance_catalog")
 ARROW: Final = frozendict({"content-type": "application/vnd.apache.arrow.stream"})
 GREEN, RED, BOLD, RESET = "\033[32m", "\033[31m", "\033[1m", "\033[0m"
@@ -77,7 +65,7 @@ def token(username: str) -> str:
 
 
 def sub_of(tok: str) -> str:
-    """The principal the catalog keys this bearer on (`<idp-id>~<user id>`, [[LH-063]])."""
+    """The principal the catalog knows this bearer by."""
     resp = requests.get(f"{CATALOG}/management/v1/me", headers={"Authorization": f"Bearer {tok}"}, timeout=10)
     resp.raise_for_status()
     return str(resp.json()["sub"])
@@ -91,10 +79,7 @@ def ipc(table: pa.Table) -> bytes:
 
 
 def get_json(url: str, headers: dict[str, str] | None = None) -> dict:
-    """GET + parse JSON, degrading to ``{}`` on any transport/non-JSON error (clean poll failure).
-
-    The catalog's reads are governed per table where its auth is on, so a caller forwards the reader's bearer.
-    """
+    """The JSON a GET answers, or `{}` when the request fails or the body is not JSON, so a poll goes on."""
     try:
         return requests.get(url, headers=headers, timeout=10).json()
     except requests.RequestException, ValueError:
@@ -102,7 +87,7 @@ def get_json(url: str, headers: dict[str, str] | None = None) -> dict:
 
 
 def poll(fn: Callable[[], object], want: object, *, tries: int = 20, delay: float = 0.5) -> object:
-    """Poll ``fn`` until it equals ``want`` (the commit feed is written after the commit) or give up."""
+    """Call `fn` until it answers `want` or the tries run out, and return its last answer."""
     last: object = None
     for _ in range(tries):
         last = fn()
@@ -135,14 +120,12 @@ def main() -> int:
 
 
 def _anonymous_create_is_refused(ns: str) -> None:
-    """A create carrying no token is refused 401."""
     step("who-may: anonymous create is rejected (OIDC enforced)")
     anon = requests.post(f"{CATALOG}/v1/namespace/{ns}/create", json={}, timeout=10)
     check(anon.status_code == 401, f"anon create namespace -> {anon.status_code} (want 401)")
 
 
 def _alice_creates_raw(ns: str, raw: str, ah: dict[str, str]) -> None:
-    """Alice creates the namespace and its raw table, and owns both."""
     step("alice creates a namespace + a raw Lance table (she becomes its owner)")
     r = requests.post(f"{CATALOG}/v1/namespace/{ns}/create", headers=ah, json={}, timeout=10)
     check(r.status_code == 200, f"alice create namespace -> {r.status_code} (want 200)")
@@ -152,7 +135,6 @@ def _alice_creates_raw(ns: str, raw: str, ah: dict[str, str]) -> None:
 
 
 def _only_the_owner_reads_raw(raw: str, ah: dict[str, str], bh: dict[str, str]) -> None:
-    """Bob, holding no grant, is refused the table's metadata; alice, its owner, reads it."""
     step("who-may: bob holds no grant, so he cannot even read the table's metadata")
     r = requests.post(f"{CATALOG}/v1/table/{raw}/describe", headers=bh, timeout=10)
     check(r.status_code == 403, f"bob describe {raw} -> {r.status_code} (want 403)")
@@ -161,11 +143,7 @@ def _only_the_owner_reads_raw(raw: str, ah: dict[str, str], bh: dict[str, str]) 
 
 
 def _author_sub(event: object) -> str | None:
-    """The verified author's ``sub`` an event's ``rask_author`` facet carries, on its run or on its dataset, or ``None``.
-
-    ``sub`` alone: the facet's ``name`` and the standard ``ownership`` facet are a producer's claim, and the demo checks
-    the author the catalog verified.
-    """
+    """The `sub` of an event's author facet, or None. Only `sub` is verified: the facet's `name` is the producer's claim."""
     if not isinstance(event, dict):
         return None
     for holder in (event.get("run"), event.get("dataset")):
@@ -178,7 +156,6 @@ def _author_sub(event: object) -> str | None:
 
 
 def _the_create_is_authored_by_alice(raw: str, ah: dict[str, str], alice_sub: str) -> None:
-    """The catalog's commit feed names alice, whose token the catalog verified, as an author of the create."""
     step("how/who: the catalog (which verified alice's token) announced her as the author of the create")
 
     def raw_authors() -> set[str | None]:
@@ -190,7 +167,6 @@ def _the_create_is_authored_by_alice(raw: str, ah: dict[str, str], alice_sub: st
 
 
 def _a_job_promotes_raw_to_cleaned(raw: str, cleaned: str, *, ah: dict[str, str]) -> None:
-    """A pipeline job writes cleaned through the catalog's create door, naming its run and raw as its input."""
     step("a pipeline job promotes raw -> cleaned, naming its run and the input it read")
     run = {
         "x-rask-run-id": str(uuid.uuid4()),
@@ -204,7 +180,6 @@ def _a_job_promotes_raw_to_cleaned(raw: str, cleaned: str, *, ah: dict[str, str]
 
 
 def _cleaned_derives_from_raw(raw: str, cleaned: str, ah: dict[str, str]) -> None:
-    """The catalog's downstream door names cleaned among the tables written from raw."""
     step("how: cleaned is derived from raw (the catalog's provenance, kept with the commit)")
     down = [table["name"] for table in get_json(f"{CATALOG}/management/v1/table/{raw}/downstream", ah).get("tables", [])]
     check(down == [cleaned], f"downstream({raw}) = {down} (want [{cleaned}])")

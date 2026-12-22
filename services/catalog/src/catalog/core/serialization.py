@@ -1,15 +1,8 @@
-"""Serialize a generated lance-namespace model to a JSON-able value.
-
-JSON endpoints use typed ``response_model`` for serialization; this helper is
-the fallback for the few non-typed payloads (e.g. the structured explain /
-analyze plan results returned as plain text).
-"""
-
-from typing import Any
+"""Turns a backend answer into a JSON-able value, for the doors that declare no response model."""
 
 
-def dump(obj: Any) -> Any:
-    """Return a JSON-able value via ``to_dict()`` / ``model_dump`` (alias-keyed); ``None`` → ``{}``."""
+def dump(obj: object) -> object:
+    """`obj` as a JSON-able value, by its `to_dict()` or `model_dump()` when it has one; `None` is `{}`."""
     if obj is None:
         return {}
     if isinstance(obj, (dict, list, str, int, float, bool)):

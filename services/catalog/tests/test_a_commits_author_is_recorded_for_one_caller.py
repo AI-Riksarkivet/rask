@@ -1,9 +1,6 @@
-"""A commit's author is recorded once, for one caller, whichever replica records it (ADR 0187, ADR 0230 §4).
+"""A commit's author is recorded once, for one caller, whichever replica records it.
 
-Two requests recording one transaction at one version of one table, for two callers, each from a replica's pool of its
-own: the row's key is the create-if-absent, so one is recorded and the other is refused as another commit's, and the row
-names the one recorded. The race is staged on the database, as every race of the catalog's rows is: the test holds a
-lock on the table both inserts need, waits until both of the catalog's sessions wait on it, then lets them go.
+The race is staged on the database: the test holds a lock both inserts need until both sessions wait on it.
 """
 
 import uuid
@@ -66,8 +63,8 @@ def test_two_requests_recording_one_transaction_for_two_authors_admit_one(
 def test_an_author_whose_twins_row_is_forgotten_under_it_is_recorded(
     catalog_database: PostgresDatabase, catalog_pool: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A retry of a commit finds its twin's row refusing its insert, and the twin's failed attempt forgets that row before
-    the retry reads it: the record is then the retry's to make, never refused as another commit's."""
+    """A retry's insert is refused by its twin's row, and the twin's failed attempt forgets that row before the retry reads it:
+    the retry records the author and is not refused as another commit's."""
     table, transaction = str(uuid.uuid4()), str(uuid.uuid4())
     seeding.put_table(catalog_database.url, table, name="lance_catalog$db$t", location=f"file:///estate/{table}")
     seeding.put_commit_author(catalog_database.url, table, transaction_uuid=transaction, version=2, author="dex~alice", manifest=None)
@@ -88,17 +85,16 @@ def test_an_author_whose_twins_row_is_forgotten_under_it_is_recorded(
     )
 
 
-#: Past both measured limits: psycopg's 65,535 parameters (13,108 files of 5 binds) and Postgres's nesting of an expanded
-#: ``(uuid, version) IN (...)`` (about 10,000 pairs).
+#: Above psycopg's 65,535 parameters, which 13,108 files of 5 reach, and above the about 10,000 pairs at which Postgres
+#: refuses an expanded `(uuid, version) IN (...)` as nested too deep.
 _MANY = 20_000
 #: Past the 65,535 parameters one statement binds: a single-column list bound value by value fails only here.
 _MORE_THAN_A_STATEMENT_BINDS = 70_000
 
 
 def test_a_commits_rows_take_any_number_of_files_and_authors_in_one_statement(catalog_database: PostgresDatabase, catalog_pool: Database) -> None:
-    """A commit of many files records them all, a pass that confirms many versions forgets all their authors, and an
-    erasure's walk over more derived tables than a statement binds reads where provenance saw them, each in one call: a
-    list a caller sizes is one array bind."""
+    """A commit's files, the authors a pass forgets and the derived tables an erasure walks are each bound as one array, so
+    their number meets no limit of a statement."""
     table, transaction = str(uuid.uuid4()), str(uuid.uuid4())
     seeding.put_table(catalog_database.url, table, name="lance_catalog$db$t", location=f"file:///estate/{table}")
     committed = recorded_files.CommittedFiles(

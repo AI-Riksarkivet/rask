@@ -1,31 +1,12 @@
-"""Labels a project defines and attaches to its tables and namespaces, rows of the catalog's database (ADR 0211, ADR 0230).
+"""The labels a project defines, and those its tables and namespaces carry.
 
-A label classifies an object for the people who find and govern it (`pii`, `domain=finance`, `deprecated`). It grants
-nothing, refuses no write and changes no decision any door takes: lance-namespace keeps a namespace's and a table's
-free-form properties, and a label is the project's controlled vocabulary over them, held beside the object.
+A label classifies an object for people, such as `pii` or `domain=finance`. It grants nothing and refuses no write
+(ADR 0211). An object keeps its labels through a rename and in the trash, and they end with its row.
 
-Two tables:
+A label is attached only while the object has a row. A namespace may have none, so give it one first
+(`catalog.api.authz.hierarchy.hold_a_namespace_row`).
 
-- ``rask.label_definitions``: one row per label name of a project, holding the object kinds it applies to (``scope``),
-  how a value is constrained (``kind``: a ``marker`` carries none, ``free_text`` any string, ``enumerated`` one of
-  ``allowed_values``) and who defined it. A child of its project's row, so the project's end deletes it. A definition
-  evolves only in ways that keep every attached label valid: its scope and its allowed values only grow, and its kind
-  never changes.
-- ``rask.labels``: one row per label an object carries, with its value, a child of the object's row in
-  ``rask.governed_objects`` (keyed by the uuid the catalog minted, so a rename keeps its labels) and of its definition's
-  row. The object's end deletes its labels in the transaction that deletes its row, and a definition's delete deletes the
-  labels attached under it, so a name defined again starts with none.
-
-A table's row stands from its create, so a label is attached only while that row stands, read under a key-share lock
-for the attaching transaction; a rename or a drop to the trash keeps the row, and its labels with it. A namespace may hold
-no row until something is kept for it, so the attach writes a bare one, and a namespace that ended while its label was
-being attached would leave that row behind its end. Its door takes the label back when the name no longer holds the
-namespace after the write (:func:`take_back`), and a definition's delete takes back the label of every carrying
-namespace its name no longer holds, the trace of an attach that stopped before it could (:func:`delete_definition`).
-Either takes back only what was written at the row's revision it read, so a namespace dropped and undropped meanwhile
-keeps its label. While the drift repair judges a namespace, its label doors answer 409 (:func:`_require_unjudged`).
-
-Every function runs in the session its caller's one transaction holds.
+Every function runs in its caller's transaction.
 """
 
 import re
@@ -33,9 +14,9 @@ import uuid
 from collections.abc import Sequence
 from typing import Final
 
-from lance_namespace import ConcurrentModificationError, InvalidInputError, NamespaceNotEmptyError, NamespaceNotFoundError, TableNotFoundError
+from lance_namespace import ConcurrentModificationError, InvalidInputError, NamespaceNotEmptyError, TableNotFoundError
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import ColumnElement, and_, exists, func, tuple_
+from sqlalchemy import ColumnElement, and_, func, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -53,9 +34,7 @@ __all__ = [
     "NAME_RE",
     "VALUE_MAX",
     "Attached",
-    "Carrier",
     "LabelledObject",
-    "carrying_namespaces",
     "define",
     "definitions",
     "delete_definition",
@@ -68,58 +47,48 @@ __all__ = [
     "require_displayable",
     "require_name",
     "set_label",
-    "take_back",
 ]
 
-#: A label's name: lower case, so two spellings of one name cannot both be defined; a `.` may group names
-#: (`pii.contact`). `rask` and names under it are the platform's.
-NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}(\.[a-z0-9][a-z0-9_-]{0,62}){0,3}$")
-#: The longest value a free-text or enumerated label holds.
+#: A label's name: up to four parts joined by `.`, such as `pii.contact`. Lower case only, so that a name has one spelling.
+#: It ends in `\Z` because `$` also matches before a final newline, and `rask\n` would not read as the reserved name.
+NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}(\.[a-z0-9][a-z0-9_-]{0,62}){0,3}\Z")
+#: The most characters of a label's value.
 VALUE_MAX: Final = 256
-#: The most carriers a definition's refused delete names.
+#: The most objects that the error of a refused delete names.
 _CARRIERS_NAMED: Final = 5
 
 
 class LabelledObject(BaseModel):
-    """One labelled object a listing found: its key (``<kind>:<uuid>``) and the labels it carries."""
+    """One object of a listing, with its labels."""
 
     model_config = ConfigDict(frozen=True)
 
+    #: The object as `<kind>:<uuid>`, which `labelled` takes as `after`.
     key: str
     labels: ObjectLabelsResponse
 
 
 class Attached(BaseModel):
-    """What an attach wrote: the definition it was judged against, the value the object carries, and the revision of the
-    object's row it was written at, which a take-back of it names."""
+    """The label an object carries after an attach."""
 
     model_config = ConfigDict(frozen=True)
 
     defined: LabelDefinition
     value: str | None
-    revision: int
-
-
-class Carrier(BaseModel):
-    """A standing namespace carrying a label: its uuid, the name its label recorded, and its row's revision when read."""
-
-    model_config = ConfigDict(frozen=True)
-
-    uuid: str
-    name: str
-    revision: int
+    #: False where the object already carried the label with this value.
+    changed: bool
 
 
 def label_object(definition_uuid: str) -> str:
-    """The object a definition's control events name."""
+    """The name of a label's definition in control events."""
     return f"label:{definition_uuid}"
 
 
 def require_name(name: str) -> str:
-    """``name`` if it can name a label.
+    """Answer `name` if it can name a label.
 
     Raises:
-        InvalidInputError: It cannot.
+        InvalidInputError: It does not match `NAME_RE`, or it is `rask` or a name under it, which the platform keeps.
     """
     if not NAME_RE.match(name):
         raise InvalidInputError(f"label name {name!r} must match {NAME_RE.pattern}")
@@ -129,10 +98,10 @@ def require_name(name: str) -> str:
 
 
 def require_displayable(text: str, *, what: str) -> str:
-    """``text``, ``what`` a label holds, if every reader can be shown it as written (`catalog.core.display_text`).
+    """Answer `text` if it can be shown to a reader as it is written. `what` names it in the error.
 
     Raises:
-        InvalidInputError: It holds a control or bidirectional control character, or is not in Unicode NFC.
+        InvalidInputError: It holds a control, bidirectional control or invisible character, or is not in Unicode NFC.
     """
     if (why := why_not_displayable(text)) is not None:
         raise InvalidInputError(f"{what} is refused: {why}")
@@ -149,13 +118,11 @@ def proposed(
     allowed_values: list[str] | None,
     actor: str | None,
 ) -> LabelDefinitionRow:
-    """The definition a caller asks for, judged on its own (its name, its scope, its values against its kind).
+    """Check the definition a caller asks for, without reading the one that stands. Pass the result to `define`.
 
     Raises:
-        InvalidInputError: The name cannot name a label, the scope is empty or repeats a kind, the values do not
-            suit the kind (an ``enumerated`` label names one value at least, each at most ``VALUE_MAX`` characters,
-            and no other kind names any), or the description or a value cannot be shown as written
-            (:func:`require_displayable`).
+        InvalidInputError: The name, scope, description or allowed values are not valid. Only an `enumerated` label has
+            allowed values, and it needs at least one.
     """
     require_name(name)
     if description is not None:
@@ -200,11 +167,7 @@ def _shown(row: LabelDefinitionRow) -> LabelDefinition:
 
 
 def _evolution(stored: LabelDefinitionRow, asked: LabelDefinitionRow) -> dict[str, object]:
-    """The columns ``asked`` changes on ``stored``, in the ways that keep every label already attached valid.
-
-    Raises:
-        InvalidInputError: ``asked`` changes the kind, drops a kind from the scope, or drops an allowed value.
-    """
+    """The columns that `asked` changes; refuses a change that could make a label already attached invalid."""
     if asked.kind != stored.kind:
         raise InvalidInputError(f"label {stored.name!r} is {stored.kind}: a label's kind never changes; define another name")
     if dropped := sorted(set(stored.scope) - set(asked.scope)):
@@ -216,14 +179,15 @@ def _evolution(stored: LabelDefinitionRow, asked: LabelDefinitionRow) -> dict[st
 
 
 async def define(session: AsyncSession, asked: LabelDefinitionRow) -> tuple[LabelDefinition, bool]:
-    """Define ``asked``, or evolve the definition its name holds; the definition that stands and whether this changed it.
+    """Define a label, or change the definition its name already has.
 
-    A definition applied again as it stands changes nothing, so a producer that declares its labels on every reconcile
-    announces only what moved. Two defines of one name at once are ordered by the name's unique key: the second evolves
-    what the first wrote.
+    The kind of a label never changes, and its scope and allowed values only grow, so that attached labels stay valid.
+
+    Returns:
+        The definition as it stands now, and whether this call changed anything.
 
     Raises:
-        InvalidInputError: The evolution would leave an attached label invalid.
+        InvalidInputError: The change is not one of those, or the label was deleted meanwhile.
     """
     created = await session.exec(
         insert(LabelDefinitionRow).values(**asked.model_dump(exclude={"defined_at"})).on_conflict_do_nothing().returning(LabelDefinitionRow)
@@ -246,17 +210,16 @@ async def _definition_row(session: AsyncSession, project: str, name: str, *, for
 
 
 async def definitions(session: AsyncSession, project: str) -> list[LabelDefinition]:
-    """Every label ``project`` defines, by name."""
+    """Every label that `project` defines, ordered by name."""
     found = await session.exec(select(LabelDefinitionRow).where(col(LabelDefinitionRow.project) == project).order_by(col(LabelDefinitionRow.name)))
     return [_shown(row) for row in found.all()]
 
 
 def judged_value(defined: LabelDefinition, *, kind: LabelScope, value: str | None) -> str | None:
-    """``value`` if the label ``defined`` may carry it on an object of ``kind``.
+    """Answer `value` if the label may carry it on an object of `kind`. A `marker` label carries `None`.
 
     Raises:
-        InvalidInputError: The label does not apply to the kind, the value does not suit the label's kind, or it cannot
-            be shown as written (:func:`require_displayable`).
+        InvalidInputError: The label does not apply to such an object, or it may not carry the value.
     """
     if kind not in defined.scope:
         raise InvalidInputError(f"label {defined.name!r} applies to {', '.join(defined.scope)}, not to a {kind}")
@@ -283,18 +246,17 @@ async def set_label(
     value: str | None,
     actor: str | None,
 ) -> Attached:
-    """Attach the label ``name`` of ``project`` with ``value`` to the object, replacing the value it carried; the
-    definition it was judged against, the value it carries, and the revision of the object's row it was written at.
+    """Attach a label to an object, or replace the value it carries.
 
-    The definition is read under a key-share lock, so a delete of it waits for this transaction and then deletes the
-    label with it. A table's row is read under the same lock, so its end waits too; a namespace's row is written if it
-    holds none.
+    A label the object carries with this value keeps who set it and when. Its `object_name` stays too: only a
+    namespace's is ever read (`_named_now`), and a namespace is never renamed.
+
+    The rows of the definition and the object are locked, so neither can be deleted before this transaction ends.
 
     Raises:
-        InvalidInputError: The project defines no such label, or the value does not suit it (:func:`judged_value`).
-        TableNotFoundError: The table's row is gone: the table ended.
-        NamespaceNotFoundError: The namespace's row is gone.
-        ConcurrentModificationError: The drift repair is judging the namespace (:func:`_require_unjudged`).
+        InvalidInputError: The project defines no such label, or the object may not carry it with this value.
+        TableNotFoundError: The table has ended.
+        ConcurrentModificationError: The namespace has no row, or a grant repair has claimed it. Nothing was set.
     """
     held = await session.exec(
         select(LabelDefinitionRow).where(col(LabelDefinitionRow.project) == project, col(LabelDefinitionRow.name) == name).with_for_update(key_share=True)
@@ -304,17 +266,14 @@ async def set_label(
     defined = _shown(defined_row)
     judged = judged_value(defined, kind=kind, value=value)
     key = uuid.UUID(object_uuid)
-    if kind == "namespace":
-        await session.exec(insert(GovernedObjectRow).values(object_uuid=key, kind="namespace").on_conflict_do_nothing())
     standing = await session.exec(
-        select(GovernedObjectRow.revision, GovernedObjectRow.owed_step)
-        .where(col(GovernedObjectRow.object_uuid) == key, col(GovernedObjectRow.kind) == kind)
-        .with_for_update(key_share=True)
+        select(GovernedObjectRow).where(col(GovernedObjectRow.object_uuid) == key, col(GovernedObjectRow.kind) == kind).with_for_update(key_share=True)
     )
     if (row := standing.first()) is None:
-        raise (TableNotFoundError if kind == "table" else NamespaceNotFoundError)(f"{kind} not found: {object_name}")
-    revision, owed = row
-    _require_unjudged(kind, owed, object_name=object_name)
+        if kind == "table":
+            raise TableNotFoundError(f"table not found: {object_name}")
+        raise ConcurrentModificationError(f"namespace {object_name} ended while its label was set; nothing was set")
+    _require_unjudged(kind, row.owed_step, object_name=object_name)
     values = {
         "object_uuid": key,
         "definition": defined_row.id,
@@ -326,57 +285,25 @@ async def set_label(
     }
     written = insert(LabelRow).values(**values)
     replaced = {column: written.excluded[column] for column in ("value", "object_name", "set_by")} | {"set_at": func.clock_timestamp()}
-    await session.exec(written.on_conflict_do_update(index_elements=["object_uuid", "definition"], set_=replaced))
-    return Attached(defined=defined, value=judged, revision=revision)
+    # The database compares the values with the row locked, so of two equal requests at once only one changes the label.
+    differs = col(LabelRow.value).is_distinct_from(written.excluded.value)
+    changed = await session.exec(
+        written.on_conflict_do_update(index_elements=["object_uuid", "definition"], set_=replaced, where=differs).returning(col(LabelRow.definition))
+    )
+    return Attached(defined=defined, value=judged, changed=changed.first() is not None)
 
 
 def _require_unjudged(kind: LabelScope, owed: str | None, *, object_name: str) -> None:
-    """Refuse a label's write on a namespace whose row the drift repair's judgement holds: no label lands on a row its claim
-    wrote, which the claim's withdrawal deletes (``namespace_judgements``). It holds for one request, at most a request's
-    lease, so a retry lands.
-
-    Raises:
-        ConcurrentModificationError: It holds it.
-    """
+    """Refuse to write a label while a grant repair has claimed the namespace's row, since it may delete that row."""
     if kind == "namespace" and owed == namespace_judgements.STEP:
         raise ConcurrentModificationError(f"namespace {object_name} is being judged by the drift repair; retry shortly")
 
 
-async def take_back(session: AsyncSession, *, object_uuid: str, definition_uuid: str, revision: int) -> bool:
-    """Take back the label of the definition ``definition_uuid`` from the namespace ``object_uuid``, which its name no
-    longer holds, and the bare row the attach wrote for it, which holds nothing else: no protection, no drop and no step
-    owed; whether the label was taken back. Only while the row is at ``revision``, the one the attach wrote the label at:
-    a namespace a drop has marked is in the trash, where it keeps its labels for an undrop, and one its undrop restored
-    since is at a later revision and carries its label as a standing namespace does, so its label stays in both."""
-    key = uuid.UUID(object_uuid)
-    as_attached = and_(
-        col(GovernedObjectRow.object_uuid) == key,
-        col(GovernedObjectRow.kind) == "namespace",
-        col(GovernedObjectRow.dropped_at).is_(None),
-        col(GovernedObjectRow.revision) == revision,
-    )
-    taken = await session.exec(
-        delete(LabelRow)
-        .where(col(LabelRow.object_uuid) == key, col(LabelRow.definition) == uuid.UUID(definition_uuid), exists().where(as_attached))
-        .returning(col(LabelRow.definition))
-    )
-    if taken.first() is None:
-        return False
-    bare = and_(
-        as_attached,
-        ~col(GovernedObjectRow.protected),
-        col(GovernedObjectRow.owed_step).is_(None),
-        ~exists().where(col(LabelRow.object_uuid) == key),
-    )
-    await session.exec(delete(GovernedObjectRow).where(bare))
-    return True
-
-
 async def detach(session: AsyncSession, *, project: str, kind: LabelScope, object_uuid: str, object_name: str, name: str) -> bool:
-    """Remove the label ``name`` of ``project`` from the object; whether it carried it.
+    """Remove a label from an object, and answer whether the object carried it.
 
     Raises:
-        ConcurrentModificationError: The drift repair is judging the namespace (:func:`_require_unjudged`).
+        ConcurrentModificationError: A grant repair has claimed the namespace. Retry shortly.
     """
     held = select(GovernedObjectRow.owed_step).where(col(GovernedObjectRow.object_uuid) == uuid.UUID(object_uuid)).with_for_update(key_share=True)
     _require_unjudged(kind, (await session.exec(held)).first(), object_name=object_name)
@@ -388,7 +315,7 @@ async def detach(session: AsyncSession, *, project: str, kind: LabelScope, objec
 
 
 async def labels_of(session: AsyncSession, object_uuid: str) -> dict[str, str | None]:
-    """The labels the object carries, by name, each with its value (``None`` for a marker)."""
+    """The value of each label the object carries, by the label's name. A `marker` label has `None`."""
     found = await session.exec(
         select(LabelDefinitionRow.name, LabelRow.value)
         .join(LabelDefinitionRow, col(LabelDefinitionRow.id) == col(LabelRow.definition))
@@ -399,11 +326,7 @@ async def labels_of(session: AsyncSession, object_uuid: str) -> dict[str, str | 
 
 
 def _scope(kind: str) -> LabelScope:
-    """A label row's kind, which its CHECK holds to the two a label applies to.
-
-    Raises:
-        TypeError: It holds neither.
-    """
+    """Narrow a kind read as text; raises `TypeError` for one that no label applies to."""
     match kind:
         case "table" | "namespace":
             return kind
@@ -412,31 +335,12 @@ def _scope(kind: str) -> LabelScope:
 
 
 def _named_now() -> ColumnElement[str]:
-    """A labelled object's name now: a table's row holds it, and a namespace is named by what its label recorded."""
+    """A labelled object's name. A namespace's row holds none, so its name is the one recorded with the label."""
     return func.coalesce(col(GovernedObjectRow.name), col(LabelRow.object_name))
 
 
-async def carrying_namespaces(session: AsyncSession, project: str, *, name: str) -> list[Carrier]:
-    """Each standing namespace that carries the label ``name`` of ``project``, with the name its label recorded and its
-    row's revision, for its definition's delete to ask whether the name still holds it."""
-    found = await session.exec(
-        select(LabelRow.object_uuid, LabelRow.object_name, GovernedObjectRow.revision)
-        .join(LabelDefinitionRow, col(LabelDefinitionRow.id) == col(LabelRow.definition))
-        .join(GovernedObjectRow, col(GovernedObjectRow.object_uuid) == col(LabelRow.object_uuid))
-        .where(
-            col(LabelDefinitionRow.project) == project,
-            col(LabelDefinitionRow.name) == name,
-            col(LabelRow.kind) == "namespace",
-            col(GovernedObjectRow.dropped_at).is_(None),
-        )
-        .order_by(col(LabelRow.object_uuid))
-    )
-    return [Carrier(uuid=str(object_uuid), name=object_name, revision=revision) for object_uuid, object_name, revision in found.all()]
-
-
 async def _carriers(session: AsyncSession, defined: LabelDefinition) -> list[str]:
-    """The names, as they are now, of the standing objects that carry the label ``defined``, ordered. An object in the
-    trash keeps its labels for an undrop and is addressed by nobody meanwhile, so it does not hold the definition."""
+    """The names of the objects that carry the label, without those in the trash, whose labels nobody can remove."""
     found = await session.exec(
         select(_named_now())
         .select_from(LabelRow)
@@ -447,25 +351,17 @@ async def _carriers(session: AsyncSession, defined: LabelDefinition) -> list[str
     return [str(name) for name in found.all()]
 
 
-async def delete_definition(session: AsyncSession, project: str, *, name: str, ended: Sequence[Carrier] = ()) -> LabelDefinition:
-    """Delete the label ``name`` of ``project`` with every label attached under it, once no standing object carries it;
-    the definition deleted. Its row is locked first, so a label attached at the same time is either counted or refused.
-
-    ``ended`` names the namespaces among its carriers (:func:`carrying_namespaces`) that their names no longer hold: an
-    attach that stopped before it could take its label back left it on a namespace that ended, which nobody can address to
-    remove it, so it is taken back here before the carriers are counted, at the revision the carrier was read at
-    (:func:`take_back`).
+async def delete_definition(session: AsyncSession, project: str, *, name: str) -> LabelDefinition:
+    """Delete a label's definition, and answer it. Objects in the trash lose the label.
 
     Raises:
         LabelNotFoundError: The project defines no such label.
-        NamespaceNotEmptyError: A standing object carries it, each named as it is named now.
+        NamespaceNotEmptyError: An object outside the trash carries the label.
     """
     row = await _definition_row(session, project, name, for_update=True)
     if row is None:
         raise LabelNotFoundError(f"label not found: {name}")
     deleted = _shown(row)
-    for carrier in ended:
-        await take_back(session, object_uuid=carrier.uuid, definition_uuid=deleted.uuid, revision=carrier.revision)
     if carried := await _carriers(session, deleted):
         named = ", ".join(carried[:_CARRIERS_NAMED])
         raise NamespaceNotEmptyError(f"label {name!r} is attached to {len(carried)} object(s) ({named}); remove it from each first")
@@ -474,11 +370,7 @@ async def delete_definition(session: AsyncSession, project: str, *, name: str, e
 
 
 def _listing_key(token: str) -> tuple[LabelScope, uuid.UUID]:
-    """The kind and uuid a listing's page token names (``<kind>:<uuid>``).
-
-    Raises:
-        InvalidInputError: It names no labelled object's key.
-    """
+    """Read a `LabelledObject.key`; raises `InvalidInputError` for a text that is not one."""
     kind, _, object_uuid = token.partition(":")
     try:
         return _scope(kind), uuid.UUID(object_uuid)
@@ -487,9 +379,13 @@ def _listing_key(token: str) -> tuple[LabelScope, uuid.UUID]:
 
 
 async def labelled(session: AsyncSession, project: str, *, label: str | None, after: str | None, size: int) -> Sequence[LabelledObject]:
-    """Up to ``size`` of ``project``'s standing labelled objects after the key ``after``, in the order of their kinds and
-    uuids, each with every label it carries; with ``label``, only those carrying it. A keyset read on the project's own
-    rows (``labels_listing``)."""
+    """At most `size` labelled objects of a project past the key `after`, ordered by kind and uuid, without the trash.
+
+    With `label`, only the objects that carry it. Each object comes with all its labels.
+
+    Raises:
+        InvalidInputError: `after` is not a `LabelledObject.key`.
+    """
     standing = and_(col(GovernedObjectRow.object_uuid) == col(LabelRow.object_uuid), col(GovernedObjectRow.dropped_at).is_(None))
     objects = (
         select(LabelRow.kind, LabelRow.object_uuid, func.max(_named_now()))
@@ -511,7 +407,7 @@ async def labelled(session: AsyncSession, project: str, *, label: str | None, af
         objects = objects.where(col(LabelRow.object_uuid).in_(carrying))
     page = (await session.exec(objects)).all()
     if not page:
-        return []
+        return list[LabelledObject]()
     labels = await session.exec(
         select(LabelRow.object_uuid, LabelDefinitionRow.name, LabelRow.value)
         .join(LabelDefinitionRow, col(LabelDefinitionRow.id) == col(LabelRow.definition))

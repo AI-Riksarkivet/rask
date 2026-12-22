@@ -1,24 +1,8 @@
-"""Announcements filed before the change they announce ([[LH-576]], ADR 0205): what each says, and the evidence that
-shows its change landed.
+"""What a door files before a change it will announce: the announcement, and the evidence that the change landed.
 
-A door that changes state and tells people about it (a grant added or revoked, a role or a project ended, a table
-declared, registered, renamed, dropped or deregistered) announces only after its change, so a change that did not
-happen is never announced. So the door files its announcements first, as ``intended`` rows of the catalog's events owed
-(`catalog.services.events_owed`, ADR 0230 §7), each carrying a :class:`Filed`: the evidence that shows its change
-landed, the object the change is made on, and what makes it one event with another request's. It makes its change, and
-marks each owed as it sends it.
-
-A filing its door left (it failed, or its process died) is judged by the catalog's relay of events owed once
-:data:`LEASE` has passed since the filing, its door having stopped: each announcement goes out only where the store shows
-its change landed (its :data:`Evidence`), as the event the door built, so one the door sent already arrives again under
-its own id (a control event's ``event_id``, a marker's run derived from the time the door fixed) and its reader
-recognises it.
-
-The store shows a change landed, never whose request landed it: a request that failed before its change landed leaves
-a filing a retry's change satisfies, and one that failed after it leaves a filing a retry announces again. So a door
-reads what is filed on its object before it files, and announces each change an earlier request filed under the id that
-request filed it with (:func:`identity`, :func:`reusing`): the retry, the earlier request and the relay then send one
-event, and its reader keeps the copy that reaches it first.
+If the door stops before it announces, the relay of events owed reads the evidence once the lease has passed, and sends the
+announcement only if the change landed. The evidence shows that a change landed, not which request made it. So a retry
+reuses the event id an earlier request filed for the same change, and a reader can drop the repeat by its id.
 """
 
 import json
@@ -33,16 +17,16 @@ from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids
 
 
-#: How long a filing belongs to the door that filed it. A request runs at most the request deadline, so past this the
-#: door has stopped and what it filed is the store's to decide.
+#: How long a filing belongs to its door. No request runs this long, so past it the door has stopped.
 LEASE = request_lease.LEASE
 
 
 class _Evidence(BaseModel):
-    """What a filing says the store shows once its change landed. Read exactly or not at all: a field the code does not
-    know (one an earlier shape carried, ``held`` on a name's evidence) may reverse what the evidence means, so a filing
-    whose evidence the code cannot read exactly is never judged: the relay sends nothing of it, and removes it once it
-    has stood past its lease, counted in ``catalog.events_owed.filings_unreadable``."""
+    """What the store shows once a change has landed.
+
+    Unknown fields are refused because one may reverse what the evidence means. The relay sends nothing for a filing it
+    cannot read, removes it once its lease has passed, and counts it in `catalog.events_owed.filings_unreadable`.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -57,7 +41,11 @@ class TupleGone(_Evidence):
 
 
 class TupleHeld(_Evidence):
-    """A grant landed: OpenFGA holds the tuple."""
+    """A grant landed: OpenFGA holds the tuple as it was asked, for good or under a condition.
+
+    The condition is read from the filed event (`extra.condition` and `extra.condition_context`). Do not add it as a field
+    here: during an upgrade the older pods would refuse the field and delete the filing.
+    """
 
     kind: Literal["tuple_held"] = "tuple_held"
     user: str
@@ -66,49 +54,39 @@ class TupleHeld(_Evidence):
 
 
 class NameResolves(_Evidence):
-    """A table's name resolves to the table ``uuid`` names: a declare, a register, a rename or an undrop landed when the
-    name names it. A create landed when it names it ``written`` (holding a version, where a table only declared holds
-    none) and the table's first version is its ``attempt``'s: a table declared under the name is written by whichever
-    request writes it first, and only that one's create happened."""
+    """A declare, register, rename, undrop or create landed: the name `segments` leads to the table `uuid`.
+
+    For a create the table must also be `written`, its first version made by this `attempt`: several requests may try to
+    write a declared table, and only the one that wrote it first created it.
+    """
 
     kind: Literal["name_resolves"] = "name_resolves"
     segments: list[str]
     uuid: str
+    #: Whether the table must hold a version. A table that is only declared holds none.
     written: bool = False
-    #: The create's attempt, which its first version carries as ``rask.create_attempt``.
+    #: The create's attempt, which the first version carries as `rask.create_attempt`.
     attempt: str | None = None
 
 
 class Unregistered(_Evidence):
-    """The table ``uuid`` names is registered under no name, and no recoverable drop keeps it: it resolves neither at
-    ``segments``, the name its door retired it from, nor at the name the claim on its ``location`` holds it under now,
-    and its row is not one a recoverable drop marked. A destroying drop, a deregister and a cascade's destroying of a
-    table landed so.
+    """A destroying drop or a deregister landed: the table `uuid` has no name any more and is not in the trash.
 
-    Evidence about the table, never about a name alone: a rename hands the location's claim to the table's new name, so
-    a table renamed since a door that never reached it is registered still, and nothing is announced of it. A table a
-    recoverable drop keeps was retired by that drop, whose own evidence is its mark (``TrashedUnder``), so a door that
-    retires a table out of governance is not judged to have done it; a residue row a destroying drop leaves on bytes the
-    purge has yet to delete keeps no table.
-
-    ITS LIMIT. The store cannot tell which actor retired a table: once this door died, another actor's deregister or
-    destroying drop satisfies the evidence too, and this door's event is sent as well, under its own ids (a dead
-    deregister followed by another's destroying drop yields a ``table_deregistered`` for a table that was dropped). A
-    filing whose evidence the code cannot read exactly is removed unread by the relay once past its lease, with an ERROR
-    line and a counter as its trace.
+    Both `segments` and the name the row of `location` holds now are looked up, since a rename since the filing moves the
+    name and leaves the table registered. If the door died and somebody else then removed the table, the evidence holds
+    too, and this door's event is sent beside theirs: a `table_deregistered` for a table that was in fact dropped.
     """
 
     kind: Literal["unregistered"] = "unregistered"
     segments: list[str]
-    #: ``None`` for a table no row identifies ([[LH-534]]): it is unregistered once its name no longer leads to
-    #: ``location`` and no row holds the location, a row of a door's step there included.
+    #: `None` for a table with no uuid. It is unregistered once its name does not lead to `location` and no row, not even
+    #: one of an unfinished door, holds the location.
     uuid: str | None
     location: str
 
 
 class NamespaceResolves(_Evidence):
-    """A namespace's name resolves to the namespace ``uuid`` names (``held``), or no longer does: a namespace's drop
-    landed when its name names no namespace or another one."""
+    """The name `segments` leads to the namespace `uuid`, or with `held` false does not: a drop landed."""
 
     kind: Literal["namespace_resolves"] = "namespace_resolves"
     segments: list[str]
@@ -117,80 +95,74 @@ class NamespaceResolves(_Evidence):
 
 
 class RefAt(_Evidence):
-    """A ref of the table whose dataset is at ``location``, read afresh from the dataset's own refs (``_refs/tags``,
-    ``_refs/branches``; `lance_docs/lance/format/table/branch_tag.md`): with no ``version``, the tag or branch ``name``
-    created at or after ``since`` (the tag's ``createdAt``, which an update keeps, the branch's ``createAt``, which Lance
-    stamps as the catalog's own process writes the ref), so a create stands landed through a later move of the tag; with
-    a ``version``, the tag naming ``version`` of ``branch``, moved at or after ``since`` (its ``updatedAt``); or, with
-    ``gone``, no ref of that name stands, or none of the incarnation ``identifier`` names (a tag's ``createdAt``, a
-    branch's ``branch_identifier``), so a ref created again under the name after the delete leaves the delete landed. A
-    create, an update or a delete of a tag or a branch landed so.
+    """A create, update or delete of a tag or a branch landed, as the refs of the dataset at `location` show.
 
-    ITS LIMIT, as ``Unregistered``'s: the store cannot tell who deleted a ref, so once this door died another request's
-    delete of the same ref satisfies ``gone`` too, and both deletes are announced.
+    With neither `gone` nor `version` it is a create: the ref exists and was created at or after `since`. With a `version` it
+    is an update: the tag points at that version of `branch`, and was moved at or after `since`. If the door died and
+    somebody else then deleted the same ref, `gone` holds too, and both deletes are announced.
     """
 
     kind: Literal["ref_at"] = "ref_at"
     location: str
     ref: Literal["tag", "branch"]
     name: str
+    #: The change is a delete.
     gone: bool = False
     since: datetime | None = None
     branch: str | None = None
     version: int | None = None
+    #: For a delete, which ref of that name it was: a tag's `createdAt` or a branch's `branch_identifier`. One created
+    #: again under the name since does not hide the delete.
     identifier: str | None = None
 
 
 class NamespaceCreated(_Evidence):
-    """A namespace's create landed: its name resolves to the namespace ``uuid`` names, the one its door minted, and the
-    name's parent is ``parent``, the object the door was authorized on and wrote the namespace's ``parent`` edge to.
+    """A namespace's create landed: its name leads to the namespace `uuid`, and its parent is still `parent`.
 
-    The one evidence whose judge completes its change as it finds it landed: the create ends by naming the namespace a
-    child of its parent, the tuple that confers sight of the parent on whoever holds a rung beneath it, which a door
-    stopped after its write never wrote. The judge writes it as ``actor`` (an edge already there is kept), so the relay
-    and a keyed resend each end a stopped create whole, and the namespace's event goes out only once it is. A namespace
-    whose name's parent is another object than ``parent`` (dropped and created again around the create) is not judged
-    landed, so no edge confers sight of a parent the create was never authorized on.
+    Whoever judges this also finishes the create: it writes the `parent` tuple, which a door that stopped early never wrote,
+    before the event goes out. A parent that was dropped and created again does not match, so the tuple can never give
+    sight of a parent the create was not authorized on.
     """
 
     kind: Literal["namespace_created"] = "namespace_created"
     segments: list[str]
     uuid: str
-    #: ``None`` where the door found no parent to name (authorization off, with a backend that keeps none).
+    #: The OpenFGA object the door was authorized on. `None` when authorization is off and the backend names no parent.
     parent: str | None
+    #: Who the `parent` tuple is written for.
     actor: str
 
 
 class ProjectStands(_Evidence):
-    """A project's create landed: the catalog's database holds the project's row."""
+    """A project's create landed: the database holds its row."""
 
     kind: Literal["project_stands"] = "project_stands"
     project: str
 
 
 class ProjectGone(_Evidence):
-    """A project's delete landed: the catalog's database holds no row of the project."""
+    """A project's delete landed: the database holds no row of it."""
 
     kind: Literal["project_gone"] = "project_gone"
     project: str
 
 
 class WarehouseEnded(_Evidence):
-    """A warehouse's delete landed: no warehouse of the id stands, its row removed or kept as a deleted warehouse's."""
+    """A warehouse's delete landed: its row is gone, or marks it deleted."""
 
     kind: Literal["warehouse_ended"] = "warehouse_ended"
     warehouse: str
 
 
 class PrincipalRecorded(_Evidence):
-    """A principal's offboarding landed: the catalog's database holds its deletion record."""
+    """A principal's offboarding landed: the database holds the record of its deletion."""
 
     kind: Literal["principal_recorded"] = "principal_recorded"
     principal: str
 
 
 class RoleEnded(_Evidence):
-    """A role's end landed: ``project`` no longer holds the role standing."""
+    """A role's end landed: `project` has no such role."""
 
     kind: Literal["role_ended"] = "role_ended"
     project: str
@@ -198,10 +170,10 @@ class RoleEnded(_Evidence):
 
 
 class TrashedUnder(_Evidence):
-    """A recoverable drop of the table ``uuid`` names landed: the table's row is marked dropped by the drop that minted
-    ``attempt`` (``lakehouse.records.trash.TrashRecord.drop``). The mark is the drop, which the catalog completes where
-    its door stops (ADR 0230 §1). Evidence about the table and this drop, never about a name: a name stops naming a
-    table its drop never reached once a rename moves it."""
+    """A recoverable drop landed: the row of the table `uuid` is marked dropped by this `attempt`.
+
+    The table's name is no evidence of it, since a rename takes the name away from a table that was never dropped.
+    """
 
     kind: Literal["trashed_under"] = "trashed_under"
     uuid: str
@@ -227,7 +199,7 @@ type Evidence = Annotated[
 
 
 class ControlMessage(BaseModel):
-    """A control event, built by its door before the change, so every send of it carries its ``event_id``."""
+    """A control event. Every send of it carries the same `event_id`."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -236,7 +208,7 @@ class ControlMessage(BaseModel):
 
 
 class LineageMarker(BaseModel):
-    """A table's lifecycle marker on the lineage lane, as its door emits it (``catalog.core.lineage_emit.emit_write_event``)."""
+    """A lineage event for a change to a table as a whole, such as a rename or a drop."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -247,11 +219,9 @@ class LineageMarker(BaseModel):
     uuids: DatasetUuids
     source_uri: str | None = None
     renamed_from: list[str] | None = None
-    #: The person a service made the change for, as the door's request claimed it (``x-lance-originator``), so the relay
-    #: names them as the door would have.
+    #: The person a service made the change for, as the request claimed in `x-lance-originator`.
     originator: str | None = None
-    #: When the door announced the change, fixed at its filing: the marker's run id is derived from it, so the door's
-    #: emit and the relay's are one run (``catalog.core.commit_ids.lifecycle_run_id``).
+    #: Fixed when the marker is filed. The run id derives from it, so the door and the relay send one run.
     event_time: str
 
 
@@ -259,7 +229,7 @@ type Message = Annotated[ControlMessage | LineageMarker, Field(discriminator="la
 
 
 class Announcement(BaseModel):
-    """One message, sent once the store shows its change landed."""
+    """One message, to send only once its evidence holds."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -268,10 +238,7 @@ class Announcement(BaseModel):
 
 
 def unidentified_table_deregistered(segments: list[str], *, location: str, actor: str | None) -> Announcement:
-    """What a door that detaches a table no uuid identifies files before its detach ([[LH-534]]): ``table_deregistered``,
-    naming the table by name (``table:<name>``), since no uuid object exists to name it by, and landed once the name
-    leads to ``location`` no more and no row holds the location. The estate admin's deregister and every cascade that
-    detaches such a table file this one announcement, so a follower of the control lane reads them alike."""
+    """The `table_deregistered` announcement of a table that has no uuid. The event names it `table:<name>` instead."""
     canonical = fga_ids.canonical_object_id(segments)
     event = CatalogControlEvent(
         action="table_deregistered",
@@ -285,18 +252,20 @@ def unidentified_table_deregistered(segments: list[str], *, location: str, actor
 
 
 def identity(announcement: Announcement) -> str:
-    """What makes two filed announcements one event: the same change (its evidence), told on the same lane as the same
-    action, and on the lineage lane by the same author, since lineage binds a run to the first author it records for it.
-    A control event's reader keeps the first copy of an id, whoever it names as the actor."""
+    """A key that is equal for two announcements that are one event: the same evidence, lane and action.
+
+    On the lineage lane the author must be the same too, because a run belongs to the first author recorded for it.
+    """
     message = announcement.message
     told = (message.event.action,) if isinstance(message, ControlMessage) else (message.operation, message.author)
     return json.dumps([announcement.evidence.model_dump(mode="json"), message.lane, *told], sort_keys=True)
 
 
 def reusing(current: Announcement, *, event_id: str, event_time: str | None) -> Announcement:
-    """``current`` as one event with what an earlier request filed for the same change (:func:`identity`): a control event
-    as ``current`` tells it under the earlier ``event_id``, a marker at the earlier ``event_time``, which its run id, and
-    so its event's id, derive from."""
+    """`current` under the id of the event an earlier request filed for the same change.
+
+    A control event takes the earlier `event_id`. A marker takes the earlier `event_time`, which its id derives from.
+    """
     message = current.message
     if isinstance(message, ControlMessage):
         return current.model_copy(update={"message": ControlMessage(event=message.event.model_copy(update={"event_id": event_id}))})
@@ -306,16 +275,15 @@ def reusing(current: Announcement, *, event_id: str, event_time: str | None) -> 
 
 
 class Filed(BaseModel):
-    """What an ``intended`` row carries as its evidence: the door that filed it, the object its change is made on, the
-    evidence its judge reads, and what makes it one event with another filing's (:func:`identity`). Read exactly or not at
-    all, as :class:`_Evidence` is."""
+    """What an `intended` row of `rask.events_owed` holds as its evidence. Unknown fields are refused, as in `_Evidence`."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     door: str
+    #: The object the change is made on.
     target: str
     identity: str
     evidence: Evidence
-    #: Filed where its lane is off: judged like any filing, so a change its judge ends is ended whatever the lane's switch
-    #: says, and then deleted, never published.
+    #: The lane is switched off. The filing is still judged, because judging one may finish its change, and then deleted
+    #: instead of sent.
     silent: bool = False

@@ -1,9 +1,4 @@
-"""A lakehouse app reports how much of its request thread pool is in use.
-
-Every blocking call a door makes runs on the serving loop's bounded thread pool, so a pool with every thread held
-queues requests with no error anywhere. `build_service_app` reports the pool of the loop it serves on
-(`lakehouse.service_app.thread_pool`); the gauges are read through an OpenTelemetry reader, as the Collector reads them.
-"""
+"""A lakehouse app reports how much of its request thread pool is in use: with every thread held, requests queue and nothing errors."""
 
 import logging
 from collections.abc import AsyncGenerator
@@ -43,8 +38,7 @@ async def _ready(_request: Request) -> Readiness:
 )
 def test_a_blocking_door_is_counted_as_a_busy_thread_while_it_runs(request_threads: int | None, limit: float, monkeypatch: pytest.MonkeyPatch) -> None:
     reader = InMemoryMetricReader()
-    monkeypatch.setattr(thread_pool, "_meter", MeterProvider(metric_readers=[reader]).get_meter("lance.app"))
-    monkeypatch.setattr(thread_pool, "_registered", False)
+    monkeypatch.setattr(thread_pool, "_gauges", thread_pool.ThreadPoolGauges(MeterProvider(metric_readers=[reader]).get_meter("lance.app")))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:

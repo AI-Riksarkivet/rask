@@ -1,9 +1,7 @@
-"""The live suites' own store identity, as a client outside the catalog's doors reaches the store ([[XC-081]]).
+"""The live suites' own identity at the object store, for what a suite reads or writes outside the catalog's doors.
 
-The runner mints a TokenRequest for `rask-e2e-suites` (`Credential.STORE_TOKEN`), and the store's STS exchanges it for a
-session under the policy `deploy/values-e2e-suites.yaml` declares: every bucket's listing, and writes on the suites'
-scratch prefixes only. So no suite holds the store's root pair, and the store refuses what that policy does
-not grant.
+The store's STS exchanges the run's token for a session under the policy `deploy/values-e2e-suites.yaml` declares, which
+lets it list every bucket and write under the suites' scratch prefixes only.
 """
 
 from credentials import Credential, credential
@@ -18,9 +16,9 @@ _ROLE = "arn:aws:iam::000000000000:role/rask-e2e-suites"
 
 
 def store_options(endpoint: str) -> StorageOptions:
-    """An hour's session of the suites' own identity at the store ``endpoint``, as Lance, pyarrow and boto3 read it.
+    """A new one-hour session of the suites' identity at the store `endpoint`.
 
-    Exchanged per call: one session for a whole run would outlive its hour on a long one and refuse the later reads.
+    Ask again for each use, since a long run outlasts the hour.
     """
     token = credential(Credential.STORE_TOKEN)
     assert endpoint and token, "set the store's endpoint and the run's store-token credential: this reads or writes the store itself"

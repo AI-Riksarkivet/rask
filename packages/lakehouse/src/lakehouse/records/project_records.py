@@ -1,13 +1,9 @@
-"""The project registry: one row of ``rask.projects`` a tenant, in the catalog's database (ADR 0230).
-
-A tenant exists while its row stands. The catalog owns the writes (``catalog.services.projects``); the row and its read
-live here because maintenance reads the projects too, for its drift report and its tenancy rebuild.
-"""
+"""The projects, as rows of `rask.projects` in the catalog's database. Only the catalog writes them."""
 
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import Boolean, Column, DateTime, Text, false, func
+from sqlalchemy import Boolean, Column, DateTime, Index, Text, false, func
 from sqlmodel import Field as RowField
 from sqlmodel import SQLModel, col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -19,27 +15,27 @@ __all__ = ["ProjectRecord", "ProjectRow", "project_record", "standing_projects"]
 
 
 class ProjectRow(SQLModel, table=True):
-    """A tenant as the catalog's database keeps it, shaped as revision 0005 creates it."""
+    """A project's row."""
 
     __tablename__ = "projects"
-    __table_args__ = ({"schema": SCHEMA},)
+    __table_args__ = (Index("projects_listing", "created_at", "id"), {"schema": SCHEMA})
 
-    id: str = RowField(sa_column=Column(Text, primary_key=True))
+    id: str = RowField(sa_column=Column(Text(collation="C"), primary_key=True))
     created_at: datetime = RowField(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
     created_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
     protected: bool = RowField(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
     protected_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
-    #: Who owns the project's declaration (``git``); ``None``, its own doors do.
+    #: `git` where the project is declared in git, or `None` where it is managed through the API.
     managed_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
-    #: The principal key of the caller who started the project's delete, while that delete is unfinished ([[LH-576]]).
+    #: The principal who started the project's delete, until the delete is finished.
     deleting_by: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
-    #: The one attempt running the delete, and since when: another delete takes it over only past the lease.
+    #: The attempt that runs the delete, and since when. Another one can take over after the lease.
     deleting_attempt: str | None = RowField(default=None, sa_column=Column(Text, nullable=True))
     deleting_since: datetime | None = RowField(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
 
 class ProjectRecord(BaseModel):
-    """A tenant as its row holds it."""
+    """A project."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -49,7 +45,7 @@ class ProjectRecord(BaseModel):
     protected: bool = False
     protected_by: str | None = None
     managed_by: str | None = None
-    #: From the start of its delete until the delete finishes the project is absent to every door but that delete.
+    #: Set while the project is being deleted. Every request but that delete must then treat the project as absent.
     deleting_by: str | None = None
 
     @property
@@ -59,10 +55,10 @@ class ProjectRecord(BaseModel):
 
 
 def project_record(row: ProjectRow) -> ProjectRecord:
-    """The tenant ``row`` keeps, as every reader reads it."""
+    """The project a row holds."""
     return ProjectRecord.model_validate(row.model_dump())
 
 
 async def standing_projects(session: AsyncSession) -> list[ProjectRecord]:
-    """Every project the registry holds, by id, those being deleted among them."""
+    """Every project by id, including those being deleted."""
     return [project_record(row) for row in await session.exec(select(ProjectRow).order_by(col(ProjectRow.id)))]

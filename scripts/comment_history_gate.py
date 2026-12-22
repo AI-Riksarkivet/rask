@@ -1,63 +1,10 @@
-"""FORWARD gate for the comment rule recorded in `docs/adr/0044-comments-carry-rationale-and-provenance-never-a-changelog.md` § "Comments carry rationale and
-provenance, never a changelog of the prose (2026-08-30, owner ruling)".
+"""Refuse an added comment whose subject is an earlier comment ("this docstring used to say").
 
-WHY THIS EXISTS, AND WHY IT IS DIFF-AWARE
-=========================================
-The rule sorts module prose into three kinds: RATIONALE (why the shape is load-bearing) stays,
-PROVENANCE (a dated measurement, a named pin) keeps its measurement, and HISTORY-OF-THE-PROSE — a
-comment whose subject is a previous comment — is banned. The owner scoped the ban FORWARD ONLY: the
-prose already written is left alone, because a retroactive drain is a large unreviewable diff whose
-most likely casualty is the measurements the prose exists to preserve.
+It judges added lines only, and about one match in twenty is wrong, mostly on prose that quotes text a user sees. A
+comment that tells the code's history passes, because no pattern tells it from a reason: that is left to review
+(`docs/adr/0044-comments-carry-rationale-and-provenance-never-a-changelog.md`).
 
-That scoping decides the gate's shape. A whole-tree lint would be red on its first run against prose
-nobody is allowed to change, and a gate that is red by construction is a gate everyone learns to
-ignore — strictly worse than no gate. So this checks ADDED lines only, against the base the change is
-measured from, and is green at HEAD by construction rather than by luck.
-
-WHAT IT CAN AND CANNOT SEPARATE — read this before trusting a green run
-======================================================================
-It fires ONLY on prose whose subject is PROSE: "this docstring used to say", "the comment above
-claimed", "this line no longer says". That form carries no information about the code at all — strip
-it and nothing about the behaviour becomes unknowable — which is what makes it mechanically safe to
-ban.
-
-It deliberately does NOT try to catch the rest of kind (3), a changelog of past *code* decisions,
-because that is not separable from rationale by any pattern over the text. Both halves of this pair
-are history:
-
-    # The old order — validate every job, then sort — built a list of every job before the cap.   KEEP
-    # Sorting moved above validation on 2026-08-12 when the profile came back.                    BAN
-
-The first uses a past shape to explain why the present one is load-bearing (kind 1, and deleting it
-would delete the reason). The second narrates the diff. Nothing in the wording tells them apart; only
-a reader can. Those are left to review, and the rule doc says so. This gate is therefore a floor, not
-a proof of conformance: passing it does not mean a comment obeys the rule.
-
-MEASURED PRECISION (2026-08-30, `--report` over every tracked gated file)
-========================================================================
-53 lines in the tree match, and the precision claim here has already been corrected once — the
-first version said "52 are genuine. ONE is a false positive", which an adversarial re-read of all 53
-refuted. AT LEAST TWO are false positives, and a third is right for the wrong reason:
-
-* a console component's error banner "threw away the only sentence that said what was actually
-  wrong", where `sentence` means the server's problem+json detail, not a comment.
-* a browser test's "the panel no longer advertises the routes it gave up" is a present-tense statement
-  of what the test ASSERTS about the UI. Nothing in it narrates prose; `no longer` alone carried the match.
-* a suite's "This used to say 'demo'" is history, so flagging it is defensible, but its subject is a
-  FIXTURE LITERAL. The gate reports it as "a comment whose subject is a previous comment", and that
-  reason is false.
-
-(The three files left the repository with the clients that held them; git holds them at `64ef118a9`.)
-
-So budget the error rate at ROUGHLY ONE IN TWENTY, not one in fifty, concentrated on prose that quotes
-or describes user-visible TEXT — and treat even that as a floor rather than a measurement, because
-sorting kind-(3) history from kind-(1) rationale is the reader's judgement the gate explicitly cannot
-make. That is the whole reason this is forward-only and advisory: it is a floor under the rule, never
-a proof of conformance. None of the three is worth fixing by narrowing the pattern — each narrowing
-overfits to one site, and forward-only the gate never reads these lines again.
-
-USAGE
-=====
+Usage:
     uv run python scripts/comment_history_gate.py --staged        # pre-commit (prek.toml)
     uv run python scripts/comment_history_gate.py --base origin/main
     uv run python scripts/comment_history_gate.py --diff changes.diff     # a tree with no .git (CI's Dagger lane)
@@ -80,12 +27,9 @@ from pydantic import BaseModel, Field
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-#: The rule's single home. Cited in every finding so the gate never becomes the only statement of it.
 RULE_DOC = "docs/adr/0044-comments-carry-rationale-and-provenance-never-a-changelog.md"
 
-#: These two files MUST contain the banned phrasings — one defines them, the other is the test that
-#: proves they are caught. There is no per-line pragma on purpose: an escape hatch on a gate this
-#: narrow would be used instead of the rewrite it is asking for.
+#: The gate and its test hold the banned phrasings.
 EXEMPT_PATHS = frozenset(
     {
         "scripts/comment_history_gate.py",
@@ -93,63 +37,44 @@ EXEMPT_PATHS = frozenset(
     }
 )
 
-#: Python is checked exactly (tokenize tells us which lines are comment or docstring). The others are
-#: checked with a line-prefix heuristic — see `_prose_lines_by_prefix`: the C-family by `//`, `*` and
-#: `<!--`, the shell, YAML, TOML, the Makefile and the dockerfiles by `#`. Markdown is NOT here: the
-#: rule governs module prose, and docs legitimately keep a trail (docs/adr/ carries superseded
-#: reasoning under its own heading).
+#: Python is tokenized; the rest is judged by how a line begins (`_prose_lines_by_prefix`). Markdown is left out: a doc may
+#: keep its history.
 PYTHON_SUFFIXES = frozenset({".py", ".pyi"})
 PREFIX_COMMENT_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".mjs", ".cjs", ".svelte", ".go"})
 HASH_COMMENT_SUFFIXES = frozenset({".sh", ".yaml", ".yml", ".toml", ".dockerfile", ".fga"})
 HASH_COMMENT_NAMES = frozenset({"Makefile", "Dockerfile", ".importlinter"})
 
-#: Directories whose contents are not ours to gate.
 SKIP_DIR_PARTS = frozenset({".venv", "node_modules", "__pycache__", ".svelte-kit", "dist", "build", ".turbo", "third_party", "site"})
 
 
 class Band(BaseModel):
-    """One banned phrasing family, with the reason it is safe to ban mechanically."""
+    """One family of banned phrasings, with the reason a finding prints."""
 
     name: str
     regex: str
     why: str
 
 
-#: THE PRECISION RULE, and the whole reason the band table looks the way it does: a verb that CODE can
-#: also perform is not admissible on its own. `read`, `call`, `describe`, `tell`, `name` and `assert`
-#: all have a code reading — "routes.py used to read get_settings()", "the four surfaces that used to
-#: read once on mount" — and measured over the tree on 2026-08-30 those six verbs account for every
-#: false positive the band table produces without this rule. So a band fires only where the SUBJECT is
-#: unmistakably text: either a prose noun stands right before the verb, or the verb is one only text
-#: can perform.
-#:
-#: The asymmetry is deliberate. A false NEGATIVE costs one comment that slips through a gate the rule
-#: doc already calls a floor. A false POSITIVE blocks a commit over correct prose, and the next thing
-#: that happens is `--no-verify`.
+# A band matches only where the subject is text: a prose noun stands before the verb, or only text can do what the verb says.
+# Code also reads, describes and asserts ("routes.py used to read get_settings()"). A comment that slips through costs less
+# than a commit refused over correct prose.
 
-#: Nouns that name the text itself and never the program. `test`, `file`, `module` and `text` are
-#: deliberately ABSENT — all four name code as readily as prose.
+#: `test`, `file`, `module` and `text` also name code, so they are left out.
 _PROSE_NOUN = r"(?:docstring|doc-string|comment|line|bullet|sentence|paragraph|wording|phrasing|prose|caption|heading|blurb)s?"
 
-#: Between the article and the prose noun: up to two words, apostrophes and backticks included, because
-#: "the reader's docstring" and "the ``load`` docstring" are the shapes this actually meets.
+#: Up to two words between the article and the noun: "the reader's docstring", "the `load` docstring".
 _NOUN_GAP = r"(?:[\w'`\u2019-]+\s+){0,2}"
 
-#: Verbs only text performs — admissible with ANY subject. This list is the gate's whole recall budget:
-#: adding a polysemous verb buys one more catch and an unknown number of false positives.
+#: Verbs only text performs, matched with any subject. A verb code can also perform belongs in the next list.
 _TEXT_ONLY = "say|says|said|claim|claims|claimed|imply|implies|implied|advertise|advertises|advertised|cite|cites|cited|mention|mentions|mentioned"
 
-#: Verbs admissible ONLY when a prose noun has already fixed the subject as text. Each one reads as a
-#: code verb when the subject is a module ("the loader reads the settings"), which is why they may
-#: never be matched bare.
+#: Verbs matched only after a prose noun.
 _NEEDS_A_PROSE_SUBJECT = "read|reads|state|states|stated|promise|promises|promised|describe|describes|described|assert|asserts|asserted"
 
 _TEXT_ONLY_VERB = rf"(?:{_TEXT_ONLY})"
 _SAYING_VERB = rf"(?:{_TEXT_ONLY}|{_NEEDS_A_PROSE_SUBJECT})"
 
-#: The gap between the noun and its verb may not cross a clause boundary — no comma, semicolon, dash or
-#: full stop. Unbounded, the matcher steps from "the comment" over "explaining why it" and lands on a
-#: verb whose subject is the CODE, which is how a correct comment gets reported.
+#: The gap between the noun and its verb stays inside one clause. Past it the verb's subject may be the code.
 _TIGHT = r"[^.,;:\n\u2014-]{0,24}?"
 
 BANDS: tuple[Band, ...] = (
@@ -159,10 +84,7 @@ BANDS: tuple[Band, ...] = (
         why="A comment whose subject is a previous comment. Deleting it loses nothing about the code.",
     ),
     Band(
-        # A bare past-tense saying verb is not sufficient: "the Ray copy's docstring said so outright"
-        # CITES prose as evidence for a rationale, which is kind (1) and must pass. The banned form
-        # goes further and declares the quoted prose WRONG or SUPERSEDED, so the contrast marker is
-        # what separates "here is what another file claims" from "here is what this file claimed".
+        # A comment may cite what other prose said. This matches only when it also calls that prose wrong.
         name="prose-narrates-prose",
         regex=(
             rf"\b(?:this|the|that)\s+{_NOUN_GAP}{_PROSE_NOUN}\b{_TIGHT}"
@@ -200,7 +122,7 @@ _COMPILED: tuple[tuple[Band, re.Pattern[str]], ...] = tuple((b, re.compile(b.reg
 
 
 class Finding(BaseModel):
-    """One banned line, with everything a reader needs to fix it without opening the gate."""
+    """One banned line."""
 
     path: str
     line: int
@@ -237,12 +159,7 @@ def _prose_lines_by_tokenize(source: str) -> set[int] | None:
 
 
 def _prose_lines_by_prefix(source: str, markers: tuple[str, ...]) -> set[int]:
-    """Heuristic prose lines: the line, stripped, opens with a comment marker.
-
-    This is the honest limit of the non-Python half — a banned phrase inside a `/* … */` block whose
-    continuation lines carry no `*` is not seen. Python, which is where 46% of the estate's prose
-    lives, is exact.
-    """
+    """The lines that open with a comment marker. A line inside a `/* … */` block that starts with no `*` is missed."""
     return {i for i, text in enumerate(source.splitlines(), start=1) if text.lstrip().startswith(markers)}
 
 
@@ -268,11 +185,7 @@ def is_gated(path: str) -> bool:
 
 
 def scan_source(path: str, source: str, only_lines: set[int] | None = None) -> list[Finding]:
-    """Findings for `source`, restricted to `only_lines` when a diff supplied them.
-
-    A banned phrase may wrap across two physical lines, so each prose line is matched together with
-    the prose line after it — otherwise a comment reflowed at 160 columns evades the gate for free.
-    """
+    """Findings for `source`, on `only_lines` when given. A phrase may wrap, so each line is matched with the one after it."""
     if not is_gated(path):
         return []
     lines = source.splitlines()
@@ -288,8 +201,7 @@ def scan_source(path: str, source: str, only_lines: set[int] | None = None) -> l
             match = pattern.search(window)
             if match is None:
                 continue
-            # Attribute a wrapped match to the line the phrase STARTS on, so a two-line comment does
-            # not report twice.
+            # A match that starts on the next line is reported there.
             if match.start() >= len(text.rstrip()):
                 continue
             findings.append(Finding(path=path, line=number, band=band.name, why=band.why, text=text))
@@ -302,12 +214,11 @@ def _git(*args: str) -> str:
     if git is None:
         msg = "git is not on PATH; the gate reads its change set from the repository"
         raise RuntimeError(msg)
-    # argv is a literal tuple and git is resolved through shutil.which — no shell, no user string.
     return subprocess.run((git, *args), cwd=REPO_ROOT, capture_output=True, text=True, check=True).stdout  # noqa: S603
 
 
 def _diff(*operands: str) -> str:
-    """`git diff` with zero context, spelled with `a/` and `b/` whatever `diff.noprefix` or `diff.mnemonicPrefix` says."""
+    """`git diff` with no context lines and the `a/` and `b/` prefixes, whatever the user's git configuration says."""
     return _git("diff", *operands, "--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/")
 
 
@@ -361,7 +272,7 @@ def scan_changes(diff: str, *, staged: bool) -> list[Finding]:
 
 
 def scan_untracked() -> list[Finding]:
-    """Each untracked file git does not ignore, whole: every line of a new file is an added line."""
+    """Findings in every line of each untracked file git does not ignore."""
     findings: list[Finding] = []
     for path in _git("ls-files", "--others", "--exclude-standard").splitlines():
         source = _content(path, staged=False)
@@ -371,7 +282,7 @@ def scan_untracked() -> list[Finding]:
 
 
 def scan_tree() -> list[Finding]:
-    """Whole-tree scan. ADVISORY — this is how the standing count is measured, never how a change is gated."""
+    """Findings in every tracked file, for `--report`."""
     findings: list[Finding] = []
     for path in _git("ls-files").splitlines():
         if not is_gated(path):
@@ -396,7 +307,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
-    """The one gate mode the caller names, and its operand."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--staged", action="store_true", help="gate the staged diff (the pre-commit entry point)")
@@ -409,7 +319,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def _report() -> int:
-    """Print the whole tree's standing matches, advisory only: always 0."""
+    """Print every match in the tree. Always 0."""
     findings = scan_tree()
     for finding in findings:
         print(finding.render())
@@ -418,7 +328,7 @@ def _report() -> int:
 
 
 def _gated_findings(args: argparse.Namespace) -> list[Finding] | None:
-    """The matches on the lines the mode gates, ``None`` when ``--paths`` or ``--diff`` names no file or ``--base`` a ref with no merge-base here."""
+    """The matches on the lines the mode gates, or None when a named file or merge-base does not exist."""
     if args.diff:
         return _diff_file_findings(Path(args.diff))
     if args.paths:
@@ -439,8 +349,6 @@ def _gated_findings(args: argparse.Namespace) -> list[Finding] | None:
         try:
             base = _git("merge-base", "HEAD", args.base).strip()
         except subprocess.CalledProcessError:
-            # A gate that dies with a traceback on an unfetched ref reads as a broken gate rather than
-            # as a broken invocation, and in CI that difference decides whether anyone looks at it.
             print(f"cannot resolve a merge-base against {args.base!r} — fetch it, or name a ref this clone has.", file=sys.stderr)
             return None
         findings = scan_changes(_diff(base), staged=False)
@@ -448,11 +356,7 @@ def _gated_findings(args: argparse.Namespace) -> list[Finding] | None:
 
 
 def _diff_file_findings(changes: Path) -> list[Finding] | None:
-    """The matches on the lines a diff made elsewhere adds, judged against the files on disk.
-
-    The tree a CI lane judges carries no `.git`, so the diff is made where the history is (the base a push or a pull
-    request is measured from) and handed over as a file, spelled as `_diff` spells one.
-    """
+    """The matches on the lines a diff file adds, for a CI lane whose tree has no `.git`. The file has the shape `_diff` gives."""
     if not changes.is_file():
         print(f"no such diff: {changes} — a gate handed no change set has judged nothing.", file=sys.stderr)
         return None
@@ -460,7 +364,7 @@ def _diff_file_findings(changes: Path) -> list[Finding] | None:
 
 
 def _refuse(findings: list[Finding]) -> int:
-    """Name each new line that narrates the prose, and how to rewrite it: always 1."""
+    """Print each finding and how to rewrite it. Always 1."""
     print(f"Comment rule violated — {len(findings)} new line(s) narrate the PROSE rather than the code.", file=sys.stderr)
     print(f"Rule: {RULE_DOC}\n", file=sys.stderr)
     for finding in findings:

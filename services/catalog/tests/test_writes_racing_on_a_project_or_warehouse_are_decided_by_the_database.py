@@ -1,52 +1,17 @@
-"""Writes of a warehouse or a project that race each other are decided by the catalog's database, however they
-interleave (ADR 0230 §1, §6, §10).
+"""The catalog's database decides between requests that race on one project or warehouse, and the loser leaves nothing.
 
-A warehouse's id and the bucket it claims are unique columns of its row, so the database picks the winner of two creates
-naming either: the second's insert waits on the first's row and meets it once it commits. A bucket backs one warehouse
-(R14): two warehouses on one bucket would let a project policy set through the second govern, and reclaim the history
-of, the first's tables. An id belongs to its project: another project's create under it would make that project's
-admins owners of the warehouse and every table beneath it. Either rival is refused and leaves nothing behind: no row, no
-tuple, and no row in the bucket's catalog. Two creates of one warehouse, its id, project and bucket, are one warehouse:
-only the create holding its row touches the store, the other is told to retry, and sent again it converges onto the
-warehouse the first made.
-
-A warehouse names its project by a foreign key, and its create holds the project's row until it commits, while a
-project's delete marks that row before it reads the warehouses naming it: whichever reaches the row first decides, so
-no warehouse is left standing in a project its delete removed.
-
-A warehouse's delete marks the row it read before its first destructive step, and ends its grants and that row in one
-transaction holding it, only while the row is still marked. A create of the warehouse meanwhile is refused until the
-delete has ended it, so no purge empties the bucket of a warehouse brought back while it ran; and a delete is refused
-while a create holds the row, so no create marks a bucket a purge freed for another project. A delete runs alone: its
-mark names its attempt, a second delete meanwhile is told to retry, and one that finds the attempt past its lease (its
-request died) takes it over; the attempt taken over is told to retry before its next step, so it changes nothing of a
-warehouse made again since.
-
-A grant on a project or a warehouse holds the object's row while it writes the tuple, so a delete's mark waits for a
-grant already writing, and then revokes that tuple with the rest: no grant outlives the object it names.
-
-A delete's mark is its compare: it lands only on the row the delete read and judged, unchanged in its protection and in
-git's declaration of it, so a delete of a project or warehouse protected or declared in git after its checks changes
-nothing and is told to retry. Once the mark has landed, no door's change and no tick's adoption lands on the row, so
-no warehouse or project is left marked under git's declaration, where neither its delete's re-issue nor a tick could
-finish it.
-
-A create of a project that stands holds the project's row while it writes the admin's grant, so a delete of the project
-starting meanwhile waits for it and then takes that grant with the rest: none is left on a project no row holds.
-
-A create that fails takes back the grants it wrote while it still holds the new id, so a second create of that id,
-waiting on the first's row, keeps the grants it writes once the first has gone: a failed create takes back no other
-create's grants.
-
-Each race is staged on the database, never with sleeps: the test holds a lock on its own connection, sends both requests
-on a pool of two, waits until the server shows the catalog's sessions waiting on that lock, and then lets them go.
+A test stages a race by holding a lock on its own connection until the catalog's sessions wait on it, or by stopping one
+request at a named step until the others have run.
 """
 
 import asyncio
+import itertools
 import threading
+import uuid
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from secrets import token_hex
 from types import ModuleType
 from typing import Any, Final, LiteralString
@@ -69,7 +34,7 @@ from catalog.api.v1.endpoints import projects as project_doors
 from catalog.api.v1.endpoints import warehouses as warehouse_doors
 from catalog.core.config import get_settings
 from catalog.core.namespace import NamespaceConnections
-from catalog.services import request_lease, roles, warehouses
+from catalog.services import projects, request_lease, roles, warehouses
 from catalog.services.request_lease import LEASE
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
@@ -97,8 +62,7 @@ def two_connections(catalog_database: PostgresDatabase, monkeypatch: pytest.Monk
 
 @pytest.fixture
 def estate(two_connections: PostgresDatabase, governed_catalog: GovernedCatalog) -> GovernedCatalog:
-    """The catalog with ``root`` its estate admin, as the catalog's declaration grants it, and the projects ``acme`` and
-    ``mallory`` made through their door."""
+    """The catalog with `root` its estate admin, and the projects `acme` and `mallory`."""
     del two_connections
     governed_catalog.store.write((governed_catalog.person(ROOT), "admin", "estate:rask"))
     for project in ("acme", "mallory"):
@@ -108,10 +72,11 @@ def estate(two_connections: PostgresDatabase, governed_catalog: GovernedCatalog)
 
 
 def _at_once(estate: GovernedCatalog, database: PostgresDatabase, bodies: list[dict[str, Any]]) -> list[httpx2.Response]:
-    """Each of ``bodies`` sent to the create door at once, held on the warehouses table until both wait on it, or one has
-    answered without reaching it, which the caller's assertion on the answers then reports."""
+    """Send each of `bodies` to the create door at once, held until both wait on the warehouses table.
+
+    A create that answers without reaching the table ends the wait, and the caller's assertion reports it.
+    """
     with psycopg.connect(database.url) as holder, ThreadPoolExecutor(max_workers=2) as pool:
-        # Held on a connection of the test's own, so both creates reach the table and wait on it together.
         holder.execute("LOCK TABLE rask.warehouses IN SHARE MODE")
         started = threading.Barrier(2)
 
@@ -126,8 +91,10 @@ def _at_once(estate: GovernedCatalog, database: PostgresDatabase, bodies: list[d
 
 
 def _written_by_the_loser(tuples: set[tuple[str, str, str]], *, lost: dict[str, Any], won: dict[str, Any]) -> set[tuple[str, str, str]]:
-    """The tuples only the loser of two creates could have written: every one on its own warehouse where it named an id
-    of its own, and its project's edge onto the winner's warehouse where it named the winner's id."""
+    """The tuples only the losing create could have written.
+
+    With an id of its own, that is every tuple on its warehouse. With the winner's id, it is the link from its project.
+    """
     if lost["id"] != won["id"]:
         return {held for held in tuples if held[2] == f"warehouse:{lost['id']}"}
     return {held for held in tuples if held == (f"project:{lost['project']}", "project", f"warehouse:{won['id']}")}
@@ -144,6 +111,7 @@ def _written_by_the_loser(tuples: set[tuple[str, str, str]], *, lost: dict[str, 
 def test_of_two_creates_one_is_refused_and_leaves_nothing(
     estate: GovernedCatalog, two_connections: PostgresDatabase, rival_id: str, rival_project: str, same_bucket: bool
 ) -> None:
+    """Two warehouses on one bucket, or one id in two projects, would give one project's admins the other's tables."""
     bucket = f"lake-{token_hex(4)}"
     bodies = [
         {"id": "acme-wh", "project": "acme", "bucket": bucket},
@@ -169,32 +137,34 @@ def test_of_two_creates_one_is_refused_and_leaves_nothing(
 
 
 @pytest.mark.parametrize(
-    ("first", "answers", "holds", "stands"),
+    ("made", "first", "answers", "holds", "stands"),
     [
-        pytest.param("create", {"create": (200, None), "delete": (409, 3)}, ["acme-wh"], (True, True), id="the-create-first"),
-        pytest.param("delete", {"delete": (200, None), "create": (404, 1)}, None, (False, False), id="the-delete-first"),
+        pytest.param("warehouse", "create", {"create": (200, None), "delete": (409, 3)}, ["acme-wh"], (True, True), id="the-create-first"),
+        pytest.param("warehouse", "delete", {"delete": (200, None), "create": (404, 1)}, None, (False, False), id="the-delete-first"),
+        pytest.param("role", "delete", {"delete": (200, None), "create": (404, 1)}, None, (False, False), id="the-delete-before-a-role"),
     ],
 )
-def test_a_project_delete_racing_a_warehouse_create_leaves_no_warehouse_without_its_project(  # noqa: PLR0913 — the fixtures and the case
+def test_a_project_delete_racing_a_create_in_it_leaves_nothing_without_its_project(  # noqa: PLR0913 — the fixtures and the case
     estate: GovernedCatalog,
     two_connections: PostgresDatabase,
+    made: str,
     first: str,
     answers: dict[str, tuple[int, int | None]],
     holds: list[str] | None,
     stands: tuple[bool, bool],
 ) -> None:
-    """The request that reaches the project's row first lands and the other is refused: a create first, and the delete is
-    refused naming the warehouse it now holds; a delete first, and the create is refused, its project gone."""
-    bucket = f"lake-{token_hex(4)}"
+    """The request that reaches the project's row first succeeds, and the other is refused."""
+    door, body = {
+        "warehouse": ("warehouses", {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}),
+        "role": ("projects/acme/roles", {"name": "readers"}),
+    }[made]
     sends: dict[str, Callable[[], httpx2.Response]] = {
-        "create": lambda: estate.client.post(
-            "/management/v1/warehouses", json={"id": "acme-wh", "project": "acme", "bucket": bucket}, headers=estate.bearer(ROOT)
-        ),
+        "create": lambda: estate.client.post(f"/management/v1/{door}", json=body, headers=estate.bearer(ROOT)),
         "delete": lambda: estate.client.delete("/management/v1/projects/acme", headers=estate.bearer(ROOT)),
     }
     second = "delete" if first == "create" else "create"
     with psycopg.connect(two_connections.url) as holder, ThreadPoolExecutor(max_workers=2) as pool:
-        # Held on the project's row, so the request sent first queues on it first and is let go first.
+        # The request sent first waits for the project's row first, and so gets it first.
         holder.execute("SELECT 1 FROM rask.projects WHERE id = 'acme' FOR UPDATE")
         sent = {first: pool.submit(sends[first])}
         until_waiting_on_a_lock(two_connections, 1)
@@ -205,9 +175,61 @@ def test_a_project_delete_racing_a_warehouse_create_leaves_no_warehouse_without_
 
     codes = {name: (answer.status_code, answer.json().get("code")) for name, answer in answered.items()}
     project, warehouse = seeding.read_project(two_connections.url, "acme"), seeding.read_warehouse(two_connections.url, "acme-wh")
-    # What stands afterwards: the project, its delete not started, and the warehouse in it.
+    # Whether the project is there with no delete started, and whether the warehouse is in it.
     left = (project is not None and project.deleting_by is None, warehouse is not None and warehouse.project == "acme")
     assert (codes, answered["delete"].json().get("holds"), left) == (answers, holds, stands), {name: answer.text for name, answer in answered.items()}
+
+
+@pytest.mark.parametrize(
+    ("door", "body"),
+    [
+        pytest.param("roles", {"name": "readers"}, id="a-role"),
+        pytest.param("labels/define", {"name": "tier", "scope": ["table"], "kind": "marker"}, id="a-label"),
+    ],
+)
+def test_what_is_made_in_a_project_deleted_meanwhile_is_answered_as_in_a_missing_one(
+    estate: GovernedCatalog, two_connections: PostgresDatabase, monkeypatch: pytest.MonkeyPatch, door: str, body: dict[str, Any]
+) -> None:
+    """The whole delete runs after the door found the project and before it writes."""
+    found, deleted = projects.get_project, list[int]()
+
+    async def _then_deleted(*args: Any, **kwargs: Any) -> object:  # noqa: ANN401 — the read's own arguments
+        monkeypatch.setattr(projects, "get_project", found)
+        project = await found(*args, **kwargs)
+        delete = partial(estate.client.delete, "/management/v1/projects/acme", headers=estate.bearer(ROOT))
+        # Not `run_in_threadpool`, which would carry this request's open transaction into the delete.
+        deleted.append((await asyncio.get_running_loop().run_in_executor(None, delete)).status_code)
+        return project
+
+    monkeypatch.setattr(projects, "get_project", _then_deleted)
+    late = estate.client.post(f"/management/v1/projects/acme/{door}", json=body, headers=estate.bearer(ROOT))
+
+    with psycopg.connect(two_connections.url) as reader:
+        left = reader.execute("SELECT name FROM rask.roles WHERE project = 'acme' UNION ALL SELECT name FROM rask.label_definitions").fetchall()
+    assert deleted == [200], "the project was not deleted between the door's read and its write"
+    assert (late.status_code, late.json().get("code"), left) == (404, 1, []), late.text
+    assert not [held for held in estate.store.tuples() if held[0] == "project:acme"], "the refused role kept its link to the project"
+
+
+def test_a_project_delete_that_finds_a_role_made_meanwhile_names_it_and_ends_it_when_sent_again(
+    estate: GovernedCatalog, two_connections: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The role is written straight to the database, as a replica of the release before writes it while the delete runs."""
+    end_its_roles, arrived = project_doors._end_its_roles, uuid.uuid4()
+
+    async def _then_one_more(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the step's own arguments
+        monkeypatch.setattr(project_doors, "_end_its_roles", end_its_roles)
+        await end_its_roles(*args, **kwargs)
+        with psycopg.connect(two_connections.url) as writer:
+            writer.execute("INSERT INTO rask.roles (id, project, name, created_by) VALUES (%s, 'acme', 'late', 'user:ada')", (arrived,))
+
+    monkeypatch.setattr(project_doors, "_end_its_roles", _then_one_more)
+    refused, repeated = (estate.client.delete("/management/v1/projects/acme", headers=estate.bearer(ROOT)) for _ in range(2))
+
+    assert (refused.status_code, refused.json().get("code"), refused.json().get("holds")) == (409, 3, [f"role:{arrived}"]), refused.text
+    with psycopg.connect(two_connections.url) as reader:
+        left = reader.execute("SELECT id FROM rask.roles WHERE project = 'acme'").fetchall()
+    assert (repeated.status_code, left, seeding.read_project(two_connections.url, "acme")) == (200, [], None), repeated.text
 
 
 def _store(moto_url: str) -> Any:  # noqa: ANN401 — boto3's client is typed by stubs this suite does not install
@@ -215,8 +237,10 @@ def _store(moto_url: str) -> Any:  # noqa: ANN401 — boto3's client is typed by
 
 
 def _warehouse_stands(url: str, moto_url: str) -> object:
-    """Whether the warehouse stands, and what its bucket's catalog still holds, read off the store itself: a catalog the
-    catalog serves keeps what it read, so a purge's deletes show only in the bucket."""
+    """Whether the warehouse is there, and what the namespace index in its bucket still holds.
+
+    The index is read from the store, because an open namespace connection keeps what it has read and would hide a purge.
+    """
     row = seeding.read_warehouse(url, "acme-wh")
     if row is None:
         return "no warehouse"
@@ -230,22 +254,20 @@ def _project_stands(url: str, _moto_url: str) -> object:
 
 
 class _Taken(BaseModel):
-    """A delete taken over past its lease: how the object is made, where its first delete waits, and what stands."""
+    """A delete whose lease ran out and which another delete took over."""
 
-    # `arbitrary_types_allowed` for `age_its_attempt`: pydantic has no schema for `LiteralString`, which psycopg's
-    # `execute` asks of a statement.
+    # Pydantic has no schema for `LiteralString`, the type psycopg's `execute` asks of a statement.
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     create: tuple[str, dict[str, str]]
     door: str
-    #: The first delete's parameters: a warehouse's purges, so a step it took after its takeover would empty the bucket.
+    #: The first delete's parameters. A warehouse's purges, so a step taken after the takeover would empty the bucket.
     params: dict[str, str]
-    #: The statement that ages the first delete's attempt past the lease.
     age_its_attempt: SkipValidation[LiteralString]
     obj: str
-    #: Where the first delete waits, past its mark: installed with what it waits in, which waits only the first time.
+    #: Installs the wait that holds the first delete at a step after it has marked the row.
     hold: Callable[[pytest.MonkeyPatch, Callable[[], None]], None]
-    #: What stands afterwards, read from the catalog's database and the store.
+    #: Reads what is there afterwards from the catalog's database and the store.
     stands: Callable[[str, str], object]
     standing: object
 
@@ -253,14 +275,13 @@ class _Taken(BaseModel):
 #: A key that sorts before every key a warehouse's bucket holds, so a purge one object at a time deletes it first.
 _FIRST_TO_GO = "0-first-to-go"
 
-#: Ages a warehouse's delete attempt past the lease, as a request taken for dead leaves it.
+#: Moves a warehouse's delete attempt past its lease, as if its request had died.
 _AGE_THE_WAREHOUSES_ATTEMPT: Final = "UPDATE rask.warehouses SET deleting_since = deleting_since - interval '1 hour' WHERE id = 'acme-wh'"
 
 
 class _Gate(BaseModel):
     """Where a request waits, the first time it gets there, until the test releases it."""
 
-    # `arbitrary_types_allowed` for the events and the lock: no pydantic types.
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     reached: SkipValidation[threading.Event] = Field(default_factory=threading.Event)
@@ -274,7 +295,7 @@ class _Gate(BaseModel):
 
 
 def _held_at(module: ModuleType, name: str) -> Callable[[pytest.MonkeyPatch, Callable[[], None]], None]:
-    """Hold the first delete at the step the delete calls ``module``'s ``name`` for, before the step runs."""
+    """Hold the first delete just before it calls `name` of `module`."""
 
     def install(monkeypatch: pytest.MonkeyPatch, wait: Callable[[], None]) -> None:
         step = getattr(module, name)
@@ -289,15 +310,29 @@ def _held_at(module: ModuleType, name: str) -> Callable[[pytest.MonkeyPatch, Cal
 
 
 def _held_between_purge_batches(monkeypatch: pytest.MonkeyPatch, wait: Callable[[], None]) -> None:
-    """Hold the first delete inside its purge, one object at a time, after the first object went and before the rest."""
+    """Hold the first delete inside its purge, once the first object is deleted."""
+    requests = itertools.count()
+
+    def after_the_first() -> None:
+        if next(requests):
+            wait()
+
+    _held_before_each_delete(monkeypatch, after_the_first)
+
+
+def _held_before_each_delete(monkeypatch: pytest.MonkeyPatch, wait: Callable[[], None]) -> None:
+    """Make a purge delete one object at a time, and call `wait` before it checks its lease for each."""
     monkeypatch.setattr(stored_objects, "DELETE_BATCH", 1)
-    delete = stored_objects.delete_objects
+    purge = warehouses.purge_bucket
 
-    def deleted_then_held(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the delete's own arguments
-        delete(*args, **kwargs)
-        wait()
+    def held(bucket: str, storage_options: StorageOptions, *, before_each_delete: Callable[[], None]) -> int:
+        def held_then_asked() -> None:
+            wait()
+            before_each_delete()
 
-    monkeypatch.setattr(stored_objects, "delete_objects", deleted_then_held)
+        return purge(bucket, storage_options, before_each_delete=held_then_asked)
+
+    monkeypatch.setattr(warehouses, "purge_bucket", held)
 
 
 @pytest.mark.parametrize(
@@ -334,19 +369,22 @@ def _held_between_purge_batches(monkeypatch: pytest.MonkeyPatch, wait: Callable[
 def test_a_delete_runs_alone_and_one_taken_over_past_its_lease_changes_nothing_made_again_since(
     estate: GovernedCatalog, two_connections: PostgresDatabase, moto_url: str, monkeypatch: pytest.MonkeyPatch, case: _Taken
 ) -> None:
+    """A second delete is told to retry, and takes over once the first one's lease has run out.
+
+    The first may still be running. It must stop before its next step, or it would empty the bucket of the warehouse made
+    since.
+    """
     path, body = case.create
     if case.obj.startswith("warehouse:"):
         assert estate.client.post(path, json=body, headers=estate.bearer(ROOT)).status_code == 200
         _store(moto_url).put_object(Bucket=body["bucket"], Key=_FIRST_TO_GO, Body=b"x")
     seeded = {held for held in estate.store.tuples() if held[2] == case.obj}
-    # The first delete waits past its mark and before its next change, until the test has run the others.
     gate = _Gate()
     case.hold(monkeypatch, gate.wait_once)
     with ThreadPoolExecutor(max_workers=1) as pool:
         stale = pool.submit(lambda: estate.client.delete(case.door, params=case.params, headers=estate.bearer(ROOT)))
         assert gate.reached.wait(30), "the first delete never reached the step it waits at"
         alone = estate.client.delete(case.door, headers=estate.bearer(ROOT))
-        # The first delete's request is taken for dead: its attempt is aged past the lease, as a crash would leave it.
         _execute(two_connections.url, case.age_its_attempt)
         taken_over = estate.client.delete(case.door, headers=estate.bearer(ROOT))
         again = estate.client.post(path, json=body, headers=estate.bearer(ROOT))
@@ -365,8 +403,8 @@ def test_a_delete_past_its_lease_keeps_it_by_the_next_step_it_takes(
     assert estate.client.post("/management/v1/warehouses", json=body, headers=estate.bearer(ROOT)).status_code == 200
     _store(moto_url).put_object(Bucket=body["bucket"], Key=_FIRST_TO_GO, Body=b"x")
     door = "/management/v1/warehouses/acme-wh"
-    # The delete waits before its purge, where its attempt is aged past the lease, and again after the purge's first
-    # delete request, which it asked for as the attempt still running.
+    # The delete waits before its purge, where its lease is made to run out, and again after the purge's first object, for
+    # which it renewed the lease.
     before_the_purge, in_the_purge = _Gate(), _Gate()
     _held_at(object_grants, "orphaned_children")(monkeypatch, before_the_purge.wait_once)
     _held_between_purge_batches(monkeypatch, in_the_purge.wait_once)
@@ -385,17 +423,13 @@ def test_a_delete_past_its_lease_keeps_it_by_the_next_step_it_takes(
 
 
 def _held_with_no_manifest_data(monkeypatch: pytest.MonkeyPatch, store: Any, bucket: str, wait: Callable[[], None]) -> None:  # noqa: ANN401 — boto3's client
-    """Hold the first delete once its purge, deleting one object at a time, has left the namespace catalog no data file."""
-    monkeypatch.setattr(stored_objects, "DELETE_BATCH", 1)
-    delete = stored_objects.delete_objects
+    """Hold the first delete once its purge has deleted every data file of the namespace index."""
 
-    def deleted_then_held(uri: str, storage_options: StorageOptions, paths: list[str]) -> None:
-        delete(uri, storage_options, paths)
-        left = store.list_objects_v2(Bucket=bucket, Prefix="__manifest/data/")
-        if any("__manifest/data/" in path for path in paths) and not left.get("Contents"):
+    def once_the_data_is_gone() -> None:
+        if not store.list_objects_v2(Bucket=bucket, Prefix="__manifest/data/").get("Contents"):
             wait()
 
-    monkeypatch.setattr(stored_objects, "delete_objects", deleted_then_held)
+    _held_before_each_delete(monkeypatch, once_the_data_is_gone)
 
 
 def _held_with_the_bucket_gone(monkeypatch: pytest.MonkeyPatch, _store: Any, _bucket: str, wait: Callable[[], None]) -> None:  # noqa: ANN401 — boto3's client
@@ -413,19 +447,19 @@ def _held_with_the_bucket_gone(monkeypatch: pytest.MonkeyPatch, _store: Any, _bu
 @pytest.mark.parametrize(
     ("hold", "stale_replica"),
     [
-        # A replica that read the namespace catalog before the cascade lists what is gone, and its reads fail.
+        # A replica that read the namespace index before the cascade lists what is gone, and its reads fail.
         pytest.param(_held_with_no_manifest_data, True, id="a-stale-replica-mid-purge"),
-        # A replica holding no connection builds one against a bucket that no longer exists, and the build fails.
+        # A replica with no connection opens one on a bucket that is gone, and the open fails.
         pytest.param(_held_with_the_bucket_gone, False, id="a-fresh-replica-after-the-bucket"),
     ],
 )
 def test_a_delete_meeting_another_deletes_purge_is_told_to_retry(
     estate: GovernedCatalog, moto_url: str, monkeypatch: pytest.MonkeyPatch, hold: Callable[..., None], *, stale_replica: bool
 ) -> None:
-    """A delete of a warehouse whose earlier delete is emptying its bucket, served by another replica, is told to retry,
-    as a delete meeting another's mark is, and the earlier one ends the warehouse. Measured on the deployed estate
-    2026-12-20 (helm rev 280): such a delete answered 500 code 18, its plan's read of a table it still listed refused
-    NotFound on a ``__manifest`` data file the purge had deleted."""
+    """The second delete runs on another replica and reads files the first one's purge has deleted.
+
+    That failed read is the race, so it must not be answered as a server error.
+    """
     admin = estate.bearer(ROOT)
     body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
     assert estate.client.post("/management/v1/warehouses", json=body, headers=admin).status_code == 200
@@ -433,7 +467,7 @@ def test_a_delete_meeting_another_deletes_purge_is_told_to_retry(
     rows = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
     made = estate.client.post("/v1/table/acme-wh$ns$t/create", content=rows, headers={**admin, "Content-Type": ARROW_STREAM_MEDIA_TYPE})
     assert made.status_code == 200, made.text
-    # The replica that served the creates holds its connection to the warehouse's root; the first delete runs on another.
+    # The replica that served the creates keeps its connection to the warehouse's root. The first delete runs on another.
     state = app_of(estate.client).state
     replica = state.connections if stale_replica else NamespaceConnections()
     monkeypatch.setattr(state, "connections", NamespaceConnections())
@@ -456,10 +490,10 @@ def test_a_delete_meeting_another_deletes_purge_is_told_to_retry(
 def test_a_delete_whose_plan_meets_a_table_removed_since_it_listed_is_told_to_retry(
     estate: GovernedCatalog, monkeypatch: pytest.MonkeyPatch, remover: str
 ) -> None:
-    """A delete that listed a warehouse's tables before another delete's cascade detached them, or before a drop removed
-    one, and describes them after, is told to retry, never that the warehouse or a table is absent. Measured on the
-    deployed estate 2026-12-20 (helm rev 281): such a delete answered 404, its plan's describe of a listed table refused
-    TableNotFound, and its caller went on as though the warehouse were gone while the other delete still ran."""
+    """Another delete's cascade, or a drop, removes a table after this delete listed it and before it describes it.
+
+    Answered 404, the caller would go on as if the warehouse were gone while the other delete still runs.
+    """
     admin = estate.bearer(ROOT)
     body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
     assert estate.client.post("/management/v1/warehouses", json=body, headers=admin).status_code == 200
@@ -512,9 +546,8 @@ _PROJECT_MEMBER = ("/management/v1/projects/acme/members", "PUT", {"user": "dex~
             id="a-project-grant",
         ),
         pytest.param(_PROJECT_MEMBER, "/management/v1/projects/acme", "project:acme", 200, id="a-project-member"),
-        # The grant's transaction ends under it before it writes, as a lost connection or the server's idle timeout ends
-        # one, so its hold is gone and the delete runs meanwhile: the grant fails, and takes back what it wrote. Its commit
-        # got no answer, which the database seam answers 500 (`CommitOutcomeUnknownError`).
+        # The grant's transaction is ended before it writes, as a lost connection would end it, so it holds no row and the
+        # delete runs meanwhile. The grant takes back what it wrote, and its unanswered commit is a 500.
         pytest.param(_WAREHOUSE_GRANT, "/management/v1/warehouses/acme-wh", "warehouse:acme-wh", 500, id="a-warehouse-grant-whose-hold-was-lost"),
         pytest.param(_PROJECT_MEMBER, "/management/v1/projects/acme", "project:acme", 500, id="a-project-member-whose-hold-was-lost"),
     ],
@@ -528,6 +561,7 @@ def test_a_grant_written_while_its_object_is_deleted_outlives_nothing(  # noqa: 
     obj: str,
     answered: int,
 ) -> None:
+    """A grant holds its object's row while it writes the tuple, so the delete waits and then revokes that tuple too."""
     if obj.startswith("warehouse:"):
         body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
         assert estate.client.post("/management/v1/warehouses", json=body, headers=estate.bearer(ROOT)).status_code == 200
@@ -535,7 +569,7 @@ def test_a_grant_written_while_its_object_is_deleted_outlives_nothing(  # noqa: 
     write = fga_writes.write_tuples
 
     async def authorized_then_held(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the write's own arguments and answer
-        # The grant was authorized while its object stood; it writes once the test has sent the delete.
+        # The grant is authorized by now, and writes once the test has sent the delete.
         reached.set()
         await asyncio.to_thread(release.wait, 30)
         return await write(*args, **kwargs)
@@ -563,19 +597,17 @@ def _unanswered(_database: Database) -> None:
 @pytest.mark.parametrize(
     ("held_before", "read", "answered"),
     [
-        # The hold's transaction changed nothing, so a grant whose project stands as it held it stands.
+        # The lost transaction changed nothing and the project is still as the grant read it, so the grant is kept.
         pytest.param(False, True, 200, id="a-grant-on-a-project-that-still-stands"),
-        # The project cannot be read, as when the outage that ended the hold lasts: the grant fails, and the tuple it found
-        # in the store before it wrote is another grant's, which stays.
-        pytest.param(True, False, 500, id="a-re-grant-whose-project-cannot-be-read"),
+        # The project cannot be read, so the grant fails. Another grant stored the tuple while this one waited for the
+        # project's row, so the tuple stays.
+        pytest.param(True, False, 500, id="a-grant-another-made-first-whose-project-cannot-be-read"),
     ],
 )
 def test_a_grant_whose_hold_ends_under_it_takes_back_only_what_it_wrote(
     estate: GovernedCatalog, two_connections: PostgresDatabase, monkeypatch: pytest.MonkeyPatch, held_before: bool, read: bool, answered: int
 ) -> None:
     door, sent = "/management/v1/projects/acme/access/grant", {"user": "dex~erin", "relation": "describer"}
-    if held_before:
-        assert estate.client.post(door, json=sent, headers=estate.bearer(ROOT)).status_code == 200
     reached, release = threading.Event(), threading.Event()
     write = fga_writes.write_tuples
 
@@ -585,8 +617,13 @@ def test_a_grant_whose_hold_ends_under_it_takes_back_only_what_it_wrote(
         return await write(*args, **kwargs)
 
     monkeypatch.setattr(fga_writes, "write_tuples", held_at_its_write)
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    with psycopg.connect(two_connections.url) as holder, ThreadPoolExecutor(max_workers=1) as pool:
+        holder.execute("SELECT 1 FROM rask.projects WHERE id = 'acme' FOR UPDATE")
         granting = pool.submit(lambda: estate.client.post(door, json=sent, headers=estate.bearer(ROOT)))
+        until_waiting_on_a_lock(two_connections, 1, unless=granting.done)
+        if held_before:
+            estate.store.write(("user:dex~erin", "describer", "project:acme"))
+        holder.commit()
         assert reached.wait(30), "the grant never reached its write"
         assert end_open_transactions(two_connections) == 1, "the grant held no transaction open at its write"
         if not read:
@@ -601,11 +638,12 @@ def test_a_grant_whose_hold_ends_under_it_takes_back_only_what_it_wrote(
 def test_a_project_made_again_while_its_delete_starts_leaves_no_grant_on_it(
     estate: GovernedCatalog, two_connections: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The create holds the project's row while it grants the admin, so the delete waits and then takes that grant too."""
     reached, release = threading.Event(), threading.Event()
     seed = object_grants.seed_project_admin
 
     async def held_at_the_grant(*args: Any, **kwargs: Any) -> bool:  # noqa: ANN401 — the seed's own arguments
-        # The create waits here, inside its transaction, until the test has started the delete.
+        # The create waits here, inside its transaction, until the delete has started.
         reached.set()
         await asyncio.to_thread(release.wait, 30)
         return await seed(*args, **kwargs)
@@ -624,9 +662,10 @@ def test_a_project_made_again_while_its_delete_starts_leaves_no_grant_on_it(
 
 
 def _held_in_the_store(monkeypatch: pytest.MonkeyPatch, gate: _Gate, *, first: str) -> None:
-    """Hold the ``first`` door, a purge or acme-wh's create, where it reaches the store, until the test lets it go. A
-    purged bucket's tags go with it, as S3 drops them; moto keeps them by the bucket's ARN past its delete
-    (`moto/s3/models.py`: `delete_bucket` pops the bucket, `put_bucket_tagging` keys the tagger by ARN)."""
+    """Hold the `first` request, a purge or acme-wh's create, where it reaches the store.
+
+    moto keeps a deleted bucket's tags, which S3 drops, so a purge here removes them too.
+    """
     purge, provision = warehouses.purge_bucket, warehouses.provision_bucket
 
     def purged(bucket: str, storage_options: StorageOptions, *, before_each_delete: Callable[[], None]) -> int:
@@ -646,7 +685,7 @@ def _held_in_the_store(monkeypatch: pytest.MonkeyPatch, gate: _Gate, *, first: s
 
 
 def _stands(url: str, warehouse_id: str) -> bool | None:
-    """Whether the warehouse stands, ``False`` for one kept deleted, ``None`` where no row holds its id."""
+    """`True` for a warehouse in use, `False` for one kept deleted, `None` where no row holds the id."""
     record = seeding.read_warehouse(url, warehouse_id)
     return None if record is None else record.deleted_at is None
 
@@ -668,10 +707,10 @@ def test_a_create_and_a_purge_of_one_warehouse_at_once_leave_its_bucket_to_which
     first: str,
     expected: tuple[dict[str, tuple[int, int | None]], tuple[object, ...]],
 ) -> None:
-    """A create of a warehouse that stands, or of one kept deleted, marks its bucket for it whatever the bucket carries,
-    because the warehouse's row holds the bucket; a purge ends that row and frees the bucket for another project's
-    warehouse. Whichever holds the row first decides: a purge marked first refuses the create until it has ended, and a
-    create holding the row refuses the purge, so its mark never lands on a bucket another project took meanwhile."""
+    """A purge frees the bucket for another project, and a create writes its mark on the bucket whatever mark it carries.
+
+    Run together, the create could mark a bucket another project has taken, so one of the two is refused.
+    """
     admin = estate.bearer(ROOT)
     body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
     assert estate.client.post("/management/v1/warehouses", json=body, headers=admin).status_code == 200
@@ -753,6 +792,7 @@ def test_a_delete_of_what_changed_after_its_checks_is_told_to_retry_and_changes_
     read: Callable[[str], object],
     change: LiteralString,
 ) -> None:
+    """Protected, or declared in git, between the delete's checks and its mark on the row."""
     body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
     if obj.startswith("warehouse:"):
         assert estate.client.post("/management/v1/warehouses", json=body, headers=estate.bearer(ROOT)).status_code == 200
@@ -761,7 +801,7 @@ def test_a_delete_of_what_changed_after_its_checks_is_told_to_retry_and_changes_
     judge = hierarchy.require_not_protected
 
     def judged_then_changed(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the check's own arguments
-        # The delete judges the row it read; the rival's change lands then, before the delete's mark.
+        # The delete has read and judged the row. The other change is written now, before the delete marks it.
         judge(*args, **kwargs)
         if not changed:
             _execute(two_connections.url, change)
@@ -806,6 +846,7 @@ def test_a_change_to_what_a_started_delete_ends_is_refused_and_changes_nothing( 
     read: Callable[[str], object],
     mark: LiteralString,
 ) -> None:
+    """A row marked for deletion and then declared in git could be finished neither by a second delete nor by the timer."""
     if doors is warehouse_doors:
         body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
         assert estate.client.post("/management/v1/warehouses", json=body, headers=estate.bearer(ROOT)).status_code == 200
@@ -813,7 +854,7 @@ def test_a_change_to_what_a_started_delete_ends_is_refused_and_changes_nothing( 
     marked: list[object] = []
 
     async def marked_then_written(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the write's own arguments
-        # The door read the row before any delete of it started; a delete's mark lands then, before the door writes.
+        # The door has read the row. A delete marks it now, before the door writes.
         await asyncio.to_thread(_execute, two_connections.url, mark)
         marked.append(read(two_connections.url))
         await written(*args, **kwargs)
@@ -825,21 +866,22 @@ def test_a_change_to_what_a_started_delete_ends_is_refused_and_changes_nothing( 
     assert ((refused.status_code, refused.json().get("code")), read(two_connections.url)) == ((409, 14), marked[0]), refused.text
 
 
-#: A deferred check on the warehouses table that refuses the first insert's transaction at its commit and no other: a
-#: sequence's count is kept whatever the transaction that took it does.
+#: A deferred check that refuses the first insert of a warehouse or project at its commit, and no later one. It counts with a
+#: sequence, which a rollback does not reset.
 _REFUSED_ONCE: tuple[LiteralString, ...] = (
     "CREATE SEQUENCE rask.refusals",
     "CREATE FUNCTION rask.refused_once() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS "
     "$$ BEGIN IF nextval('rask.refusals') = 1 THEN RAISE EXCEPTION 'refused at the commit' USING ERRCODE = 'check_violation'; "
     "END IF; RETURN NULL; END $$",
-    # The warehouse's own row, not the claim its create files first, which does not stand.
+    # Skips the claim a create files first, which is not yet a warehouse.
     "CREATE CONSTRAINT TRIGGER refused_once AFTER INSERT ON rask.warehouses DEFERRABLE INITIALLY DEFERRED FOR EACH ROW"
     " WHEN (NEW.deleted_at IS NULL) EXECUTE FUNCTION rask.refused_once()",
+    "CREATE CONSTRAINT TRIGGER refused_once AFTER INSERT ON rask.projects DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION rask.refused_once()",
 )
 
 
 def _nothing_staged(_database: PostgresDatabase) -> None:
-    """The first create fails at its grant, which the case's seed raises."""
+    """For a case whose first create fails at its grant."""
 
 
 def _the_first_commit_refused(database: PostgresDatabase) -> None:
@@ -890,6 +932,19 @@ def _the_first_commit_refused(database: PostgresDatabase) -> None:
             (500, 200),
             id="a-warehouse-whose-commit-is-refused",
         ),
+        pytest.param(
+            "/management/v1/projects",
+            {"id": "racing"},
+            object_grants,
+            "seed_project_admin",
+            "project:racing",
+            _the_first_commit_refused,
+            None,
+            # The second create waits for the id already and gets it before the first's take-back, which finds its row.
+            "advisory",
+            (500, 200),
+            id="a-project-whose-commit-is-refused",
+        ),
     ],
 )
 def test_a_failed_create_takes_back_no_grant_a_create_of_its_id_wrote_since(  # noqa: PLR0913 — the fixtures and the case
@@ -906,10 +961,12 @@ def test_a_failed_create_takes_back_no_grant_a_create_of_its_id_wrote_since(  # 
     blocked_on: str,
     answers: tuple[int, int],
 ) -> None:
+    """A failed create takes back its grants while it holds the id, and none once a row of it stands, so a second create of it
+    cannot lose its own."""
     sent = {**body, "bucket": f"lake-{token_hex(4)}"} if "project" in body else body
     if "project" in body:
-        # A second create of a warehouse writes its grants only once it holds the claim, which it takes over from the
-        # first past a request's lease: here at once.
+        # A second create writes its grants only once it holds the claim. It may take that over when the first one's lease
+        # has run out, which is at once here.
         monkeypatch.setattr(request_lease, "LEASE", timedelta())
     stage(two_connections)
     seed, take_back = getattr(seeds, seed_name), object_grants.take_back_created
@@ -917,13 +974,14 @@ def test_a_failed_create_takes_back_no_grant_a_create_of_its_id_wrote_since(  # 
     second: dict[str, Future[httpx2.Response]] = {}
     reached = threading.Event()
     calls, withdrawals = 0, 0
+    failing: asyncio.Task[Any] | None = None
 
     async def first_waits(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the seed's own arguments and answer
-        # The first create writes its grants, then waits until the second waits on its id, then fails as the case says.
-        nonlocal calls
+        nonlocal calls, failing
         calls += 1
         written = await seed(*args, **kwargs)
         if calls == 1:
+            failing = asyncio.current_task()
             reached.set()
             await asyncio.to_thread(until_waiting_on_a_lock, two_connections, 1)
             if raised is not None:
@@ -931,15 +989,15 @@ def test_a_failed_create_takes_back_no_grant_a_create_of_its_id_wrote_since(  # 
         return written
 
     async def after_the_second(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the take-back's own arguments
-        # Held until the second create waits on what the first holds (its transaction, or the id's lock), or has answered:
-        # a take-back that let go of the id first would meet the grants the second wrote meanwhile.
-        await asyncio.to_thread(until_waiting_on_a_lock, two_connections, 1, unless=second["create"].done, event=blocked_on)
+        # Held until the second create waits on what the first holds, or has answered. If the first let go of the id before
+        # taking its grants back, it would find the second's here. What each create revokes before it grants is not held.
+        if asyncio.current_task() is failing:
+            await asyncio.to_thread(until_waiting_on_a_lock, two_connections, 1, unless=second["create"].done, event=blocked_on)
         await take_back(*args, **kwargs)
 
     async def withdrawn_after_the_second(database: Database, warehouse_id: str, attempt: str) -> None:
-        # The first create's claim is withdrawn once the second has answered. Withdrawn between the first's rollback and
-        # the second's takeover, the second meets no row and is told to retry, which is the claim race
-        # test_a_claim_that_meets_a_row_gone_before_its_read_is_told_to_retry pins, not this one.
+        # The first create's claim is withdrawn only once the second has answered. Withdrawn earlier, the second could find no
+        # row and be told to retry, which is another race.
         nonlocal withdrawals
         withdrawals += 1
         if withdrawals == 1:
@@ -959,9 +1017,58 @@ def test_a_failed_create_takes_back_no_grant_a_create_of_its_id_wrote_since(  # 
     assert ((failed.status_code, made.status_code), bool(held)) == (answers, True), (failed.text, made.text)
 
 
+@pytest.mark.parametrize(
+    ("door", "body", "left", "granted"),
+    [
+        pytest.param(
+            "/management/v1/warehouses",
+            {"id": "left-wh", "project": "acme"},
+            [("user:dex~mallory", "owner", "warehouse:left-wh"), ("project:mallory", "project", "warehouse:left-wh")],
+            {("user:dex~root", "owner", "warehouse:left-wh"), ("project:acme", "project", "warehouse:left-wh")},
+            id="a-warehouse",
+        ),
+        pytest.param(
+            "/management/v1/projects",
+            {"id": "left"},
+            [("user:dex~mallory", "admin", "project:left")],
+            {("user:dex~root", "admin", "project:left")},
+            id="a-project",
+        ),
+    ],
+)
+def test_a_create_revokes_what_a_stopped_create_of_its_id_left_and_a_re_sent_one_revokes_nothing(  # noqa: PLR0913 — the fixtures and the case
+    estate: GovernedCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+    door: str,
+    body: dict[str, str],
+    left: list[tuple[str, str, str]],
+    granted: set[tuple[str, str, str]],
+) -> None:
+    """Grants left by a create that died before its commit would make their holders owners of the next project's warehouse."""
+    sent = {**body, "bucket": f"lake-{token_hex(4)}"} if "project" in body else body
+    obj, delete_tuples = left[0][2], fga_writes.delete_tuples
+    given_since = ("user:dex~erin", "describer", obj)
+    estate.store.write(*left)
+
+    def create() -> tuple[int, set[tuple[str, str, str]]]:
+        answer = estate.client.post(door, json=sent, headers=estate.bearer(ROOT))
+        return answer.status_code, {held for held in estate.store.tuples() if held[2] == obj}
+
+    async def unanswered(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401 — the revoke's own arguments
+        raise fga_writes.RevokeInterruptedError(removed=[])
+
+    monkeypatch.setattr(fga_writes, "delete_tuples", unanswered)
+    unrevoked = create()
+    monkeypatch.setattr(fga_writes, "delete_tuples", delete_tuples)
+    made = create()
+    estate.store.write(given_since)
+    re_sent = create()
+
+    assert (unrevoked, made, re_sent) == ((503, set(left)), (200, granted), (200, granted | {given_since}))
+
+
 class _HeldAtTheMark:
-    """A create's store calls staged: each is logged by name as the store client is asked it, and the first create's mark
-    waits, after its CreateBucket, until the test lets it go."""
+    """Logs each store call of a create by name, and holds the first create between its CreateBucket and its mark."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: list[str] = []
@@ -983,7 +1090,7 @@ class _HeldAtTheMark:
 
 
 class _Logged:
-    """A store client that logs the name of each call it is asked."""
+    """A store client that logs the name of each call."""
 
     def __init__(self, client: Any, calls: list[str]) -> None:  # noqa: ANN401 — boto3's client is typed by stubs this suite does not install
         self._client, self._calls = client, calls
@@ -1001,7 +1108,7 @@ class _Logged:
 
 
 def _bucket_mark(moto_url: str, bucket: str) -> str | None:
-    """The warehouse ``bucket`` is marked as, read off the store; ``None`` for a bucket that carries no mark."""
+    """The warehouse named by the mark on `bucket`, `None` without a mark."""
     try:
         tag_set = _store(moto_url).get_bucket_tagging(Bucket=bucket)["TagSet"]
     except botocore.exceptions.ClientError:
@@ -1012,10 +1119,11 @@ def _bucket_mark(moto_url: str, bucket: str) -> str | None:
 def test_only_the_create_holding_a_warehouses_claim_touches_the_store_and_another_is_told_to_retry(
     estate: GovernedCatalog, monkeypatch: pytest.MonkeyPatch, moto_url: str
 ) -> None:
-    """A declaration re-applied twice at once, or a create retried while the first still runs, names one warehouse. The
-    first holds its claim between its CreateBucket and its mark, where the bucket stands unmarked and a read of it could
-    not tell the first's bucket from one nobody marked: the second is told to retry before any store call, and withdraws
-    nothing. The first makes the warehouse, and the second, sent again, answers it as it stands."""
+    """The same create is sent again while the first is between its CreateBucket and its mark.
+
+    The bucket has no mark then, so the second could not tell it from a stranger's. It is told to retry before any store
+    call, and sent again it answers the warehouse the first made.
+    """
     body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
     stage = _HeldAtTheMark(monkeypatch)
 
@@ -1038,9 +1146,10 @@ def test_only_the_create_holding_a_warehouses_claim_touches_the_store_and_anothe
 def test_a_create_whose_claim_the_timer_withdrew_under_it_writes_nothing_and_is_told_to_retry(
     estate: GovernedCatalog, catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch, moto_url: str
 ) -> None:
-    """A create that holds its claim past a request's lease may find it withdrawn by the catalog's timer, or taken over by
-    another create, by the time it writes the warehouse: it writes nothing and is told to retry. The bucket it made and
-    marked meanwhile is this warehouse's by its mark, so the create sent again answers the warehouse."""
+    """The timer withdraws a claim whose lease has run out, though its create may only be slow.
+
+    The bucket that create made carries the warehouse's mark, so the create sent again succeeds.
+    """
     client, admin = estate.client, estate.bearer(ROOT)
     assert client.portal is not None
     body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
@@ -1062,16 +1171,14 @@ def test_a_create_whose_claim_the_timer_withdrew_under_it_writes_nothing_and_is_
 
 
 def _left_a_claim(url: str, warehouse_id: str, bucket: str, *, ago: timedelta, managed_by: str | None = None) -> None:
-    """A create's claim on ``warehouse_id`` and ``bucket`` in ``acme``, filed ``ago`` by an attempt that never came back,
-    as git's where ``managed_by`` says so."""
+    """File a claim on `warehouse_id` and `bucket` in `acme`, `ago` old, by a create that stopped."""
     since = datetime.now(UTC) - ago
     claim = {"deleted_at": since, "claim_attempt": token_hex(8), "claim_since": since, "managed_by": managed_by}
     seeding.put_warehouse(url, {"id": warehouse_id, "project": "acme", "bucket": bucket, **claim})
 
 
 def _left_holding(url: str, warehouse_id: str, *, ago: timedelta) -> WarehouseRecord:
-    """The standing warehouse ``warehouse_id`` in ``mallory`` on a bucket the store holds, its row held ``ago`` by a create
-    that never came back; the row as seeded."""
+    """Seed the warehouse `warehouse_id` in `mallory`, its row held since `ago` by a create that stopped, and answer it."""
     since = datetime.now(UTC) - ago
     seeding.put_warehouse(url, {"id": warehouse_id, "project": "mallory", "bucket": f"lake-{token_hex(4)}", "held_by": token_hex(8), "held_since": since})
     seeded = seeding.read_warehouse(url, warehouse_id)
@@ -1082,14 +1189,13 @@ def _left_holding(url: str, warehouse_id: str, *, ago: timedelta) -> WarehouseRe
 def test_a_claim_its_create_left_is_withdrawn_past_the_lease_or_taken_over_and_judged_afresh(
     estate: GovernedCatalog, catalog_database: PostgresDatabase, moto_url: str
 ) -> None:
-    """A create that stopped after its hold committed (its pod ended, or it was cancelled before its own withdrawal ran)
-    leaves its claim holding the id and the bucket for nothing, or the warehouse's own row refusing its delete. Past a
-    request's lease the catalog's timer withdraws it: a claim goes, so its project deletes and the bucket may back another
-    warehouse, and a warehouse's row is left as it was, so it deletes. A create of the warehouse meeting either takes it
-    over as its own, git's claim included, and judges the bucket by its mark alone."""
+    """A create that stopped, as when its pod ended, leaves the id and the bucket claimed, or a warehouse nobody can delete.
+
+    Once its lease has run out, the catalog's timer frees them, or the next create of the warehouse takes them over.
+    """
     client, admin = estate.client, estate.bearer(ROOT)
     assert client.portal is not None
-    # A bucket the stopped create may have made, standing unmarked: nothing shows the catalog made it.
+    # The stopped create may have made this bucket, but without a mark nothing shows that it did.
     unmarked = f"lake-{token_hex(4)}"
     _store(moto_url).create_bucket(Bucket=unmarked)
     _left_a_claim(catalog_database.url, "acme-wh", unmarked, ago=2 * LEASE, managed_by="git")
@@ -1131,9 +1237,7 @@ def test_a_claim_its_create_left_is_withdrawn_past_the_lease_or_taken_over_and_j
 def test_a_claim_that_meets_a_row_gone_before_its_read_is_told_to_retry(
     estate: GovernedCatalog, catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A claim's insert takes no lock on the row it meets, so that row may go before the create reads it: another create's
-    claim withdrawn as it failed, or a warehouse a purge ended. Nothing holds the id then, and the create is told to retry,
-    never answered a server error."""
+    """An insert that meets a row takes no lock on it, so the row may be gone before the create reads it."""
     bucket = f"lake-{token_hex(4)}"
     _left_a_claim(catalog_database.url, "acme-wh", bucket, ago=timedelta())
     file_claim = warehouses.file_claim

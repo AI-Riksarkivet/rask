@@ -1,14 +1,7 @@
-"""RustFS keeps the mark the catalog puts on a warehouse's bucket, and the catalog takes no bucket without it, under the
-canned policy the chart renders for the catalog ([[LH-633]]).
+"""The catalog takes a bucket for a warehouse only when the bucket's `rask.warehouse` tag names that warehouse.
 
-A bucket the catalog makes for a warehouse carries the bucket tag ``rask.warehouse`` naming it, and a bucket that stands
-already is taken only on that mark: one nobody marked is refused unless the create adopts it, which writes the mark, and
-one marked for another warehouse is refused even then (`catalog.services.warehouses.provision_bucket`). The catalog
-reads the mark with `s3:GetBucketTagging` and writes it with `s3:PutBucketTagging`, which the policy here, the one the
-provisioning hook writes for the catalog's ServiceAccount, read off the chart's render and bound to a user of the test's
-own, must grant on RustFS.
-
-Run by `dagger call rustfs-provisioning` (`make rustfs-provisioning`).
+A bucket with no tag is taken when the create asks to adopt it, and one tagged for another warehouse never is. The catalog
+reads and writes the tag on a real RustFS under the store policy the chart gives it. Run by `make rustfs-provisioning`.
 """
 
 import json
@@ -20,27 +13,19 @@ import pytest
 from botocore.exceptions import ClientError
 from lance_namespace import NamespaceAlreadyExistsError
 from pydantic import SecretStr
-from throwaway_rustfs import ThrowawayStore, admin, s3_client
+from throwaway_rustfs import ThrowawayStore, admin, canned_policy, s3_client
 
 from catalog.services.warehouses import BUCKET_MARK, BucketClaim, provision_bucket
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
 from lakehouse.storage.options import StorageOptions
-from tests.chart.chart_render import DEFAULT_ARGS, render
 
 
 pytestmark = pytest.mark.rustfs_provisioning
 
 
-def _catalog_policy() -> str:
-    """The document the provisioning hook writes for the catalog's ServiceAccount, as the render passes it."""
-    hook = next(d for d in render(*DEFAULT_ARGS) if d.get("kind") == "Job" and "object-store-provisioning" in d["metadata"]["name"])
-    args = hook["spec"]["template"]["spec"]["containers"][0]["args"]
-    return next(arg.split("=", 1)[1] for arg in args if arg.startswith("system:serviceaccount:") and arg.split("=", 1)[0].endswith("-sa-catalog"))
-
-
 def _mark(root: Any, bucket: str) -> str | None:  # noqa: ANN401 — boto3's client type is generated at runtime
-    """The warehouse ``bucket``'s mark names, read as the store's root; ``None`` on a bucket carrying no tag."""
+    """The warehouse `bucket`'s mark names, read as the store's root; `None` on a bucket carrying no tag."""
     try:
         tags = root.get_bucket_tagging(Bucket=bucket)["TagSet"]
     except ClientError:
@@ -65,7 +50,7 @@ def test_a_bucket_is_taken_only_under_its_warehouses_mark(rustfs_store: Throwawa
     root.put_bucket_tagging(Bucket=foreign, Tagging={"TagSet": [{"Key": BUCKET_MARK, "Value": "elsewhere"}]})
     user, secret, policy = f"catalog-{suffix}", secrets.token_hex(16), f"rask-test-catalog-{suffix}"
     store_admin = admin(rustfs_store)
-    store_admin.put("add-canned-policy", {"name": policy}, _catalog_policy().encode())
+    store_admin.put("add-canned-policy", {"name": policy}, canned_policy("catalog").encode())
     store_admin.put("add-user", {"accessKey": user}, json.dumps({"secretKey": secret, "status": "enabled"}).encode())
     store_admin.put("set-user-or-group-policy", {"policyName": policy, "userOrGroup": user, "isGroup": "false"}, b"")
     options = lance_storage_options(rustfs_store.endpoint, S3KeyPair(access_key_id=user, secret_access_key=SecretStr(secret)), "us-east-1")

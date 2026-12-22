@@ -1,25 +1,13 @@
-"""What each file a commit adds was when the catalog committed it, so an overwrite in place is found later ([[LH-419]]):
-rows of ``rask.committed_files`` (revision 0038, ADR 0230 §4).
+"""The ETag and size of each file a commit added, so that a later overwrite in place is found (`rask.committed_files`).
 
-A writer's vend may put any object under the paths a commit needs (``table_layout.WRITER_PUT_GLOBS``), and a session
-policy cannot refuse a put over an existing key, so a writer can replace a committed data, deletion, index or blob
-sidecar file. Lance requires a published payload to stay immutable while a protected snapshot references it
-(``lance_docs/lance/format/table/blob.md:282-285``) and checks none: measured on pylance 13.0.0, a same-size overwrite of a
-data file is served silently. Every catalog commit therefore records, before its version lands, each file it adds under
-the table's own root with the ETag and size the store answers, and each pass of the table reads every recorded file
-again (``maintenance.services.committed_files``). A file a commit adds through a base is not recorded: no vend may put
-there.
+A writer's credential can put an object over a committed file, and no session policy can refuse that. Lance requires
+published files to stay unchanged (`lance_docs/lance/format/table/blob.md`) and does not check it: pylance 13.0.0 serves
+an overwritten data file of the same size without an error. The catalog therefore records each file before the commit's
+version lands, and maintenance compares them later. A file added through a base path is not recorded.
 
-ONE ROW A FILE, keyed by the table's uuid (a rename moves none, a table created later under the name inherits none, ADR
-0173 §8), the commit's transaction uuid, which a commit that loses its race shares with no other, and the file's path
-relative to the table's root, so a branch's files are ``tree/<branch>/...``. The row sits under the table's row in
-``rask.governed_objects``, so the table's ending deletes it. What is recorded is read before a stock commit's files are
-judged, so a file replaced after that read is found, and one replaced before it is the file judged and committed. A file
-the catalog writes itself is named by a uuid and replaced unseen only between its write and that read, a window this
-record cannot close.
-
-The catalog writes the rows; maintenance reads a table's in one query and forgets those of a commit no retained version
-needs. Maintenance's role inserts none, so it cannot record a replaced file as the one committed.
+Read a commit's files here before judging them. A file replaced after this read is found later, and one replaced before it
+is the file that was judged. Only the catalog's database role may insert these rows, so maintenance cannot record a
+replaced file as the committed one.
 """
 
 import uuid as uuids
@@ -70,7 +58,7 @@ class CommittedFiles(BaseModel):
 
 
 class CommittedFileRow(SQLModel, table=True):
-    """One file a commit added, shaped as revision 0038 creates it."""
+    """One file a commit added. It is deleted with the table's row."""
 
     __tablename__ = "committed_files"
     __table_args__ = ({"schema": SCHEMA},)
@@ -84,13 +72,10 @@ class CommittedFileRow(SQLModel, table=True):
 
 
 def as_stored(table_root: str, storage_options: StorageOptions, transaction_uuid: str, *, paths: Sequence[str]) -> CommittedFiles:
-    """The files at ``paths`` under ``table_root`` (the store's own spelling of it) as the store holds them now.
-
-    A path the store does not hold is left out: ``version/create`` refuses a commit naming one, and an object nobody
-    wrote holds no committed bytes to replace.
+    """The files at `paths` under `table_root`, as the store holds them now. A path the store does not hold is left out.
 
     Raises:
-        OSError: The store refused, or could not be reached for, a read.
+        OSError: The store refused a read or could not be reached.
     """
     found = stored_objects.identities(table_root, storage_options, paths)
     files = [CommittedFile(path=path, identity=found[path]) for path in paths if path in found]
@@ -98,19 +83,16 @@ def as_stored(table_root: str, storage_options: StorageOptions, transaction_uuid
 
 
 async def record(session: AsyncSession, table_uuid: str, *, committed: CommittedFiles) -> bool:
-    """Record what one commit of the table ``table_uuid`` added; nothing for a commit that added no file. ``False`` when the
-    table's row is gone, and nothing is written.
+    """Record what one commit of a table added; `False`, with nothing written, when the table's row is gone.
 
-    A commit planned again after a lost race plans a transaction of its own; one recorded again under the same transaction
-    keeps the identities it recorded first, as an author record keeps its manifest.
+    Recording the same transaction again keeps what was recorded first.
     """
     table = uuids.UUID(table_uuid)
     if not await hold_standing(session, table):
         return False
     if not committed.files:
         return True
-    # Three array binds whatever the number of files: a bind a value refuses a commit of 13,108 files (psycopg's 65,535
-    # parameters, measured on the suite's Postgres 19).
+    # Three arrays, because a statement carries at most 65,535 parameters and a commit may add more files than that allows.
     files = (
         func.unnest(
             literal([file.path for file in committed.files], ARRAY(Text)),
@@ -127,7 +109,7 @@ async def record(session: AsyncSession, table_uuid: str, *, committed: Committed
 
 
 async def of_table(session: AsyncSession, table_uuid: str) -> list[CommittedFiles]:
-    """Every commit of the table ``table_uuid`` that recorded what it added, its files in path order; one statement."""
+    """What each recorded commit of a table added, each commit's files in path order."""
     found = await session.exec(
         select(CommittedFileRow)
         .where(col(CommittedFileRow.table_uuid) == uuids.UUID(table_uuid))
@@ -140,9 +122,11 @@ async def of_table(session: AsyncSession, table_uuid: str) -> list[CommittedFile
 
 
 async def forget(session: AsyncSession, table_uuid: str, *, transaction_uuids: Collection[str]) -> None:
-    """Delete the rows of the commits ``transaction_uuids`` of the table ``table_uuid``: once no retained version names
-    their files and the store holds none of them, or once a commit is proven never to land, when no version names them
-    whatever the store still holds ([[LH-564]])."""
+    """Delete the rows of a table's commits.
+
+    Forget a commit only once no retained version names its files and the store holds none of them, or once it is proven
+    that the commit will never land.
+    """
     if not transaction_uuids:
         return
     await session.exec(

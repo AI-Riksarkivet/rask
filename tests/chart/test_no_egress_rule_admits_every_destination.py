@@ -1,24 +1,8 @@
-"""No pod the release runs may send to an arbitrary destination, and each platform endpoint is reached by exactly the pods
-that dial it.
+"""With network policies on, no pod may send to an arbitrary destination, and only the pods that dial a platform endpoint may
+reach it.
 
-[[XC-143]]. Under `networkPolicy.enabled` every pod in the namespace is default-deny for egress, and each allow names
-where it goes. An egress rule with no `to` peers matches EVERY destination on its ports, in the cluster and outside it,
-so one such rule on `podSelector: {}` hands every pod a path to any host on 443. A peer `ipBlock` of a `/0` CIDR is the
-same rule spelled out.
-
-[[XC-202]]. The endpoints the platform serves outside the namespace (the API server, and on a real deployment its S3,
-its NATS bus and its IdP) cannot be derived from a URL, so the platform states
-each as rules. A pod that dials one the layer names no rule for reaches nothing, so the render refuses a real deployment
-that leaves one unstated, in one message naming every missing value, and admits the stated peer to exactly the pods that
-dial it.
-
-READ FROM THE RENDER, in the overlay that ships the isolation layer (production) and the default values with it
-switched on, each with every pod that calls the API server rendered. The render refuses a stated rule that names no
-peers: that refusal is what makes the first claim hold for any values, so the first test drives it.
-
-The console's pod (the lakehouse's UI, a static server) is the one first-party pod that dials nothing: every egress allow
-leaves it out, so the default-deny holds for it, and its one port is admitted from anywhere, as the Gateway's data plane
-is the platform's ([[XC-195]]).
+An egress rule with no `to` peers, or with a `/0` block, matches every destination on its ports. The platform's endpoints
+lie outside the namespace, so its operator states the address of each.
 """
 
 import json
@@ -41,6 +25,7 @@ _OVERLAYS: dict[str, tuple[str, ...]] = {
         "--set", "networkPolicy.enabled=true",
     ),
     "prod": chart_render.PROD_ARGS,
+    "managed": (*chart_render.PROD_ARGS, *chart_render.PUBLIC_SA_ISSUER_ARGS),
 }  # fmt: skip
 
 _FIRST_PARTY_SOURCE = "rask/templates/"
@@ -50,11 +35,12 @@ _STATED_RULES: Final[frozendict[str, tuple[str, ...]]] = frozendict(
     {
         "default": ("networkPolicy.apiServerEgress", "networkPolicy.extraEgress", "observability.export.egress"),
         "prod": ("auth.fgaEgress", "openbao.egress", "objectStore.egress", "nats.egress", "auth.oidc.egress"),
+        "managed": ("auth.serviceAccountIssuerEgress",),
     }
 )
 
-#: The egress a real deployment states for the platform's store, bus and IdP, by what each reaches ([[XC-202]]).
-_UNSTATED_ON_A_REAL_DEPLOYMENT = ("objectStore.egress", "nats.egress", "auth.oidc.egress")
+#: The egress a real deployment on a managed cluster must state.
+_UNSTATED_ON_A_REAL_DEPLOYMENT = ("objectStore.egress", "nats.egress", "auth.oidc.egress", "auth.serviceAccountIssuerEgress")
 
 
 class _Pod(BaseModel):
@@ -77,15 +63,15 @@ _DIALS: Final[frozendict[str, Callable[[_Pod], bool]]] = frozendict(
         "api server": lambda pod: pod.holds_an_api_credential,
         "object store": lambda pod: chart_render.OBJECT_STORE_URL in pod.env,
         "issuer": lambda pod: chart_render.ISSUER_URL in pod.env,
+        "service account issuer": lambda pod: chart_render.PUBLIC_SA_ISSUER_URL in pod.env,
         "bus": lambda pod: chart_render.NATS_URL in pod.env or chart_render.NATS_URL in pod.commands,
     }
 )
 
 
 class _Endpoint(BaseModel):
-    """A platform endpoint: the peer the render's overlays state for it, the overlays whose pods dial it from outside the
-    namespace (the default values run the store, the bus and the IdP in the namespace, as development fixtures), and a
-    workload known to dial it, without which the walk read nothing."""
+    """A platform endpoint: the address stated for it, the overlays in which it lies outside the namespace, and a workload
+    known to dial it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -100,6 +86,7 @@ _ENDPOINTS: Final[frozendict[str, _Endpoint]] = frozendict(
         "object store": _Endpoint(cidr=chart_render.OBJECT_STORE_CIDR, overlays=("prod",), known_caller="Deployment/rask-catalog"),
         "bus": _Endpoint(cidr=chart_render.BUS_CIDR, overlays=("prod",), known_caller="Job/rask-nats-stream-r1"),
         "issuer": _Endpoint(cidr=chart_render.ISSUER_CIDR, overlays=("prod",), known_caller="Deployment/rask-catalog"),
+        "service account issuer": _Endpoint(cidr=chart_render.PUBLIC_SA_ISSUER_CIDR, overlays=("managed",), known_caller="Deployment/rask-catalog"),
     }
 )
 
@@ -155,9 +142,8 @@ def _admits_everything(peer: dict) -> bool:
 
 @pytest.mark.parametrize("overlay", sorted(_OVERLAYS))
 def test_every_egress_rule_names_the_peers_it_admits(overlay: str) -> None:
-    """Every first-party pod is selected by a policy governing its egress, so it is denied what no rule admits; each egress
-    rule of each NetworkPolicy names its peers, none of them every address, and a rule stated in values that names no
-    peer, or every address, is refused. An egress policy with no rules allows nothing."""
+    """A pod no policy selects may send anywhere, so each first-party pod must be selected by one. A rule stated in the
+    values that names no peer, or every address, is refused at render."""
     policies = [doc for doc in chart_render.render(*_OVERLAYS[overlay]) if doc.get("kind") == "NetworkPolicy"]
     rules = [(policy["metadata"]["name"], rule) for policy in policies for rule in policy["spec"].get("egress") or []]
     governing = [policy["spec"]["podSelector"] for policy in policies if "Egress" in policy["spec"].get("policyTypes", [])]
@@ -181,12 +167,11 @@ def test_every_egress_rule_names_the_peers_it_admits(overlay: str) -> None:
 
 
 def test_a_real_deployment_that_states_no_egress_to_its_store_bus_and_issuer_is_refused_naming_each() -> None:
-    """The production render with no egress stated for the platform's S3, bus and IdP fails with ONE message naming every
-    missing value: under default-deny the pods that dial them would reach none of them."""
+    """One message names every missing value, so the operator states them all at once."""
     unstated = [arg for value in _UNSTATED_ON_A_REAL_DEPLOYMENT for arg in ("--set-json", f"{value}=[]")]
 
     with pytest.raises(subprocess.CalledProcessError) as refused:
-        chart_render.render_text(*chart_render.PROD_ARGS, *unstated)
+        chart_render.render_text(*_OVERLAYS["managed"], *unstated)
 
     stderr = refused.value.stderr
     assert stderr.count("execution error") == 1, stderr[-1200:]
@@ -198,12 +183,7 @@ def test_a_real_deployment_that_states_no_egress_to_its_store_bus_and_issuer_is_
     [pytest.param(endpoint, overlay, id=f"{endpoint}-{overlay}") for endpoint, wanted in _ENDPOINTS.items() for overlay in wanted.overlays],
 )
 def test_only_a_pod_that_dials_a_platform_endpoint_may_reach_it(endpoint: str, overlay: str) -> None:
-    """The policies that admit an endpoint's stated peer select exactly the first-party pods that dial it.
-
-    A pod with nothing to say to an endpoint has, in a path there, only a path out; a first-party pod that dials it and is
-    not admitted fails at its first call (a verifier's key set, a store session, a bus
-    connection, an IdP's discovery, a forwarded event). A subchart's pod with an unused token is not ours to admit.
-    """
+    """Every first-party pod that dials the endpoint is admitted, and no other pod is."""
     wanted = _ENDPOINTS[endpoint]
     peer = {"ipBlock": {"cidr": wanted.cidr}}
     pods = _pods(*_OVERLAYS[overlay])
@@ -224,7 +204,7 @@ def test_only_a_pod_that_dials_a_platform_endpoint_may_reach_it(endpoint: str, o
 
 @pytest.mark.parametrize("overlay", sorted(_OVERLAYS))
 def test_the_console_pod_dials_nothing_and_is_admitted_on_its_port_from_anywhere(overlay: str) -> None:
-    """Every NetworkPolicy selecting the console's pod admits it no egress, and one admits its port from any peer."""
+    """The console is a static server, reached through the platform's Gateway, whose pods the chart cannot name."""
     docs = chart_render.render(*_OVERLAYS[overlay])
     [labels] = [doc["spec"]["template"]["metadata"]["labels"] for doc in docs if doc.get("kind") == "Deployment" and doc["metadata"]["name"] == "rask-console"]
     selecting = [doc for doc in docs if doc.get("kind") == "NetworkPolicy" and chart_render.selects(doc["spec"]["podSelector"], labels)]

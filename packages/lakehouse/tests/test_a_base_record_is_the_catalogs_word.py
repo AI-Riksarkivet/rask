@@ -1,25 +1,9 @@
-"""[[LH-279]] The one predicate every door, the pre-pass and the reconcile judge a declared base with.
+"""A base a table declares is honoured only when it is the table's own, configured by the operator, or in the catalog's record.
 
-A base is honoured when it is inside the table's own root (a branch, a same-root clone), inside an
-operator-configured external blob base declared as a plain base, or named by the catalog's record for
-the table — path AND root-ness. Everything else is unrecorded. Each case below is one branch of that
-decision, as measured on pylance 12.0.0: ``<own>/../victim`` is textually inside the own root and
-pylance reads the victim through it (lh279 s4), and a name that merely extends the table's is a sibling.
-A spelling the object store resolves elsewhere before opening is not the own root either: pylance
-percent-decodes a base once and resolves its dot segments, and strips an ASCII control character, so
-``<own>/%2e%2e/<victim>`` and ``<own>/.\\t./<victim>`` open the victim and a configured
-``<models>/%2e%2e/<victim>`` opens through the configured prefix (lh279 r3 a_escape) — each is unrecorded.
-The same single decode is why a ``%`` alone decides nothing: the catalog percent-encodes a table's name
-into its location (``räksmörgås`` -> ``r%C3%A4ksm%C3%B6rg%C3%A5s``, ``growth%`` -> ``growth%25``) and a
-branch of that table declares the root spelled so (lh279 r3b names), and ``%252e%252e`` decodes once to
-the literal ``%2e%2e`` that pylance opens as a name (lh279 r5 escape). A decode that adds a ``/`` or ``\\`` to a segment
-changes where the segments fall, and escapes that decode to bytes that are not UTF-8 are a path pylance
-refuses to open (lh279 r5 not_utf8), so neither names a location. A ``\\`` spelled as itself names none either: in a
-``file://`` URL it divides the path as a ``/`` does, so ``<own>/x\\..\\..\\victim`` opens the victim (measured on pylance
-13.0.0, 2026-11-17: 3 of the victim's rows read through that spelling).
-A base resolves in the store its OWN spelling names, not the table's: on an S3 table ``file://`` and a
-bare ``/path`` read the process's local filesystem and ``S3://`` reads the same store as ``s3://``
-(lh279fx probe_scheme_resolve), so a path is own, configured or recorded only in the same store.
+A wrong answer lets a table read a neighbour's rows, so the cases follow how pylance opens a path. It percent-decodes once,
+resolves dot segments and strips control characters, so `<own>/%2e%2e/<victim>` opens the victim, while `%252e%252e`
+is a plain name. A `\\` divides a `file://` path as a `/` does, and escapes that are not UTF-8 are refused. A base is
+read from the store its own scheme names: on an S3 table, `file://` and a bare `/path` read the local disk.
 """
 
 import pytest
@@ -29,10 +13,10 @@ from lakehouse.records import base_registry
 
 
 _TABLE = "s3://lance-catalog/aa11bb22_ns$t"
-#: Tables named ``räksmörgås`` and ``growth%``, at the locations the catalog's create door gives them.
+#: Tables named `räksmörgås` and `growth%`, at the locations the catalog's create door gives them.
 _SWEDISH = "s3://lance-catalog/0e387b68_ns$r%C3%A4ksm%C3%B6rg%C3%A5s"
 _PERCENT = "s3://lance-catalog/27e373bc_ns$growth%25"
-#: A table on a local root, where a ``\\`` divides a path as a ``/`` does.
+#: A table on a local root, where a `\\` divides a path as a `/` does.
 _LOCAL = "file:///roots/own"
 _CONFIGURED = ["s3://lance-catalog/models/"]
 _RECORD = base_registry.BaseRecord(

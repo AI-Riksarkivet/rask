@@ -1,20 +1,12 @@
-"""Keyset pagination over the catalog's own name listings.
-
-It is a CATALOG module rather than a library one: the cursor is "the last name of the previous
-page", which is only stateless and stable because these listings are `sorted(set(...))` name lists.
-That is a property of this service's listings, not of pagination in general: an offset strategy has no such
-precondition.
-"""
+"""Paging over the catalog's sorted name listings, where the page token is the last name of the previous page."""
 
 __all__ = ["paginate", "refuse_nul"]
 
 
 def paginate(names: list[str], page_token: str | None, limit: int | None) -> tuple[list[str], str | None]:
-    """Keyset pagination over an already-sorted, deduped name list.
+    """One page of `names`, which must be sorted and hold no duplicates, and the next page's token.
 
-    The cursor is the last name of the previous page — stateless, and stable across calls because
-    the merged listing is ``sorted(set(...))``. A ``None`` next-token means the listing is complete;
-    the native call is always made unpaginated, so no upstream cursor can ride through by accident.
+    The token is `None` when the listing is complete.
     """
     if page_token:
         names = [name for name in names if name > page_token]
@@ -25,11 +17,10 @@ def paginate(names: list[str], page_token: str | None, limit: int | None) -> tup
 
 
 def refuse_nul(value: str) -> str:
-    """``value``, a listing key's text, refused when it holds a NUL: no name holds one and Postgres text cannot carry one,
-    so a page token carrying one was not given by a listing.
+    """`value`, unless it holds a NUL, which no listing key does and Postgres text cannot carry.
 
     Raises:
-        ValueError: ``value`` holds a NUL.
+        ValueError: `value` holds a NUL.
     """
     if "\x00" in value:
         raise ValueError("a listing key holds no NUL")

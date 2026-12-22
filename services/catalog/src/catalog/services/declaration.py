@@ -1,15 +1,8 @@
-"""What git declares of the estate itself, and the record of the tuples written from it ([[XC-011]], ADR 0235 §3).
+"""The estate's own grants, declared in git and mounted as a file, and the record of the tuples written from declarations.
 
-The chart renders the estate declaration into a file the catalog mounts: the people who administer the estate
-(``auth.bootstrapAdmin``) and the roles the release's own services hold on its root, the rask operator's ``operator``
-among them. The catalog converges the estate onto it (``catalog.api.declaration_converge``), so the operator cannot grant
-itself authority and no hook holds an OpenFGA token. Tenants (projects, warehouses, roles and their grants) are not in
-it: they are lakehouse resources the rask operator reconciles through the catalog's doors as the declaring identity.
-
-A tuple written from the declaration is recorded as a row of ``rask.declared_grants`` before it is written, so the
-tuple git stops declaring is revoked and a grant of the same shape that somebody made at a door, which no row names, is
-never taken. The declaring identity's grants at the grant doors are recorded in the same table under their own source
-(ADR 0235), and neither writer reads the other's rows.
+A tuple is recorded in `rask.declared_grants` before it is written, so that only recorded tuples are revoked when git stops
+declaring them, and never a grant somebody made at a door. Two writers record there, the catalog's converge of this file
+and the declaring identity, and each keeps to the rows of its own source.
 """
 
 import logging
@@ -30,12 +23,12 @@ from lakehouse.governed.subjects import is_person_subject
 
 log = logging.getLogger(__name__)
 
-#: Who wrote a recorded tuple: the catalog's converge of the declaration it reads, or the declaring identity at a door.
+#: Who recorded a tuple: the catalog's converge of the mounted declaration, or the declaring identity at a grant door.
 type Source = Literal["converge", "identity"]
 CONVERGE: Final = "converge"
 IDENTITY: Final = "identity"
 
-#: The declaring identity's role on the estate root (ADR 0235): the estate's declaration in git is its only writer.
+#: The role the declaring identity holds on the estate root. Only the mounted declaration may grant it (ADR 0235).
 DECLARING_ROLE: Final = "operator"
 
 
@@ -44,7 +37,7 @@ class _Declared(BaseModel):
 
 
 class GrantTuple(BaseModel):
-    """One OpenFGA tuple the declaration asks for, or the record of one written from it."""
+    """One OpenFGA tuple that is declared or recorded."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -59,7 +52,7 @@ class GrantTuple(BaseModel):
 
 
 class DeclaredEstateRole(_Declared):
-    """A machine role on the estate root, held by one of the release's own services."""
+    """A machine role on the estate root, held by a service account. A person is refused."""
 
     relation: str
     principal: PrincipalKey
@@ -74,11 +67,7 @@ class DeclaredEstateRole(_Declared):
 
 
 class Declaration(_Declared):
-    """The estate's own grants: the people who administer it and the roles the release's services hold on its root.
-
-    An administrator holds ``admin`` on the estate root and ``owner`` of the estate's own warehouse, the grant every
-    other one in the estate starts from, so it is declared rather than written by anyone: changing it in git moves it.
-    """
+    """The people who administer the estate and the roles services hold on its root. A service cannot be an administrator."""
 
     admins: list[PrincipalKey] = Field(default_factory=list)
     roles: list[DeclaredEstateRole] = Field(default_factory=list)
@@ -91,15 +80,17 @@ class Declaration(_Declared):
 
     @property
     def names_declaring_identity(self) -> bool:
-        """Whether an account holds ``operator`` on the estate root: the identity that declares the estate's tenants."""
+        """Whether an account is declared to hold `operator` on the estate root."""
         return any(role.relation == DECLARING_ROLE for role in self.roles)
 
     def tuples(self, *, root: str, estate_warehouse: str) -> set[GrantTuple]:
-        """Every tuple the declaration asks for: each administrator's two and each role on the root.
+        """Every tuple the declaration asks for.
+
+        An administrator gets `admin` on the estate root and `owner` on the estate's own warehouse.
 
         Args:
-            root: The estate root's object (``RASK_FGA_ROOT_OBJECT``).
-            estate_warehouse: The estate's own warehouse's object (``RASK_FGA_DEFAULT_WAREHOUSE_OBJECT``).
+            root: The estate root's OpenFGA object.
+            estate_warehouse: The OpenFGA object of the estate's own warehouse.
         """
         admins = {
             GrantTuple(user=fga_ids.user_object(admin), relation=relation, object=obj)
@@ -110,14 +101,14 @@ class Declaration(_Declared):
 
 
 class DeclarationUnreadableError(ValueError):
-    """The mounted declaration is absent or is not one: nothing is converged from it, and nothing is released."""
+    """The mounted declaration is absent or invalid. Write and revoke nothing on its account."""
 
 
 def load(path: str) -> Declaration:
-    """The declaration mounted at ``path``.
+    """The declaration mounted at `path`.
 
     Raises:
-        DeclarationUnreadableError: The file cannot be read, is not JSON, or does not declare what a declaration may.
+        DeclarationUnreadableError: The file cannot be read, or is not a valid declaration.
     """
     try:
         return Declaration.model_validate_json(Path(path).read_text(encoding="utf-8"))
@@ -126,18 +117,21 @@ def load(path: str) -> Declaration:
 
 
 async def recorded_grants(session: AsyncSession) -> set[GrantTuple]:
-    """The tuples the catalog's converge wrote from a declaration and has not revoked."""
+    """The tuples the catalog's converge recorded and has not forgotten."""
     rows = await session.exec(select(DeclaredGrantRow).where(col(DeclaredGrantRow.source) == CONVERGE))
     return {GrantTuple(user=row.grantee, relation=row.relation, object=row.object) for row in rows}
 
 
 async def record_grant(session: AsyncSession, grant: GrantTuple, *, source: Source, written: bool) -> bool:
-    """Record ``grant`` as ``source``'s and say whether this call made or changed the record; the other writer's record
-    of the tuple, where one stands, is untouched.
+    """Record `grant` for `source`, and answer whether this call made or changed the record.
 
-    ``written`` records a tuple the writer writes, before it is written, and marks a standing record of a tuple it only
-    found as written from then on. A record of a tuple found standing (``written`` false) is made only where none
-    stands, so it never unmarks one the writer wrote."""
+    Args:
+        session: The transaction to record in.
+        grant: The tuple.
+        source: Whose record it is. The other source's record of the same tuple is left alone.
+        written: `True` for a tuple `source` is about to write: record it before writing it. `False` for one it found
+            already there, which never overwrites a record that says `True`.
+    """
     row = insert(DeclaredGrantRow).values(object=grant.object, relation=grant.relation, grantee=grant.user, source=source, written=written)
     if written:
         settled = row.on_conflict_do_update(
@@ -152,28 +146,25 @@ async def record_grant(session: AsyncSession, grant: GrantTuple, *, source: Sour
 
 
 async def is_recorded(session: AsyncSession, grant: GrantTuple, *, source: Source) -> bool:
-    """Whether ``grant`` is recorded as ``source``'s."""
+    """Whether `source` has a record of `grant`."""
     found = await session.exec(select(col(DeclaredGrantRow.object)).where(*_row_of(grant, source)))
     return found.first() is not None
 
 
 async def identity_wrote(session: AsyncSession, grant: GrantTuple) -> bool | None:
-    """Whether the declaring identity wrote the tuple it recorded (``True``) or found it standing (``False``); ``None``
-    where it recorded none."""
+    """Whether the declaring identity wrote `grant` (`True`) or found it already there (`False`). `None` with no record."""
     found = await session.exec(select(col(DeclaredGrantRow.written)).where(*_row_of(grant, IDENTITY)))
     return found.first()
 
 
 async def identity_grants_on(session: AsyncSession, obj: str) -> dict[tuple[str, str], bool]:
-    """Each ``(user, relation)`` on ``obj`` the declaring identity recorded and has not let go, with whether it wrote the
-    tuple."""
+    """Each `(user, relation)` on `obj` the declaring identity has recorded, with whether it wrote the tuple."""
     rows = await session.exec(select(DeclaredGrantRow).where(col(DeclaredGrantRow.object) == obj, col(DeclaredGrantRow.source) == IDENTITY))
     return {(row.grantee, row.relation): row.written for row in rows}
 
 
 async def identity_grants_to(session: AsyncSession, grantee: str) -> list[GrantTuple]:
-    """Each tuple naming ``grantee`` the declaring identity granted and has not taken back, ordered by object and
-    relation."""
+    """Each tuple for `grantee` the declaring identity has recorded, ordered by object and relation."""
     rows = await session.exec(
         select(DeclaredGrantRow)
         .where(col(DeclaredGrantRow.grantee) == grantee, col(DeclaredGrantRow.source) == IDENTITY)
@@ -183,27 +174,30 @@ async def identity_grants_to(session: AsyncSession, grantee: str) -> list[GrantT
 
 
 async def forget_grant(session: AsyncSession, grant: GrantTuple, *, source: Source) -> bool | None:
-    """Remove ``source``'s record of ``grant``, once its tuple is revoked, and answer the ``written`` the record had, read
-    by the statement that deletes it (``None`` where there was none); another writer's record of it stays."""
+    """Remove `source`'s record of `grant`, and answer the `written` it held, or `None` when there was none.
+
+    Call it after the tuple is revoked. A revoke that failed must leave the record, or nothing would try again.
+    """
     gone = await session.exec(delete(DeclaredGrantRow).where(*_row_of(grant, source)).returning(col(DeclaredGrantRow.written)))
-    return gone.scalars().first()
+    written = gone.scalars().first()
+    return None if written is None else bool(written)
 
 
 async def forget_found_grant(session: AsyncSession, grant: GrantTuple) -> None:
-    """Remove the declaring identity's record of ``grant`` where it found the tuple standing (``written`` false), leaving
-    the tuple: a record it wrote the tuple for, which a grant of its own may have made meanwhile, stays."""
+    """Remove the declaring identity's record of a tuple it found already there. A record of one it wrote stays."""
     await session.exec(delete(DeclaredGrantRow).where(*_row_of(grant, IDENTITY), col(DeclaredGrantRow.written).is_(False)))
 
 
 async def forget_grants_on(session: AsyncSession, obj: str) -> None:
-    """Remove every record of a grant the declaring identity made on ``obj``, as ``obj`` ends: an object made again
-    under its id is another one, and a rung handed out on it at a door is nobody's to take back by an old record."""
+    """Remove the declaring identity's records of grants on `obj`, which is ending.
+
+    A new object may take the same id, and an old record must not cause a grant made on it to be revoked.
+    """
     await session.exec(delete(DeclaredGrantRow).where(col(DeclaredGrantRow.object) == obj, col(DeclaredGrantRow.source) == IDENTITY))
 
 
 async def forget_identity_grants(session: AsyncSession) -> None:
-    """Remove every record of a grant the declaring identity made, once git names no declaring identity: nothing would
-    take one back, so each rung it handed out is the doors' from then on, as a released object's are."""
+    """Remove every record of the declaring identity, once git declares none. The grants stay, for the doors to manage."""
     await session.exec(delete(DeclaredGrantRow).where(col(DeclaredGrantRow.source) == IDENTITY))
 
 

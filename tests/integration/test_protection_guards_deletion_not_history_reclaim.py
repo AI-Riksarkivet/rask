@@ -1,21 +1,7 @@
-"""Deletion protection guards ending a table or a namespace, not reclaiming a table's history (ADR 0150, ADR 0230 §1).
+"""Protection stops a table or namespace from being ended or losing its name, until the caller sends `force=true`.
 
-A protection is an opt-in flag on the object's own row in the catalog's database, keyed by its uuid, and no row means
-unprotected. A table's drop, deregister and rename (which retires the name every reader addresses it by), a namespace's
-drop and an Overwrite create of it, and a cascade over a protected descendant each refuse 409, naming the protected
-object (code 19 for a table, 3 for a namespace), and leave it as it stood. ``force=true`` turns that lock and nothing
-else, and the ending deletes the object's row. A recoverable drop keeps the protection it overrode on the row, so its
-undrop restores the object protected as it was.
-
-Lance keeps a version while a tag names it and a branch's files while the branch stands, so deleting the tag or the
-branch is what makes them reclaimable (`lance_docs/lance/guide/tags_and_branches.md:100-106`, `:324-328`), and Lance's
-answer to "keep this" is a tag (`lance_docs/lance/guide/data_evolution.md:270-279`). `version/delete`, tag delete and
-branch delete are therefore history reclaim, like `maintenance/run`, and authorization alone governs them (their rung,
-`can_drop`, is `rungs.OWNER_SUFFIX_RELATION`'s): none reads the protection a drop consults.
-
-Driven through the real catalog app on a real `dir` namespace with authorization off. Each object is protected through
-the catalog's own door and read back through the catalog's doors; the rows an ending leaves are read from the catalog's
-database as its superuser.
+It does not stop the deletion of old versions, tags and branches (ADR 0150). Lance keeps a version for as long as a tag
+names it, so a tag is what protects history.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -35,9 +21,9 @@ from tests.postgres_server import PostgresDatabase
 
 
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
-NAMESPACE = "lance_catalog$lh300"
+NAMESPACE = "lance_catalog$guarded"
 TABLE = f"{NAMESPACE}$t"
-#: An empty namespace beside the table, which a Restrict drop and an Overwrite create would end.
+#: Empty, so nothing but its protection stops a plain drop or an Overwrite create.
 EMPTY = f"{NAMESPACE}$kept"
 
 
@@ -52,7 +38,7 @@ def _arm(client: TestClient, kind: str, name: str) -> None:
 
 
 def _standing(client: TestClient, kind: str, name: str) -> str | None:
-    """The uuid of the table or namespace ``name`` names, as its describe door answers it, or ``None`` once it names none."""
+    """The uuid describe answers for `name`, or `None` when nothing has the name."""
     described = client.post(f"/v1/{kind}/{name}/describe", json={})
     if described.status_code == 404:
         return None
@@ -62,7 +48,7 @@ def _standing(client: TestClient, kind: str, name: str) -> str | None:
 
 @pytest.fixture
 def estate(real_ns_client: TestClient) -> TestClient:
-    """`lh300` holding the table `t` and the empty namespace `kept`."""
+    """The catalog, with namespace `guarded` holding the table `t` and the empty namespace `kept`."""
     client = real_ns_client
     for namespace in (NAMESPACE, EMPTY):
         made = client.post(f"/v1/namespace/{namespace}/create", json={})
@@ -74,7 +60,7 @@ def estate(real_ns_client: TestClient) -> TestClient:
 
 @pytest.fixture
 def protected(estate: TestClient) -> TestClient:
-    """`lh300$t` at version 3, its version 1 tagged `release` and its head cut as the branch `staging`, then protected."""
+    """`guarded$t` protected at version 3, with version 1 tagged `release` and a branch `staging`."""
     for ids in ((3,), (4,)):
         appended = estate.post(f"/v1/table/{TABLE}/insert", content=_ipc(*ids), headers=ARROW)
         assert appended.status_code == 200, appended.text
@@ -100,9 +86,10 @@ def protected(estate: TestClient) -> TestClient:
 def test_a_protected_object_refuses_each_door_that_ends_it_or_retires_its_name(
     estate: TestClient, armed: tuple[str, str], door: str, body: dict[str, Any], code: int
 ) -> None:
-    """Refused before the backend is called, so the object still stands under the uuid it had, which an Overwrite would
-    have replaced. A cascade refuses as the protected descendant does: on a namespace that is not empty, the namespace's
-    own code would read as "empty it and retry", which drops every unprotected sibling and still never passes it."""
+    """A cascade answers with the protected table's code, 19.
+
+    The namespace's own code would read as "empty it first", and the caller would drop every other table for nothing.
+    """
     kind, name = armed
     _arm(estate, kind, name)
     before = _standing(estate, kind, name)
@@ -129,9 +116,7 @@ def test_a_protected_object_refuses_each_door_that_ends_it_or_retires_its_name(
 def test_force_ends_a_protected_object_and_the_ending_deletes_its_row(
     estate: TestClient, catalog_database: PostgresDatabase, armed: tuple[str, str], door: str, body: dict[str, Any]
 ) -> None:
-    """Nothing is kept under a uuid no object will hold again (ADR 0230 §1): a namespace's row goes with it, and a
-    destroyed table's is held, unprotected, only as what names its bytes to the purge, which ends it. The estate's one
-    table keeps its own row while the empty namespace beside it is ended."""
+    """A table's row stays, unprotected, until its files are deleted, because it tells maintenance where they are."""
     kind, name = armed
     _arm(estate, kind, name)
 
@@ -155,8 +140,7 @@ def test_force_ends_a_protected_object_and_the_ending_deletes_its_row(
 def test_an_undrop_after_a_forced_recoverable_drop_restores_the_protection_it_overrode(
     estate: TestClient, monkeypatch: pytest.MonkeyPatch, armed: tuple[str, str], dropped: tuple[str, str], body: dict[str, Any]
 ) -> None:
-    """``force=true`` turns the protection's lock for the drop and nothing else, so the object, or the descendant a cascade
-    took past it, comes back from the trash protected, by whoever armed it."""
+    """`force=true` lets one drop through. It does not remove the protection, or who set it."""
     monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "1")
     get_settings.cache_clear()
     kind, name = armed
@@ -174,7 +158,7 @@ def test_an_undrop_after_a_forced_recoverable_drop_restores_the_protection_it_ov
 
 
 def _history(client: TestClient) -> tuple[list[str], list[str], list[int]]:
-    """The table's branches, its tags and main's versions, as the catalog's list doors answer them."""
+    """The table's branches, its tags and the versions of main."""
     branches = client.post(f"/v1/table/{TABLE}/branches/list", json={})
     tags = client.post(f"/v1/table/{TABLE}/tags/list", json={})
     versions = client.post(f"/v1/table/{TABLE}/version/list", json={})
@@ -186,7 +170,7 @@ def _history(client: TestClient) -> tuple[list[str], list[str], list[int]]:
 @pytest.mark.parametrize(
     ("door", "body", "left"),
     [
-        # `[2, 3)` is version 2 alone, since a `VersionRange` ends exclusive: version 1 is tagged and 3 is the head.
+        # The end of a range is not part of it, so this deletes version 2. Version 1 is tagged and 3 is the latest.
         pytest.param("version/delete", {"ranges": [{"start_version": 2, "end_version": 3}]}, (["staging"], ["release"], [1, 3]), id="version-delete"),
         pytest.param("tags/delete", {"tag": "release"}, (["staging"], [], [1, 2, 3]), id="tag-delete"),
         pytest.param("branches/delete", {"name": "staging"}, ([], ["release"], [1, 2, 3]), id="branch-delete"),
@@ -203,40 +187,46 @@ def test_a_protected_table_serves_the_door_that_reclaims_its_history(
 
 @pytest.fixture
 def recoverable(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Drops kept for a week, and the catalog's pool at two connections, for two requests held at once."""
+    """Dropped tables can be undropped for a week, and the catalog has two database connections, for two requests at once."""
     monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7")
     monkeypatch.setenv("RASK_DATABASE_POOL_SIZE", "2")
     get_settings.cache_clear()
 
 
 @pytest.mark.parametrize(
-    ("first", "answers", "left"),
+    ("first", "second", "answers", "left"),
     [
-        pytest.param("drop", {"drop": (200, None), "protection": (409, 14)}, (None, False, True), id="the-drop-first"),
-        pytest.param("protection", {"protection": (200, None), "drop": (409, 19)}, ("stands", True, False), id="the-protection-first"),
+        pytest.param("drop", "protection", {"drop": (200, None), "protection": (409, 14)}, (None, False, True), id="the-drop-first"),
+        *(
+            pytest.param(
+                "protection", removal, {"protection": (200, None), removal: (409, 19)}, ("stands", True, False), id=f"the-protection-before-a-{removal}"
+            )
+            for removal in ("drop", "deregister", "rename")
+        ),
     ],
 )
-def test_a_protection_and_a_drop_racing_on_one_table_never_leave_a_protected_table_dropped(  # noqa: PLR0913 — the race and what it leaves
+def test_a_protection_racing_a_step_that_takes_a_tables_name_away_never_leaves_a_protected_table_without_it(  # noqa: PLR0913 — the race and what it leaves
     recoverable: None,
     estate: TestClient,
     catalog_database: PostgresDatabase,
     first: str,
+    second: str,
     answers: dict[str, tuple[int, int | None]],
     left: tuple[str | None, bool, bool],
 ) -> None:
-    """The drop's mark and the arming are one statement each on the table's row, so whichever the database takes first
-    decides the other: a protection armed first refuses the drop, and a drop marked first refuses the arming, which
-    would otherwise answer protected for a table in the trash. Both requests are real, each held on the row until the
-    database reports it waiting, and let go in the order the case names."""
+    """Whichever reaches the table's row first decides. Otherwise a caller is told a table is protected that has lost its name.
+
+    The test holds a lock on the row until both requests wait for it, so they go on in the order the case names.
+    """
     uuid = _standing(estate, "table", TABLE)
-    # The table's row, written by an arming and cleared again, for the test's own connection to hold.
     _arm(estate, "table", TABLE)
     assert estate.post(f"/management/v1/table/{TABLE}/protection", json={"protected": False}).status_code == 200
     doors = {
         "drop": lambda: estate.post(f"/v1/table/{TABLE}/drop", json={}),
+        "deregister": lambda: estate.post(f"/v1/table/{TABLE}/deregister", json={}),
+        "rename": lambda: estate.post(f"/v1/table/{TABLE}/rename", json={"new_table_name": "renamed"}),
         "protection": lambda: estate.post(f"/management/v1/table/{TABLE}/protection", json={"protected": True}),
     }
-    second = next(door for door in doors if door != first)
     with psycopg.connect(catalog_database.url) as holder, ThreadPoolExecutor(max_workers=2) as pool:
         holder.execute("SELECT 1 FROM rask.governed_objects WHERE object_uuid = %s FOR UPDATE", (uuid,))
         asked: dict[str, Any] = {first: pool.submit(doors[first])}

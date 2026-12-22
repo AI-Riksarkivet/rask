@@ -1,46 +1,27 @@
-# Production overlay, applied on top of chart/values.yaml with the environment's own values file after it
-# (docs/runbooks/RUNBOOK-prod-install.md is the ordered install).
-#
-# It flips the safe-by-default-OFF prod switches and names every platform service as external. See docs/DURABILITY.md
-# for the tier model (ephemeral compute / durable data / external-in-prod). The commented stanzas show the shape of the
-# values the environment's file supplies; the render refuses each one left empty.
+# Production overlay, applied over chart/values.yaml, with the environment's own values file after it
+# (docs/runbooks/RUNBOOK-prod-install.md is the ordered install). A commented stanza shows the shape of a value the
+# environment's file must supply; the render refuses each one left empty.
 
-# --- App images: a released chart (`oci://<registry>/charts/rask:<version>`, .github/workflows/release.yml) pins the
-# lakehouse image by the digest it was released with, so the environment's GitOps object names the chart version and
-# this overlay names no tag (XC-164). Set `tags`/`digests` here only to run an image the chart was not released with,
-# never :dev or :latest. -------
+# A released chart pins its image by digest. Set `tags` or `digests` only to run an image the chart was not released with.
 image:
   pullPolicy: IfNotPresent
 
-# --- Governance ON — Dex OIDC + OpenFGA. auth.enabled governs the catalog. -----------------
 auth:
   enabled: true
 
-# --- HA (P3): multi-replica stateless services + a PodDisruptionBudget. A stateful store's HA is the platform's
-# (docs/architecture/deployment.md), not here. The catalog's count is its autoscaler's (`autoscaling`, on by default,
-# at least two pods). A node drain on a cluster upgrade must not take a front-door service away. -----
-# The console is the estate's UI, so a node's loss or a drain must not take it away either.
+# The catalog's replica count is its autoscaler's (`autoscaling`, on by default, at least two pods).
 console:
   replicas: 2
 podDisruptionBudget:
   enabled: true
   minAvailable: 1
 
-# OpenFGA is the platform's ([[XC-132]], ADR 0153), and so is the Postgres (ADR 0228): production runs neither. The deployer sets `auth.fgaApiUrl` (the platform's OpenFGA
-# HTTP API) with `auth.fgaEgress` (the NetworkPolicy rule reaching its addresses, for the pods that dial it), and the
-# render refuses either empty and an http `auth.fgaApiUrl`. No credential is a value: an FGA client presents its projected `rask-openfga`
-# ServiceAccount token, which the platform's OpenFGA admits by OIDC against the cluster's ServiceAccount issuer for the
-# subjects `lance.openfgaSubjects` lists. A deployment that runs the chart's OpenFGA instead keeps its store on the
-# platform's Postgres too, its password the store's `postgres` secret, which ESO delivers. OpenFGA is the authz chokepoint every governed call fails closed through, so the platform runs it highly
-# available.
+# Name the platform's OpenFGA in `auth.fgaApiUrl` (https) with `auth.fgaEgress`. It must admit each client's projected
+# `rask-openfga` ServiceAccount token, by OIDC, for the subjects `lance.openfgaSubjects` lists. Every governed call fails
+# while it is down.
 openfga:
   enabled: false
-# The catalog keeps its own records on the platform's Postgres (ADR 0230), in the database `postgres.catalog.database`,
-# which the platform's DBA creates with its three base roles and the issuer (docs/OPERATORS.md § 9). The deployer names
-# the server in `externalHost` and the NetworkPolicy rule reaching it in `egress`; the render refuses either empty. No
-# role's password is a value or a store secret a pod reads: the store's database engine, which the platform's store
-# operator connects as the issuer, issues the catalog and its migration Job each an expiring login role, delivered as a
-# file (`postgres.catalog.credentials`).
+# The platform's DBA creates the catalog's database, its three base roles and the issuer first (docs/OPERATORS.md § 9).
 postgres:
   enabled: false
   externalHost: "" # e.g. pg.internal
@@ -48,13 +29,9 @@ postgres:
   #   - to: [{ipBlock: {cidr: 10.0.1.40/32}}]
   #     ports: [{protocol: TCP, port: 5432}]
 
-# The lakehouse's bytes live on the platform's S3: rask names it and provisions nothing on it (no buckets, no users).
-# The platform's operator creates rask's buckets, trusts the cluster's ServiceAccount issuer for
-# `objectStore.identity.audience`, and creates each workload's canned policy from the ConfigMap
-# `<release>-object-store-identities` (docs/chart/templates/object-store-identities.yaml.md); no workload holds a store
-# key. The development store is refused on a real
-# deployment (templates/prod-credentials.yaml), and the render refuses an empty or http endpoint. The pods holding a store
-# session reach it, and its STS, through `egress`, which the render refuses empty under the NetworkPolicy.
+# The platform's operator creates the buckets, trusts the cluster's ServiceAccount issuer for
+# `objectStore.identity.audience`, and creates each policy in the ConfigMap `<release>-object-store-identities`
+# (docs/chart/templates/object-store-identities.yaml.md). `egress` must reach the store and its STS.
 objectStore:
   enabled: false
   externalEndpoint: "" # e.g. https://s3.us-east-1.amazonaws.com
@@ -62,50 +39,32 @@ objectStore:
   #   - to: [{ipBlock: {cidr: 10.0.1.30/32}}]
   #     ports: [{protocol: TCP, port: 443}]
 
-# Network isolation: default-deny + DNS egress + the EXCLUSIVE secret-store egress (only the pods that log in to
-# the store reach its addresses, `openbao.egress`). The chart ships the full, correct impl (templates/network-policy.yaml);
-# it was simply never enabled on the documented prod overlay — the security audit's headline gap. REQUIRES a
-# policy-enforcing CNI (Calico/Cilium): kind's default kindnet SILENTLY ignores NetworkPolicy, so this can't
-# be proven on the demo — verify with the negative-isolation probe (docs/runbooks/RUNBOOK-prod-install.md, Read back) on the real
-# cluster as a prod acceptance step. (prod-readiness P1)
+# Needs a CNI that enforces NetworkPolicy: one that does not ignores the policies with no error. Prove it on the cluster
+# with the probe in docs/runbooks/RUNBOOK-prod-install.md (Read back).
 networkPolicy:
   enabled: true
-  # The pods that call the Kubernetes API reach its endpoints and nothing else on that port; the render refuses an
-  # empty list or a rule without `to` peers. The endpoints are the cluster's (`kubectl get endpointslice -n default
-  # -l kubernetes.io/service-name=kubernetes`):
+  # The API server's endpoints (`kubectl get endpointslice -n default -l kubernetes.io/service-name=kubernetes`). Not needed
+  # where `auth.serviceAccountIssuerPublic` is set, with `auth.serviceAccountIssuerEgress`.
   # apiServerEgress:
   #   - to: [{ipBlock: {cidr: 10.0.0.10/32}}]
   #     ports: [{protocol: TCP, port: 6443}]
-  # Every other platform endpoint this overlay names outside the namespace is reached through the egress value beside its
-  # address, scoped to the pods that dial it: `objectStore.egress` (S3 and its STS), `nats.egress` (the bus, 4222),
-  # `auth.oidc.egress` (the IdP), `auth.fgaEgress`, `openbao.egress` and `observability.export.egress`. The render refuses every one left empty,
-  # in one message naming them all ([[XC-202]]). No other egress leaves the namespace, so an endpoint no rule names is
-  # unreachable; `extraEgress` takes a rule for an endpoint none of them names (the Postgres, 5432, if OpenFGA ran in the
-  # chart).
+  # Every other platform endpoint has an egress value beside its address: `objectStore.egress`, `nats.egress`,
+  # `auth.oidc.egress`, `auth.fgaEgress`, `openbao.egress`, `postgres.egress`, `observability.export.egress`. An endpoint no
+  # rule names is unreachable; `extraEgress` takes a rule for one none of them covers.
 
-# Load-shed cap sized to the catalog memory tier below (P1): the code default (16) admits 16 × 256MiB
-# buffered Arrow-IPC bodies = 4Gi of buffers against the 1152Mi limit — a write burst OOM-kills the pod even
-# though shedding "worked". Sizing formula: maxConcurrentWrites × maxBodyBytes (2 × 256MiB = 512Mi of body
-# buffers) + 640Mi baseline headroom (process + pyarrow decode, the chart's own catalog tier) = the 1152Mi catalog
-# memory limit. Keep the
-# formula true when changing either side — prod_render_check.sh asserts it. Overflow writes get 429 +
-# Retry-After; multi-hundred-MiB payloads belong on the direct-write/vending path anyway.
+# Each admitted write may buffer a 256 MiB body, so the catalog's memory limit below is 2 × 256 MiB + 640 MiB for the
+# process. Raise the two together, or a burst of writes kills the pod for memory; scripts/prod_render_check.sh checks the
+# sum. A write past the cap answers 429 with Retry-After.
 catalog:
   maxConcurrentWrites: 2
 
-# Per-workload resource tiers (P2): the shared 1-CPU/512Mi default sizes the stateful stores + the Arrow-
-# IPC-buffering catalog like stateless request pods. Give the memory-heavy workloads a real limit (the rest
-# keep resources.default). Requests reserve scheduler headroom. (prod-readiness P2)
 resources:
   catalog:
     requests: { cpu: 200m, memory: 512Mi }
-    limits: { cpu: "2", memory: 1152Mi } # sized by catalog.maxConcurrentWrites above (cap×256MiB + 640Mi)
+    limits: { cpu: "2", memory: 1152Mi }
 
-# --- Secrets: the platform's Vault or OpenBao ([[XC-149]]); the chart renders no secret store. The deployer names
-# it as `openbao.externalAddr` (https; the render refuses http) with `openbao.egress`, the NetworkPolicy rule reaching
-# its addresses for the pods that log in to it, and the render refuses either empty. No credential is a chart
-# value: the platform's operator provisions every field docs/architecture/deployment.md lists under Prerequisites,
-# and the External Secrets Operator, a prerequisite installed on its own, delivers them (templates/external-secrets.yaml). -----
+# The platform's Vault or OpenBao, over https. Its operator provisions every field docs/architecture/deployment.md lists
+# under Prerequisites, and the External Secrets Operator, installed on its own, delivers them.
 openbao:
   enabled: false
   # externalAddr: https://vault.internal:8200
@@ -113,55 +72,35 @@ openbao:
   #   - to: [{ipBlock: {cidr: 10.0.2.30/32}}]
   #     ports: [{protocol: TCP, port: 8200}]
 
-# --- The bundled Dex is the dev IdP (its users and client secret are published in this chart, XC-025); a real
-# deployment refuses it (templates/prod-credentials.yaml) and signs in through the platform's IdP, which the deployer
-# names as `auth.oidc.issuer` (https; the render refuses an http one): every
-# governed door trusts that issuer and nothing else, and accepts only a token whose audience is `auth.oidc.audience`,
-# which the platform's IdP issues to the clients it trusts (`auth.oidc.audienceScope` names the scope they ask for). The
-# doors that verify a person's token reach the IdP through `auth.oidc.egress`, which the render refuses empty under the
-# NetworkPolicy:
+# The platform's IdP is `auth.oidc.issuer` (https). It must issue tokens for the audience `auth.oidc.audience` to the
+# clients it trusts:
 #   auth: {oidc: {egress: [{to: [{ipBlock: {cidr: 10.0.1.40/32}}], ports: [{protocol: TCP, port: 443}]}]}}
 dex:
   enabled: false
 
-# --- Version retention (the backstop sweep keeps the chart's cadence, under the clone-list maximum age) ---
 maintenance:
   olderThanDays: 7
 
-# The edge is the platform's Gateway (Gateway API; kgateway is the intended one): templates/route.yaml attaches every
-# /api prefix's HTTPRoute to it. The deployer names the Gateway and the hostnames it routes to this release; the render
-# refuses either empty.
+# The platform's Gateway (Gateway API) and the hostnames it routes to this release.
 route:
   enabled: true
   hostnames: [] # e.g. [lance.example.com]
 #   parentRefs: [{name: edge, namespace: kgateway-system, sectionName: https}]
 
-# The telemetry pipeline is the platform's (ADR 0153, ADR 0199): its OTLP gateway, the store, its dashboards, its alerting
-# and how the audit trail is routed. Each service exports to the endpoint named here, presenting its own ServiceAccount
-# token for `observability.identity.audience`, and the platform's evaluator loads deploy/alerting/rules.yml.
+# `export.endpoint` is the platform's OTLP gateway (https), with `export.egress` reaching it. It must admit a token for
+# `identity.audience` from the cluster's issuer and route the `lance.audit` scope to the governance trail's store, which must
+# refuse unauthenticated writes and deletes. The platform's evaluator loads deploy/alerting/rules.yml.
 observability:
-  # ON in prod: every service ships its telemetry and the `lance.audit` trail to the platform's gateway.
   enabled: true
-  # The resource attribute every trace and metric carries. values.yaml defaults it to `rask` with the
-  # note "override per deploy" and this overlay never did, so prod telemetry — the cascade's included —
-  # was indistinguishable from dev in GreptimeDB. Measured on this render 2026-09-16:
-  # `deployment.environment.name=rask`. An alert that fires on "the estate" cannot say which one.
   environment: prod
-  # `export.endpoint` (the platform's OTLP gateway; the render refuses it empty or http) is the deployer's to name, with
-  # the NetworkPolicy egress that reaches it (`export.egress`: {to, ports} rules naming the gateway's addresses). The
-  # gateway admits a token for `identity.audience` from the cluster's issuer, routes the `lance.audit` scope to the
-  # governance trail's store, and that store refuses unauthenticated writes and deletes.
 
-# ===================================================================================================
-# EXTERNALIZE the durable/managed tier (tier 3 in docs/DURABILITY.md). Disable the in-cluster component
-# AND set its external endpoint — the apps then connect to the managed service (verified: no in-cluster
-# DNS leaks into app env). Uncomment per service.
-# ---------------------------------------------------------------------------------------------------
-# externalSecrets:                                   # the platform's ESO role on its store (see `openbao` above)
-#   role: lance
-# nats (the platform's JetStream, REQUIRED):        # a prerequisite rask never installs (ADR 0153); bus down =
-#   url: tls://nats.internal:4222                    # no commit announcements, no cascade. The stream Job provisions
-#   streamReplicas: 3                                # rask's streams on it (needs a 3+ node cluster)
-#   egress:                                          # the bus's clients reach it here; refused empty under the
-#     - to: [{ipBlock: {cidr: 10.0.1.50/32}}]        # NetworkPolicy ([[XC-202]])
+# The rest of the platform's services, by shape. `nats` is required: without the bus no commit is announced. Three stream
+# replicas need a bus of three nodes or more.
+# externalSecrets:                                   # ESO's role on the platform's store
+#   role: lance-infra
+# nats:
+#   url: tls://nats.internal:4222
+#   streamReplicas: 3
+#   egress:
+#     - to: [{ipBlock: {cidr: 10.0.1.50/32}}]
 #       ports: [{protocol: TCP, port: 4222}]

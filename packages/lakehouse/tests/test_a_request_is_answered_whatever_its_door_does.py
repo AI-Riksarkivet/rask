@@ -107,6 +107,21 @@ def test_a_door_past_its_deadline_is_answered_by_whether_its_commit_began_and_ru
     assert _recorded(caplog) == ["request_deadline_passed", its_end]
 
 
+def test_a_doors_own_timeout_is_not_told_as_the_requests_deadline(caplog: pytest.LogCaptureFixture) -> None:
+    """A door that ends inside its deadline by raising ``TimeoutError`` ended: it runs on nowhere, and its caller is told
+    what any failure of a door is told."""
+    app = _app(deadline_seconds=30.0)
+
+    @app.post("/times-out")
+    async def _times_out() -> None:
+        raise TimeoutError("a lock was not given up")
+
+    with caplog.at_level(logging.INFO, logger="t"), TestClient(app, raise_server_exceptions=False) as client:
+        answered = client.post("/times-out")
+
+    assert (answered.status_code, answered.json()["code"], _recorded(caplog)) == (500, 18, []), answered.text
+
+
 #: An object store that did not answer, as Lance reports one through pyarrow (`lakehouse.problems.outage`).
 _STORE_DID_NOT_ANSWER = "LanceError(IO): Generic S3 error: error sending request for url (http://store:9000/b/t.lance/_versions/1.manifest)"
 

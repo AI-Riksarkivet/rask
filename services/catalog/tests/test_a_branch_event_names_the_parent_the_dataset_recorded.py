@@ -1,26 +1,7 @@
-"""A branch's announcement names the parent the DATASET recorded, not the one the request asked for.
+"""A branch's announcement names the parent the dataset recorded.
 
-[[LH-056]]. "Branched from what" is the question a consumer asks next, and the create event answered it
-from `CreateTableBranchRequest` — which is empty for the common case. Measured against the installed
-pylance:
-
-    main at version 2
-    create_branch("plain")                 -> parent_branch=None parent_version=2
-    create_branch("explicit", reference=1) -> parent_branch=None parent_version=1
-
-So a branch taken from main with no explicit source records `parent_version=2` while the request
-carried `from_version=None`, and the event announced the null. The announcement was LESS informative
-than the object it announces, for the case that happens most — and a console that stored it has no way
-to learn otherwise without going back to the catalog, which is what the event exists to save it.
-
-READ BACK AFTER THE CREATE, once, because a create is rare and a wrong announcement is permanent. The
-request is not a fallback: if the read fails, the fields are omitted rather than filled with values
-that may be null for a branch whose parent is recorded.
-
-NAMED `parent_branch`/`parent_version`, matching `list_branches`, because that is what they now carry.
-`from_version` already means something else in this estate — ingest's publish delta range
-(`ingest/runs.py`) — so reusing it here for a ref ancestor is a collision of vocabulary in an `extra`
-bag that has no schema to keep them apart.
+A request that names no source carries `from_version=None` while the branch records main's current version, so the door
+reads the parent back after the create. If that read fails, the event omits the fields.
 """
 
 import logging
@@ -28,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import lance
 import pyarrow as pa
 import pytest
 from fastapi import FastAPI
@@ -52,8 +34,6 @@ from tests.door_tables import judged
 from tests.lineage_emitter_double import LineageEmitterDouble
 
 
-lance = pytest.importorskip("lance")
-
 #: A person the dev Dex's password connector reports: `sub` is Dex's packing of its user id with the connector id,
 #: and the principal is the user id under the idp id `local` maps to.
 _SUB = "CiQwOGE4Njg0Yi1kYjg4LTRiNzMtOTBhOS0zY2QxNjYxZjU0NjY"
@@ -70,8 +50,7 @@ def _table(start: int) -> pa.Table:
 def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespace, a runtime-only type
     namespace = connect("dir", {"root": str(tmp_path / "data")})
     namespace.create_namespace(CreateNamespaceRequest(id=TABLE[:-1], properties=with_minted_uuid(None)))
-    # With its location's claim recording the table's uuid on the control root, as the create door takes it: the
-    # event names the table by that uuid (ADR 0173 §8).
+    # The table's row holds its uuid, as the create door leaves it: the event names the table by that uuid.
     registry = ControlRoot(control_root=str(tmp_path / "control"), storage_options={})
     created = create_table(
         namespace,
@@ -83,9 +62,7 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
         claims=judged(registry, catalog_pool),
         holder=TABLE_PATH,
     )
-    # A SECOND VERSION, so "the parent is main's current version" is a number the request could not
-    # have guessed and a null could not stand in for. With one version, 1 and "unset" are too close
-    # to tell apart in a failure message.
+    # A second version, so main's current version is not the default 1.
     lance.write_dataset(pa.table({"id": pa.array([4, 5, 6], pa.int64())}), str(created.response.location), mode="append")
     return namespace
 
@@ -132,20 +109,17 @@ def _create(client: TestClient, name: str, **source: Any) -> Any:  # noqa: ANN40
 
 
 def test_a_branch_from_main_announces_the_version_it_actually_branched_from(app: FastAPI, emitted: list[dict[str, Any]]) -> None:
-    """The common case, and the one the request cannot answer: no `from_version` was sent, and the
-    branch records main's current version."""
+    """No `from_version` was sent, and the branch records main's current version."""
     with TestClient(app) as client:
         assert _create(client, "plain").status_code == 200
 
     extra = emitted[0]["extra"]
     assert extra.get("parent_version") == 2, f"the event does not name the version the branch was taken from: {extra}"
     assert extra.get("parent_branch") is None, f"a branch from main must not name a parent branch: {extra}"
-    assert extra.get("branch") == "plain", f"the event no longer names the branch it is about: {extra}"
+    assert extra.get("branch") == "plain", f"the event does not name the branch it is about: {extra}"
 
 
 def test_an_explicit_source_version_is_announced_as_the_parent(app: FastAPI, emitted: list[dict[str, Any]]) -> None:
-    """The control for the leg above: a different number must produce a different announcement, or the
-    first test would pass on an implementation that hard-codes the table's head."""
     with TestClient(app) as client:
         assert _create(client, "older", from_version=1).status_code == 200
 
@@ -153,7 +127,6 @@ def test_an_explicit_source_version_is_announced_as_the_parent(app: FastAPI, emi
 
 
 def test_a_branch_of_a_branch_names_that_branch_as_its_parent(app: FastAPI, emitted: list[dict[str, Any]]) -> None:
-    """The field that is null for every branch above, so its own leg is the only place it can fail."""
     with TestClient(app) as client:
         assert _create(client, "work").status_code == 200
         assert _create(client, "child", from_branch="work").status_code == 200
@@ -163,13 +136,7 @@ def test_a_branch_of_a_branch_names_that_branch_as_its_parent(app: FastAPI, emit
 
 
 def test_the_request_is_not_used_as_a_fallback(app: FastAPI, emitted: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
-    """A read-back that fails must omit the fields rather than fill them from the request.
-
-    The request's values are what this replaces, and they are null exactly where the answer matters —
-    so falling back to them would restore the defect silently on the one path where the authoritative
-    read is unavailable. Driven with an EXPLICIT `from_version`, so a fallback would produce a
-    plausible number rather than another null and the assertion has something to catch.
-    """
+    """A read-back that fails omits the fields. The request names a `from_version`, so a fallback to it would show as a number."""
 
     def _blind(*_a: Any, **_k: Any) -> Any:  # noqa: ANN401 — a stand-in that only ever raises
         raise RuntimeError("the branch list is unreadable")

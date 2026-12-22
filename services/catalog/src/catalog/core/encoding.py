@@ -1,43 +1,9 @@
-"""A create's ``lance-encoding:*`` knobs: judged against what Lance honours, stamped on the fields each acts on ([[LH-246]]).
+"""The `lance-encoding:*` knobs of a table: judged before a commit, and stamped on the fields each one acts on.
 
-Lance reads every encoding knob from a field's own metadata (`lance_docs/lance/format/file/encoding.md` § Compression
-Configuration), and the table keeps that metadata, so every later write to the table encodes under it. A value
-Lance cannot honour is therefore refused 400 at the create, whether it rides the ``properties`` or the payload's
-own field metadata, before anything is written. Measured on pylance 13.0.0: an empty create holding
-``compression=bogus`` commits and every later append fails ``OSError: Unknown compression scheme``;
-``dict-size-ratio=7`` or ``0`` raises pyo3's ``PanicException``, a ``BaseException`` that escapes every
-``except Exception``, on the first low-cardinality page; and an out-of-range ``rle-threshold``, a level beside
-lz4 or an unknown ``packed`` value is ignored without a word.
-
-NOTHING IS SET BY DEFAULT (ADR 0066, [[LH-034]]): general compression runs after FSST, bitpacking and RLE, and on
-values under ~1 KiB it costs more than it saves, so a workload that knows its own value sizes opts in per table.
-
-WHICH FIELDS EACH KNOB ACTS ON, measured on pylance 13.0.0 by the encoded size with the knob at either end, or by
-whether a bad value reaches the encoder. Where `lance_docs/lance/format/file/encoding.md` names the types, the measurement is wider, and the
-stamp follows the measurement:
-
-* ``compression``, ``compression-level`` and ``general``: every leaf, boolean included.
-* ``rle-threshold`` and the ``dict-*`` knobs: every leaf but a boolean. The doc lists RLE for fixed-width
-  primitives; it also changes a string or binary column's size, through the dictionary's indices.
-* ``bss``: the 32- and 64-bit integer, float and temporal leaves, not 16-bit and not decimal. The doc lists
-  f32, f64 and timestamps; int32, int64, uint64, date32 and time64 shrink under it too.
-* ``packed``: a struct, never a leaf. The doc says any string; Lance packs on ``true``, ``1``, ``yes`` or ``on``
-  in any case and ignores every other value, so those and their negatives are what is accepted.
-
-A leaf under a struct or a variable-size list reads its own metadata (measured: a bad scheme on a struct's child or
-a list's item reaches the encoder, the same scheme on the parent does not). A fixed-size list's item is encoded
-under no knob, on the list or on its item, so nothing is stamped there; a map, a union and a list view are not
-descended, unmeasured.
-
-``structural-encoding`` is refused: a forced layout overrides Lance's own per-page choice on every later write,
-and ``sparse`` is an input error before file format 2.3 (`lance_docs/lance/format/file/encoding.md` § Compression Configuration) where the catalog
-writes 2.2. A ``lance-encoding:*`` property the table above does not name is refused rather than stamped, since Lance
-reads a misspelt knob as absent. A blob-v2 column's two placement thresholds are judged on its own field, as Lance
-judges them; any other key on a field is Lance's own.
-
-EVERY DOOR THAT WRITES FIELD METADATA asks the same rule: the create door of its properties and payload fields, and
-every commit, a catalog door's (``tables.commits.commit_stamped``) and a stock client's (``version/create``), of the keys it
-adds or changes (:func:`require_no_new_invalid_encoding`).
+Lance reads these knobs from field metadata on every later write and does not check them at commit. A bad compression
+scheme makes every later append fail, a bad `dict-size-ratio` panics, and other bad values are ignored (pylance 13). So a
+value Lance cannot honour is refused 400 before anything is written. The knobs and the types they act on follow
+`lance_docs/lance/format/file/encoding.md`, and measurement where pylance 13 acts on more types than it lists.
 """
 
 import re
@@ -55,33 +21,36 @@ if TYPE_CHECKING:
 
 
 PREFIX = "lance-encoding:"
+#: Refused whatever its value: it overrides the layout Lance chooses for each page, on every later write.
 _STRUCTURAL = PREFIX + "structural-encoding"
-#: A level is honoured by zstd alone (`lance_docs/lance/format/file/encoding.md` § Compression Level: lz4's mode is not exposed).
+#: The levels zstd takes; no other scheme takes one.
 _ZSTD_LEVELS = range(23)
-#: The integer and decimal forms Rust's ``str::parse`` reads; ``1_0``, ``inf`` and a padded value are refused.
-_INTEGER = re.compile(r"[+-]?[0-9]+")
+#: The numbers Rust's `str::parse` reads. Python's `int` and `float` accept more, such as `1_0` and `inf`. An integer holds
+#: the digits of an i64 at most, since Python's `int` raises past 4,300 digits.
+_INTEGER = re.compile(r"[+-]?[0-9]{1,19}")
 _DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 PACKED = PREFIX + "packed"
-#: The ``packed`` values Lance 2.1 and later pack on, in any case; any other value leaves the struct's leaves as columns.
+#: The `packed` values file versions 2.1 and later read as true, in any case. Lance ignores every other value.
 _PACKING = frozenset({"true", "1", "yes", "on"})
 _PACKED_VALUES = _PACKING | {"false", "0", "no", "off"}
-#: A blob-v2 column's placement thresholds (`lance_docs/lance/guide/blob.md:400-401`: ``blob_field(..., inline_size_threshold=...,
-#: dedicated_size_threshold=...)``). Lance takes each as "a non-negative integer that fits in usize" and refuses any
-#: other on write (pylance 13.0.0, ``blob.rs:108``), as an ``OSError`` a door would answer 500.
+#: A blob column's placement thresholds, each a non-negative integer that fits 64 bits. Lance answers a bad one on write
+#: with an `OSError`, which would be a 500.
 _BLOB_THRESHOLDS = frozenset({PREFIX + "blob-inline-size-threshold", PREFIX + "blob-dedicated-size-threshold"})
-_UNSIGNED = re.compile(r"[0-9]+")
+_UNSIGNED = re.compile(r"[0-9]{1,20}")
 _USIZE_MAX = 2**64 - 1
 
 
 class Knob(BaseModel):
-    """One ``lance-encoding:*`` knob: the values Lance honours, how a refusal names them, and the fields it acts on."""
+    """One `lance-encoding:*` knob."""
 
     model_config = ConfigDict(frozen=True)
 
     accepts: Callable[[str], bool]
+    #: The accepted values in words, for a refusal.
     expected: str
+    #: Whether the knob has an effect on a field of this type.
     acts_on: Callable[[pa.DataType], bool]
-    #: The scheme knob a level knob is honoured beside, when that scheme is zstd.
+    #: For a compression level, the scheme knob that must be zstd beside it.
     level_of: str | None = None
 
 
@@ -94,8 +63,7 @@ def _is_dictionary_leaf(dtype: pa.DataType) -> bool:
 
 
 def _is_split_leaf(dtype: pa.DataType) -> bool:
-    numeric = pa.types.is_integer(dtype) or pa.types.is_floating(dtype) or pa.types.is_temporal(dtype)
-    return numeric and dtype.bit_width in (32, 64)
+    return any(is_numeric(dtype) for is_numeric in (pa.types.is_integer, pa.types.is_floating, pa.types.is_temporal)) and dtype.bit_width in (32, 64)
 
 
 def _choice(values: Iterable[str], acts_on: Callable[[pa.DataType], bool]) -> Knob:
@@ -125,19 +93,19 @@ def _is_ratio_above_zero(value: str) -> bool:
     return ratio is not None and 0.0 < ratio <= 1.0
 
 
-#: Each knob `lance_docs/lance/format/file/encoding.md` § Compression Configuration defines, but ``structural-encoding``. The schemes are the
-#: ones Lance's encoder resolves (measured: ``ZSTD``, ``gzip``, ``brotli`` and ``snappy`` are each "Unknown
-#: compression scheme"; a dictionary's values take lz4, zstd or none).
+#: Every knob a create may set. The schemes are the ones Lance's encoder knows, spelled in lower case only.
 _KNOBS: Final[frozendict[str, Knob]] = frozendict(
     {
         "compression": _choice(("none", "fsst", "lz4", "zstd"), _is_leaf),
-        "compression-level": Knob(accepts=_is_integer, expected="an integer", acts_on=_is_leaf, level_of="compression"),
+        "compression-level": Knob(accepts=_is_integer, expected="an integer of at most 19 digits", acts_on=_is_leaf, level_of="compression"),
         "general": _choice(("off", "on"), _is_leaf),
         "rle-threshold": Knob(accepts=_is_ratio_from_zero, expected="a decimal from 0 to 1", acts_on=_is_dictionary_leaf),
         "dict-divisor": Knob(accepts=_is_divisor, expected="an integer greater than 1", acts_on=_is_dictionary_leaf),
         "dict-size-ratio": Knob(accepts=_is_ratio_above_zero, expected="a decimal above 0 and at most 1", acts_on=_is_dictionary_leaf),
         "dict-values-compression": _choice(("none", "lz4", "zstd"), _is_dictionary_leaf),
-        "dict-values-compression-level": Knob(accepts=_is_integer, expected="an integer", acts_on=_is_dictionary_leaf, level_of="dict-values-compression"),
+        "dict-values-compression-level": Knob(
+            accepts=_is_integer, expected="an integer of at most 19 digits", acts_on=_is_dictionary_leaf, level_of="dict-values-compression"
+        ),
         "bss": _choice(("off", "on", "auto"), _is_split_leaf),
         "packed": Knob(
             accepts=lambda value: value.lower() in _PACKED_VALUES, expected=f"one of {sorted(_PACKED_VALUES)} in any case", acts_on=pa.types.is_struct
@@ -147,17 +115,21 @@ _KNOBS: Final[frozendict[str, Knob]] = frozendict(
 
 
 def packs(field: pa.Field) -> bool:
-    """Whether a 2.1 or 2.2 file holds ``field`` as one packed column: its ``packed`` value is one Lance reads as true."""
+    """Whether a 2.1 or 2.2 file holds the struct `field` as one packed column."""
     return (field.metadata or {}).get(PACKED.encode(), b"").decode(errors="replace").lower() in _PACKING
 
 
 def packs_at_2_0(field: pa.Field) -> bool:
-    """Whether a 2.0 file holds ``field`` as one packed column: it carries any ``packed`` value, ``false`` included."""
+    """Whether a 2.0 file holds the struct `field` as one packed column: any `packed` value does it, `false` included."""
     return PACKED.encode() in (field.metadata or {})
 
 
 def _judge(key: str, value: str, encoding: Mapping[str, str]) -> None:
-    """Refuse 400 one judged key whose value Lance cannot honour; ``encoding`` is its field's (or properties') knobs."""
+    """Refuse a knob whose value Lance cannot honour; `encoding` holds the knobs set beside it.
+
+    Raises:
+        InvalidInputError: The key or its value is not accepted.
+    """
     if key == _STRUCTURAL:
         raise InvalidInputError(f"{key} is not accepted: a forced layout overrides Lance's own choice on every later write to the table")
     if key in _BLOB_THRESHOLDS:
@@ -180,12 +152,15 @@ def _is_judged(key: str) -> bool:
 
 
 def require_valid_encoding(properties: Mapping[str, str] | None) -> dict[str, str]:
-    """The ``lance-encoding:*`` subset of create ``properties``, or a 400 naming the first knob Lance cannot honour.
+    """The `lance-encoding:*` knobs among a create's `properties`.
 
-    A property names a knob to stamp, so one the knob table does not name is refused: Lance reads a misspelt knob as
-    absent, and a blob column's thresholds are its own field's, never a table-wide stamp.
+    Raises:
+        InvalidInputError: A knob is unknown or has a value Lance cannot honour. Unknown knobs are refused because Lance
+            reads a misspelt one as absent. A blob threshold is refused here too: it belongs on its own field.
     """
-    encoding = {key: value for key, value in (properties or {}).items() if key.startswith(PREFIX)}
+    if properties is None:
+        return {}
+    encoding = {key: value for key, value in properties.items() if key.startswith(PREFIX)}
     for key, value in encoding.items():
         if key != _STRUCTURAL and key.removeprefix(PREFIX) not in _KNOBS:
             raise InvalidInputError(f"{key} is not an encoding knob Lance defines; the knobs are {sorted(PREFIX + name for name in _KNOBS)}")
@@ -205,12 +180,12 @@ def _fields_within(fields: Iterable[pa.Field]) -> Iterator[pa.Field]:
 
 
 def require_valid_field_encoding(schema: pa.Schema) -> None:
-    """Refuse 400 a payload field, at any depth, holding a knob or a blob threshold Lance cannot honour.
+    """Refuse a payload field, at any depth, holding a knob or blob threshold Lance cannot honour.
 
-    Any other ``lance-encoding:`` key stays Lance's (`lance_docs/lance/format/table/schema.md` § Encoding Metadata calls the prefix its whole
-    field configuration). The blob-v1 marker ``lance-encoding:blob`` is one: a 2.2 write converts it to Blob v2
-    (`lance_docs/lance/guide/data_types.md:55`, `lance_docs/lance/guide/blob.md:158`), as pylance 13.0.0 does (measured), so it
-    poisons nothing.
+    Any other `lance-encoding:` key on a field is left to Lance, the blob-v1 marker `lance-encoding:blob` among them.
+
+    Raises:
+        InvalidInputError: A field holds such a value.
     """
     for field in _fields_within(schema):
         encoding = _judged_keys(field)
@@ -219,7 +194,7 @@ def require_valid_field_encoding(schema: pa.Schema) -> None:
 
 
 def _encoding_by_field_id(dataset: lance.LanceDataset) -> dict[int, dict[str, str]]:
-    """Each field's judged keys by its Lance field id, which a rename keeps and a re-type re-mints with no metadata."""
+    """The judged keys of each field by its Lance field id, which a rename keeps and a re-type replaces."""
     found: dict[int, dict[str, str]] = {}
 
     def visit(field: LanceField, declared: pa.Field | None) -> None:
@@ -237,12 +212,12 @@ def _encoding_by_field_id(dataset: lance.LanceDataset) -> dict[int, dict[str, st
 
 
 def require_no_new_invalid_encoding(before: lance.LanceDataset | None, after: lance.LanceDataset) -> None:
-    """Refuse 400 a commit that adds or changes a field's knob or blob threshold to one Lance cannot honour.
+    """Refuse the uncommitted version `after` when it adds or changes a knob to a value Lance cannot honour.
 
-    Every later write encodes under the field metadata a commit leaves (measured on pylance 13.0.0: a commit stamping
-    ``compression=bogus`` through ``update_field_metadata`` fails every append after it), so the commit is refused
-    before its finalize. Only what the commit adds or changes is judged, by Lance field id: a knob a field already held
-    stays the table's, and a rename, which keeps the id, adds nothing.
+    A knob a field already held in `before` is not judged again, so a table with a bad one still takes other commits.
+
+    Raises:
+        InvalidInputError: A knob or blob threshold the commit adds or changes is not accepted.
     """
     held = _encoding_by_field_id(before) if before is not None else {}
     for field_id, encoding in _encoding_by_field_id(after).items():
@@ -253,6 +228,8 @@ def require_no_new_invalid_encoding(before: lance.LanceDataset | None, after: la
 
 
 def _stamped(field: pa.Field, encoding: Mapping[str, str]) -> pa.Field:
+    # Lance reads a knob from the leaf's own metadata, never its parent's, and none within a fixed-size list. Maps are left
+    # alone: what Lance does with a knob there is unknown.
     dtype = field.type
     if pa.types.is_struct(dtype):
         dtype = pa.struct([_stamped(child, encoding) for child in dtype])
@@ -266,7 +243,11 @@ def _stamped(field: pa.Field, encoding: Mapping[str, str]) -> pa.Field:
 
 
 def stamp_encoding(table: pa.Table, properties: Mapping[str, str] | None) -> pa.Table:
-    """``table`` with each judged ``lance-encoding:*`` property on every field it acts on, and on no other."""
+    """`table` with each `lance-encoding:*` property stamped on the fields it acts on.
+
+    Raises:
+        InvalidInputError: A property is not accepted (`require_valid_encoding`).
+    """
     encoding = require_valid_encoding(properties)
     if not encoding:
         return table

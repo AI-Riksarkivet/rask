@@ -1,9 +1,6 @@
-"""A revoke is answered by the next read even while OpenFGA caches, because every read asks for `HIGHER_CONSISTENCY`.
+"""A revoked grant is denied by the next read even while OpenFGA caches, because every read asks for `HIGHER_CONSISTENCY`.
 
-OpenFGA's check, iterator and list-objects caches are the platform's to turn on for scale, and the root conftest's
-OpenFGA runs with all three on for an hour ([[LH-488]]). Measured on OpenFGA v1.18.3: once a check and a ListObjects
-have read a role's grant on a table, deleting that grant leaves both answering from their caches (an allow, and the
-table still listed), whatever clock the check carries. Only a read that asks for `HIGHER_CONSISTENCY` sees the delete.
+The test's OpenFGA keeps its check, iterator and list-objects caches for an hour. Any other read would answer from them.
 """
 
 import asyncio
@@ -19,7 +16,7 @@ def test_a_revoked_role_grant_is_denied_and_unlisted_by_the_next_reads(openfga_s
 
     async def reads(client: Any) -> tuple[bool, list[str]]:
         allowed = await fga_reads.check(client, user="dex~bob", relation="reader", obj=table)
-        listed = await fga_reads.list_objects(client, user="dex~bob", relation="reader", object_type="table")
+        listed = await fga_reads.list_objects(client, user="dex~bob", relation="reader", object_type="table", deadline_seconds=3)
         return allowed, listed.objects
 
     async def revoke_between_reads() -> tuple[tuple[bool, list[str]], tuple[bool, list[str]]]:

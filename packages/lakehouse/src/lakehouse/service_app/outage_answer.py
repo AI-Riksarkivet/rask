@@ -1,18 +1,7 @@
-"""A request the object store did not answer is answered 503 where the failure is caught, and raised no further.
+"""Answers a request that failed because the object store was out or full, and raises nothing on.
 
-Starlette runs an ``Exception`` handler inside ``ServerErrorMiddleware``, which sends the handler's answer and then raises
-the exception again so the server can log it (starlette 1.10.0 ``middleware/errors.py``); uvicorn then logs it a second
-time, as ``Exception in ASGI application`` at ERROR. A store that did not answer is an outage the service expects and
-its caller retries, so it is answered here instead, by the app factory inside the request's trace: the spec's 503 with
-one WARN record under the service's logger (:func:`lakehouse.problems.ns_errors.store_unavailable`), and nothing raised
-on. Whether a failure is an outage is :func:`lakehouse.storage.outage.reads_as_store_outage`'s judgement, which reads any
-exception, so no handler keyed on a class could catch them all. Any other failure, and an outage met once the answer has
-begun, is raised on unchanged.
-
-A write the store refused because its bucket is at its quota is answered here the same way and for the same reason: the
-store answered, the service is not at fault, and a traceback at ERROR per request would report a full warehouse as a
-crash. It is the 507 of :func:`lakehouse.problems.ns_errors.store_full`, judged by
-:func:`lakehouse.storage.outage.reads_as_store_full`.
+An exception handler for `Exception` could answer it too, but Starlette (1.10.0) raises the exception again after such a
+handler, and the server would log each outage as a crash.
 """
 
 import logging
@@ -24,8 +13,10 @@ from lakehouse.storage.outage import reads_as_store_full, reads_as_store_outage
 
 
 class StoreOutageMiddleware:
-    """Answer a request the object store did not answer with the spec's 503, and a write it refused at its quota with
-    507, each logged once under ``log``."""
+    """Answer 503 for a store that did not answer and 507 for a write it refused at its quota, each logged once.
+
+    Any other failure is raised on, and so is one met after the answer has begun.
+    """
 
     def __init__(self, app: ASGIApp, *, log: logging.Logger) -> None:
         self._app = app

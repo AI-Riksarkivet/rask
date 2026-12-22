@@ -4,16 +4,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// LakehouseRoleSpec is what git declares of a project's role: its name, what it is for, and exactly who is in it.
+// LakehouseRoleSpec is the desired state of a project's role.
 type LakehouseRoleSpec struct {
-	// ProjectRef names the LakehouseProject, in this resource's namespace, whose project holds the role. While that
-	// resource is missing or not Ready the role waits, and it is not deleted while this resource names it. It is fixed
-	// once the resource exists, so an edit cannot move the declaration to another project.
+	// ProjectRef names the LakehouseProject, in this resource's namespace, whose project holds the role. The role waits
+	// while that resource is missing or not Ready, and that resource's deletion waits for this one's. Fixed once the
+	// resource exists.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="projectRef is fixed after creation"
 	ProjectRef ProjectReference `json:"projectRef"`
 
-	// Name is the role's name, unique in its project. It is fixed once the resource exists: the catalog renames no role,
-	// so another name is another role.
+	// Name is the role's name, unique in its project and fixed once the resource exists.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=255
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="name is fixed after creation"
@@ -25,39 +24,37 @@ type LakehouseRoleSpec struct {
 	Description *string `json:"description,omitempty"`
 
 	// Members are the principals in the role, as the catalog names them (dex~alice, or a machine identity such as
-	// kubernetes~system:serviceaccount:<namespace>:<name>). The role holds exactly these: anyone else found in it was
-	// put there behind the declaration and is taken out.
+	// kubernetes~system:serviceaccount:<namespace>:<name>). The role holds exactly these: anyone else found in it is
+	// taken out.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:items:Pattern=`^[a-z0-9-]+~.+$`
 	Members []string `json:"members,omitempty"`
 
-	// Adopt takes a role of the name that already stands in the project and git does not declare. Without it such a
-	// role is a conflict, and nothing about it changes.
+	// Adopt takes over a role of the name that already exists in the project. Without it such a role is a conflict, and
+	// nothing about it changes.
 	// +optional
 	Adopt bool `json:"adopt,omitempty"`
 
-	// DeletionPolicy is what deleting the resource does to the role: Retain keeps it, its members and every grant made
-	// to it, and releases it to its project's role doors; Delete ends it as the role door does, revoking what it holds,
-	// which the catalog refuses while ending it would leave its project with no administrator.
+	// DeletionPolicy is what deleting the resource does to the role: Retain keeps it, its members and its grants,
+	// editable through the catalog's API; Delete ends it and revokes its grants, which the catalog refuses where that
+	// would leave the project with no administrator.
 	// +optional
 	// +kubebuilder:default=Retain
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
 }
 
-// LakehouseRoleStatus is what the operator found of the role.
+// LakehouseRoleStatus is the observed state of the role.
 type LakehouseRoleStatus struct {
 	DeclarationStatus `json:",inline"`
 
-	// ID is the role's id in the catalog, which its grants name (role:<id>#assignee), as the catalog last answered it.
-	// The resource's deletion finds its role by it, and ends it only where the catalog answers that id as the declared
-	// role, git's, of this name in this resource's project.
+	// ID is the role's id in the catalog, which its grants name (role:<id>#assignee).
 	// +optional
 	ID string `json:"id,omitempty"`
 }
 
-// LakehouseRole declares a role of a declared project in the lakehouse's catalog, and its members, marked as managed
-// by git.
+// LakehouseRole declares a role of a project in the lakehouse's catalog, and its members. While the resource exists,
+// the catalog refuses a change to what it declares from anyone but the operator.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

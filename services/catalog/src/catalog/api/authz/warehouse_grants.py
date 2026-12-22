@@ -1,5 +1,4 @@
-"""A warehouse's grants, declared and converged: its project edge and the maintenance rung of the release's own
-accounts."""
+"""The grants every warehouse carries: its project edge and the maintenance rung of the release's own accounts."""
 
 from openfga_sdk import OpenFgaClient
 
@@ -25,28 +24,18 @@ async def seed_warehouse(
     warehouse_id: str,
     project: str,
 ) -> None:
-    """Grant a creator who is a person ``owner`` on the new ``warehouse:<id>`` and link it to its ``project:<project>``
-    parent, so the concentric cascade (project → warehouse → namespace → table) reaches everything created
-    under it. No-op when FGA is off or unauthenticated; a 503 when FGA is on with no client wired.
+    """Write a new warehouse's grants: `cascade_tuples`, and `owner` for a creator who is a person.
 
-    NOTE: the warehouse's parent-pointer relation is ``project`` (``define project: [project]`` in
-    ``lakehouse/governed/auth/model.fga``) — NOT the ``parent`` name that namespaces/tables use. So this writes
-    the two tuples directly rather than via :func:`fga_writes.grant_on_create` (whose parent edge is hardcoded to
-    ``parent``, a relation the ``warehouse`` type does not define — writing it makes OpenFGA reject the whole
-    seed → 503). Idempotent: ``write_tuples`` swallows duplicate-tuple writes on a create retry.
+    Does nothing where authorization is off or nobody is signed in. May be repeated. `fga_writes.grant_on_create` cannot
+    write these: a warehouse's parent relation is `project`, and OpenFGA refuses its `parent` edge on one.
 
-    The project-admin bootstrap tuple this used to optionally carry moved to ``seed_project_admin``,
-    written by ``POST /management/v1/projects`` — a tenant's admin is minted with the tenant, not with its
-    first warehouse."""
+    Raises:
+        ServiceUnavailableError: Authorization is on and unwired, or OpenFGA did not answer.
+    """
     if context.token is None or (client := wired(context.settings, context.client)) is None:
         return
     obj = fga_ids.warehouse_object(warehouse_id)
-    # The project edge and the sweep's grant, granted here and not per namespace, at the WAREHOUSE because
-    # `namespace` and `table` both define `... or ... from parent`: one tuple reaches every namespace and every
-    # table under it. Written in the SAME call as the creator's grant so there is no window in which the
-    # warehouse exists and is unreachable from its project or unmaintained.
-    # A person owns the warehouse they create. A machine holds nothing on it by creating it, as with a table or a
-    # project ([[LH-433]]): its project's admins own it through the project edge.
+    # A machine that creates a warehouse holds nothing on it: the project's admins own it through the project edge.
     owner = (
         []
         if isinstance(context.token, ServicePrincipal)
@@ -61,38 +50,26 @@ async def seed_warehouse(
 
 
 def cascade_tuples(settings: CatalogAuthzSettings, *, warehouse_id: str, project: str) -> list[fga_writes.ClientTuple]:
-    """The tuples a warehouse needs to be REACHABLE and MAINTAINED — its project edge, plus the sweep's grant.
+    """A warehouse's project edge and its maintenance grants, which every namespace and table in it inherits.
 
-    Shared by the create path and the backfill so the two cannot drift: a backfill that writes a different set
-    from the one creates write leaves the estate with two populations of warehouse that differ in a way
-    nothing reports.
-
-    Granted at the WAREHOUSE, not per namespace: `namespace` and `table` both define `maintainer` as
-    `... or maintainer from parent`, so one tuple at the container reaches every namespace and every table
-    under it (`optimize-tuples.md`), and the sweep's reach stays enumerable.
-
-    The creator's own grant is deliberately NOT here. It is the one tuple a backfill must never write
-    — re-running the create path over an existing estate to repair it would make whoever ran the
-    repair an owner of every tenant.
+    The creator's `owner` is left out, because the backfill writes these too and would make its caller an owner of every
+    warehouse.
     """
     obj = fga_ids.warehouse_object(warehouse_id)
     return [
         fga_writes.ClientTuple(user=fga_ids.project_object(project), relation="project", object=obj),
-        # `maintenance` ALONE: the platform's maintenance identity, a maintainer that may also be vended the
-        # maintain tier. Maintenance rewrites how a dataset is stored and must not be able to drop it or change
-        # what it says, which is exactly the separation `can_maintain` was minted to express.
+        # No wider rung: maintenance rewrites how a table is stored and must not be able to drop it or change its rows.
         *maintainer_tuples(settings, obj),
     ]
 
 
 def maintainer_tuples(settings: CatalogAuthzSettings, obj: str) -> list[fga_writes.ClientTuple]:
-    """The maintenance rung of each of ``LANCE_FGA_MAINTAINERS`` on the warehouse ``obj``: one builder for every writer of
-    it (a warehouse's create, the boot backfill, the declaration converge on the estate's own warehouse)."""
+    """The maintenance rung of each of `LANCE_FGA_MAINTAINERS` on the warehouse `obj`."""
     return [fga_writes.ClientTuple(user=fga_ids.user_object(subject), relation="maintenance", object=obj) for subject in settings.fga_maintainers]
 
 
 def own_users(settings: CatalogLineageSettings) -> set[str]:
-    """The release's own accounts (``LANCE_OWN_ACCOUNTS``) as the users a tuple names."""
+    """The release's own accounts (`LANCE_OWN_ACCOUNTS`) as the users a tuple names."""
     return {fga_ids.user_object(account) for account in settings.own_accounts}
 
 
@@ -104,17 +81,16 @@ async def converge_warehouse_grants(
     project: str,
     actor: str,
 ) -> int:
-    """Converge one EXISTING warehouse's grants: assert :func:`cascade_tuples`, and take back the maintenance rung from
-    each of the release's own accounts it no longer declares. Returns the number of tuples written plus those revoked.
+    """Bring an existing warehouse's grants up to the current `LANCE_FGA_MAINTAINERS`. May be repeated.
 
-    Why this is needed at all, given creates already seed: the grants are written ONCE, at create, from
-    a config value that CHANGES (``LANCE_FGA_MAINTAINERS``), so every warehouse that predates a change is
-    missing the new subject, and keeps one the change dropped ([[XC-164]]).
+    Writes `cascade_tuples`, and takes the maintenance rung back from each of the release's own accounts that is no longer
+    a maintainer.
 
-    Idempotent by the same mechanism the create path relies on: ``write_tuples`` retries one-by-one
-    when OpenFGA rejects a batch for containing a duplicate, so a re-run lands only what is missing.
-    It inherits fail-closed too — an unreachable OpenFGA raises rather than reporting success, because
-    a backfill that silently wrote nothing is indistinguishable from one that had nothing to do.
+    Returns:
+        The number of tuples asserted, held already or not, plus those revoked. Zero where authorization is off.
+
+    Raises:
+        ServiceUnavailableError: Authorization is on and unwired, or OpenFGA did not answer.
     """
     if (client := wired(settings, client)) is None:
         return 0

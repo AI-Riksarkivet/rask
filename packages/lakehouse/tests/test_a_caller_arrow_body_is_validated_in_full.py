@@ -1,13 +1,7 @@
-"""XC-097: the fleet's one decoder of a caller's Arrow IPC body refuses what framing alone lets through.
+"""A caller's Arrow IPC body is refused as `ArrowBodyError` before any of its rows are used, whatever part of it lies.
 
-Most tampered bodies below parse as IPC and lie in their buffers, names or metadata; the reader
-refuses the rest outright. Read without full validation, the first kinds read process memory or
-abort the process, a name that is not UTF-8 raises from whatever touches it next, metadata
-that is not UTF-8 fails a later Lance write (pylance 12.0.0), and the reader itself raises a
-`KeyError`, `MemoryError` or `NotImplementedError` for the last kinds (pyarrow 25.0.0). Reading a
-body also runs every registered extension type's deserializer on the caller's metadata, which raises
-whatever that library raises. All of them are refused here as `ArrowBodyError`, before any caller
-sees a row. The two-batch bodies pin that every batch is read, not only the first.
+A body can parse as IPC and still lie in its buffers, names or metadata. Read without full validation, bad offsets read
+process memory or abort the process, and text that is not UTF-8 fails in whatever touches it next.
 """
 
 import importlib
@@ -20,7 +14,7 @@ from typing import Any, Final
 import pyarrow as pa
 import pytest
 
-from lakehouse.arrow_ipc import ArrowBodyError, ArrowFraming, decode_arrow_body, encode_arrow_stream
+from lakehouse.arrow_ipc import ArrowBodyError, decode_arrow_body, encode_arrow_stream
 
 
 #: A caller's body cap, far above every body here: these bodies are refused for what they hold, not their size.
@@ -47,10 +41,7 @@ def _two_values(kind: pa.DataType) -> pa.Table:
 
 
 class _Labelled(pa.ExtensionType):
-    """A registered extension type that keeps the storage type it is read with, as a parametric one does.
-
-    So the decoder meets a real `BaseExtensionType` whose nested names come from the body.
-    """
+    """A registered extension type that keeps the storage type it is read with, so its nested names come from the body."""
 
     def __init__(self, storage_type: pa.DataType) -> None:
         super().__init__(storage_type, "rask.test.labelled")
@@ -92,6 +83,7 @@ _DECIMAL_AFTER_INT8 = pa.table({"a": pa.array([1, 2, 3], pa.int8()), "d": pa.arr
 
 TAMPERED = [
     pytest.param(_rewritten(_stream(_two_values(pa.binary())), _OFFSETS, struct.pack("<iii", 0, 8, 5)), id="binary-offsets-that-decrease"),
+    pytest.param(_rewritten(_stream(_two_values(pa.binary())), _OFFSETS, struct.pack("<iii", 0, 5, 65536)), id="an-offset-past-the-values"),
     pytest.param(
         _rewritten(_stream(pa.table({"d": pa.DictionaryArray.from_arrays(pa.array([0], pa.int32()), pa.array([{"zzzq": 1}]))})), b"zzzq", _NOT_UTF8),
         id="a-dictionary-value-field-name-that-is-not-utf8",
@@ -104,14 +96,7 @@ TAMPERED = [
 @pytest.mark.parametrize("body", TAMPERED)
 def test_a_tampered_stream_is_refused(body: bytes) -> None:
     with pytest.raises(ArrowBodyError):
-        decode_arrow_body(body, max_bytes=_LIMIT, framing="stream")
-
-
-def test_a_tampered_file_is_refused() -> None:
-    body = _rewritten(_file(_two_values(pa.binary())), _OFFSETS, struct.pack("<iii", 0, 5, 65536))
-
-    with pytest.raises(ArrowBodyError):
-        decode_arrow_body(body, max_bytes=_LIMIT, framing="file")
+        decode_arrow_body(body, max_bytes=_LIMIT)
 
 
 def test_a_field_name_under_a_registered_extension_type_is_decoded(_labelled_registered: Any) -> None:
@@ -120,16 +105,15 @@ def test_a_field_name_under_a_registered_extension_type_is_decoded(_labelled_reg
     body = _rewritten(_stream(table), b"zzzq", _NOT_UTF8)
 
     with pytest.raises(ArrowBodyError):
-        decode_arrow_body(body, max_bytes=_LIMIT, framing="stream")
+        decode_arrow_body(body, max_bytes=_LIMIT)
 
 
-#: What a registered library's deserializer raises for extension metadata it refuses, by the metadata
-#: key the type below writes; `json.loads` on bad metadata is the ValueError.
+#: What `_RefusesItsMetadata`'s deserializer raises, by the metadata the type writes.
 _DESERIALIZER_RAISES: Final[frozendict[bytes, type[Exception]]] = frozendict({b"value": ValueError, b"key": KeyError, b"runtime": RuntimeError})
 
 
 class _RefusesItsMetadata(pa.ExtensionType):
-    """A registered type whose deserializer raises the class its metadata names, as a library's does on metadata it refuses."""
+    """A registered type whose deserializer raises the class its metadata names."""
 
     def __init__(self, raises: bytes) -> None:
         self.raises = raises
@@ -156,7 +140,7 @@ def test_what_a_registered_deserializer_raises_is_a_refusal(_refusing_type_regis
     body = _stream(pa.table({"e": pa.ExtensionArray.from_storage(_RefusesItsMetadata(raises), pa.array([1]))}))
 
     with pytest.raises(ArrowBodyError, match="the metadata is not this type's"):
-        decode_arrow_body(body, max_bytes=_LIMIT, framing="stream")
+        decode_arrow_body(body, max_bytes=_LIMIT)
 
 
 @pytest.mark.parametrize(
@@ -181,46 +165,42 @@ def test_what_a_registered_deserializer_raises_is_a_refusal(_refusing_type_regis
 )
 def test_a_refused_name_or_metadata_is_named_by_where_it_sits(body: bytes, names: str) -> None:
     with pytest.raises(ArrowBodyError) as refused:
-        decode_arrow_body(body, max_bytes=_LIMIT, framing="stream")
+        decode_arrow_body(body, max_bytes=_LIMIT)
 
     assert str(refused.value) == names
     assert isinstance(refused.value.__cause__, UnicodeDecodeError), "the refusal's cause is the decode that failed"
 
 
-@pytest.mark.parametrize("framing", ["stream", "file"])
-def test_a_decoded_table_is_aligned_as_lance_reads_it(framing: ArrowFraming, tmp_path: Path) -> None:
+def test_a_decoded_table_is_aligned_as_lance_reads_it(tmp_path: Path) -> None:
     """pylance (arrow-rs) takes pyarrow's buffers in place and needs each at its type's own alignment.
 
     Handed decimal128 at 8 mod 16 it panics with a `PanicException`, which derives from BaseException and
     so escapes every `except Exception` around the write (pylance 12.0.0).
     """
     lance = importlib.import_module("lance")
-    body = _stream(_DECIMAL_AFTER_INT8) if framing == "stream" else _file(_DECIMAL_AFTER_INT8)
 
-    lance.write_dataset(decode_arrow_body(body, max_bytes=_LIMIT, framing=framing), str(tmp_path / "t"))
+    lance.write_dataset(decode_arrow_body(_stream(_DECIMAL_AFTER_INT8), max_bytes=_LIMIT), str(tmp_path / "t"))
 
     assert lance.dataset(str(tmp_path / "t")).to_table().equals(_DECIMAL_AFTER_INT8)
 
 
 def test_the_stream_decoder_takes_no_file() -> None:
-    """A stream door (the catalog's, whose native reader takes no file) refuses a file rather than reading it."""
+    """Arrow's file format is not its stream format, and the catalog's doors take the stream."""
     with pytest.raises(ArrowBodyError):
-        decode_arrow_body(_file(_two_values(pa.string())), max_bytes=_LIMIT, framing="stream")
+        decode_arrow_body(_file(_two_values(pa.string())), max_bytes=_LIMIT)
 
 
-@pytest.mark.parametrize("framing", ["stream", "file"])
-def test_a_valid_body_decodes_to_the_table_it_carries(framing: ArrowFraming) -> None:
+def test_a_valid_body_decodes_to_the_table_it_carries() -> None:
     table = pa.table({"v": ["hello", "world"], "n": [1, 2], "s": [{"a": 1}, {"a": 2}]})
-    body = _stream(table) if framing == "stream" else _file(table)
 
-    assert decode_arrow_body(body, max_bytes=_LIMIT, framing=framing).equals(table)
+    assert decode_arrow_body(_stream(table), max_bytes=_LIMIT).equals(table)
 
 
-@pytest.mark.parametrize(("spelling", "framing"), [(str, "stream"), (Path, "file")])
-def test_a_path_is_refused_rather_than_opened(framing: ArrowFraming, spelling: Callable[[Path], Any], tmp_path: Path) -> None:
+@pytest.mark.parametrize("spelling", [str, Path])
+def test_a_path_is_refused_rather_than_opened(spelling: Callable[[Path], Any], tmp_path: Path) -> None:
     """pyarrow reads a str or a path-like from disk, so a decoder of a caller's body takes bytes only."""
     on_disk = tmp_path / "body.arrows"
     on_disk.write_bytes(_stream(pa.table({"v": ["on-disk"]})))
 
     with pytest.raises(TypeError, match=f"got {type(spelling(on_disk)).__name__}"):
-        decode_arrow_body(spelling(on_disk), max_bytes=_LIMIT, framing=framing)
+        decode_arrow_body(spelling(on_disk), max_bytes=_LIMIT)

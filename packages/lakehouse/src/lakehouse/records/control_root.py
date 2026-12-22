@@ -9,8 +9,7 @@ __all__ = ["ControlRoot"]
 
 
 class ControlRoot(BaseModel):
-    """The control root and the options that reach it: the root of the estate's own warehouse, which no registered
-    location may equal or contain."""
+    """The root of the estate's own warehouse, which no registered location may equal or contain, and its options."""
 
     control_root: str
     storage_options: StorageOptions = Field(default_factory=StorageOptions)

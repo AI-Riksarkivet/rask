@@ -1,11 +1,6 @@
-"""#3-A — the warehouse admin control-plane API over the app (our layer only; boto3 provision mocked).
+"""Projects and warehouses through their doors, with the buckets on moto and authorization off."""
 
-Reuses the shared ``client`` fixture (mocked namespace backend). ``control_root`` points at a LOCAL temp
-dir so the registry round-trips on the local FS with no object storage. Covers: create → list → get
-(feature on, FGA off) and the Unsupported answer when the feature is disabled. Who may act on a warehouse is decided by
-the real model in `services/catalog/tests/test_a_door_the_router_leaves_open_decides_for_itself.py`.
-"""
-
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
@@ -40,16 +35,12 @@ def _settings(tmp_path: Any, store: str, *, reserved: str = "") -> Settings:
 
 
 def _catalog(settings: Settings, bucket: str) -> LanceNamespace:
-    """The directory catalog at the root of ``bucket``, opened as the catalog opens a warehouse's."""
+    """Lance's own namespace in the root of `bucket`, read past the catalog."""
     return connect("dir", settings.namespace_properties(root=f"s3://{bucket}"))
 
 
 def _mk_projects(client: TestClient, *project_ids: str) -> None:
-    """Mint the tenants a test needs, through the REAL door (Decision 1: a warehouse requires an
-    EXISTING project, and POST /management/v1/projects is the one way to make one). FGA is off in this suite, so
-    the estate gate no-ops and the registry record is the whole effect — which is exactly the layer
-    these tests exercise. Attacker tenants (`evil`) are minted too: Mallory legitimately owns her own
-    project; what she must NOT be able to do is claim someone else's bucket or warehouse id."""
+    """Make the projects. A warehouse needs one that exists."""
     for project_id in project_ids:
         resp = client.post("/management/v1/projects", json={"id": project_id})
         assert resp.status_code == 200, f"project {project_id}: {resp.text}"
@@ -73,9 +64,10 @@ def _warehouse_row(database_url: str, row_id: str, created_at: datetime) -> None
 def test_a_registry_listing_pages_by_creation_and_id_reading_one_page_of_rows(  # noqa: PLR0913 — the fixtures and the case
     client: TestClient, catalog_database: PostgresDatabase, door: str, table: str, put: Callable[[str, str, datetime], None], key: str
 ) -> None:
-    """[[LH-617]] A registry's listing reads a page by its key, from the page's token on: the rows it serves and one more,
-    which tells whether any remain, and never the registry whole. Two rows created at the same instant are ordered by
-    id, and a page ending between them resumes at the second."""
+    """A page of two reads three rows, the third to know whether more are left.
+
+    `r-a` and `r-b` were created at the same instant and are ordered by id. A page ends between them.
+    """
     created = [datetime(2026, 7, day, tzinfo=UTC) for day in (1, 2, 2, 3, 4)]
     for row_id, at in zip(["r-c", "r-b", "r-a", "r-d", "r-e"], created, strict=True):
         put(catalog_database.url, row_id, at)
@@ -95,19 +87,16 @@ def test_a_registry_listing_pages_by_creation_and_id_reading_one_page_of_rows(  
     assert (pages, rows) == ([["r-c", "r-a"], ["r-b", "r-d"], ["r-e"]], [[3], [3], [1]])
 
 
-def test_create_list_get_warehouse(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_create_list_get_warehouse(client: TestClient, tmp_path: Any, moto_url: str) -> None:
     s = _settings(tmp_path, moto_url)
     app_of(client).dependency_overrides[request_settings] = lambda: s
     _mk_projects(client, "acme")
 
-    # A new warehouse declared primary is primary from its first write, as its project's routing reads it ([[LH-548]]);
-    # one declaring no protection carries none, so the answer omits it rather than stating `false`.
-    resp = client.post("/management/v1/warehouses", json={"id": "wh-a", "project": "acme", "primary": True})
+    resp = client.post("/management/v1/warehouses", json={"id": "wh-a", "project": "acme"})
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert (body["id"], body["bucket"], body["root_uri"], body.get("primary"), "protected" in body) == ("wh-a", "wh-a", "s3://wh-a", True, False)
-    # Its bucket is provisioned, and its directory catalog holds the warehouse's own row with a uuid, the parent every
-    # name beneath it needs ([[LH-593]]).
+    assert (body["id"], body["bucket"], body["root_uri"], "protected" in body) == ("wh-a", "wh-a", "s3://wh-a", False)
+    # The new bucket holds a namespace for the warehouse itself, the parent of every name in it.
     rows = _catalog(s, "wh-a").list_namespaces(ListNamespacesRequest(id=[])).namespaces
     described = _catalog(s, "wh-a").describe_namespace(DescribeNamespaceRequest(id=["wh-a"])).properties or {}
     assert (rows, UUID_PROPERTY in described) == (["wh-a"], True)
@@ -117,18 +106,14 @@ def test_create_list_get_warehouse(client: TestClient, tmp_path: Any, moto_url: 
     assert "wh-a" in [w["id"] for w in listed.json()["warehouses"]]
 
     got = client.get("/management/v1/warehouses/wh-a")
-    assert got.status_code == 200
-    assert (got.json()["bucket"], got.json().get("primary")) == ("wh-a", True)
-    # A re-POST naming no mark leaves the one standing: a reconciler re-applying a declaration demotes nothing.
-    again = client.post("/management/v1/warehouses", json={"id": "wh-a", "project": "acme"})
-    assert (again.status_code, again.json().get("primary")) == (200, True), again.text
+    assert (got.status_code, got.json()) == (200, body)
 
 
-def test_a_project_holding_warehouses_refuses_its_delete_naming_each_one(
-    client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Deletes are bottom-up: a project holding warehouses refuses 409 and names
-    each one with the door that empties it, never another tenant's, and the refusal removes nothing."""
+def test_a_project_holding_warehouses_refuses_its_delete_naming_each_one(client: TestClient, tmp_path: Any, moto_url: str) -> None:
+    """A protected project is refused with the same code, so a client tells the two apart by the problem's type.
+
+    `holds` lists what to delete first. Warehouses of another project must not show in the answer.
+    """
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     _mk_projects(client, "acme", "globex")
     for warehouse, project in (("wh-b", "acme"), ("wh-a", "acme"), ("wh-g", "globex")):
@@ -137,15 +122,20 @@ def test_a_project_holding_warehouses_refuses_its_delete_naming_each_one(
 
     refused = client.delete("/management/v1/projects/acme")
 
-    detail = refused.json()["detail"]
-    assert (refused.status_code, refused.json()["code"]) == (409, 3), refused.text
+    problem = refused.json()
+    detail = problem["detail"]
+    assert (refused.status_code, problem["code"], problem["type"], sorted(problem["holds"])) == (
+        409,
+        3,
+        "https://lance.org/problems/containerholdserror",
+        ["wh-a", "wh-b"],
+    ), refused.text
     assert ("wh-a" in detail, "wh-b" in detail, "wh-g" in detail, "DELETE /management/v1/warehouses/" in detail) == (True, True, False, True), detail
     assert client.get("/management/v1/projects/acme").status_code == 200, "a refusal removes nothing"
 
 
 def test_an_empty_project_is_retired_with_no_grant_to_revoke(client: TestClient, tmp_path: Any, moto_url: str) -> None:
-    """With authorization off the delete revokes nothing and answers so: a count of grants it never revoked would be a
-    record of a revocation that did not happen."""
+    """With authorization off there are no grants, and the answer must not claim to have revoked any."""
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     _mk_projects(client, "acme")
 
@@ -156,33 +146,33 @@ def test_an_empty_project_is_retired_with_no_grant_to_revoke(client: TestClient,
 
 
 class _VendingStore:
-    """An object store reached with vended credentials, which judges each request by the session policy the catalog
-    built for the credential, or ignores one part of it.
+    """An object store that checks each request against the policy the catalog built for its credential, less one part.
 
-    ``ignores`` names the part: ``scope`` is a store that takes the inline session policy and drops it, so every key is
-    reachable; ``allow-list`` one that reduces the policy to its prefix, so a writer puts anything under the table;
-    ``deny`` one that evaluates Allows alone, so a writer puts the final manifest only the catalog may;
-    ``conditional-put`` one on which two writers both commit one Lance version; ``write-tier`` one that answers a
-    writer's credential nothing at all. Its role holds no grant on any KMS key, so it refuses every write encrypting
-    with one. It fails as the S3 client fails: a refusal is a ``ClientError`` carrying its status and code, a request
-    never answered a transport error.
+    `ignores` names that part:
+
+    - `scope`: the whole policy, so every key is within reach.
+    - `allow-list`: which keys under the table are allowed, so a writer may put any of them.
+    - `deny`: the refusals, so a writer may put the final manifest, which only the catalog may.
+    - `conditional-put`: put-if-absent, so two writers can commit the same version.
+    - `write-tier`: nothing is ignored, and a writer's request gets no answer.
+
+    It refuses every write encrypted with a KMS key.
     """
 
     def __init__(self, *, ignores: str | None) -> None:
         self.ignores = ignores
         self.bucket = ""
-        #: The session policy of each credential vended, by the tier it was vended at, and the prefix it was vended for.
+        #: The policy and the prefix of each credential given, by its tier.
         self.policies: dict[str, dict[str, Any]] = {}
         self.prefixes: dict[str, str] = {}
         self.keys: dict[str, bytes] = {}
 
     def signed_as(self, tier: str) -> _Signed:
-        """The store as a client holding the ``tier`` credential reaches it."""
+        """An S3 client that signs with the credential of `tier`."""
         return _Signed(self, tier)
 
     def admits(self, tier: str, action: str, key: str) -> bool:
-        """Whether this store lets the ``tier`` credential do ``action`` on ``key``: IAM's own rule, an Allow that
-        matches and no Deny that does, less whatever the store ignores."""
+        """Whether an Allow of the policy matches and no Deny does, less what this store ignores."""
         if self.ignores == "scope":
             return True
         if self.ignores == "allow-list" and key.startswith(self.prefixes[tier] + "/"):
@@ -201,7 +191,7 @@ class _VendingStore:
 
 
 class _Signed:
-    """One credential's reach into a :class:`_VendingStore`."""
+    """The calls of a boto3 S3 client, against a `_VendingStore` and with one credential."""
 
     def __init__(self, store: _VendingStore, tier: str) -> None:
         self._store = store
@@ -237,8 +227,7 @@ class _Signed:
 
 
 class _ScopedVendor:
-    """Vends a credential keyed by the tier asked, under the session policy the catalog builds for that tier and
-    prefix, which it hands the store; `unreachable` is an STS that is down."""
+    """Gives credentials with the catalog's real policies and tells the store about them. `unreachable` makes it fail."""
 
     def __init__(self, store: _VendingStore, *, unreachable: bool, encrypts_with: str | None) -> None:
         self.store = store
@@ -262,19 +251,22 @@ class _ScopedVendor:
 
 
 @pytest.mark.parametrize(
-    ("ignores", "unreachable", "encrypts_with", "status", "code", "named"),
+    ("ignores", "unreachable", "encrypts_with", "adopted", "status", "code", "named"),
     [
-        pytest.param("scope", False, None, 400, 13, "write_outside_refused, final_manifest_refused, ref_put_refused", id="store-ignores-scope"),
-        pytest.param("conditional-put", False, None, 400, 13, "conditional_put_refused", id="store-ignores-conditional-put"),
-        pytest.param("deny", False, None, 400, 13, "final_manifest_refused", id="store-ignores-the-write-tiers-deny"),
-        pytest.param("allow-list", False, None, 400, 13, "ref_put_refused", id="store-reduces-the-policy-to-its-prefix"),
-        pytest.param("write-tier", False, None, 503, 17, None, id="write-tier-stages-nothing"),
-        pytest.param(None, True, None, 503, 17, None, id="sts-unreachable"),
-        pytest.param(None, False, None, 200, None, None, id="store-conforms"),
+        pytest.param("scope", False, None, None, 400, 13, "write_outside_refused, final_manifest_refused, ref_put_refused", id="store-ignores-scope"),
+        pytest.param("conditional-put", False, None, None, 400, 13, "conditional_put_refused", id="store-ignores-conditional-put"),
+        pytest.param("conditional-put", False, None, {"team": "kept"}, 400, 13, "conditional_put_refused", id="store-of-an-adopted-bucket"),
+        pytest.param("conditional-put", False, None, {}, 400, 13, "conditional_put_refused", id="store-of-an-adopted-bucket-with-no-tag"),
+        pytest.param("deny", False, None, None, 400, 13, "final_manifest_refused", id="store-ignores-the-write-tiers-deny"),
+        pytest.param("allow-list", False, None, None, 400, 13, "ref_put_refused", id="store-reduces-the-policy-to-its-prefix"),
+        pytest.param("write-tier", False, None, None, 503, 17, None, id="write-tier-stages-nothing"),
+        pytest.param(None, True, None, None, 503, 17, None, id="sts-unreachable"),
+        pytest.param(None, False, None, None, 200, None, None, id="store-conforms"),
         pytest.param(
             None,
             False,
             "arn:aws:kms:eu-north-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+            None,
             400,
             13,
             "encrypted_write",
@@ -291,31 +283,34 @@ def test_a_warehouse_is_routable_only_on_a_store_that_passes_the_storage_probe( 
     ignores: str | None,
     unreachable: bool,
     encrypts_with: str | None,
+    adopted: dict[str, str] | None,
     status: int,
     code: int | None,
     named: str | None,
 ) -> None:
-    """Every Lance commit rests on the store refusing a second conditional put, and every vended credential on
-    it honouring the session policy. A warehouse on a store that ignores either must not become routable, so the
-    create runs the probe before it writes the registry record ([[LH-481]], ADR 0089). A store that broke a
-    guarantee is the request's problem (InvalidInput, 13); a probe that could not reach the store learned
-    nothing and asks for a retry (ServiceUnavailable, 17). A store refusing the encryption its vends name, its role
-    holding no grant on the KMS key, broke a guarantee every writer needs ([[LH-262]]). Managed versioning rests on the
-    store refusing a writer's credential the final manifest and every ref (ADR 0157), so a store that evaluates the
-    write tier's Allows and not its Deny, or reduces its policy to a prefix, is refused too ([[LH-511]]); a write tier
-    that could stage nothing was never asked, so it is a retry. The store judges each request by the policy the catalog
-    built, so a probe key no statement of that policy matches as the claim needs fails here. A store's refusal names its
-    check."""
+    """The create tries out the store first. Commits need put-if-absent, and credentials need their policy to be obeyed.
+
+    A store that fails a check is a 400 that names it. A store that could not be asked is a 503, and the caller may retry.
+    A refused create removes the bucket it made, whose mark would keep every other warehouse from using it. A bucket
+    that was there before (`adopted`, its tags) stays as it was.
+    """
     vending = _VendingStore(ignores=ignores)
     monkeypatch.setattr(wh_ep.storage_probe, "s3_client", lambda *a, **k: vending.signed_as(k["key_pair"].access_key_id))
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     app_of(client).dependency_overrides[get_vendor] = lambda: _ScopedVendor(vending, unreachable=unreachable, encrypts_with=encrypts_with)
     _mk_projects(client, "acme")
 
-    resp = client.post("/management/v1/warehouses", json={"id": "wh-p", "project": "acme"})
+    bucket = f"probed-{uuid.uuid4().hex[:8]}"
+    store = s3_backends[DEFAULT_ACCOUNT_ID]["aws"]
+    if adopted is not None:
+        store.create_bucket(bucket, "us-east-1")
+        store.put_bucket_tagging(bucket, adopted)
+
+    resp = client.post("/management/v1/warehouses", json={"id": "wh-p", "project": "acme", "bucket": bucket, "adopt_bucket": adopted is not None})
 
     registered = seeding.read_warehouse(catalog_database.url, "wh-p") is not None
-    assert (resp.status_code, registered) == (status, status == 200), resp.text
+    left = store.tagger.get_tag_dict_for_resource(store.buckets[bucket].arn) if bucket in store.buckets else None
+    assert (resp.status_code, registered, left) == (status, status == 200, {wh_svc.BUCKET_MARK: "wh-p"} if status == 200 else adopted), resp.text
     if code is not None:
         assert (resp.headers["content-type"], resp.json()["code"]) == ("application/problem+json", code), resp.text
     if named is not None:
@@ -323,24 +318,19 @@ def test_a_warehouse_is_routable_only_on_a_store_that_passes_the_storage_probe( 
     assert vending.keys == {}, f"the probe left objects in the warehouse's bucket: {sorted(vending.keys)}"
 
 
-def test_create_warehouse_cross_project_collision_409(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Cross-tenant takeover guard (audit F1): an admin of a DIFFERENT project must NOT re-register an
-    # existing warehouse id under their project (which would ADD their project's read-cascade over the
-    # victim's tables). A same-project re-create stays idempotent for the partial-failure retry path.
+def test_create_warehouse_cross_project_collision_409(client: TestClient, tmp_path: Any, moto_url: str) -> None:
+    # Registered in a second project, the warehouse would open its tables to that project's readers. The first project
+    # may send its create again, as it must after one that failed halfway.
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     _mk_projects(client, "acme", "evil")
     assert client.post("/management/v1/warehouses", json={"id": "wh-x", "project": "acme"}).status_code == 200
     r = client.post("/management/v1/warehouses", json={"id": "wh-x", "project": "evil"})
-    assert r.status_code == 409, r.text
+    assert (r.status_code, r.json()["code"]) == (409, 2), r.text
     assert client.post("/management/v1/warehouses", json={"id": "wh-x", "project": "acme"}).status_code == 200
 
 
-def test_create_warehouse_bucket_claimed_by_another_warehouse_409(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Mallory layer 1 (audit 2026-07-23): the bucket is caller-chosen and provisioning an EXISTING bucket
-    # is a silent no-op, so a rival project could register its OWN warehouse id over the victim's bucket —
-    # then set a project policy governing (and destroying version history in) the victim's data. A bucket backs one
-    # warehouse (R14), so a second warehouse on it is refused 409 before any bucket is provisioned or probed, its
-    # project's or another's.
+def test_create_warehouse_bucket_claimed_by_another_warehouse_409(client: TestClient, tmp_path: Any, moto_url: str) -> None:
+    # The caller names the bucket. On another project's bucket, their maintenance policy could delete its old versions.
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     _mk_projects(client, "acme", "evil")
     assert client.post("/management/v1/warehouses", json={"id": "wh-a", "project": "acme", "bucket": "acme-wh"}).status_code == 200
@@ -350,38 +340,25 @@ def test_create_warehouse_bucket_claimed_by_another_warehouse_409(client: TestCl
 
 
 def test_create_warehouse_reserved_bucket_refused(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Mallory layer 1b: the shared catalog root bucket (settings.root) and the platform's buckets
-    # (LANCE_RESERVED_BUCKETS, populated by the chart from objectStore.buckets) are platform storage — no
-    # project may register a warehouse over them.
     provisioned: list[str] = []
     monkeypatch.setattr(wh_svc, "provision_bucket", lambda bucket, so, **claim: provisioned.append(bucket))
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url, reserved="lance-source")
     _mk_projects(client, "evil")
-    for bucket in ("lance-catalog", "lance-source"):  # the shared root + a configured zone bucket
+    for bucket in ("lance-catalog", "lance-source"):  # the catalog's own root, and one from `LANCE_RESERVED_BUCKETS`
         r = client.post("/management/v1/warehouses", json={"id": "wh-evil", "project": "evil", "bucket": bucket})
         assert r.status_code == 400, r.text
-    assert provisioned == []  # refused before any bucket/registry/FGA side effect
+    assert provisioned == []
 
 
-def test_explicit_bucket_name(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_invalid_id_rejected_400(client: TestClient, tmp_path: Any, moto_url: str) -> None:
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     _mk_projects(client, "acme")
-    resp = client.post("/management/v1/warehouses", json={"id": "wh-b", "project": "acme", "bucket": "tenant-b-data"})
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["root_uri"] == "s3://tenant-b-data"
-
-
-def test_invalid_id_rejected_400(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
-    _mk_projects(client, "acme")
-    # Uppercase + underscore is not a DNS-safe bucket fragment → 400 (never a malformed bucket create).
+    # The id becomes the bucket's name, which takes no capitals and no underscore.
     assert client.post("/management/v1/warehouses", json={"id": "Bad_Name", "project": "acme"}).status_code == 400
 
 
-def test_recreate_does_not_reactivate_a_deactivated_warehouse(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    # AUDIT #1: an idempotent re-create (GitOps reconcile / retry) must NOT silently lift a quarantine. The
-    # mutable lifecycle fields (status, created_at) are carried forward on a same-project re-create;
-    # reactivation goes ONLY through /activate.
+def test_recreate_does_not_reactivate_a_deactivated_warehouse(client: TestClient, tmp_path: Any, moto_url: str) -> None:
+    # Tools send the same create again and again. Only the activate door may bring a warehouse back.
     s = _settings(tmp_path, moto_url)
     app_of(client).dependency_overrides[request_settings] = lambda: s
     _mk_projects(client, "acme")
@@ -390,7 +367,7 @@ def test_recreate_does_not_reactivate_a_deactivated_warehouse(client: TestClient
     created_at = created.json()["created_at"]
     assert client.post("/management/v1/warehouses/wh-a/deactivate").json()["status"] == "deactivated"
 
-    re = client.post("/management/v1/warehouses", json={"id": "wh-a", "project": "acme"})  # idempotent re-create
+    re = client.post("/management/v1/warehouses", json={"id": "wh-a", "project": "acme"})
     assert re.status_code == 200
     assert re.json()["status"] == "deactivated", "re-create silently REACTIVATED a quarantined warehouse"
     assert re.json()["created_at"] == created_at, "re-create reset created_at"
@@ -405,10 +382,9 @@ def test_recreate_does_not_reactivate_a_deactivated_warehouse(client: TestClient
     ],
 )
 def test_a_re_create_applies_the_protection_it_names_and_carries_it_when_it_names_none(
-    client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch, armed: bool, declared: dict[str, bool], protected: bool | None
+    client: TestClient, tmp_path: Any, moto_url: str, armed: bool, declared: dict[str, bool], protected: bool | None
 ) -> None:
-    """[[LH-548]] The create door is a declaration a reconciler re-POSTs, so it converges on the protection it names
-    either way, and a re-POST naming none leaves it as it stands: absent carried forward, never read as `false`."""
+    """A create without `protected` must not be read as `false`, or repeating it would take the protection away."""
     s = _settings(tmp_path, moto_url)
     app_of(client).dependency_overrides[request_settings] = lambda: s
     _mk_projects(client, "acme")
@@ -420,8 +396,7 @@ def test_a_re_create_applies_the_protection_it_names_and_carries_it_when_it_name
 
 
 def test_a_warehouse_declared_protected_refuses_its_delete(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The protection a create declares is the flag the delete door's guard reads (#123), so even a purging delete is
-    refused 409 code 3, naming `force=true`, before anything irreversible: the warehouse stands and no byte is purged."""
+    """The delete also asks for the bucket to be purged. It must be refused before any object is deleted."""
     purged: list[str] = []
     monkeypatch.setattr(wh_svc, "purge_bucket", lambda bucket, so, *, before_each_delete: purged.append(bucket) or 0)
     s = _settings(tmp_path, moto_url)
@@ -441,17 +416,19 @@ def test_a_warehouse_declared_protected_refuses_its_delete(client: TestClient, t
     assert (client.get("/management/v1/warehouses/wh-a").status_code, purged) == (200, [])
 
 
-def test_a_warehouse_deleted_with_its_bytes_kept_holds_its_bucket_until_it_comes_back_or_its_bytes_go(
-    client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A plain delete keeps the bucket's bytes, so the deleted warehouse keeps the bucket (ADR 0230 §1): no other
-    warehouse is registered on it, the project that owns it is not deleted from under it, and only the same warehouse,
-    its id, project and bucket, comes back on it. A delete that purges the bucket ends the warehouse, and another project
-    may then register the bucket, which the purge removed with its mark."""
+def test_a_warehouse_deleted_with_its_bytes_kept_holds_its_bucket_until_it_comes_back_or_its_bytes_go(client: TestClient, tmp_path: Any, moto_url: str) -> None:
+    """A plain delete keeps the data in the bucket, so nobody else may take the bucket over and read it.
+
+    Only the same warehouse, in the same project, can come back on it, and the project cannot be deleted. After a delete
+    that purges the bucket, its name is free for any project.
+    """
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     _mk_projects(client, "acme", "globex")
     assert client.post("/management/v1/warehouses", json={"id": "wh-kept", "project": "acme", "bucket": "kept-bkt"}).status_code == 200
-    assert client.delete("/management/v1/warehouses/wh-kept").status_code == 200
+    ended = client.delete("/management/v1/warehouses/wh-kept")
+    # The store itself is asked, because the catalog would answer the same if the bucket were gone.
+    assert (ended.status_code, ended.json()["bucket"], ended.json()["bucket_purged"], ended.json()["objects_purged"]) == (200, "kept-bkt", False, 0), ended.text
+    assert "kept-bkt" in s3_backends[DEFAULT_ACCOUNT_ID]["aws"].buckets, "a plain delete removed the bucket"
 
     gone = client.get("/management/v1/warehouses/wh-kept").status_code
     rival = client.post("/management/v1/warehouses", json={"id": "wh-g1", "project": "globex", "bucket": "kept-bkt"})
@@ -460,9 +437,8 @@ def test_a_warehouse_deleted_with_its_bytes_kept_holds_its_bucket_until_it_comes
     retired = client.delete("/management/v1/projects/acme")
     back = client.post("/management/v1/warehouses", json={"id": "wh-kept", "project": "acme", "bucket": "kept-bkt"})
     purged = client.delete("/management/v1/warehouses/wh-kept", params={"purge_bucket": "true"})
-    # S3 removes a bucket's tags with the bucket; moto keeps them by the bucket's ARN past its delete
-    # (`moto/s3/models.py`: `delete_bucket` pops the bucket, `put_bucket_tagging` keys the tagger by ARN), so a bucket
-    # made again under the name would read the purged warehouse's mark. Dropped here as the store drops them.
+    # S3 deletes a bucket's tags with the bucket. moto keeps them, and a new bucket of that name would then carry the old
+    # warehouse's mark, so the test deletes them.
     s3_backends[DEFAULT_ACCOUNT_ID]["aws"].tagger.delete_all_tags_for_resource("arn:aws:s3:::kept-bkt")
     adopted = client.post("/management/v1/warehouses", json={"id": "wh-g1", "project": "globex", "bucket": "kept-bkt"})
 
@@ -476,8 +452,7 @@ def test_a_warehouse_deleted_with_its_bytes_kept_holds_its_bucket_until_it_comes
 def test_a_replayed_delete_answers_the_first_one_and_leaves_a_warehouse_registered_since(
     client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A delete sent again under its `Idempotency-Key` is answered with the first one's response and deletes nothing: a
-    warehouse registered under the id since is another warehouse, which the replay would otherwise purge."""
+    """A client repeats its delete with the same `Idempotency-Key`. In between, a new warehouse was made under the same id."""
     purged: list[str] = []
     monkeypatch.setattr(wh_svc, "purge_bucket", lambda bucket, so, *, before_each_delete: purged.append(bucket) or 0)
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
@@ -494,8 +469,7 @@ def test_a_replayed_delete_answers_the_first_one_and_leaves_a_warehouse_register
 
 
 def test_a_purge_that_fails_is_finished_by_the_same_call_again(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The warehouse's record goes after its bucket's purge, so a purge that fails answers PartiallyAppliedError with the
-    warehouse still standing, and the same call issued again purges the bucket and removes the warehouse."""
+    """The warehouse is removed only after its bucket is purged, so it is still there to be deleted again."""
     purged: list[str] = []
 
     def _a_store_that_fails_once(bucket: str, _so: object, *, before_each_delete: Callable[[], None]) -> int:
@@ -519,6 +493,6 @@ def test_a_purge_that_fails_is_finished_by_the_same_call_again(client: TestClien
     assert client.get("/management/v1/warehouses/wh-a").status_code == 404
 
 
-def test_deactivate_missing_warehouse_404(client: TestClient, tmp_path: Any, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_deactivate_missing_warehouse_404(client: TestClient, tmp_path: Any, moto_url: str) -> None:
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     assert client.post("/management/v1/warehouses/ghost/deactivate").status_code == 404

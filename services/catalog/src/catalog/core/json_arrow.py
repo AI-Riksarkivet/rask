@@ -1,25 +1,8 @@
-"""A table's schema in the Lance Namespace spec's JSON form, as the `dir` backend answers it ([[LH-528]]).
+"""Converts between an Arrow schema and the spec's `JsonArrowSchema` (`lance_docs/ns_catalog/spec.yaml`).
 
-DescribeTable with ``load_detailed_metadata`` answers the table's schema as a ``JsonArrowSchema``
-(`lance_docs/ns_catalog/spec.yaml` § JsonArrowSchema). The catalog loads it itself, because the backend loads it only
-for a table it judges to hold storage, and it misjudges a table registered at a nested location. The conversion is
-Lance's own ``arrow_schema_to_json`` (``rust/lance-namespace/src/schema.rs`` at v15.0.0) over the Arrow schema Lance
-derives from the table's schema, for every type a Lance table holds: measured on pylance 13.0.0, Lance refuses
-``decimal32``, ``decimal64``, ``interval`` and ``union``, so no table holds them, and a type with no form here is refused
-rather than answered wrongly. A timestamp or duration is spelled as Lance spells its logical type, with its unit and a
-timestamp's zone (``timestamp:ms:UTC``, ``timestamp:ns:-`` where it has none, ``duration:s``), except the two that keep
-their bare name, a zoneless timestamp and a duration in microseconds (measured on pylance 15.0.0, 2026-12-03).
-
-Each field's metadata is read from Lance's own field, never from pyarrow's. pyarrow turns a registered extension
-(``lance.blob.v2``, ``arrow.fixed_shape_tensor``, ``arrow.uuid``) into a type and keeps only its name, while the backend
-answers the storage type with ``ARROW:extension:name`` and ``ARROW:extension:metadata`` in the field's metadata, as Lance
-stores them (a tensor's ``{"shape":[2,2],"permutation":[0,1]}``). pylance's own ``schema_to_json`` is another format,
-which refuses a map.
-
-The alter door reads a column type in the same form (``AlterColumnsEntry.data_type``, "using JSON representation"), and
-:func:`arrow_type` reads it by the same tables. Every type the describe door answers reads back as itself, except a
-time (answered without its unit, so the name says no one type) and a map (not read back), each of which a re-type
-refuses, and a dictionary (answered as its value type, so it reads back as that).
+The names are those Lance's own backend answers (`rust/lance-namespace/src/schema.rs` at v15.0.0), so a client reads one
+form from either. A time is named without its unit and a map is not read back, so a re-type to either is refused. A
+dictionary is answered as its value type.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -31,8 +14,7 @@ from lance_namespace import InternalError, InvalidInputError
 
 
 class _LanceField(Protocol):
-    """A field of a Lance schema. ``metadata`` is a getter of Lance's Python binding (``python/src/schema.rs:55`` at
-    v13.0.0) that pylance's stub leaves out."""
+    """A field of a Lance schema, with the `metadata` getter pylance's stub leaves out."""
 
     @property
     def metadata(self) -> dict[str, str]: ...
@@ -40,9 +22,7 @@ class _LanceField(Protocol):
     def children(self) -> Sequence[_LanceField]: ...
 
 
-#: The types the backend names alone, with no child fields and no length, each with the type the name alone reads back
-#: as. A time is named without its unit, so its name reads back as no one type, and a re-type to it is refused rather
-#: than guessed. A timestamp or duration is named alone only in microseconds, and a timestamp only with no zone.
+#: Each type named alone, with the type its name reads back as; `None` where the name says no single type.
 _NAMED: Final[tuple[tuple[Callable[[pa.DataType], bool], str, Callable[[], pa.DataType] | None], ...]] = (
     (pa.types.is_null, "null", pa.null),
     (pa.types.is_boolean, "bool", pa.bool_),
@@ -69,14 +49,13 @@ _NAMED: Final[tuple[tuple[Callable[[pa.DataType], bool], str, Callable[[], pa.Da
     (pa.types.is_large_binary, "large_binary", pa.large_binary),
 )
 
-#: Lance's spelling of a time unit in a logical type (``timeunit_to_str``, ``rust/lance-core/src/datatypes.rs`` at v15.0.0),
-#: which is pyarrow's own.
+#: The time units of a timestamp or duration, which Lance and pyarrow spell alike.
 _UNITS: Final = frozenset({"s", "ms", "us", "ns"})
 
-#: How Lance spells a timestamp with no zone in its logical type.
+#: How Lance spells a timestamp with no zone.
 _NO_ZONE: Final = "-"
 
-#: The types the backend answers with their child fields: a list's item, a struct's members, a map's entries struct.
+#: The types answered with their child fields.
 _NESTED: Final[tuple[tuple[Callable[[pa.DataType], bool], str], ...]] = (
     (pa.types.is_list, "list"),
     (pa.types.is_large_list, "large_list"),
@@ -85,15 +64,21 @@ _NESTED: Final[tuple[tuple[Callable[[pa.DataType], bool], str], ...]] = (
     (pa.types.is_map, "map"),
 )
 
+#: The lengths each sized type has: a decimal's precision and scale in one number, up to 38 and 76 digits, and the bytes or
+#: items of a fixed-size type, an i32. pyarrow raises an untyped error past either, and reads -1 as no fixed size.
+_DECIMAL128_LENGTHS: Final = range(1000, 39_000)
+_DECIMAL256_LENGTHS: Final = range(1000, 77_000)
+_FIXED_SIZES: Final = range(1, 2**31)
+
 
 def table_schema_json(schema: LanceSchema) -> dict[str, Any]:
-    """The table's ``schema`` as the spec's ``JsonArrowSchema``, keyed as on the wire.
+    """`schema` as the spec's `JsonArrowSchema`, keyed as on the wire.
 
     Raises:
-        InternalError: A column's type has no JSON form, which no type a Lance table holds lacks.
+        InternalError: A column's type has no JSON form.
     """
     arrow = schema.to_pyarrow()
-    stored = cast("Sequence[_LanceField]", schema.fields())
+    stored = cast("Sequence[_LanceField]", schema.fields())  # pylance's stub leaves `metadata` out
     answered: dict[str, Any] = {"fields": [_field_json(arrow.field(index), field) for index, field in enumerate(stored)]}
     if arrow.metadata:
         answered["metadata"] = _text(arrow.metadata)
@@ -101,7 +86,10 @@ def table_schema_json(schema: LanceSchema) -> dict[str, Any]:
 
 
 def _field_json(field: pa.Field, stored: _LanceField | None) -> dict[str, Any]:
-    """``field``, read with the Lance field it was derived from; a fixed-size list's item has none, and only its metadata."""
+    """`field` as JSON, with the metadata of the Lance field it came from: pyarrow drops an extension type's.
+
+    `stored` is `None` for a fixed-size list's item, for which Lance has no field.
+    """
     data_type = field.type.storage_type if isinstance(field.type, pa.BaseExtensionType) else field.type
     answered: dict[str, Any] = {"name": field.name, "nullable": field.nullable, "type": _type_json(data_type, stored.children() if stored is not None else ())}
     metadata = stored.metadata if stored is not None else _text(field.metadata or {})
@@ -138,35 +126,34 @@ def _type_json(data_type: pa.DataType, children: Sequence[_LanceField]) -> dict[
 
 
 def arrow_type(data_type: Mapping[str, Any]) -> pa.DataType:
-    """The Arrow type a ``JsonArrowDataType`` names, read by the tables :func:`table_schema_json` writes with: the named,
-    decimal, fixed-size binary, list, large list, fixed-size list and struct types. What the module docstring lists as
-    not round-tripping is refused or read as it says.
+    """The Arrow type a `JsonArrowDataType` names.
 
-    A name is read case aside, and ``boolean`` as ``bool``, as the namespace's own parser reads them: measured on pylance
-    14.0.3, ``DirectoryNamespace.alter_table_alter_columns`` parses ``INT64``, ``Int64``, ``FLOAT16`` and ``boolean`` and
-    refuses ``double`` and ``string``, which this refuses too.
+    Names are read case-insensitively and `boolean` as `bool`, as Lance's own parser reads them.
 
     Raises:
-        InvalidInputError: The name is no type this form spells, a nested type's fields are not the ones it holds, or the
-            name alone does not say which type it is.
+        InvalidInputError: The name is unknown or names no single type, the length is none its type has, or a nested type's
+            fields do not fit it.
     """
     spelled = data_type.get("type")
     if isinstance(spelled, str) and ":" in spelled:
         return _temporal_type(spelled)
     name = spelled.lower() if isinstance(spelled, str) else None
     name = "bool" if name == "boolean" else name
-    length = data_type.get("length")
+    # Zero is no sized type's length, so a missing one is refused as a wrong one is.
+    length = given if isinstance(given := data_type.get("length"), int) else 0
     fields = [_arrow_field(field) for field in data_type.get("fields") or []]
     for _, named, build in _NAMED:
         if name == named and build is not None:
             return build()
-    if name in ("decimal128", "decimal256") and isinstance(length, int):
-        return (pa.decimal128 if name == "decimal128" else pa.decimal256)(length // 1000, length % 1000)
-    if name == "fixed_size_binary" and isinstance(length, int):
+    if name == "decimal128" and length in _DECIMAL128_LENGTHS:
+        return pa.decimal128(*divmod(length, 1000))
+    if name == "decimal256" and length in _DECIMAL256_LENGTHS:
+        return pa.decimal256(*divmod(length, 1000))
+    if name == "fixed_size_binary" and length in _FIXED_SIZES:
         return pa.binary(length)
     if name in ("list", "large_list") and len(fields) == 1:
         return pa.list_(fields[0]) if name == "list" else pa.large_list(fields[0])
-    if name == "fixed_size_list" and len(fields) == 1 and isinstance(length, int):
+    if name == "fixed_size_list" and len(fields) == 1 and length in _FIXED_SIZES:
         return pa.list_(fields[0], length)
     if name == "struct" and fields:
         return pa.struct(fields)
@@ -174,12 +161,10 @@ def arrow_type(data_type: Mapping[str, Any]) -> pa.DataType:
 
 
 def _temporal_type(spelled: str) -> pa.DataType:
-    """The timestamp or duration ``spelled`` names in Lance's logical-type form (``timestamp:<unit>:<zone>``,
-    ``duration:<unit>``). The kind and unit are read case aside and the zone as written, as the namespace's own parser
-    reads them (``convert_json_arrow_type``, ``rust/lance-namespace/src/schema.rs`` at v15.0.0).
+    """The type `timestamp:<unit>:<zone>` or `duration:<unit>` names. The zone is read as written, the rest in any case.
 
     Raises:
-        InvalidInputError: ``spelled`` is no timestamp or duration in that form.
+        InvalidInputError: `spelled` has neither form.
     """
     parts = spelled.split(":", 2)
     kind, unit = parts[0].lower(), parts[1].lower()

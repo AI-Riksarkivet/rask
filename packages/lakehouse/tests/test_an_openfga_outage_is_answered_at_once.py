@@ -1,12 +1,7 @@
-"""An OpenFGA that has stopped answering is refused at once, not waited on by every request.
+"""While OpenFGA is down, requests are refused at once instead of each waiting out its retries.
 
-Each call retries a transient failure and then fails closed with a 503. Without a circuit, every request in an outage
-pays the whole retry budget while the pod stays Ready. Once ``fga_resilience.BREAKER_THRESHOLD`` calls in a row have ended in an
-outage, the next is refused without dialling, and once ``fga_resilience.BREAKER_RESET_SECONDS`` have passed a call is let through
-whose answer closes the circuit again.
-
-The client is the SDK's own ``OpenFgaClient`` against a server speaking OpenFGA's wire shape, so what is counted is
-requests that reach the server.
+After `BREAKER_THRESHOLD` failed calls in a row the next is refused without asking OpenFGA; after
+`BREAKER_RESET_SECONDS` one call is let through, and its answer decides.
 """
 
 import pytest
@@ -19,7 +14,7 @@ from lakehouse.governed import fga_provision, fga_reads, fga_resilience
 
 
 class _OpenFga:
-    """An OpenFGA whose Check answers 503 while ``down`` and ``allowed`` once it is up, counting what reaches it."""
+    """An OpenFGA whose Check answers 503 while `down` and `allowed` once it is up, counting what reaches it."""
 
     def __init__(self) -> None:
         self.down = True
@@ -78,8 +73,7 @@ async def test_an_outage_is_refused_without_dialling_once_the_circuit_opens(monk
 
 @pytest.mark.asyncio
 async def test_an_open_circuit_refuses_only_the_calls_made_through_its_own_client() -> None:
-    """Each start builds and closes its own OpenFGA client, and the circuit is that client's: an outage one app's client
-    met refuses nothing a second app in the same process asks through its own, once OpenFGA answers again."""
+    """One app's client met an outage; a second app in the same process still gets its answers through its own."""
     openfga = _OpenFga()
     app = web.Application()
     app.router.add_post("/stores/{store}/check", openfga.check)

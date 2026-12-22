@@ -1,12 +1,6 @@
-"""A spec listing pages keyset-style, over the final list, and a `limit` past the cap, or none, is answered a page of the cap.
+"""A listing is answered a page at a time, and never more than the catalog's own limit in one page.
 
-`paginate` cuts the final sorted and deduped list, never the native call (#141): a native-level limit would truncate
-the root listing before the walk and the bound seeds merged in, dropping tables from every page.
-
-The spec's `PageLimit` is "an inclusive upper bound of the number of results" with no maximum, and a server that cannot
-return every item in one response answers a `page_token` (`lance_docs/ns_catalog/spec.yaml` PageToken, PageLimit), so a
-`limit` above the catalog's cap is a valid request answered the cap and a token that continues it ([[LH-546]]). A request
-naming no `limit` is answered the same page, so no listing answers the whole estate in one response ([[LH-576]] E10a).
+The spec sets no maximum, so a larger `limit` is a valid request. It gets a full page and a token for the next one.
 """
 
 from unittest.mock import MagicMock
@@ -23,7 +17,7 @@ NAMES = ["lance_catalog$a$one", "lance_catalog$b$two", "lance_catalog$c$three", 
 
 
 def test_exact_fit_ends_pagination() -> None:
-    """limit == remaining ⇒ complete, so the cursor must be None — a token here loops forever."""
+    """The page takes exactly what is left. A token here would send the client round for ever."""
     page, token = paginate(list(NAMES), None, 5)
     assert page == NAMES
     assert token is None

@@ -1,39 +1,14 @@
-"""A rename into another namespace moves a table only where grant authority allows, and where it inherits from moves with its name.
+"""A rename into another namespace needs grant authority, and the table then inherits from the namespace it is named in.
 
-A table's grants are held by its uuid and so go with it (ADR 0173 §8). Under managed access a grant needs grant
-authority, so a table that arrives with grants needs it on the destination, and one that leaves a managed scope needs it
-on the table ([[LH-568]]): the door asks ``can_accept_moved_table`` on the destination namespace and ``can_move`` on the
-table, which ``model.fga.yaml`` pins rule by rule. Here the door is driven on the real model, on a store of this test's
-own ([[LH-235]]):
-
-- a writer cannot bring a table into a managed namespace, and an owner inside one cannot take a table out;
-- a rename keeps a table in its warehouse, whose root holds its bytes ([[LH-593]]): one into another warehouse is
-  refused 400 and changes nothing;
-- a rename that keeps its namespace asks on it what a create asks there;
-- however a rename into another namespace ends, the table inherits from the namespace it is named in, and is named a
-  child of no other. Its parent edge moves while the rename owes its step on the table's row, in one write and before
-  the name, and its ``child`` edge follows once the name is registered: a rename that is undone, by its backend or by
-  an OpenFGA that loses an answer or stops answering, puts the edge back; a table between its two names is ended by
-  neither namespace's removal; a rename refused at the table's row, another having landed since it resolved the table,
-  moves nothing, whichever rename landed; a move that went no further, its rename dead as it reached the backend, is
-  withdrawn by the catalog's timer once its lease is out and finished by asking again, and so is the move of a table
-  left inheriting from both namespaces; and a rival rename landed as this one arrives moves nothing, since the
-  rename owes its step until the table's edges are whole ([[LH-586]]);
-- a door that finds the table standing under the name it is asked for writes no tuple: a registration made again is
-  refused, and a create that keeps the table, or its owner's Overwrite, links no table, so none puts the readers of the
-  namespace a rename left back on it, and a create that loses the race to the name keeps the winner's table and owns
-  none of it, the grants it wrote before its own declaration taken back ([[LH-588]]);
-- a rename landed inside a namespace cascade's removal of its table is refused, and the cascade removes what it
-  listed, into the trash where the drop is recoverable; a table renamed out before its turn it leaves whole, and a
-  table made since under a listed name it refuses.
-
-Every tuple is the one a door writes, except the drift two arrangements start from, which no door produces: a table
-inheriting from both namespaces, and one inheriting from none.
+A table keeps its grants when it moves, so bringing it into a managed namespace, or taking it out of one, is a grant. Its
+`parent` edge moves before its name and its `child` edge after, so a rename that dies or is undone in between must not
+leave the table open to the readers of the wrong namespace.
 """
 
 import asyncio
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple, cast
@@ -53,12 +28,13 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from tests import seeding
 from tests.app_state import app_of
 from tests.catalog_sessions import until_blocked_by, until_waiting_on_a_lock
+from tests.database_statements import statements_naming
 from tests.governed_catalog import ROWS
 from tests.postgres_server import PostgresDatabase
 
 
 class _RivalBefore:
-    """The real namespace, landing ``rival`` once, just before the first call of ``method`` reaches it."""
+    """The real namespace, landing `rival` once, just before the first call of `method` reaches it."""
 
     def __init__(self, ns: LanceNamespace, method: str, rival: Callable[[], object]) -> None:
         self._ns, self._method, self._rival, self._pending = ns, method, rival, True
@@ -79,7 +55,7 @@ class _RivalBefore:
 
 
 class _Writing:
-    """The real OpenFGA client, its ``write`` replaced by one a case supplies."""
+    """The real OpenFGA client, its `write` replaced by one a case supplies."""
 
     def __init__(self, client: OpenFgaClient, write: Callable[..., Any]) -> None:
         self._client, self._write = client, write
@@ -97,17 +73,17 @@ def _create_table(catalog: Any, table: str, caller: str = "alice") -> dict[str, 
 
 
 def _object(catalog: Any, kind: str, name: str) -> str:
-    """The object ``name``'s grants are held by: ``<kind>:<its uuid>``."""
+    """The object `name`'s grants are held by: `<kind>:<its uuid>`."""
     return f"{kind}:{catalog.uuid(kind, name, 'alice')}"
 
 
 def _edges(child: str, parent: str) -> tuple[tuple[str, str, str], tuple[str, str, str]]:
-    """Both directions of the link that makes ``child`` inherit from ``parent``: its ``parent`` edge, then its ``child`` edge."""
+    """The `parent` and `child` edges that make `child` inherit from `parent`."""
     return (parent, "parent", child), (child, "child", parent)
 
 
 def _move(catalog: Any, table: str, namespace: str, caller: str = "alice", *, name: str | None = None) -> Any:
-    """Rename ``table`` into ``namespace``, under its own name unless ``name`` gives another."""
+    """Rename `table` into `namespace`, under its own name unless `name` gives another."""
     return _post(
         catalog, f"/v1/table/{table}/rename", caller, json={"new_namespace_id": namespace.split("$"), "new_table_name": name or table.rsplit("$", 1)[-1]}
     )
@@ -115,8 +91,8 @@ def _move(catalog: Any, table: str, namespace: str, caller: str = "alice", *, na
 
 @pytest.fixture
 def estate(governed_catalog: Any) -> Any:
-    """alice's namespaces ``open`` and ``managed``, the second under managed access; bob writes in both, and erin reads
-    ``open`` and dave ``managed``."""
+    """alice's namespaces `open` and `managed`, the second under managed access. bob writes in both, erin reads `open` and
+    dave reads `managed`."""
     for namespace in ("open", "managed"):
         assert governed_catalog.create_in_the_estate("alice", namespace).status_code == 200
         governed_catalog.ok(f"/management/v1/namespace/lance_catalog${namespace}/access/grant", "alice", json={"user": "dex~bob", "relation": "writer"})
@@ -168,6 +144,21 @@ def test_a_rename_within_its_namespace_asks_what_a_create_asks_there(estate: Any
     estate.ok("/v1/table/lance_catalog$open$t/describe", "bob", json={})
 
 
+def test_a_move_answers_a_missing_destination_and_one_the_mover_holds_nothing_on_alike(estate: Any) -> None:
+    """alice's `hidden` requires a run, and `plain` does not. bob holds nothing on either, and learns neither which stands
+    nor which rule it declares."""
+    _create_table(estate, "lance_catalog$open$t", caller="bob")
+    assert estate.create_in_the_estate("alice", "plain").status_code == 200
+    with estate.holding((estate.person("alice"), "writer", estate.ESTATE), (estate.person("alice"), "admin", "estate:rask")):
+        estate.ok("/v1/namespace/lance_catalog$hidden/create", "alice", json={"properties": {"rask.requires_run": "true"}})
+
+    refused = {namespace: _move(estate, "lance_catalog$open$t", f"lance_catalog${namespace}", caller="bob") for namespace in ("missing", "plain", "hidden")}
+
+    assert {namespace: (answer.status_code, answer.json()["code"], answer.json()["detail"]) for namespace, answer in refused.items()} == {
+        namespace: (403, ErrorCode.PERMISSION_DENIED.value, f"can_accept_moved_table required on namespace:lance_catalog${namespace}") for namespace in refused
+    }
+
+
 def test_a_rename_into_another_warehouse_is_refused_and_changes_nothing(estate: Any) -> None:
     _create_table(estate, "lance_catalog$open$t")
     held = estate.store.tuples()
@@ -184,7 +175,7 @@ def test_a_rename_into_another_warehouse_is_refused_and_changes_nothing(estate: 
 
 
 class _Scene(NamedTuple):
-    """alice's table ``open$t`` as a rename into ``managed`` finds it: the estate and the table's object."""
+    """alice's table `open$t` before a rename into `managed`: the estate and the table's object."""
 
     estate: Any
     monkeypatch: pytest.MonkeyPatch
@@ -192,12 +183,12 @@ class _Scene(NamedTuple):
     database_url: str
 
     def space(self, name: str) -> str:
-        """The object namespace ``name``'s grants are held by."""
+        """The object namespace `name`'s grants are held by."""
         return _object(self.estate, "namespace", name)
 
 
 def _land_before(scene: _Scene, method: str, rival: Callable[[], object]) -> None:
-    """Land ``rival`` once, just before the rename's first call of the backend's ``method``."""
+    """Land `rival` once, just before the rename's first call of the backend's `method`."""
     # The app module builds its settings at import, so it is imported once the fixture has pinned the environment.
     from catalog.api.dependencies import get_namespace
     from catalog.core.config import get_settings
@@ -216,6 +207,14 @@ def _land_before(scene: _Scene, method: str, rival: Callable[[], object]) -> Non
 
 def _the_destination_is_dropped_as_the_name_is_registered(scene: _Scene) -> None:
     _land_before(scene, "register_table", lambda: scene.estate.ok("/v1/namespace/lance_catalog$managed/drop", "alice", json={}))
+
+
+def _the_destination_is_replaced_as_the_name_is_registered(scene: _Scene) -> None:
+    def _dropped_and_made_again() -> None:
+        scene.estate.ok("/v1/namespace/lance_catalog$managed/drop", "alice", json={})
+        assert scene.estate.create_in_the_estate("alice", "managed").status_code == 200
+
+    _land_before(scene, "register_table", _dropped_and_made_again)
 
 
 def _the_backend_does_not_detach_the_source(scene: _Scene) -> None:
@@ -244,7 +243,7 @@ def _a_rival_rename_lands_before_its_step_is_owed(scene: _Scene, *, into: str) -
 
 
 def _answering(scene: _Scene, write: Callable[[Callable[..., Any], Any], Any]) -> None:
-    """Have the catalog reach OpenFGA through ``write``, which is handed the client's own write and the request's body."""
+    """Have the catalog reach OpenFGA through `write`, which is handed the client's own write and the request's body."""
     from catalog.api.dependencies import get_fga_client
     from catalog.main import app
 
@@ -262,7 +261,7 @@ def _the_answer_to_the_move_is_lost(scene: _Scene) -> None:
 
     async def _lost_once(send: Callable[[], Any], body: Any) -> object:
         answer = await send()
-        # The Write that moves the parent edge is the one that both deletes and writes: it lands, and nobody is told.
+        # The write that moves the parent edge is the one that both deletes and writes. It lands, and its answer is lost.
         if pending and body.writes and body.deletes:
             pending.clear()
             raise TimeoutError
@@ -273,7 +272,7 @@ def _the_answer_to_the_move_is_lost(scene: _Scene) -> None:
 
 def _openfga_gives_no_answer_as_the_child_edge_is_taken_away(scene: _Scene) -> None:
     async def _deletes_unanswered(send: Callable[[], Any], body: Any) -> object:
-        # Taking the child edge away is the Write that only deletes: it never reaches the store.
+        # Taking the child edge away is the write that only deletes. It never reaches the store.
         if body.deletes and not body.writes:
             raise TimeoutError
         return await send()
@@ -286,8 +285,8 @@ def _a_rival_rename_lands_as_it_arrives(scene: _Scene) -> None:
     arriving, pending = (scene.table, "child", scene.space("lance_catalog$managed")), [True]
 
     async def _rival_before_the_arrival(send: Callable[[], Any], body: Any) -> object:
-        # The arrival's Write names the table a child of the namespace it entered. The rival lands before it, when the
-        # name is registered and the rename still owes its step; disarmed first, as its own rename writes through this.
+        # The last write names the table a child of its new namespace. The rival lands before it, when the name is
+        # registered and the rename still owes its step. Disarmed first, as the rival's own rename writes through this.
         if pending and any((held.user, held.relation, held.object) == arriving for held in body.writes or ()):
             pending.clear()
             await asyncio.to_thread(_move, scene.estate, "lance_catalog$managed$t", "lance_catalog$third")
@@ -297,13 +296,15 @@ def _a_rival_rename_lands_as_it_arrives(scene: _Scene) -> None:
 
 
 class _Died(BaseException):
-    """The process serving a rename is gone: nothing the rename had left to do runs, as after a kill."""
+    """The process serving a rename was killed. A `BaseException`, so no undo in the rename catches it."""
 
 
 def _a_rename_into_managed_dies_as_it_reaches_the_backend(scene: _Scene, *, at: str = "deregister_table") -> None:
-    """Leave ``open$t`` as a rename into ``managed`` leaves it when its process dies as it reaches the backend's ``at``:
-    inheriting from ``managed``, its rename owed on the table's row, named in ``open`` where it dies before detaching the
-    source and named nowhere where it dies before registering the destination."""
+    """Kill a rename of `open$t` into `managed` as it reaches the backend's `at`.
+
+    The table then inherits from `managed` with its rename owed on its row. It is still named in `open` if the source was not
+    yet detached, and named nowhere if only the destination was missing.
+    """
     from catalog.services.tables import rename as table_rename
 
     rename = table_rename.rename_table
@@ -312,8 +313,7 @@ def _a_rename_into_managed_dies_as_it_reaches_the_backend(scene: _Scene, *, at: 
         raise _Died
 
     def _until_it_dies(*args: Any, **kwargs: Any) -> object:
-        # Nothing in the rename catches the death, so none of its undo runs; only the request has to end, which an
-        # error the app answers does without stopping the test's client.
+        # The request has to end, and an error the app answers does that without stopping the test's client.
         try:
             return rename(*args, **kwargs)
         except _Died:
@@ -327,8 +327,8 @@ def _a_rename_into_managed_dies_as_it_reaches_the_backend(scene: _Scene, *, at: 
 
 def _an_earlier_rename_moved_the_parent_edge_and_went_no_further(scene: _Scene) -> None:
     _a_rename_into_managed_dies_as_it_reaches_the_backend(scene)
-    # The dead rename's step is owed on the table's row, so every change of its name waits for the catalog's timer, which
-    # settles it once the lease a request runs for is out: the source still resolves, so the rename is withdrawn.
+    # The dead rename still owes its step, so no other change of the name runs until the catalog's timer settles it, once
+    # the request's lease is out. The source still resolves, so the rename is withdrawn.
     from catalog.api import owed_steps
     from catalog.api.ticks import Tick
     from catalog.core.config import get_settings
@@ -343,9 +343,9 @@ def _an_earlier_rename_moved_the_parent_edge_and_went_no_further(scene: _Scene) 
 
 def _an_earlier_rename_detached_its_source_and_went_no_further(scene: _Scene) -> None:
     _a_rename_into_managed_dies_as_it_reaches_the_backend(scene, at="register_table")
-    # Neither name resolves to the table's location once the lease is out, so the catalog's timer registers the
-    # destination there and finishes the rename: the request asking again names a table that is no longer there, which
-    # the move's check refuses as it refuses any name the mover holds nothing on.
+    # Neither name resolves once the lease is out, so the catalog's timer registers the destination and finishes the
+    # rename. A request asking again then names a table that is gone, and is refused like any name its caller holds
+    # nothing on.
     from catalog.api import owed_steps
     from catalog.api.ticks import Tick
     from catalog.core.config import get_settings
@@ -373,6 +373,15 @@ def _it_inherits_from_both_namespaces(scene: _Scene) -> None:
             {"lance_catalog$open"},
             {"erin"},
             id="a-table-between-its-names-outlives-the-namespace-it-was-entering-and-its-edge-is-put-back",
+        ),
+        pytest.param(
+            _the_destination_is_replaced_as_the_name_is_registered,
+            (409, ErrorCode.CONCURRENT_MODIFICATION.value),
+            "lance_catalog$open$t",
+            {"lance_catalog$open"},
+            {"lance_catalog$open"},
+            {"erin"},
+            id="a-rename-into-a-namespace-replaced-since-it-was-authorized-is-undone",
         ),
         pytest.param(
             _the_backend_does_not_detach_the_source,
@@ -485,7 +494,7 @@ def test_however_a_rename_into_another_namespace_ends_the_table_inherits_from_th
 
 
 def _a_rename_left_it_half_moved(scene: _Scene) -> set[tuple[str, str, str]]:
-    """The table is named in ``open`` and inherits from ``managed``, so it lacks no link: the empty set."""
+    """The table is named in `open` and inherits from `managed`, so it lacks no link."""
     _a_rename_into_managed_dies_as_it_reaches_the_backend(scene)
     return set()
 
@@ -498,8 +507,7 @@ def _it_inherits_from_nowhere(scene: _Scene) -> set[tuple[str, str, str]]:
 
 
 def _a_create_lands_first(scene: _Scene) -> set[tuple[str, str, str]]:
-    """alice creates ``open$r`` between bob's probe of that name and his declaration of it, as a racing create lands, so
-    bob's create finds her table standing and keeps it. It lacks nothing."""
+    """alice creates `open$r` between bob's probe of that name and his declaration of it. Her table lacks no link."""
     from catalog.services.tables import creation
 
     declare, pending = creation.declare_table, [True]
@@ -520,27 +528,38 @@ def _nothing(_scene: _Scene, _lacking: set[tuple[str, str, str]]) -> set[tuple[s
 
 
 def _the_winners_own(scene: _Scene, _lacking: set[tuple[str, str, str]]) -> set[tuple[str, str, str]]:
-    """What the create that won the race wrote, read once the door answered: alice owns ``open$r``, linked to ``open``."""
+    """What the create that won the race wrote: alice owns `open$r`, linked to `open`."""
     won = _object(scene.estate, "table", "lance_catalog$open$r")
     return {*_edges(won, scene.space("lance_catalog$open")), ("user:dex~alice", "owner", won)}
 
 
 _ARROW = {"content": ROWS, "headers": {"Content-Type": ARROW_STREAM_MEDIA_TYPE}}
-_REGISTERED_AGAIN = ("/v1/table/lance_catalog$open$t/register", {"json": {"location": "held"}}, (409, ErrorCode.TABLE_ALREADY_EXISTS.value))
+_REGISTERED_AGAIN = ("/v1/table/lance_catalog$open$t/register", {"json": {"location": "held"}})
 
 
-#: Each door that finds a table standing under the name it is asked for, and so brings none into being. A registration
-#: made again is refused, and a refused request writes no tuple, whatever the table lacks. A create that keeps the table
-#: and its owner's Overwrite write no tuple either, a keep answering 200 where its caller sees the table and the name's
-#: conflict where it does not ([[LH-633]]): no link for a table that inherits from nowhere, which bob no longer sees, no
-#: second parent on a table a rename left half-moved, and no ownership for the caller, not even where the table it keeps
-#: was made by a create that won the race to the name, which bob's own grants, written before his declaration lost the
-#: race, do not outlast ([[LH-588]]). bob writes in `open`, and modifies it for a registration, which asks that rung.
+#: Each door that finds a table already standing under the name it is asked for. None makes a table, so none may write a
+#: tuple: a link would open a half-moved table to a second namespace's readers, and an ownership would give the caller
+#: somebody else's table. A create that keeps the table answers 200 to a caller who sees it and a conflict to one who does
+#: not. bob writes in `open`, and modifies it for a registration, which asks that rung.
 @pytest.mark.parametrize(
     ("caller", "path", "sent", "answer", "found", "adds"),
     [
-        pytest.param("bob", *_REGISTERED_AGAIN, _a_rename_left_it_half_moved, _nothing, id="a-registration-made-again-of-a-table-a-rename-left-half-moved"),
-        pytest.param("bob", *_REGISTERED_AGAIN, _it_inherits_from_nowhere, _nothing, id="a-registration-made-again-of-a-table-that-inherits-from-nowhere"),
+        pytest.param(
+            "bob",
+            *_REGISTERED_AGAIN,
+            (409, ErrorCode.CONCURRENT_MODIFICATION.value),
+            _a_rename_left_it_half_moved,
+            _nothing,
+            id="a-registration-made-again-of-a-table-a-rename-left-half-moved",
+        ),
+        pytest.param(
+            "bob",
+            *_REGISTERED_AGAIN,
+            (409, ErrorCode.TABLE_ALREADY_EXISTS.value),
+            _it_inherits_from_nowhere,
+            _nothing,
+            id="a-registration-made-again-of-a-table-that-inherits-from-nowhere",
+        ),
         pytest.param(
             "bob",
             "/v1/table/lance_catalog$open$t/create?mode=exist_ok",
@@ -595,12 +614,11 @@ def test_a_door_that_finds_a_table_standing_grants_nothing_and_a_refused_registr
     answered = _post(estate, path, caller, **sent)
 
     now = estate.store.tuples()
-    # No door puts a reader of `open` back on a table its mover shut them out of, and none makes its caller an owner.
     assert ((answered.status_code, answered.json().get("code")), now - held, held - now) == (answer, adds(scene, lacking), set()), answered.text
 
 
 def _naming(estate: Any, obj: str) -> set[tuple[str, str, str]]:
-    """Every tuple the store holds that names ``obj``, as its user or as its object."""
+    """Every tuple the store holds that names `obj`, as its user or as its object."""
     return {held for held in estate.store.tuples() if obj in (held[0], held[2])}
 
 
@@ -609,8 +627,8 @@ def _as_its_first_row_goes(scene: _Scene, rival: Callable[[], object]) -> None:
 
 
 def _once_it_has_listed_its_tables(scene: _Scene, rival: Callable[[], object]) -> None:
-    """Land ``rival`` once, after the cascade listed its subtree and before its first step: as it reads how long its
-    warehouse keeps a drop."""
+    """Land `rival` once, as the cascade reads how long its warehouse keeps a drop: after it listed its subtree and before
+    its first step."""
     from catalog.services import trash_doors
 
     grace, pending = trash_doors.drop_grace_days, [True]
@@ -627,7 +645,7 @@ def _once_it_has_listed_its_tables(scene: _Scene, rival: Callable[[], object]) -
 class _Rival(NamedTuple):
     """What another request does to a table a cascade listed, while the cascade runs."""
 
-    #: Act on ``open$<name>`` and answer what the door said: its refusal, else its last step's answer.
+    #: Act on `open$<name>` and answer what the door said: its refusal, else its last step's answer.
     act: Callable[[Any, str], tuple[int, int | None]]
     #: The namespace a table it acted on is named in afterwards.
     leaves_it_in: str
@@ -643,14 +661,10 @@ _DONE = (200, None)
 _REFUSED = (409, ErrorCode.CONCURRENT_MODIFICATION.value)
 
 
-#: A cascade lists its tables once, and while it runs another request acts on both of its tables. A destroying cascade
-#: removes them one at a time: as its first row is about to go, the table being removed is held by the cascade and
-#: refuses, and the other, whose turn has not come, does not. Renamed into ``managed``, it has left: the cascade
-#: resolves each name as its turn comes, so it finds the name gone and finishes. No other table can take a name there
-#: while it runs: its fence refuses a create, a register and a rename into it. A recoverable cascade
-#: fences every table and marks them all dropped in one transaction before its first row goes, so by then both refuse
-#: the other request and the cascade finishes. Renamed out before a recoverable cascade resolves its names, both tables
-#: have left and it detaches neither.
+#: A cascade lists its tables once, and another request acts on both of them while it runs. A destroying cascade removes
+#: them one at a time: it holds the one it is removing, and the other can still be renamed out, which the cascade notices
+#: when that name's turn comes. A recoverable cascade marks all its tables dropped in one transaction before the first
+#: goes, so both refuse. Renamed out before it resolves its names, both have left and it detaches neither.
 @pytest.mark.parametrize(
     ("trash_grace_days", "lands", "rival", "answers", "cascade_answer"),
     [
@@ -697,12 +711,9 @@ def test_a_cascade_removes_each_listed_table_under_its_fence_and_none_that_left(
     standing = {name: _object(estate, "table", name) for name in names if _post(estate, f"/v1/table/{name}/describe", "alice", json={}).status_code == 200}
     tasks = {name: estate.client.get(f"/management/v1/table/lance_catalog$open${name}/tasks", headers=estate.bearer("alice")) for name in listed}
     tracked = [name for name, answer in tasks.items() if answer.status_code == 200 and answer.json()]
-    # A table the cascade was removing went with it, into the trash with its grants, which its release revokes: kept for
-    # an undrop when the cascade is recoverable, and for the purge to delete when it destroys, where a finished cascade
-    # took the namespace's own edge to it with the namespace. No request deletes a table's bytes, so every location still
-    # holds its objects. Its deletion is tracked either way. One the other request renamed out first is the table the
-    # cascade listed, standing where that request left it, linked to that namespace and to no other and owned by alice,
-    # with no trash record against it.
+    # A table the cascade removed is in the trash with its grants, which its release revokes. No request deletes a table's
+    # bytes, so every location still holds its objects. A table renamed out first stands where the rename left it, linked
+    # to that namespace alone, owned by alice, and with no trash record.
     entered = _object(estate, "namespace", rival.leaves_it_in)
     now = {name: str(standing.get(f"{rival.leaves_it_in}${name}")) for name in left}
     cascade_finished_destroying = cascade_answer == _DONE and not recoverable
@@ -737,7 +748,7 @@ def two_connections(catalog_database: PostgresDatabase, monkeypatch: pytest.Monk
 
 
 class _UnansweredOnce:
-    """The real namespace, whose first call of ``method`` naming ``name`` goes unanswered."""
+    """The real namespace, whose first call of `method` naming `name` goes unanswered."""
 
     def __init__(self, ns: LanceNamespace, method: str, name: list[str]) -> None:
         self._ns, self._method, self._name, self._pending = ns, method, name, True
@@ -757,7 +768,7 @@ class _UnansweredOnce:
 
 
 def _unanswered_once(method: str, name: str) -> None:
-    """Have the request's namespace leave its first ``method`` call naming ``name`` unanswered."""
+    """Have the request's namespace leave its first `method` call naming `name` unanswered."""
     from catalog.api.dependencies import get_namespace
     from catalog.core.config import get_settings
     from catalog.main import app
@@ -783,14 +794,12 @@ def _unanswered_once(method: str, name: str) -> None:
 def test_a_cascade_fences_its_namespace_before_it_lists_and_a_refused_cascade_lowers_its_fence(
     two_connections: PostgresDatabase, estate: Any, undo_unanswered: tuple[str, str] | None
 ) -> None:
-    """A cascade drops what it listed, so it fences its namespace before it lists: while it runs, a table or a namespace
-    created under it, a table renamed into it, or a table or a namespace undropped under it, is undone and refused as an
-    object changing under the request (409, code 14), where unfenced it would stand on in a namespace marked dropped,
-    each undropped one back in the trash; the renamed table is back under its own
-    name, and is so too where the backend does not answer the rename's undo (the destination not detached, or the source
-    not registered again): the request records the rename as undoing, and the catalog's timer withdraws it, never
-    finishing it under the name the fence refused. A cascade refused before its mark (here a protection armed on the
-    table it listed, while its mark waited on that table's row) lowers the fence, and each is served again."""
+    """A cascade drops only what it listed, so anything that arrived after would stand on in a dropped namespace.
+
+    An arrival is undone and refused as an object changing under the request (409, code 14). Where the backend does not
+    answer the undo of a rename, the catalog's timer withdraws it later and never finishes it under the refused name. The
+    cascade here is refused by a protection armed on its table, and the same requests are then served.
+    """
     from catalog.api import owed_steps
     from catalog.api.ticks import Tick
     from catalog.core.config import get_settings
@@ -853,11 +862,54 @@ def test_a_cascade_fences_its_namespace_before_it_lists_and_a_refused_cascade_lo
     ), dropped.text
 
 
+@pytest.mark.parametrize("replacing", [False, True], ids=["a-plain-drop", "an-overwrite"])
+def test_what_arrives_while_an_empty_namespace_is_dropped_is_refused_and_leaves_nothing(
+    two_connections: PostgresDatabase, estate: Any, monkeypatch: pytest.MonkeyPatch, replacing: bool
+) -> None:
+    """Lance looks whether a namespace is empty and then deletes it, so an object recorded in between would be in none.
+
+    The rivals land as the drop reaches Lance. Each is refused as a concurrent change (409, code 14), and its name is free
+    once the namespace is made again.
+    """
+    from catalog.core.config import get_settings
+
+    get_settings.cache_clear()
+    _create_table(estate, "lance_catalog$managed$m")
+    moved = _object(estate, "table", "lance_catalog$managed$m")
+    protection = "/management/v1/namespace/lance_catalog$open/protection"
+    late = {
+        "table": lambda: _post(estate, "/v1/table/lance_catalog$open$late/create", "alice", content=ROWS, headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE}),
+        "namespace": lambda: _post(estate, "/v1/namespace/lance_catalog$open$sub/create", "alice", json={}),
+        "rename": lambda: _move(estate, "lance_catalog$managed$m", "lance_catalog$open"),
+        "protection": lambda: _post(estate, protection, "alice", json={"protected": True}),
+        "drop": lambda: _post(estate, "/v1/namespace/lance_catalog$open/drop", "alice", json={}),
+    }
+    raced: dict[str, tuple[int, int | None]] = {}
+
+    def _all_arrive() -> None:
+        raced.update({kind: (answer.status_code, answer.json().get("code")) for kind, arrive in late.items() for answer in [arrive()]})
+
+    _land_before(_Scene(estate, monkeypatch, moved, two_connections.url), "drop_namespace", _all_arrive)
+    if replacing:
+        with estate.holding((estate.person("alice"), "writer", estate.ESTATE)):
+            dropped = _post(estate, "/v1/namespace/lance_catalog$open/create", "alice", json={"mode": "Overwrite"})
+    else:
+        dropped = _post(estate, "/v1/namespace/lance_catalog$open/drop", "alice", json={})
+    assert (raced, dropped.status_code) == (dict.fromkeys(late, (409, ErrorCode.CONCURRENT_MODIFICATION.value)), 200), dropped.text
+    assert _object(estate, "table", "lance_catalog$managed$m") == moved, "the refused rename did not leave its table where it was"
+
+    if not replacing:
+        assert estate.create_in_the_estate("alice", "open").status_code == 200
+    served = {kind: arrive().status_code for kind, arrive in late.items() if kind != "drop"}
+    assert served == dict.fromkeys(served, 200), "a refused arrival kept its name"
+
+
 def test_a_destroying_cascade_renews_its_fence_as_each_table_goes(two_connections: PostgresDatabase, estate: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A destroying cascade marks nothing dropped before its namespace's own drop, so its fence is what refuses a create
-    under the namespace while it works, and it renews the fence as each table goes: a fence older than a request's lease
-    when the cascade's first table went is renewed with that table, and a create beneath it is still refused (409, code
-    14) while the cascade waits on its second."""
+    """A destroying cascade marks nothing dropped until the end, so only its fence refuses a create under the namespace.
+
+    The fence is made older than a request's lease before the first table goes, and a create is still refused after it. No
+    index holds the fence, so a renewal that did not name the row by its key would read every object's row.
+    """
     from catalog.core.config import get_settings
 
     monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "0")
@@ -871,6 +923,7 @@ def test_a_destroying_cascade_renews_its_fence_as_each_table_goes(two_connection
         psycopg.connect(two_connections.url) as second,
         psycopg.connect(two_connections.url, autocommit=True) as superuser,
         ThreadPoolExecutor(max_workers=1) as pool,
+        statements_naming("cascade_fence") as ran,
     ):
         # Each table's row held on a connection of its own, so the cascade stops at the step of whichever goes first.
         holders = {}
@@ -887,22 +940,30 @@ def test_a_destroying_cascade_renews_its_fence_as_each_table_goes(two_connection
         for holder in holders.values():
             holder.commit()
         dropped = dropping.result()
+        # With sequential scans priced out, the server still plans one where no index answers the statement.
+        superuser.execute("SET enable_seqscan = off")
+        # The two renewals, and the lowering, which finds the namespace's row gone with the namespace.
+        fencing = [each for each in ran if "cascade_fence = " in each.statement.partition("WHERE")[2]]
+        plans = [" ".join(str(line) for (line,) in superuser.execute(f"EXPLAIN {each.statement}".encode(), each.parameters)) for each in fencing]
 
     assert ((late.status_code, late.json().get("code")), dropped.status_code) == ((409, ErrorCode.CONCURRENT_MODIFICATION.value), 200), late.text
+    assert [("Seq Scan" in plan) for plan in plans] == [False] * 3, plans
 
 
 @pytest.mark.parametrize("detach_unanswered", [False, True], ids=["undone", "table-left-standing"])
 def test_a_namespace_undrop_is_refused_by_a_fence_raised_above_it_while_it_registers_its_tables(
     two_connections: PostgresDatabase, estate: Any, monkeypatch: pytest.MonkeyPatch, detach_unanswered: bool
 ) -> None:
-    """A namespace's undrop asks after the cascade fence once its whole subtree is recorded, its tables included: a
-    cascade above that fences and lists while the undrop registers its tables lists every one of them, and the undrop is
-    refused (409, code 14), each table and namespace back in the trash. An undo whose detach the backend does not answer
-    leaves the subtree standing, restored, and says so; a resend under the caller's key is answered from what the first
-    attempt left rather than run afresh against a subtree no longer in the trash. Either way, once the fence is lowered,
-    the resend under the key is served and the table stands."""
+    """An undrop looks for a fence only after its whole subtree is recorded, so a cascade raised meanwhile lists all of it.
+
+    The refused undrop (409, code 14) puts its tables and namespaces back in the trash. Where the backend does not answer
+    that undo, the subtree stands until the catalog settles it, and a resend under the caller's key must not be told that
+    the undrop landed. Once the fence is lowered the resend is served.
+    """
+    from catalog.api import owed_steps
+    from catalog.api.ticks import Tick
     from catalog.core.config import get_settings
-    from catalog.services import cascade_fences
+    from catalog.services import namespace_fences
     from catalog.services.tables import registering
 
     get_settings.cache_clear()
@@ -916,7 +977,7 @@ def test_a_namespace_undrop_is_refused_by_a_fence_raised_above_it_while_it_regis
         # A cascade on `open` fences it as the undrop takes its first table's location back, past the rebuilt namespace.
         if pending:
             pending.clear()
-            await cascade_fences.raise_fence(database, above, segments=["lance_catalog", "open"], by="a-cascade-above")
+            await namespace_fences.raise_fence(database, above, segments=["lance_catalog", "open"], by="a-cascade-above", force=False)
         return await take_back(database, **kwargs)
 
     monkeypatch.setattr(registering, "take_the_location_back", _fenced_first)
@@ -924,28 +985,31 @@ def test_a_namespace_undrop_is_refused_by_a_fence_raised_above_it_while_it_regis
         _unanswered_once("deregister_table", "lance_catalog$open$was$t")
     keyed = {"Idempotency-Key": str(uuid4())}
     refused = _post(estate, "/management/v1/namespace/lance_catalog$open$was/undrop", "alice", headers=keyed)
-    standing = {
-        name: _post(estate, f"/v1/{kind}/{name}/describe", "alice", json={}).status_code
-        for kind, name in (("namespace", "lance_catalog$open$was"), ("table", "lance_catalog$open$was$t"))
-    }
+    owed = {row["owed_step"] for row in seeding.trashed(two_connections.url)}
     with psycopg.connect(two_connections.url, autocommit=True) as superuser:
         superuser.execute("UPDATE rask.governed_objects SET cascade_fence = NULL, cascade_fenced_at = NULL WHERE cascade_fence IS NOT NULL")
-    served = _post(estate, "/management/v1/namespace/lance_catalog$open$was/undrop", "alice", headers=keyed).status_code
+    undrop = partial(_post, estate, "/management/v1/namespace/lance_catalog$open$was/undrop", "alice", headers=keyed)
+    if detach_unanswered:
+        assert undrop().status_code == 409, "a resend was told of an undrop the catalog may still take back"
+        for row in seeding.trashed(two_connections.url):
+            seeding.age_trash(two_connections.url, str(row["object_uuid"]), by=timedelta(hours=1))
+        estate.client.portal.call(owed_steps.tick, Tick(app_of(estate.client), get_settings()))
+    served = undrop().status_code
     restored = _post(estate, "/v1/table/lance_catalog$open$was$t/describe", "alice", json={}).status_code
 
     detail = refused.json().get("detail", "")
     assert (
         (refused.status_code, refused.json().get("code")),
         "the undrop was refused" in detail,
-        "stands restored" in detail,
-        standing,
+        "stands until the catalog settles its claim" in detail,
+        owed,
         served,
         restored,
     ) == (
         (409, ErrorCode.CONCURRENT_MODIFICATION.value),
         True,
         detach_unanswered,
-        dict.fromkeys(("lance_catalog$open$was", "lance_catalog$open$was$t"), 200 if detach_unanswered else 404),
+        {"undrop" if detach_unanswered else None},
         200,
         200,
     ), refused.text

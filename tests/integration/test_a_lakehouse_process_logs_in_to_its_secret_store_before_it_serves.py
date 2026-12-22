@@ -1,11 +1,4 @@
-"""Each lakehouse process logs in to its secret store when it starts, before it reads a secret, serves or takes a task.
-
-[[XC-199]] step D2. A pod with a wrong role, a token its role's audience refuses, or a store that never comes up must
-not serve, and the process logs in to the store itself, so its own start is what fails closed and says why: the
-catalog's lifespan and the maintenance worker's start each ask the store for a login before anything of
-theirs reads a secret. Each is started here against a store that never admits it: the start ends on the login, naming
-the role the store refused, never on the first secret the process went on to read, and leaves no session behind.
-"""
+"""A process its secret store will not admit stops at the login, naming its role, before it serves or takes a task."""
 
 import asyncio
 from collections.abc import Callable, Coroutine
@@ -21,8 +14,7 @@ from tests.secret_store_double import SecretStoreDouble
 
 
 async def _catalog(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Imported here: the module builds its app from the settings at import, and the catalog's database is named by the
-    # suite's fixture (`tests.postgres_fixtures.catalog_database`), which runs only once collection is done.
+    # The module builds its app from the settings at import, and a fixture sets them after collection.
     from catalog import main as catalog_main
 
     monkeypatch.setattr(catalog_main, "get_settings", lambda: Settings.model_validate({}))
@@ -43,7 +35,7 @@ async def _worker(_monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_process_the_store_never_admits_ends_its_start_on_the_login_naming_its_role(
     monkeypatch: pytest.MonkeyPatch, secret_store: SecretStoreDouble, start: Callable[[pytest.MonkeyPatch], Coroutine[None, None, None]]
 ) -> None:
-    # The start asks again inside its budget, as it does of a store still being seeded: here with no wait between.
+    # The start retries the login for a while, here with no wait between tries.
     monkeypatch.setattr(secrets, "_LONGEST_BACKOFF_SECONDS", 0)
     secret_store.login.mock(return_value=secret_store.refused(400, "role not found"))
 

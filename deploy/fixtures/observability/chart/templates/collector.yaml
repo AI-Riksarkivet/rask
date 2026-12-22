@@ -218,9 +218,7 @@ data:
         sending_queue: { enabled: true, storage: file_storage, queue_size: 500 }
         retry_on_failure: { enabled: true, initial_interval: 5s, max_interval: 30s, max_elapsed_time: 300s }
     connectors:
-      # The gateway's own count of the audit records it admits to the trail's pipeline, after the sender filter: a
-      # service counts each record it emits (`audit.records`), and the rules compare the two, so a record dropped before
-      # the store (an export queue that filled, a sender the filter does not list) is a difference somebody is paged on.
+      # AuditRecordsNotReachingTheTrail compares this count with what the services say they emitted.
       count/audit:
         logs:
           audit.records.admitted:

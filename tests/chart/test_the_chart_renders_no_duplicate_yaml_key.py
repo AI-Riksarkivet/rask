@@ -1,18 +1,7 @@
 """No rendered document carries a mapping with the same key twice.
 
-A duplicate key is not a YAML error: the parser keeps the LAST one and drops the rest, silently. So a
-template that grows a second `env:` on a container renders valid YAML, passes every schema check, and
-ships a container missing the environment the first block was added to give it.
-
-MEASURED, because this is how the gate was written: hardening five one-shot Jobs added an `env:` block
-to three containers that already had one. The render succeeded, the manifests were valid, and
-`HOME=/tmp` was dropped on the floor — so `mc` tried to write its config to `/.mc` on a read-only
-rootfs and the pre-upgrade hook failed the whole `helm upgrade`. Nothing between the edit and the
-cluster could see it.
-
-PyYAML PERMITS DUPLICATES BY DEFAULT, which is why this needs a loader rather than an assertion: the
-check has to run while the mapping is being built, since by the time `safe_load` returns, the evidence
-is gone.
+A YAML parser keeps the last one and drops the rest without an error, so a second `env:` on a container would ship it
+without the first. The check runs in the loader because the parsed mapping no longer shows the duplicate.
 """
 
 import yaml
@@ -40,7 +29,6 @@ _DuplicateKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_T
 
 
 def test_no_rendered_document_names_a_key_twice() -> None:
-    """The whole chart, every document. A duplicate key silently keeps the last value and drops the rest."""
     offenders: list[str] = []
     for chunk in _helm_template().split("\n---\n"):
         if not chunk.strip():

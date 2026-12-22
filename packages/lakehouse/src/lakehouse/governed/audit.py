@@ -1,19 +1,7 @@
-"""Structured compliance audit trail — a dedicated audit-event stream, separate from operational logs.
+"""The audit trail: one structured record per security-relevant action, on the `lance.audit` logger.
 
-Every security-relevant action (authn success/failure, authz allow/deny, credential vending, admin ops)
-is emitted as one structured event on the ``lance.audit`` logger: who (subject), what (action), the resource,
-the outcome, and when (the record timestamp). A dedicated logger name keeps audit records a single,
-filterable stream — routable and retainable independently of the noisy app INFO tier — and they export via
-OTLP to GreptimeDB like every other log, queryable by ``audit.action`` / ``audit.outcome`` / ``audit.subject``
-(the dedicated ``lance.audit`` logger name).
-
-The whole trail is gated by one flag (:func:`configure_audit`, from a service's ``RASK_AUDIT_ENABLED``
-setting): a deployment turns audit on or off for its compliance posture by setting the dedicated logger's
-level. Fields are consistent across every call site, so a record never misses who / what / outcome.
-
-The log path the records ride is not lossless, so each record emitted is also counted on the metric path
-(``audit.records``, by action and outcome): the platform's store is whole over a window when it holds as many records
-as were counted for it.
+Compliance queries read the `audit.*` fields by name, so a renamed, retyped or dropped field needs a new `AUDIT_FORMAT`.
+Records travel as logs, which can be lost, so each is also counted as a metric to compare the store against.
 """
 
 import logging
@@ -28,51 +16,39 @@ from lakehouse.governed import fga_ids
 from lakehouse.process.correlation import NO_TRACE, current_trace_id
 
 
-#: The one well-known audit logger name (not a per-module logger) so audit records are a single stream.
+#: One fixed name, so the platform can route and keep the audit stream apart from the operational logs.
 AUDIT_LOGGER = "lance.audit"
 _log = logging.getLogger(AUDIT_LOGGER)
 
-#: Every record the trail emits, counted on the METRIC path, by action and outcome. The records themselves ride the log
-#: path, which can lose one (a full export queue, a process killed before its batch left, a gateway's retry window run
-#: out) without a word, and a record is the only account of who granted or was refused what. A store holding fewer
-#: records over a window than this counts for it has lost some ([[LH-585]]). Counted where the record is handed to the
-#: logger, so a trail that is switched off counts nothing.
+#: A store that holds fewer records over a window than this counts for it has lost some.
 _records = metrics.get_meter("lance.audit").create_counter(
     "audit.records",
     unit="{record}",
     description="Audit records this process emitted, by action and outcome: compare with the records the store holds.",
 )
 
-#: The record's format version, stamped on every record as ``audit.format``. A compliance query names the fields of
-#: one format; a renamed, retyped or dropped field is a new major format, so the query that read the old one can tell it
-#: is reading records it was not written for instead of silently matching nothing. A field added to every record is a
-#: new minor format: a query of the format before it still reads every field it named, and one naming the new field
-#: tells the records that cannot carry it apart by their format. Format 2.1 is 2.0 with ``audit.route`` on every record.
+#: The record's format, on every record as `audit.format`. A renamed, retyped or dropped field is a new major format, and
+#: a field added to every record a new minor one.
 AUDIT_FORMAT: Final = "2.1"
 
-#: How a record made outside a request to a door (a timer's tick, a maintenance task), or before its request was routed
-#: (the authentication judged before a body is read), names its door: a visible placeholder, as
-#: :data:`lakehouse.process.correlation.NO_TRACE` is for the trace.
+#: The door of a record made outside a request (a timer, a maintenance task), or before the request was routed.
 NO_ROUTE: Final = "-"
 
-#: The door the request being served came through, as its service names it (`serving_route`), for every record it makes.
+#: The door the request being served came through.
 _route: ContextVar[str] = ContextVar("audit_route", default=NO_ROUTE)
 
 
 def serving_route(route: str) -> None:
-    """Name ``route``, the door this request came through, on every record the rest of it makes: its method and the route
-    template it matched (``POST /v1/table/{id}/drop``), never the path it was sent, which carries the caller's names. A
-    door's own name for itself a record carries (a vend's ``audit.door``) is another field.
+    """Name `route` as the door on every record the rest of this request makes.
 
-    A service sets it once a request is routed, from the request's own task: each request runs in a task of its own and
-    every task copies its context when it starts, so the name reaches the threads the request hands work to and no
-    other request.
+    Call it from the request's own task once it is routed, with the method and the route template
+    (`POST /v1/table/{id}/drop`), never the path sent, which carries the caller's names.
     """
     _route.set(route)
 
 
 class AuditOutcome(StrEnum):
-    """The closed outcome vocabulary a compliance query groups by: an authorization verdict, or what an action did."""
+    """An authorization verdict, or how an action ended."""
 
     ALLOW = "allow"
     DENY = "deny"
@@ -81,12 +57,10 @@ class AuditOutcome(StrEnum):
 
 
 class AuditAction(StrEnum):
-    """The lakehouse's closed action vocabulary: every action a lakehouse service records is one of these.
+    """Every action a lakehouse service records.
 
-    An authorization verdict is ``AUTHZ`` and names the relation it decided in ``audit.relation``, so "every verdict on
-    this table" is one filter however many relations the model grows. A listing that judges its own candidates records
-    ``AUTHZ_LISTING`` once per page, with how many it judged and how many it served. A client of the lakehouse records under a closed
-    vocabulary of its own: :func:`audit` takes any ``StrEnum``, so no free string reaches the trail from anywhere.
+    A verdict on one object is `AUTHZ`, with the relation it decided in `audit.relation`. A listing that judges its own
+    candidates records one `AUTHZ_LISTING` per page, with how many it judged and how many it served.
     """
 
     AUTHN = "authn"
@@ -134,15 +108,14 @@ class AuditAction(StrEnum):
     TRASH_END = "trash_end"
     EVENTS_OWED_RETRY = "events_owed_retry"
     EVENTS_OWED_END = "events_owed_end"
+    #: An earlier attempt's answer given again under its idempotency key: nothing ran.
+    IDEMPOTENT_REPLAY = "idempotent_replay"
 
 
 def configure_audit(*, enabled: bool) -> None:
-    """Enable or disable the audit stream at boot via the dedicated logger's level.
+    """Turn the audit trail on or off, once per service at start-up.
 
-    Enabled → ``INFO`` (records emit through the OTLP handler on root). Disabled → a level above ``CRITICAL``
-    so the ``INFO`` audit records are dropped at the logger, before any handler. Call once per service at
-    startup. Without this call the logger follows the root's level, the one ``RASK_LOG_LEVEL`` sets, and the log level
-    would decide the compliance trail.
+    Without this call the logger follows the root's level, and `RASK_LOG_LEVEL` would decide whether records are kept.
     """
     _log.setLevel(logging.INFO if enabled else logging.CRITICAL + 1)
 
@@ -152,9 +125,10 @@ ALL_COLUMNS: Final = "all"
 
 
 def about_table(name: str, uuid: str | None) -> dict[str, str]:
-    """The fields a record of an act on a table names it by: ``resource``, the object its grants are held by
-    (``table:<uuid>``, the spelling every act on the table is joined by), and ``table``, its name. A table the catalog has
-    no uuid for is named by its name's label, as a judgement of an address is."""
+    """The fields that name a table in a record: `resource`, the object its grants are held by, and `table`, its name.
+
+    With no uuid, `resource` is the label of its name.
+    """
     return {"resource": fga_ids.table_object(uuid) if uuid else fga_ids.addressed_object("table", name), "table": name}
 
 
@@ -166,21 +140,14 @@ def audit_read(
     columns: Sequence[str] | None = None,
     **fields: object,
 ) -> None:
-    """Record that a subject READ data — the question a lakehouse buyer expects answered (§ J1).
+    """Record that a subject read data.
 
-    The estate already authorizes every read and then forgot it happened, so "was this table ever read
-    by that subject" had no answer even though allowing it was a deliberate decision. That is a
-    zero-trust gap as much as a feature one.
-
-    NOT A MIDDLEWARE, which is what § J1 first proposed. A middleware sees the path and the principal
-    and nothing else, and `version` + `columns` are what make a read record worth keeping: only the
-    route knows which version it served and which columns it returned. So the doors call this, and this
-    fixes the action name and the field set — the part that makes the resulting log queryable.
-
-    ``columns`` is always recorded: the names joined, or :data:`ALL_COLUMNS` when the read named none, because an
-    absent field cannot be told apart from a door that forgot to say. It is joined rather than passed as a list
-    because the audit record is a FLAT structure by design (`audit()`'s own contract), and a nested value would land
-    differently in every sink.
+    Args:
+        subject: The verified principal's key.
+        resource: The object read, as `audit` takes it.
+        version: The table version served.
+        columns: The columns returned; `None` is recorded as `ALL_COLUMNS`.
+        fields: More fields, as `audit` takes them.
     """
     audit(
         AuditAction.READ_DATA,
@@ -201,19 +168,16 @@ def audit(
     resource: str | None = None,
     **fields: object,
 ) -> None:
-    """Emit one structured audit event (dropped when audit is disabled — see :func:`configure_audit`).
+    """Emit one audit record, or nothing when the trail is off.
 
-    ``action`` is a member of a closed vocabulary (:class:`AuditAction` for the lakehouse); ``outcome`` one of
-    :class:`AuditOutcome`; ``subject`` the verified principal; ``resource`` the object acted on, as the object its grants
-    are held by (`fga_ids`; a table with its name beside it, :func:`about_table`), or, for a judgement made on an address
-    before or without an object (a write judged by its name, a refusal of a name that holds nothing), the address's label
-    (`fga_ids.addressed_object`). One spelling per object is what lets a query join every act on it. Every record carries
-    ``audit.format`` (:data:`AUDIT_FORMAT`), the id of the trace it was made under (``audit.trace_id``, ``-`` outside
-    one, ADR 0209), so the records one request made are one filter, and the same id finds its log lines and its trace,
-    and the door the request came through (``audit.route``, :func:`serving_route`; :data:`NO_ROUTE` outside one), so a verdict on a
-    relation several doors ask (``can_drop`` asks a drop, an undrop and a retention change alike) says which door asked.
-    Extra ``fields`` (relation, tier, reason) ride the same record under an ``audit.`` prefix so a compliance query sees a
-    flat, consistent schema.
+    Args:
+        action: A member of a closed vocabulary, `AuditAction` for a lakehouse service.
+        outcome: The verdict, or how the action ended.
+        subject: The verified principal's key.
+        resource: The object acted on, spelled as the object its grants are held by, so one query joins every act on it.
+            For a judgement of a name that has no object yet, the name's label (`fga_ids.addressed_object`).
+        fields: More fields, each recorded as `audit.<name>`. Keep the values flat. One named like a field every record
+            carries (`format`, `trace_id`, `route`) is dropped, so a record always says which door it came through.
     """
     if not _log.isEnabledFor(logging.INFO):
         return
@@ -221,6 +185,7 @@ def audit(
     _log.info(
         "audit",
         extra={
+            **{f"audit.{key}": value for key, value in fields.items()},
             "audit.format": AUDIT_FORMAT,
             "audit.action": action.value,
             "audit.outcome": outcome.value,
@@ -228,7 +193,6 @@ def audit(
             "audit.route": _route.get(),
             "audit.subject": subject or "",
             "audit.resource": resource or "",
-            **{f"audit.{key}": value for key, value in fields.items()},
         },
     )
 

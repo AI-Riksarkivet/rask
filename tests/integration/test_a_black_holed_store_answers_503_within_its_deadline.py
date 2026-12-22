@@ -1,21 +1,7 @@
-"""A store that stops answering costs a catalog read a prompt 503, and a slow one still moves the data ([[LH-247]]).
+"""A read from a store that stops answering gets a prompt 503, and a slow store still completes a large write.
 
-The real app, the real native backend and real pylance, against a moto server reached through a proxy
-the test can black-hole: once the table exists, the proxy keeps accepting connections and forwards
-nothing, on new and pooled connections alike, which is a store that has dropped off the network
-without closing anything.
-
-MEASURED on pylance 12.0.0 with object_store's defaults (connect 5 s, request 30 s, 3 retries): one
-dataset open against a store that drops packets took 124.9 s, and against one that accepts and never
-answers it outlasted a 300 s harness. The catalog's own bounds (`CatalogReadBounds`) are set small here
-so the deadline is seconds; the deadline is what those bounds promise for the calls one read makes, and
-the answer must be the 503 that says the store is down, not a 404 claiming the table is gone or a 500
-claiming the catalog broke.
-
-The second case is the other side of the same bounds: a store that answers SLOWLY is not an outage. The
-metadata plane's whole-request bound is seconds, and object_store's request bound covers the body, so
-under it one 5 MiB upload part at a few MB/s is cut off. A legitimate write and full read through a
-proxy capped at 4 MB/s must succeed on the data plane's bounds while the metadata plane stays tight.
+object_store's default timeouts hold a read for minutes, so the catalog sets its own, which are small here. The store is
+moto behind a proxy that can hold every connection open and forward nothing.
 """
 
 import socket
@@ -35,16 +21,16 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 _BUCKET = "black-hole"
 _ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
 _CONNECT_S, _REQUEST_S = 0.5, 1.0
-#: Lance re-issues a failed listing six times per open (measured, `objectfs.StoreTimeouts`), and a read
-#: makes a handful of store calls before the first fails; this is the most the bounds allow those to cost.
+#: The most the bounds above allow one read: Lance sends a failed listing six times per open, and a read makes a few calls.
 _DEADLINE_S = 20.0
-#: A modest store: 4 MB/s each way, shared by every connection, and a 16 MB table of 4 KiB rows.
+#: 4 MB/s shared by every connection, and a 16 MB table. At that rate one 5 MiB upload part takes longer than
+#: `_REQUEST_S`, so the write needs the data plane's longer bound.
 _RATE_BYTES_S = 4_000_000
 _THROTTLED_ROWS, _DIM = 4_000, 1024
 
 
 class _BlackHoleProxy:
-    """A TCP proxy to ``upstream`` that, once black-holed, accepts and holds every connection silently."""
+    """A TCP proxy to `upstream` that, once black-holed, accepts every connection and forwards nothing."""
 
     def __init__(self, upstream: tuple[str, int]) -> None:
         self._upstream = upstream
@@ -61,7 +47,7 @@ class _BlackHoleProxy:
         self._dark.set()
 
     def throttle(self, bytes_per_second: float) -> None:
-        """Cap every byte through the proxy, both ways and across connections, at ``bytes_per_second``."""
+        """Cap all traffic through the proxy, both ways together, at `bytes_per_second`."""
         self._rate = bytes_per_second
 
     def _wait_for_bandwidth(self, size: int) -> None:
@@ -129,8 +115,6 @@ def client(proxy: _BlackHoleProxy, monkeypatch: pytest.MonkeyPatch) -> Iterator[
         "RASK_FGA_ENABLED": "false",
         "LANCE_STORE_CONNECT_TIMEOUT_S": str(_CONNECT_S),
         "LANCE_STORE_REQUEST_TIMEOUT_S": str(_REQUEST_S),
-        "LANCE_STORE_MAX_RETRIES": "0",
-        "LANCE_STORE_RETRY_WINDOW_S": "1",
     }.items():
         monkeypatch.setenv(key, value)
 
@@ -164,7 +148,6 @@ def test_a_slow_store_still_completes_a_large_write_and_full_read(client: TestCl
     table = pa.table({"id": pa.array(range(_THROTTLED_ROWS), pa.int64()), "vec": pa.FixedSizeListArray.from_arrays(values, _DIM)})
 
     proxy.throttle(_RATE_BYTES_S)
-    # The same app, answering a store failure as the status a caller would receive rather than re-raising it here.
     caller = TestClient(client.app, raise_server_exceptions=False)
     created = caller.post("/v1/table/lance_catalog$slow$t/create", content=encode_arrow_stream(table), headers=_ARROW)
     feed = caller.post("/management/v1/table/lance_catalog$slow$t/changes", json={"begin_version": 0, "kind": "inserted"})

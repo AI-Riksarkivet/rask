@@ -1,20 +1,7 @@
-"""The hierarchy EDGES `grant_on_create` writes and `revoke_object_tuples` removes.
+"""The hierarchy tuples written when an object is created and removed when it goes.
 
-Two directions, written in one batch so they cannot drift: ``parent`` carries inheritance DOWN (a
-grant on a namespace reaches its tables), ``child`` carries visibility UP (``can_get_metadata:
-reader or can_get_metadata from child``). Without the second, a grant on ONE table is unreachable —
-the grantee reads the table and cannot see the namespace or warehouse holding it, so every list
-above it is empty and the breadcrumb to their own data 403s.
-
-Both edges of a table's and a namespace's create, on the uuid objects a real OpenFGA holds, are pinned by
-``services/catalog/tests/test_a_grant_is_held_by_the_objects_uuid.py::test_every_tuple_a_create_writes_names_the_objects_uuid``;
-these pin the branches no create door reaches.
-
-In the library's own suite rather than ``tests/unit/``: these exercise ``lakehouse.governed.fga_writes`` alone, with
-no service, while ``services/catalog/tests/test_fga_revoke.py`` drives the catalog's ``catalog.api.authz``.
-
-Sync via stdlib ``asyncio.run``, matching test_fga_revoke / test_fga_resilience — no pytest-asyncio
-dependency (this repo does not set ``asyncio_mode``).
+`parent` lets a grant on a namespace reach its tables. `child` lets whoever may read one table see the namespace and
+warehouse that hold it.
 """
 
 import asyncio
@@ -29,7 +16,7 @@ from tests.fga_answers import answer, tuple_json
 
 
 def _tuple(user: str, relation: str, obj: str) -> dict[str, Any]:
-    """A stored tuple as a ``Read`` answer lists it."""
+    """A stored tuple as a `Read` answer lists it."""
     return tuple_json(user, relation, obj)
 
 
@@ -37,7 +24,7 @@ def _keys(tuples: list[ClientTuple]) -> set[tuple[str, str, str]]:
     return {(t.user, t.relation, t.object) for t in tuples}
 
 
-#: The uuids the catalog minted for a table and its namespace (ADR 0173 §8): the objects their grants are held by.
+#: Grants are held by an object's uuid.
 _TABLE = "table:0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01"
 _NAMESPACE = "namespace:7d2e4c19-8a3b-4e6f-b1d0-5c9a2e8f3b47"
 
@@ -48,7 +35,7 @@ def _client(c: object) -> OpenFgaClient:
 
 
 class _WriteClient:
-    """Records writes only — the create half of the edge contract."""
+    """Records the tuples it is asked to write."""
 
     def __init__(self) -> None:
         self.written: list[ClientTuple] = []
@@ -71,22 +58,14 @@ class _ReadDeleteClient:
         self.deleted.extend(body.deletes)
 
 
-# --------------------------------------------------------------------------- #
-# create — the branches the catalog's create doors do not reach
-# --------------------------------------------------------------------------- #
-
-
 def test_grant_on_create_writes_no_edges_for_a_root_object() -> None:
-    """No parent → no edges either way; the creator's own grant is the whole write."""
     fake = _WriteClient()
     asyncio.run(fga_writes.grant_on_create(_client(fake), owner="dex~alice", obj=_TABLE, actor="dex~alice", origin="create"))
     assert _keys(fake.written) == {("user:dex~alice", "owner", _TABLE)}
 
 
 def test_grant_on_create_skips_the_inverse_when_the_parent_type_declares_no_child() -> None:
-    """A ``classification`` hangs off the ``estate``, and ``estate`` declares no ``child``. A ``child`` tuple
-    there is accepted by OpenFGA and read by no rule — a silent no-op. Whitelisted on the PARENT's type for
-    exactly that reason."""
+    """A `classification`'s parent is the `estate`, which declares no `child` relation for a rule to read."""
     fake = _WriteClient()
     asyncio.run(
         fga_writes.grant_on_create(
@@ -104,14 +83,8 @@ def test_grant_on_create_skips_the_inverse_when_the_parent_type_declares_no_chil
     }
 
 
-# --------------------------------------------------------------------------- #
-# revoke — the edge a read-by-object cannot see
-# --------------------------------------------------------------------------- #
-
-
 def test_revoke_skips_the_inverse_edge_for_a_parent_type_that_declares_no_child() -> None:
-    """The revoke side of the ``estate`` case above. The two must agree, or a create/drop pair leaves
-    residue in one direction."""
+    """A create and a drop must agree on which tuples there are, or the drop leaves some behind."""
     fake = _ReadDeleteClient([_tuple("estate:rask", "parent", "classification:pii")])
     removed = asyncio.run(fga_writes.revoke_object_tuples(_client(fake), "classification:pii", actor="test", origin="create"))
     assert len(removed) == 1

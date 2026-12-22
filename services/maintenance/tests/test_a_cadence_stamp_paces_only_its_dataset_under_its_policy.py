@@ -1,10 +1,7 @@
-"""A policy's cadence (``compact_interval_hours``) skips a dataset until the interval has passed since its last pass, read
-from the stamp maintenance keeps as a row of ``rask.cadence_stamps`` under its own role (ADR 0230 §9).
+"""A policy's `compact_interval_hours` skips a dataset until that long after its last pass.
 
-Each dataset keeps its own stamp, a branch being a dataset of its own under its table's uuid, so one ref's pass never
-starves another's (audit 2026-07-16); a stamp taken under another policy paces nothing, since the policy that governs now
-has not maintained the dataset ([[LH-562]]); and no stamp outlives its table: its row's end deletes the stamps, and a
-pass that stamps as the table ends writes nothing.
+Each pass stamps its dataset, and a branch is a dataset of its own, so a pass over one branch never holds back another. A
+stamp from another policy counts for nothing, and a table's stamps go when the table does.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -57,8 +54,8 @@ def test_a_stamp_paces_its_dataset_for_the_interval_under_the_policy_that_took_i
 
 @pytest.mark.parametrize("ended", ["before-the-write", "while-the-write-waits"])
 def test_a_table_whose_row_ends_is_stamped_nothing(maintenance_database: Database, catalog_database: PostgresDatabase, ended: str) -> None:
-    """An end that committed before the write is seen by its guard; one still open when the write reads the row holds that
-    row, and the write waits for it to commit."""
+    """The table's end is either committed before the stamp is written, or still open and holding the row, and then the write
+    waits for it."""
     seeding.put_table(catalog_database.url, TABLE_UUID, name="db$t", location=MAIN)
     policy = _policy("table", TABLE_UUID)
     _stamp(maintenance_database, policy, uri=MAIN, at=_NOW)

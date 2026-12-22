@@ -18,7 +18,7 @@ import (
 	"rask.dev/operator/internal/controller"
 )
 
-// warehouse is the catalog's read of a warehouse, as the lane's estate admin reads it.
+// warehouse is the catalog's record of a warehouse.
 type warehouse struct {
 	ID            string `json:"id"`
 	Project       string `json:"project"`
@@ -42,9 +42,7 @@ const (
 // doorProject is a project made at its doors, which a resource adopts.
 const doorProject = "lane-wh-door-project"
 
-// warehouseOf is the catalog's record of warehouse id as the estate admin reads it, or nil where it holds none. The
-// estate admin administers every project these tests declare, and the read door answers a warehouse that does not
-// stand 403 to a caller holding no grant on it, as it answers one the caller may not see.
+// warehouseOf is the catalog's record of warehouse id, or nil where it holds none, which the read door answers with 403.
 func warehouseOf(t *testing.T, id string) *warehouse {
 	t.Helper()
 
@@ -70,7 +68,6 @@ func declareProject(t *testing.T, ns, name, id string) {
 	conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
 }
 
-// applyWarehouse creates a LakehouseWarehouse of spec in ns and returns its key.
 func applyWarehouse(t *testing.T, ns, name string, spec raskv1alpha1.LakehouseWarehouseSpec) client.ObjectKey {
 	t.Helper()
 
@@ -82,7 +79,6 @@ func applyWarehouse(t *testing.T, ns, name string, spec raskv1alpha1.LakehouseWa
 	return client.ObjectKeyFromObject(resource)
 }
 
-// editWarehouse changes a warehouse resource's spec as a team's next commit does.
 func editWarehouse(t *testing.T, key client.ObjectKey, change func(*raskv1alpha1.LakehouseWarehouseSpec)) {
 	t.Helper()
 
@@ -190,8 +186,7 @@ func TestAWarehouseChangesWithItsResourceAndAChangeBehindItIsCorrected(t *testin
 		t.Fatalf("the catalog holds %+v, want lane-wh-changing deactivated, protected and hard", held)
 	}
 
-	// A change git did not make, at the activate door with the operator's own token: the one identity besides the
-	// warehouse's doors' own callers that may change a warehouse git declares.
+	// A change git did not make, with the operator's own token, since the catalog refuses it from anyone else.
 	if status := call(t, catalogToken, http.MethodPost, "/management/v1/warehouses/lane-wh-changing/activate", nil); status != http.StatusOK {
 		t.Fatalf("activating lane-wh-changing behind its declaration answered %d", status)
 	}
@@ -199,8 +194,7 @@ func TestAWarehouseChangesWithItsResourceAndAChangeBehindItIsCorrected(t *testin
 	activationCorrected(t, key, "lane-wh-changing")
 }
 
-// activationCorrected waits until the operator has recorded the activation of warehouse id behind its declaration, as
-// a Drifted event and condition naming its active state, and deactivated it again.
+// activationCorrected waits until the operator has reported the activation of warehouse id as drift and deactivated it.
 func activationCorrected(t *testing.T, key client.ObjectKey, id string) {
 	t.Helper()
 
@@ -356,9 +350,8 @@ func stillTheTeams(t *testing.T) {
 	}
 }
 
-// deletedOnlyOnceEmptyAndUnprotected deletes the Delete resource of lane-wh-deleted, protected and holding a namespace:
-// the catalog refuses it until git unprotects it and its namespace is dropped, each refusal its answer to a delete that
-// sends no force and no cascade, either of which would have deleted it.
+// deletedOnlyOnceEmptyAndUnprotected deletes the Delete resource of lane-wh-deleted, protected and holding a namespace.
+// The catalog refuses it until it is unprotected and empty, which shows the operator sends neither force nor cascade.
 func deletedOnlyOnceEmptyAndUnprotected(t *testing.T, deleted client.ObjectKey) {
 	t.Helper()
 

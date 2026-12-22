@@ -1,50 +1,9 @@
-"""Ed25519 signatures over a lineage event or a control event, so the author a producer stamps cannot be forged ([[LH-064]], [[XC-078]]).
+"""Ed25519 signatures over lineage and control events, so that nobody can forge the author an event names.
 
-A bus door authenticates the transport an event arrived on, not the producer that wrote it, so the author
-stamped inside is a claim until something proves it. A producer signs its event with its own key and a
-verifier checks the signature against that producer's published public key: recording provenance as somebody
-else takes that other producer's key.
-
-THE SIGNATURE RIDES INSIDE THE EVENT, not beside it. A header belongs to whatever carries the bytes today and
-is re-agreed with every transport; a facet is part of the event and survives a change of transport unchanged. A
-producer signs, a verifier verifies, and neither needs to know what carried the bytes.
-
-THE KEYS ARE ASYMMETRIC, which is what makes a second verifier safe. Each signing identity owns an Ed25519
-pair: the seed is readable only by that identity's own service, and a verifier holds public keys only, so a
-compromised verifier can admit or refuse events but cannot forge one. Keys travel as NATS NKEYs (an `SU...`
-user seed, a `U...` public key), the text `nk` mints.
-
-WIRE FORMAT. `rask_signature` sits on the facet bag the event already carries: `run.facets` of a RunEvent,
-`dataset.facets` of a DatasetEvent. Its members are `_producer`, `_schemaURL`, `alg` ("Ed25519"), `canon` (2),
-`kid`, `identity`, `onBehalfOf` (a declared delegation, optional) and `signature` (base64url, unpadded). The
-signed bytes are the canonical form `canon` names of the whole OpenLineage event object, the CloudEvent's data or the
-staged object and never an envelope or a model dump, with exactly one member removed: `<bag>.rask_signature.signature`.
-
-A CONTROL EVENT (the flat `CatalogControlEvent` object) has no facet bag, so the same facet rides as a TOP-LEVEL member
-`rask_signature` with the same members, and the signed bytes are the canonical form of the whole control event object
-with exactly `rask_signature.signature` removed. It is signed as the JSON the bus carries (`model_dump_json`, read back), because that
-is the text a consumer verifies; a model that ignores the member (`extra="ignore"`) parses the same event with or without it.
-
-THE CANONICAL FORM IS RFC 8785, the JSON Canonicalization Scheme (`canon` 2, :func:`canon_2`), so a verifier in any
-language rebuilds the signed bytes with a JCS library of its own. It is the one form a signer writes and a verifier
-accepts. `canon` is inside the signed bytes, so a hop that rewrites it breaks the signature rather than choosing the
-form.
-
-ONLY THE VALUE IS LEFT OUT, and that is the part worth stating. A signature cannot cover itself, but every
-other member is a claim a hop could rewrite if it sat outside the bytes: `kid` and `canon` choose the key and the
-canonicalization, so an editable one is a downgrade surface, and `onBehalfOf` is the delegation that separates an
-honest service acting for a person from one stamping the wrong author.
-
-THE SIGNER MUST BE THE AUTHOR, or declare a delegation. A signature made with one producer's key over a body
-stamped with another producer's `rask_author.sub` is valid, and the event still records provenance as somebody
-else; covering the author in the bytes does not stop that. So the identity that signed has to equal the author
-it stamped, or it has to declare `onBehalfOf` equal to that author and be one of the delegators the verifier is
-configured with. An event with no author binds to nothing and does not verify.
-
-A CONTROL EVENT'S `actor` PLAYS THE AUTHOR'S ROLE, with one difference: a service names no author. A `user:` actor, the
-OpenFGA user of a caller the catalog authenticated, is a person, so only a delegator may sign for it, declaring
-`onBehalfOf` equal to the whole actor string. An absent actor, or one that is not a `user:` actor, is a service acting
-for itself, so any listed signer signs it with no delegation declared.
+The signature is a facet inside the event, `rask_signature`: in `run.facets` or `dataset.facets` of an OpenLineage event,
+and at the top level of a control event. It covers the whole event except its own value, so the signer, the key id, the
+canonical form and the delegation cannot be rewritten on the way. The signer must be the author the event names, or a
+delegator that declares whom it signs for. Keys are NATS NKEYs, and a verifier holds public ones only.
 """
 
 import base64
@@ -55,55 +14,47 @@ import re
 import string
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
+from typing import Any, Final, Literal, Protocol, cast
 
 import rfc8785
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from lakehouse.events.lineage_events import AUTHOR_FACET
 from lakehouse.events.openlineage import PRODUCER
 
 
-if TYPE_CHECKING:
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-
-#: The facet's key. IN the event rather than beside it, so a transport change never moves the signature.
 SIGNATURE_FACET = "rask_signature"
 
-#: The schema the facet's `_schemaURL` names: `spec/facets/rask/RaskSignatureRunFacet.json` at version 2.0.0, where
-#: `canon` is 2, named as `lakehouse.events.lineage_events.RASK_FACET_SCHEMAS` names the others. The name is inside the
-#: signed bytes, so it cannot be corrected after an event carries it; a verifier reads `canon` and `kid`, never this
-#: name, so an event that names its schema otherwise still verifies.
+#: The schema the facet names, `spec/facets/rask/RaskSignatureRunFacet.json`. A verifier never reads it.
 SIGNATURE_FACET_SCHEMA_URL = "urn:rask:facets:2.0.0:RaskSignatureRunFacet.json"
 
 _SIGNATURE_ALG = "Ed25519"
 
-#: The canonicalization a signer writes, carried in the facet so a later one is a new number.
+#: The canonical form a signer writes. Another form takes a new number.
 _SIGNING_CANON: Final = 2
 
-#: Containers nested deeper than this have no canonical form. A lineage event is a handful of levels deep, and an
-#: unbounded walk over a crafted one is a `RecursionError` where a refusal belongs.
+#: How deep containers may nest in a value that is signed or checked. Without a bound a crafted event would end the walk
+#: in a `RecursionError`.
 MAX_NESTING = 64
 
-#: NKEY user seed: the seed marker `18 << 3` joined with the user type `20 << 3` spreads over two prefix bytes
-#: (`SU`), then the 32-byte Ed25519 seed, then a CRC-16/XMODEM in little-endian order. Public key: the user
-#: type byte (`U`), the 32-byte key, the same CRC. Base32 (RFC 4648, no padding) of that is 58 and 56 characters.
+#: An NKEY is a type prefix, 32 bytes and a little-endian CRC-16/XMODEM, in base32 without padding. A user seed begins
+#: `SU` and a public user key `U`.
 _SEED_PREFIX = bytes([0x95, 0x00])
 _PUBLIC_PREFIX = bytes([0xA0])
 _SEED_TEXT_LENGTH = 58
 _PUBLIC_TEXT_LENGTH = 56
 _NKEY_ALPHABET = re.compile(r"[A-Z2-7]+")
 
-#: An Ed25519 signature is 64 bytes: 86 base64url characters without padding.
+#: The 64 bytes of an Ed25519 signature in base64url without padding.
 _SIGNATURE_TEXT = re.compile(r"[A-Za-z0-9_-]{86}")
 _KID_TEXT = r"^[0-9a-f]{16}$"
 
-#: How a control event names a PERSON as its actor: a `user:` actor, the OpenFGA user the catalog stamps for the principal its door verified.
-#: Any other actor, or none, is a service acting for itself.
+#: What a control event's `actor` begins with when it is a person. Any other actor, or none, is a service acting for itself.
 _PERSON_ACTOR_PREFIX = "user:"
 
-#: Why a signature was not accepted, as a bounded label: a counter keyed on it stays a handful of series.
+#: Why a signature was not accepted. A closed set, so a counter may be labelled with it.
 type RefusalReason = Literal[
     "unsigned",
     "malformed",
@@ -125,7 +76,7 @@ class CanonError(ValueError):
 
 
 class SignatureError(Exception):
-    """An event's signature cannot be accepted. `reason` is the bounded label a refusal counter is keyed on."""
+    """An event's signature cannot be accepted, for `reason`."""
 
     def __init__(self, message: str, reason: RefusalReason) -> None:
         super().__init__(message)
@@ -133,7 +84,7 @@ class SignatureError(Exception):
 
 
 class UnsignedEventError(SignatureError):
-    """The event carries no `rask_signature` facet at all."""
+    """The event carries no `rask_signature` facet."""
 
     def __init__(self, message: str) -> None:
         super().__init__(message, "unsigned")
@@ -144,31 +95,24 @@ class SignatureRefusedError(SignatureError):
 
 
 class KeySourceUnavailableError(RuntimeError):
-    """A public-key source could not say which keys an identity publishes: an outage, never a verdict.
-
-    A verifier that read nothing knows nothing about the signature, so the delivery is retried rather than
-    refused. Refusing on an unreadable source would destroy honest events during a store blip.
-    """
+    """The keys an identity publishes could not be read. Check the event again later: this says nothing about it."""
 
 
 def canon_2(value: object) -> bytes:
-    """The canon-2 bytes of a JSON-shaped value: its RFC 8785 (JCS) serialization, what a signature is computed over.
-
-    JCS sorts an object's members by the UTF-16 code units of their names and writes a number as ECMAScript writes a
-    binary64, so a verifier in any language rebuilds these bytes with a JCS implementation of its own and no knowledge
-    of this one. Under its I-JSON limits an integer beyond 2^53-1 and a non-finite number have no form, and neither has
-    a string holding a lone surrogate. Nesting is bounded before the serializer recurses.
+    """The bytes a signature covers: `value` in RFC 8785 (JCS) form, which any language's JCS library rebuilds.
 
     Raises:
-        CanonError: a number, key, string or type with no canonical form, or nesting beyond `MAX_NESTING`.
+        CanonError: `value` holds an integer beyond 2^53-1, a non-finite number, a lone surrogate or a type JSON has not,
+            or nests deeper than `MAX_NESTING`.
     """
     _within_nesting(value, 0)
     try:
+        # rfc8785 types only JSON values and refuses any other itself.
         return rfc8785.dumps(cast("Any", value))
     except rfc8785.CanonicalizationError as exc:
         raise CanonError(f"no RFC 8785 form: {exc}") from exc
     except UnicodeEncodeError as exc:
-        # rfc8785 sorts member names by their UTF-16 encoding, which a lone surrogate in a NAME fails outside its own errors.
+        # rfc8785 lets this escape for a lone surrogate in a member's name.
         raise CanonError("a member name holds a lone surrogate, which has no UTF-16 form") from exc
 
 
@@ -181,7 +125,7 @@ def _within_nesting(value: object, depth: int) -> None:
         _within_nesting(item, depth + 1)
 
 
-#: Each canonicalization a verifier accepts, by the number a facet's `canon` names.
+#: The canonical forms a verifier accepts, by the number a facet's `canon` names.
 _CANONS: Final[frozendict[int, Callable[[object], bytes]]] = frozendict({2: canon_2})
 
 
@@ -191,16 +135,11 @@ def _encode_nkey(prefix: bytes, raw: bytes) -> str:
 
 
 def _decode_nkey(text: str, *, prefix: bytes, text_length: int, what: str) -> bytes:
-    """The raw 32 bytes inside an NKEY of one type. `what` names the type in an error: the text is never echoed.
-
-    STRICT, because a seed is a secret and a published key is a trust anchor. Only an uppercase RFC 4648 base32
-    string of the exact length is read, only the canonical spelling of its last character (the final base32
-    character carries spare bits no checksum covers), and only the one NKEY type asked for: an account or
-    operator seed, or a public key where a seed belongs, is refused rather than truncated into a key.
+    """The 32 bytes inside an NKEY of one type. `what` names the type in an error, which never echoes `text`.
 
     Raises:
         TypeError: `text` is not a string.
-        ValueError: not an NKEY of the asked-for type, or its checksum does not match.
+        ValueError: `text` is not an NKEY of that type in its one canonical spelling.
     """
     if not isinstance(text, str):
         raise TypeError(f"{what} must be a string, not {type(text).__name__}")
@@ -208,6 +147,7 @@ def _decode_nkey(text: str, *, prefix: bytes, text_length: int, what: str) -> by
     if len(text) != text_length or _NKEY_ALPHABET.fullmatch(text) is None:
         raise ValueError(f"not an {what}: wrong length or alphabet")
     try:
+        # The last character has spare bits that the checksum does not cover, so `canonical` refuses a second spelling.
         decoded = base64.b32decode(text, padded=False, canonical=True)
     except binascii.Error as exc:
         raise ValueError(f"not an {what}: not the canonical spelling") from exc
@@ -224,23 +164,18 @@ def _kid_of(raw_public: bytes) -> str:
 
 
 def parse_published_keys(field: str) -> list[str]:
-    """The public NKEYs a `signing-public-<identity>` secret lists, current first, from its `keys` field.
+    """The public NKEYs in the comma-separated `keys` field an identity publishes, the current one first.
 
-    The field is comma-separated. Whitespace around an entry and empty segments are dropped, and nothing else is
-    judged here: an entry that is not a key is skipped where keys are matched, so one bad entry never hides the
-    others. The one parser keeps a verifier and a signer reading the same list the same way: a signer is listed,
-    and so verifiable, exactly when `key.public_nkey in parse_published_keys(field)`.
+    An entry that is no key is kept here and skipped when keys are matched.
     """
     return [entry for entry in (part.strip(string.whitespace) for part in field.split(",")) if entry]
 
 
 class SigningKey(BaseModel):
-    """An identity's Ed25519 signing key, loaded from its NKEY user seed.
+    """An identity's Ed25519 signing key.
 
-    The seed is held only inside the key object: `repr` and `model_dump` carry the public NKEY and `kid` alone, so
-    a key that lands in a log line or an exception shows nothing a verifier does not already publish.
-    `kid` is the first 16 hex characters of sha256 of the raw public key: it names the key and is derived from it,
-    so a re-minted key has a new `kid` and a `kid` is never shared by two keys.
+    Safe to log: `repr` and `model_dump` show only the public key and `kid`, the first 16 hex characters of the public
+    key's sha256.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -257,10 +192,6 @@ class SigningKey(BaseModel):
             TypeError: `seed` is not a string.
             ValueError: `seed` is not a well-formed NKEY user seed. The message never echoes it.
         """
-        # Imported here, not at module scope: a process that imports this module for its facet names and never signs
-        # does not load it, so the wheel is needed only where a key is loaded or a signature checked.
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
         private = Ed25519PrivateKey.from_private_bytes(_decode_nkey(seed, prefix=_SEED_PREFIX, text_length=_SEED_TEXT_LENGTH, what="NKEY user seed"))
         raw_public = private.public_key().public_bytes_raw()
         key = cls(public_nkey=_encode_nkey(_PUBLIC_PREFIX, raw_public), kid=_kid_of(raw_public))
@@ -273,11 +204,9 @@ class SigningKey(BaseModel):
 
 
 class Signature(BaseModel):
-    """The `rask_signature` facet an event carries, read strictly: a member of the wrong type is malformed.
+    """The `rask_signature` facet an event carries, a claim until it is verified.
 
-    `canon` must be an int (not `true`, not `1.0`) and `kid` 16 lowercase hex characters, so a facet that cannot
-    name a key is refused before any key is read. Members this model does not name are ignored here and still
-    covered by the signed bytes.
+    A member of the wrong type is an error. Members not named here are ignored, though the signature covers them.
     """
 
     model_config = ConfigDict(frozen=True, strict=True, extra="ignore")
@@ -291,12 +220,7 @@ class Signature(BaseModel):
 
 
 class VerifiedSignature(BaseModel):
-    """What a verified signature established: who signed, with which key, and for whom when delegated.
-
-    A caller that admits something on the strength of a signature (a drop only its catalog may announce) reads it
-    from here rather than from the event, so it acts on what THIS verification established and not on a facet that
-    is present.
-    """
+    """What a verification established. Read the signer here and never from the event."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -306,25 +230,25 @@ class VerifiedSignature(BaseModel):
 
 
 class PublicKeySource(Protocol):
-    """Where a verifier reads the public NKEYs an identity publishes, current key first.
+    """Where a verifier reads the public NKEYs an identity publishes, the current one first.
 
-    Both reads raise `KeySourceUnavailableError` when the list cannot be read or does not exist. `refresh` reads
-    again now, which a verifier asks for once after meeting a `kid` the first read did not list; it may raise
-    `KeySourceUnavailableError` to decline a read it is rate-limiting, because a rate limit delays a verdict and
-    never decides one.
+    Both methods raise `KeySourceUnavailableError` when the list cannot be read or does not exist.
     """
 
-    def published(self, identity: str) -> Sequence[str]: ...
+    def published(self, identity: str) -> Sequence[str]:
+        """The keys, which may come from a cache."""
+        ...
 
-    def refresh(self, identity: str) -> Sequence[str]: ...
+    def refresh(self, identity: str) -> Sequence[str]:
+        """The keys read again, asked for once when `published` did not list the signature's key.
+
+        Raises `KeySourceUnavailableError` also when it declines the read to limit the rate.
+        """
+        ...
 
 
 def _holder_key(event: Mapping[str, Any]) -> str | None:
-    """Which member of the event holds its facets: `run` for a RunEvent, else `dataset` for a DatasetEvent.
-
-    A run decides it. An event that carries both is read as a RunEvent, the way lineage parses one, so a signature
-    placed on the dataset of such an event is not found and the event is unsigned.
-    """
+    """The member that holds the event's facets, `run` or `dataset`. An event with both is a run's."""
     for holder in ("run", "dataset"):
         if isinstance(event.get(holder), dict):
             return holder
@@ -332,7 +256,7 @@ def _holder_key(event: Mapping[str, Any]) -> str | None:
 
 
 def _located_bag(event: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
-    """The member holding the event's facets and the facet bag itself, or None when the event has no bag."""
+    """The member that holds the event's facets, and the facets."""
     holder = _holder_key(event)
     if holder is None:
         return None
@@ -341,7 +265,7 @@ def _located_bag(event: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
 
 
 def author_of(event: Mapping[str, Any]) -> str | None:
-    """The subject the producer stamped on its own event, from the :data:`AUTHOR_FACET`'s `sub`."""
+    """The subject an OpenLineage event says it was authored by, a claim until its signature is verified."""
     located = _located_bag(event)
     facet = located[1].get(AUTHOR_FACET) if located else None
     sub = facet.get("sub") if isinstance(facet, dict) else None
@@ -349,7 +273,7 @@ def author_of(event: Mapping[str, Any]) -> str | None:
 
 
 def _parse_signature(facet: object) -> Signature:
-    """The facet read strictly. A malformed one is refused naming the members that are wrong and never their values, which come from whoever sent the event."""
+    """The facet, or a refusal that names the wrong members and never their values, which the sender chose."""
     try:
         return Signature.model_validate(facet)
     except ValidationError as exc:
@@ -358,7 +282,7 @@ def _parse_signature(facet: object) -> Signature:
 
 
 def _read_signature(event: Mapping[str, Any]) -> tuple[Signature, str]:
-    """The event's signature facet and the member holding its bag. Absent is unsigned, present but wrong is malformed."""
+    """An OpenLineage event's signature, and the member that holds its facets."""
     located = _located_bag(event)
     if located is None or SIGNATURE_FACET not in located[1]:
         raise UnsignedEventError("the event carries no signature")
@@ -367,14 +291,13 @@ def _read_signature(event: Mapping[str, Any]) -> tuple[Signature, str]:
 
 
 def _read_control_signature(envelope: Mapping[str, Any]) -> Signature:
-    """A control event's signature facet. Absent is unsigned, present but wrong is malformed."""
     if SIGNATURE_FACET not in envelope:
         raise UnsignedEventError("the event carries no signature")
     return _parse_signature(envelope[SIGNATURE_FACET])
 
 
 def signature_of(event: Mapping[str, Any]) -> Signature | None:
-    """The signature an event carries, or None when it carries none or carries a malformed one."""
+    """The signature an OpenLineage event claims, not verified; `None` when it is absent or malformed."""
     try:
         return _read_signature(event)[0]
     except SignatureError:
@@ -382,10 +305,7 @@ def signature_of(event: Mapping[str, Any]) -> Signature | None:
 
 
 def control_signature_of(envelope: Mapping[str, Any]) -> Signature | None:
-    """The signature a control event carries, or None when it carries none or carries a malformed one.
-
-    A door reads the key id here to build the `PublishedKeys.for_event` source that verifies the event.
-    """
+    """The signature a control event claims, not verified; `None` when it is absent or malformed."""
     try:
         return _read_control_signature(envelope)
     except SignatureError:
@@ -393,7 +313,7 @@ def control_signature_of(envelope: Mapping[str, Any]) -> Signature | None:
 
 
 def _person_actor(envelope: Mapping[str, Any]) -> str | None:
-    """The whole `user:` actor a control event names as its actor, or None for a service: no actor, or one that is not a person."""
+    """A control event's `actor` when it is a person, or `None` for a service."""
     actor = envelope.get("actor")
     return actor if isinstance(actor, str) and actor.startswith(_PERSON_ACTOR_PREFIX) else None
 
@@ -403,29 +323,23 @@ def _facet_without_value(facet: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _without_signature_value(event: Mapping[str, Any], holder: str) -> dict[str, Any]:
-    """The event as it was signed: everything except the signature's own VALUE.
-
-    A SIGNATURE CANNOT COVER ITSELF, and getting this wrong is subtle rather than loud: signing a body that
-    already holds a previous signature makes every re-emit (a relay's republish of an event owed) produce a
-    different value, so the producer and the verifier disagree about an event neither has tampered with.
-    Only the path to the facet is copied, never the event: the rest is shared and only read.
-    """
+    """The event as it was signed: everything except the signature's value. Shares its parts with `event`."""
     section = event[holder]
     facets = section["facets"]
     return {**event, holder: {**section, "facets": {**facets, SIGNATURE_FACET: _facet_without_value(facets[SIGNATURE_FACET])}}}
 
 
 def _control_without_signature_value(envelope: Mapping[str, Any]) -> dict[str, Any]:
-    """A control event as it was signed: everything except its facet's own VALUE, for the reason `_without_signature_value` gives."""
+    """A control event as it was signed: everything except the signature's value."""
     return {**envelope, SIGNATURE_FACET: _facet_without_value(envelope[SIGNATURE_FACET])}
 
 
 def _signature_facet(key: SigningKey, identity: str, on_behalf_of: str | None) -> dict[str, Any]:
-    """The facet an event carries before its value is computed: the signer, the key id, the canonicalization and the delegation.
+    """The facet before its value is computed.
 
     Raises:
         TypeError: `key` is not a `SigningKey`.
-        ValueError: an empty `identity` or `on_behalf_of`.
+        ValueError: `identity` or `on_behalf_of` is empty.
     """
     if not isinstance(key, SigningKey):
         raise TypeError(f"a signature is made with a SigningKey, not {type(key).__name__}")
@@ -447,36 +361,28 @@ def _signature_facet(key: SigningKey, identity: str, on_behalf_of: str | None) -
 
 
 def _signed_copy(signed: dict[str, Any], facet: dict[str, Any], key: SigningKey) -> dict[str, Any]:
-    """A copy of ``signed``, which holds ``facet`` without its value, carrying the value computed over exactly those bytes.
-
-    ``signed`` shares ``facet`` and the assignment evaluates its right side first, so the bytes signed are the ones
-    that leave the value out, which is what a verifier rebuilds.
-    """
+    """A copy of `signed` with its signature. `facet` must be the very object inside `signed`, still without a value."""
+    # The right side runs first, so the bytes signed do not hold the value.
     facet["signature"] = base64.urlsafe_b64encode(key.sign(_CANONS[_SIGNING_CANON](signed))).decode("ascii").rstrip("=")
     return copy.deepcopy(signed)
 
 
 def attach_signature(payload: Mapping[str, Any], *, key: SigningKey, identity: str, on_behalf_of: str | None = None) -> dict[str, Any]:
-    """Return a copy of `payload` carrying its own signature, on `run.facets` or, for a DatasetEvent, `dataset.facets`.
+    """A signed copy of an OpenLineage event.
 
-    `identity` NAMES THE SIGNER so a verifier knows whose published keys to read, and it is deliberately not read off
-    the rask_author facet, which is the field under attack: a verifier that keyed on `rask_author.sub` would ask whether the key
-    of whoever the event claims to be verifies it, which any producer holding its own key can satisfy for a stamp it
-    has no right to.
+    Signing an event that is already signed replaces its signature, and the same event and key give the same signature.
 
-    `on_behalf_of` DECLARES A DELEGATION, for the producer that authenticated a PERSON and emits for them, the
-    catalog's case: `rask_author.sub` is the signed-in subject and the service holds no credential of theirs. Stating it is
-    what separates that from a producer stamping the wrong author. Omitted, the event is self-signed and the signer
-    has to be the author, which is every service-authored run.
-
-    THE FACET IS WRITTEN BEFORE THE VALUE IS COMPUTED, so the signer, the key id, the canonicalization and the
-    delegation are all inside the signed bytes. Signing an already signed event replaces its facet, and Ed25519 is
-    deterministic, so a re-emit carries the same signature.
+    Args:
+        payload: The event as the JSON the bus will carry.
+        key: The signer's key.
+        identity: The signer, whose published keys a verifier reads.
+        on_behalf_of: The author the event names, when the signer acts for somebody else. Leave it out when the signer is
+            the author.
 
     Raises:
         TypeError: `key` is not a `SigningKey`.
-        ValueError: an empty `identity` or `on_behalf_of`, or an event with no run or dataset to carry the facet.
-        CanonError: the event has no canonical form (a non-finite number, an integer beyond 2^53-1, nesting beyond 64).
+        ValueError: `identity` or `on_behalf_of` is empty, or the event has no run or dataset to hold the facet.
+        CanonError: The event has no canonical form.
     """
     facet = _signature_facet(key, identity, on_behalf_of)
     holder = _holder_key(payload)
@@ -488,21 +394,19 @@ def attach_signature(payload: Mapping[str, Any], *, key: SigningKey, identity: s
 
 
 def attach_control_signature(envelope: Mapping[str, Any], *, key: SigningKey, identity: str, on_behalf_of: str | None = None) -> dict[str, Any]:
-    """Return a copy of a control event carrying its own signature, as a top-level `rask_signature` member.
+    """A signed copy of a control event.
 
-    ``envelope`` is the JSON the bus will carry (`CatalogControlEvent.model_dump_json()` read back), never a model dump
-    holding a datetime: a consumer verifies the arrived JSON, so that is the document signed.
-
-    `identity`, `on_behalf_of` and the order in which the facet and its value are written are `attach_signature`'s. The
-    envelope's `actor` plays the author: a PERSON actor (a `user:` OpenFGA user) is signed for only by a delegator that declares
-    `on_behalf_of` equal to the whole actor string, and a service actor (none, or any other principal) declares no
-    delegation. A person's event signed with no delegation could never verify, and a door acknowledges a refusal, so the
-    event would be lost; it is refused here, where the producer still sees it.
+    Args:
+        envelope: The event as the JSON the bus will carry, with its times already text.
+        key: The signer's key.
+        identity: The signer, whose published keys a verifier reads.
+        on_behalf_of: The event's whole `actor` when that is a person (`user:...`). Leave it out for a service.
 
     Raises:
         TypeError: `key` is not a `SigningKey`.
-        ValueError: an empty `identity` or `on_behalf_of`, or a person actor with no `on_behalf_of`.
-        CanonError: the event has no canonical form (a datetime, a non-finite number, an integer beyond 2^53-1, nesting beyond 64).
+        ValueError: `identity` or `on_behalf_of` is empty, or the actor is a person and `on_behalf_of` is missing. Every
+            door would refuse such an event, and it would be lost.
+        CanonError: The event has no canonical form.
     """
     facet = _signature_facet(key, identity, on_behalf_of)
     if on_behalf_of is None and _person_actor(envelope) is not None:
@@ -515,7 +419,7 @@ def _refused(reason: RefusalReason, message: str) -> SignatureRefusedError:
 
 
 def _check_claimed_signer(claim: Signature, *, signers: frozenset[str]) -> None:
-    """The first checks, which need neither a key nor the event's author: the algorithm, the canonicalization and whether the signer may sign at all."""
+    """Refuse another algorithm, an unknown canonical form, or an identity that may not sign."""
     if claim.alg != _SIGNATURE_ALG:
         raise _refused("alg", f"the signature names algorithm {claim.alg!r}, not {_SIGNATURE_ALG}")
     if claim.canon not in _CANONS:
@@ -525,7 +429,7 @@ def _check_claimed_signer(claim: Signature, *, signers: frozenset[str]) -> None:
 
 
 def _check_authorship(claim: Signature, author: str | None, *, signs_unaided: bool, delegators: frozenset[str]) -> None:
-    """Whether the signer may vouch for ``author``: with no delegation only when ``signs_unaided``, else under a declared one from a delegator."""
+    """Refuse a signer that may not vouch for `author`. `signs_unaided` says it may without a delegation."""
     if claim.on_behalf_of is None:
         if not signs_unaided:
             raise _refused("author", f"{claim.identity!r} signed an event stamped for {author!r} and declared no delegation")
@@ -536,25 +440,24 @@ def _check_authorship(claim: Signature, author: str | None, *, signs_unaided: bo
 
 
 def _check_claim(claim: Signature, event: Mapping[str, Any], *, signers: frozenset[str], delegators: frozenset[str]) -> None:
-    """The checks that need no key, in the order they are reported, so a refusal names the first thing wrong."""
+    """The checks on an OpenLineage event that need no key."""
     _check_claimed_signer(claim, signers=signers)
     author = author_of(event)
     _check_authorship(claim, author, signs_unaided=claim.identity == author, delegators=delegators)
 
 
 def _check_control_claim(claim: Signature, envelope: Mapping[str, Any], *, signers: frozenset[str], delegators: frozenset[str]) -> None:
-    """`_check_claim` for a control event, whose person actor plays the author and whose service actor names none to sign for."""
+    """The checks on a control event that need no key."""
     _check_claimed_signer(claim, signers=signers)
     person = _person_actor(envelope)
     _check_authorship(claim, person, signs_unaided=person is None, delegators=delegators)
 
 
 def _raw_signature(text: str) -> bytes:
-    """The 64 signature bytes, from the one spelling an encoder writes.
+    """The 64 signature bytes, read only from their canonical spelling.
 
-    The text sits outside the signed bytes, so a decoder that took a second spelling of the same 64 bytes would let
-    anyone mint a different but valid copy of an event they cannot sign, and a byte-for-byte replay check would take
-    the copy for a new event. Only 86 characters of the url-safe alphabet, in their canonical form, are read.
+    The signature does not cover this text. A second accepted spelling would let anyone make a different copy of a valid
+    event, and a byte-for-byte replay check would take it for a new one.
     """
     if _SIGNATURE_TEXT.fullmatch(text) is None:
         raise _refused("encoding", "the signature is not 86 base64url characters")
@@ -565,6 +468,7 @@ def _raw_signature(text: str) -> bytes:
 
 
 def _raw_public_key_named(listed: Iterable[str], kid: str) -> bytes | None:
+    """The listed key whose id is `kid`. An entry that is no key is skipped, so it cannot hide the others."""
     for entry in listed:
         try:
             raw = _decode_nkey(entry, prefix=_PUBLIC_PREFIX, text_length=_PUBLIC_TEXT_LENGTH, what="NKEY public key")
@@ -576,12 +480,10 @@ def _raw_public_key_named(listed: Iterable[str], kid: str) -> bytes | None:
 
 
 def _published_raw_key(claim: Signature, source: PublicKeySource) -> bytes:
-    """The raw public key the signature's `kid` names, from what its identity publishes.
+    """The public key the signature names, read again once when the first read does not list it (a key just rotated).
 
-    ONE REFRESH, THEN A VERDICT. A `kid` the first read does not list may belong to a key published after that read
-    (a rotation, a re-minted signer), so the source is asked to read again once; a `kid` still unknown is refused.
-    Nothing is read for an identity the caller did not list: the identity is the event's own claim and becomes part
-    of a store path here.
+    Call it only for an identity already checked against the signers: the event chose it, and it becomes part of a path in
+    the secret store.
     """
     for read in (source.published, source.refresh):
         listed = read(claim.identity)
@@ -595,11 +497,9 @@ def _published_raw_key(claim: Signature, source: PublicKeySource) -> bytes:
 
 @contextmanager
 def _unexpected_is_a_refusal() -> Generator[None]:
-    """Turn whatever the event itself provokes into a refusal.
+    """Turn any other exception into a refusal, or an event crafted to raise one would be delivered again and again.
 
-    An exception the verifier did not anticipate must not reach a bus handler as a failure: it would retry, and then
-    park, exactly the event a forger crafted to be parked. Only what the EVENT can cause is covered; a public-key
-    source failing is read outside this and is never a refusal.
+    Never read keys inside this: a key source that fails is no refusal.
     """
     try:
         yield
@@ -610,10 +510,6 @@ def _unexpected_is_a_refusal() -> Generator[None]:
 
 
 def _ed25519_verifies(raw_public: bytes, signature: bytes, message: bytes) -> bool:
-    # Imported here for the reason `SigningKey.from_seed` states.
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
     try:
         Ed25519PublicKey.from_public_bytes(raw_public).verify(signature, message)
     except InvalidSignature:
@@ -622,8 +518,7 @@ def _ed25519_verifies(raw_public: bytes, signature: bytes, message: bytes) -> bo
 
 
 def _check_signature(unsigned: Mapping[str, Any], raw_public: bytes, signature: bytes, *, canon: int) -> None:
-    """Check ``signature`` over the bytes canonicalization ``canon`` makes of ``unsigned``, the event as it was signed (its
-    facet without the value)."""
+    """Refuse a `signature` that does not verify over `unsigned`, the event without the signature's value."""
     try:
         message = _CANONS[canon](unsigned)
     except CanonError as exc:
@@ -633,30 +528,16 @@ def _check_signature(unsigned: Mapping[str, Any], raw_public: bytes, signature: 
 
 
 def verify_signature(event: Mapping[str, Any], *, source: PublicKeySource, signers: frozenset[str], delegators: frozenset[str]) -> VerifiedSignature:
-    """Verify an event's `rask_signature` against the keys its signer publishes, or raise why it cannot be accepted.
+    """Verify an OpenLineage event's signature against the keys its signer publishes.
 
-    THE CHECKS RUN IN THIS ORDER, and the order is the contract:
-
-    1. No facet: `UnsignedEventError`. Absence is a refusal, never a pass: a verifier that treats unsigned as fine
-       admits any forger who simply leaves the facet out.
-    2. Without reading any key, `SignatureRefusedError`: a malformed facet, an `alg` other than Ed25519, a `canon`
-       other than 1 or 2, an identity outside `signers`, a delegation from outside `delegators` or one that names a
-       subject other than the stamped author, a signer that stamped another author and declared no delegation, a
-       signature that is not canonical base64url.
-    3. The identity's published keys are read; unreadable or empty is `KeySourceUnavailableError`, which this raises
-       and never turns into a refusal. A `kid` those keys do not list asks `source.refresh` once, and a `kid` still
-       unlisted is refused.
-    4. The bytes are rebuilt and the Ed25519 signature checked. Anything the event provokes and nothing anticipated,
-       a nesting bomb included, is a refusal too.
-
-    `signers` and `delegators` are frozensets so that a bare string cannot stand in for one: `in` on a string is a
-    substring test. Neither is empty-checked here: an empty `signers` refuses everything, and a caller that wants no
-    verification does not call.
+    Everything that needs no key is checked before `source` is read. A signer that is not the author must declare the
+    author in `onBehalfOf` and be one of `delegators`, and an event that names no author is refused. An empty `signers`
+    refuses every event.
 
     Raises:
-        UnsignedEventError: the event carries no signature.
-        SignatureRefusedError: `reason` names why; a refusal is final.
-        KeySourceUnavailableError: the keys could not be read; retry rather than refuse.
+        UnsignedEventError: The event carries no signature.
+        SignatureRefusedError: The signature cannot be accepted, for its `reason`. This is final.
+        KeySourceUnavailableError: The keys could not be read. Verify the event again later.
     """
     with _unexpected_is_a_refusal():
         claim, holder = _read_signature(event)
@@ -669,25 +550,17 @@ def verify_signature(event: Mapping[str, Any], *, source: PublicKeySource, signe
 
 
 def verify_control_signature(envelope: Mapping[str, Any], *, source: PublicKeySource, signers: frozenset[str], delegators: frozenset[str]) -> VerifiedSignature:
-    """Verify a control event's top-level `rask_signature` against the keys its signer publishes, or raise why it cannot be accepted.
+    """Verify a control event's signature against the keys its signer publishes, in the order `verify_signature` does.
 
-    THE CHECKS, THEIR ORDER AND THEIR OUTCOMES ARE `verify_signature`'S: unsigned, then the refusals that need no key, then the
-    published keys (never a refusal when unreadable), then the bytes. What differs is whom the signer vouches for. The
-    envelope's `actor` plays the author:
+    When the `actor` is a person (`user:...`), the signer must be one of `delegators` and declare the whole actor in
+    `onBehalfOf`. For any other actor, or none, the signer declares no delegation.
 
-    * ``user:<id>`` (an OpenFGA user), a person: the signer is a delegator and declares `onBehalfOf` equal to the whole actor string. A signer
-      that is listed but no delegator is refused as `delegation`; no declared delegation, or one naming another subject, as
-      `author`.
-    * none, ``system:<...>`` or any other principal, a service: the signer is listed and declares no delegation.
-
-    ``signers`` are the identities that may sign THIS event (a door passes the ones its action allows) and ``delegators`` the
-    ones among them that may also speak for a person. A delegator that is not in ``signers`` may sign nothing: the estate-wide
-    delegator set must not widen what one action accepts. Neither is empty-checked here, as in `verify_signature`.
+    `signers` are the identities that may sign this event's action. A delegator that is not among them may sign nothing.
 
     Raises:
-        UnsignedEventError: the event carries no signature.
-        SignatureRefusedError: `reason` names why; a refusal is final.
-        KeySourceUnavailableError: the keys could not be read; retry rather than refuse.
+        UnsignedEventError: The event carries no signature.
+        SignatureRefusedError: The signature cannot be accepted, for its `reason`. This is final.
+        KeySourceUnavailableError: The keys could not be read. Verify the event again later.
     """
     with _unexpected_is_a_refusal():
         claim = _read_control_signature(envelope)

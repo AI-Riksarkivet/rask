@@ -1,18 +1,6 @@
-"""A target that drives the live estate must not exit 0 having skipped its way past the proof.
+"""With `--require-live`, a run of the live tests fails when any of them was skipped.
 
-[[LH-196]]. Every suite under `tests/e2e-py` guards each test on the environment it needs, so a
-missing port-forward or an unseeded token turns a proof into a skip — and pytest reports skips as
-success: a target that forwards one variable while its suite also reads two others reports
-`3 passed, 4 skipped` and a zero exit (measured on a live-drive target).
-
-TWO HALVES, AND THE FIRST IS NOT ENOUGH ON ITS OWN. Guarding the variables makes the failure early and
-names what is missing — but it
-cannot reach the skips that are not about a variable at all: a token that is not a project admin. `--require-live` covers those, because it asks the only question that matters
-to a live drive: did every test it collected actually run?
-
-THE MECHANISM IS EXERCISED RATHER THAN READ. A source assertion that the flag appears in the Makefile
-proves the flag is typed, not that it fails a run — the shape this file exists to end. So the first
-test drives pytest for real, on a throwaway suite, and asserts the exit code.
+A live test skips itself when it lacks an address or a token, and pytest calls such a run a success.
 """
 
 import subprocess
@@ -25,12 +13,9 @@ _E2E = _ROOT / "tests" / "e2e-py"
 
 
 def _drive(tmp_path: Path, body: str, *flags: str) -> subprocess.CompletedProcess[str]:
-    """Run pytest on a standalone file, loading the REAL plugin module the e2e conftest re-exports.
+    """Run pytest on a file that holds `body`, with the hooks of `tests/e2e-py/require_live.py`.
 
-    Imported rather than reimplemented: a probe that defined its own hooks would pass while the estate
-    had none. Not the whole conftest, because that file also carries a session-scoped cleanup fixture
-    that reaches for a live estate — standing that up to test a flag is the wrong trade, and the
-    conftest's own `__all__` is what keeps the two in step.
+    The `conftest.py` of the live tests is not loaded, because it would look for a running lakehouse.
     """
     (tmp_path / "conftest.py").write_text(
         f"import sys\nsys.path.insert(0, {str(_E2E)!r})\nfrom require_live import pytest_addoption, pytest_sessionfinish\n",
@@ -60,7 +45,6 @@ def test_it_skips() -> None:
 
 
 def test_a_run_that_skipped_fails_under_require_live(tmp_path: Path) -> None:
-    """The gate. Without it the same run is a green, which is what a live drive reported."""
     result = _drive(tmp_path, _SKIPS, "--require-live")
 
     assert result.returncode != 0, f"a live drive skipped a test and still reported success:\n{result.stdout}\n{result.stderr}"
@@ -68,13 +52,6 @@ def test_a_run_that_skipped_fails_under_require_live(tmp_path: Path) -> None:
 
 
 def test_a_clean_run_passes_under_the_flag(tmp_path: Path) -> None:
-    """The other control: a gate that failed every live drive would satisfy the first test and make
-    the target unusable."""
     result = _drive(tmp_path, "def test_it_runs() -> None:\n    assert True\n", "--require-live")
 
     assert result.returncode == 0, f"a fully-passing live drive was refused:\n{result.stdout}\n{result.stderr}"
-
-
-# --------------------------------------------------------------------------- #
-# THE WIRING. The mechanism above is worthless if no target asks for it.
-# --------------------------------------------------------------------------- #

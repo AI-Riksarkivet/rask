@@ -1,12 +1,4 @@
-"""The real catalog and maintenance's worker resources over one control root on moto, asking one in-memory OpenFGA.
-
-For a test whose claim crosses the two services: the catalog writes what a door leaves (a trash record, a grant) and a
-maintenance audit acts on it, through the catalog's own doors (`audited`), on a loop that holds what the worker's start
-holds before it takes a task (`maintenance.runtime.standing`). The catalog acts as alice with OIDC and FGA on: given a real
-OpenFGA store and the loopback Dex, as deployed, alice administering the estate and holding the rungs maintenance's
-doors ask; otherwise once its lifespan has run, over a ``TupleStore`` that holds what the doors write and allows every
-check (``openfga_grants``), for a test whose claim is not who may act.
-"""
+"""The real catalog and maintenance's worker over one control root on moto, for a test whose claim crosses the two."""
 
 import json
 import uuid
@@ -24,6 +16,7 @@ from fastapi.testclient import TestClient
 from catalog.core.config import get_settings as catalog_settings
 from catalog.services.owed_lineage import BusEmitter, LineageWiring
 from catalog.services.owed_publisher import OwedPublisher
+from lakehouse.events.control_emit import ControlEmitter, NoopControlEmitter
 from lakehouse.process.supervision import Supervisor
 from lakehouse.storage.client import S3Client
 from maintenance.core.config import get_settings as maintenance_settings
@@ -37,9 +30,7 @@ from tests.integration.openfga_grants import TupleStore, act_as
 
 @asynccontextmanager
 async def _standing(app: FastAPI) -> AsyncGenerator[None]:
-    """What maintenance's worker stands on, started as its start starts it (`maintenance.worker`): the secret store's
-    login, the object store's session and the pool on the catalog's database under its settings, their loops supervised,
-    stopped on the way out. The pool is kept on ``app.state.database`` for the passes the worker would hand it."""
+    """Hold what maintenance's worker starts before it takes a task, with its database pool on `app.state.database`."""
     async with Supervisor() as loops, standing(app, maintenance_settings(), loops) as stood:
         app.state.database = stood.database
         yield
@@ -47,8 +38,7 @@ async def _standing(app: FastAPI) -> AsyncGenerator[None]:
 
 
 class TwoServices:
-    """The catalog's client, a client whose loop runs on what maintenance's worker stands on, the store behind both,
-    and an S3 client on the control bucket's store."""
+    """The catalog's client, a client on maintenance's loop, the OpenFGA store, and an S3 client on the object store."""
 
     def __init__(self, catalog: TestClient, maintenance: TestClient, store: TupleStore | StoreTuples, s3: S3Client) -> None:
         self.catalog = catalog
@@ -67,13 +57,15 @@ def catalog_and_maintenance(
     openfga_store: Any = None,  # noqa: ANN401 — the root conftest's OpenFgaStore
     dex_issuer: Any = None,  # noqa: ANN401 — the root conftest's DexIssuer
 ) -> Generator[TwoServices]:
-    """The catalog and maintenance's standing resources over a fresh control bucket, with ``env`` over the shared
-    settings and project-less.
+    """The catalog and maintenance over a fresh control bucket, every request signed in as alice.
 
-    ``catalog_control`` replaces the catalog's control emitter. Maintenance holds no OpenFGA client: it
-    asks the catalog's doors, which a test routes to this catalog (`maintenance_vend_doors.catalog_doors`), so they are
-    asked as alice. With ``openfga_store`` and ``dex_issuer`` the catalog decides on that store as deployed, and alice
-    holds the estate's ``admin``, and the ``reclaimer`` and ``reconciler`` rungs those doors ask.
+    Maintenance calls the catalog's doors, so the test routes them to this catalog (`maintenance_vend_doors.catalog_doors`).
+
+    Args:
+        env: Settings over the ones both services share.
+        catalog_control: Replaces the catalog's control emitter.
+        openfga_store: A real store to decide on, given together with `dex_issuer`; alice then holds the estate's
+            `admin`, `reclaimer` and `reconciler`. Without them every check is allowed (`openfga_grants.TupleStore`).
     """
     governed_env: dict[str, str] = {}
     if openfga_store is not None:
@@ -139,20 +131,18 @@ def catalog_and_maintenance(
         maintenance_settings.cache_clear()
 
 
-def audited(maintenance: TestClient) -> dict[str, Any]:
-    """One hourly audit on the loop maintenance's standing resources run on, under its settings, as the worker runs the
-    audit's task (`maintenance.services.tasks.run_task`); the payload it logs."""
+def audited(maintenance: TestClient, *, control: ControlEmitter | None = None) -> dict[str, Any]:
+    """Run maintenance's hourly audit once, as its worker does, and return the payload it logs."""
     from maintenance.services.audit import run_audit
 
     portal = maintenance.portal
     assert portal is not None, "the client was never entered, so what the worker stands on was never started"
-    return portal.call(partial(run_audit, maintenance_settings(), queue=None, database=app_of(maintenance).state.database))
+    database = app_of(maintenance).state.database
+    return portal.call(partial(run_audit, maintenance_settings(), queue=None, control=control or NoopControlEmitter(), database=database))
 
 
 def scanned(maintenance: TestClient) -> dict[str, Any]:
-    """One daily scan on the loop maintenance's standing resources run on, under its settings, as the worker runs the
-    scan's task; the payload it logs."""
-    from lakehouse.events.control_emit import NoopControlEmitter
+    """Run maintenance's daily scan once, as its worker does, and return the payload it logs."""
     from maintenance.services.audit import run_scan
 
     portal = maintenance.portal

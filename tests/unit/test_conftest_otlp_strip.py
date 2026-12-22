@@ -1,25 +1,7 @@
-"""The root conftest must strip the harness's OTLP variables BEFORE collection imports anything.
+"""The root `conftest.py` removes the OTLP variables of the environment before pytest imports any test module.
 
-THE BUG THIS PINS, and it is an ordering bug rather than a logic one. `dagger call test` hung twice
-(abandoned at 22 and 56 minutes) with the worker asleep in `hrtimer_nanosleep`: Dagger injects
-`OTEL_EXPORTER_OTLP_ENDPOINT` for its own telemetry, an app wired at MODULE scope opted in through that
-endpoint alone, and the resulting exporter retried against a collector that rejects application
-metrics, with exponential backoff, for every app any test built.
-
-The root conftest was written to close it and did not, because of the order pytest actually runs in:
-
-    load rootdir conftest  →  COLLECT (imports every test module)  →  run first test
-
-A session-scoped autouse fixture executes at the THIRD step. The exporter is built at the second. So
-the original fixture removed the variable from an environment that had already been read, and the hang
-survived the fix that claimed it.
-
-WHY A SUBPROCESS. The property is about what the environment looks like DURING IMPORT of a module
-collected by pytest, and that moment is already past by the time any test body runs — an in-process
-assertion cannot observe it. So a real pytest is driven in a child process with the variable injected,
-running a generated module that records the environment at its own import time. Reproduction rather
-than argument: this is the same reasoning `tests/unit/test_e2e_collection_gate.py` uses when it shells
-out to `pytest --collect-only`.
+Dagger sets them for itself. An app built while a module is imported would send its telemetry there and hang the run on
+retries. A fixture is too late, because fixtures run after the imports.
 """
 
 import os
@@ -34,9 +16,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-#: A module that records the variable AT IMPORT — the moment a module-scope OTLP exporter would read
-#: it — and asserts on that recording from the test body. Reading it in the body instead would pass
-#: even with the strip back in the too-late fixture, which is precisely the bug.
+#: Reads the variable while it is imported. Read inside the test, it would be gone even if a fixture removed it.
 _PROBE = """
 import os
 SEEN_AT_IMPORT = os.environ.get({var!r})
@@ -52,12 +32,9 @@ def test_the_variable_was_already_gone_when_this_module_was_imported():
 
 @pytest.fixture
 def probe_dir() -> Iterator[Path]:
-    """A scratch directory INSIDE the repo, because that is what makes the root conftest apply.
+    """A directory inside the repository, since pytest loads the root `conftest.py` only for files beneath it.
 
-    pytest collects conftests by walking UP from each argument's directory, so a probe in the usual
-    `tmp_path` (outside the repo) is run with no root conftest at all — the child would pass or fail
-    for reasons having nothing to do with the file under test. The leading dot keeps the directory out
-    of any normal collection (`norecursedirs`), and `testpaths` is an explicit list that never names it.
+    Its name starts with a dot, which keeps it out of every other run.
     """
     path = REPO_ROOT / f".otlp-probe-{os.getpid()}"
     path.mkdir(exist_ok=True)
@@ -73,7 +50,7 @@ def test_the_harness_variable_is_gone_before_a_collected_module_is_imported(var:
     probe.write_text(_PROBE.format(var=var), encoding="utf-8")
 
     result = subprocess.run(
-        # `-c` pins the ROOT config so the root conftest is the one under test.
+        # `-c` names this repository's configuration, so its root `conftest.py` is loaded.
         [sys.executable, "-m", "pytest", "-q", "--no-cov", "-p", "no:cacheprovider", "-c", str(REPO_ROOT / "pyproject.toml"), str(probe)],
         cwd=REPO_ROOT,
         capture_output=True,

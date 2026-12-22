@@ -1,17 +1,7 @@
-"""Read-only maintenance mode must refuse WRITES, not the entire read surface, and no name may read as a read.
+"""A maintenance window refuses writes, serves reads and holds the catalog's timers, which write too.
 
-The Lance Namespace route grammar is `POST /v1/<object>/{id}/<action>`: the spec puts the ACTION in the path, not in the
-verb, so `describe`, `exists`, `count_rows`, `query`, `stats`, `version/list`, `tags/list`, `index/list`,
-`policy/describe` and `access/my-permissions` are all POSTs. A window that refused every POST would make the catalog
-unreadable, which is the outage the window exists to avoid; so a POST is classified by the action of the ROUTE it
-matches, from a READ allowlist. An action nobody has classified, and a request matching no route, are writes.
-
-DELETE, PUT and PATCH are writes whatever they name. A path's last segment can be a name a caller chose
-(`DELETE /management/v1/projects/list`), so the path text never classifies a request: only the route it matches does.
-
-The catalog's timers write too (an erasure release deletes tags and branches, the manifest reclaim deletes versions),
-and they run inside the process, behind no mount. Through a window every timer is held: it claims no window and runs
-nothing, so the first window after the window ends does the work.
+The Lance Namespace serves most reads as POST, so a POST is classified by the action of the route it matches. The path's
+text cannot decide, because its last segment may be a name a caller chose, as in `DELETE /management/v1/projects/list`.
 """
 
 from collections.abc import Generator, Iterator
@@ -26,32 +16,30 @@ from catalog.services.timer_windows import Outcome, Timer
 from tests.app_state import app_of
 
 
-#: Reads served as POST, on both mounts: the spec puts the action in the path, and rask's management doors
-#: follow the same grammar. A read-tier vend is a read (a direct reader's way in); a write-tier vend is not.
+#: Reads on both mounts. A vend at the read tier is one, a vend at the write tier is not.
 READS = [
     ("POST", "/v1/table/pages/describe"),
     ("POST", "/v1/table/pages/count_rows"),
     ("POST", "/management/v1/table/pages/changes"),
     ("POST", "/management/v1/table/pages/credentials?tier=read"),
-    # A read whose path ends in a word the write doors also use: the tag's version is read, never set, here.
+    # Reads a tag's version, though the path ends in a word the write doors use too.
     ("POST", "/v1/table/pages/tags/version"),
     ("POST", "/management/v1/access/list-objects"),
     ("POST", "/management/v1/access/expand"),
     ("GET", "/management/v1/projects"),
 ]
 
-#: Writes on both mounts, which must keep being refused: the spec's `/v1` and rask's `/management/v1`
-#: (LH-446), where erasure, policy, grants and the registries live.
+#: Writes on both mounts.
 WRITES = [
     ("POST", "/v1/table/pages/insert"),
-    # A name holding `?` ([[LH-526]]): the write is classified by the path routing matched, not one cut at the `?`.
+    # A name holding `?`, where a path cut at the `?` would match another route.
     ("POST", "/v1/namespace/describe%3F/create"),
     ("POST", "/management/v1/table/pages/erasure"),
     ("POST", "/management/v1/warehouses"),
     ("POST", "/management/v1/table/pages/credentials?tier=write"),
-    # A reclaim session deletes a trashed table's bytes: its door ends in the vend's word and names no tier.
+    # A reclaim session deletes a trashed table's bytes, though its door ends in the vend's word.
     ("POST", "/management/v1/trash/table/5d0a6c0e-7c1b-4e0a-9f4e-3b1f6f0c2a55/credentials"),
-    # Fail-closed: an action nobody has classified, and a path no route matches, are writes.
+    # An action nobody has classified, and a path no route matches, are refused as writes.
     ("POST", "/v1/table/pages/some_future_operation"),
     # A DELETE of an object named like a read action, and like the vend door at the read tier.
     ("DELETE", "/management/v1/projects/list"),
@@ -61,7 +49,7 @@ WRITES = [
 
 @contextmanager
 def _catalog_in_a_window(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **env: str) -> Generator[TestClient]:
-    """The real catalog app with `LANCE_MAINTENANCE_READ_ONLY=true`, its namespace a local `dir` root, and ``env`` besides."""
+    """The catalog in a maintenance window, with `env` set besides."""
     for name, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": str(tmp_path),
@@ -98,11 +86,14 @@ def test_a_request_that_only_reads_survives_a_maintenance_window(read_only_catal
 @pytest.mark.parametrize(("method", "path"), WRITES)
 def test_a_request_that_writes_is_refused_through_the_window(read_only_catalog: TestClient, method: str, path: str) -> None:
     response = read_only_catalog.request(method, path, json={})
-    assert (response.status_code, response.json().get("code")) == (503, 17), f"{method} {path} writes and must not pass a read-only window: {response.text}"
-    assert response.headers.get("Retry-After"), dict(response.headers)
+    body = response.json()
+    answered = (response.status_code, body.get("code"), body.get("title"), body.get("type"), response.headers.get("Retry-After"))
+    assert answered == (503, 17, "MaintenanceMode", "https://lance.org/problems/maintenance", "60"), (
+        f"{method} {path} writes and must not pass a read-only window: {response.text}"
+    )
 
 
-#: Every catalog timer's period, each set: a timer runs only where git gives it a period.
+#: A period for every catalog timer, since one without a period does not run.
 TIMER_PERIODS = {
     f"LANCE_{timer}_PERIOD_SECONDS": "60"
     for timer in ("EVENTS_RELAY", "ERASURE_RELEASE", "COMMIT_RECONCILE", "MANIFEST_RECLAIM", "DECLARATION_CONVERGE", "OWED_STEPS", "IDEMPOTENCY_EXPIRY")

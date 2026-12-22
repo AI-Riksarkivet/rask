@@ -1,28 +1,14 @@
-"""The catalog's OpenLineage announcements of its writes.
+"""The OpenLineage events that announce the catalog's writes, naming the verified caller who made each one.
 
-The catalog is the only component that knows the *verified* principal on every write, so it is
-the authoritative source of "who created/changed a table". On a table create it emits an
-OpenLineage ``RunEvent`` (output = the table, ``author`` = the token sub, plus a ``lance`` run
-facet naming the operation + version) on the bus's lineage topic, for whatever follows it.
-
-Emission is **inline-awaited and never fails the write**: the write endpoints ``await`` it (NOT a FastAPI
-BackgroundTasks fire-and-forget, which dies with the worker before the event is held anywhere), and it swallows every
-error, since the write is committed when it runs. This module builds the event (:func:`build_write_event`) and holds the
-emit logic every transport shares (:class:`BaseLineageEmitter`); the one transport is
-`catalog.services.owed_lineage.BusEmitter`, which owes each announcement as a row of the catalog's database
-(``rask.events_owed``, ADR 0230 §7) and publishes it over this process's own connection to the bus, so the catalog hands
-no caller's credential to another service. The commit reconcile seals the same event (:func:`seal_write_event`) and
-announces it again by its row (`catalog.api.commit_reconcile`, [[LH-497]]).
-
-A versioned announcement's run id is derived from its commit (:mod:`catalog.core.commit_ids`), and its ``eventTime`` is
-the commit's own time, so the original and a re-announcement of one commit are one event.
+An event is emitted after its write has committed, so a failure to emit is logged and counted and never fails the
+request. Await the emit in the handler: a FastAPI background task dies with the worker before the event is kept anywhere.
 """
 
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
-from typing import Any, Final, Protocol, runtime_checkable
+from typing import Any, Final, Protocol, override, runtime_checkable
 
 import lance
 from pydantic import BaseModel, ConfigDict, InstanceOf, SkipValidation, ValidationError
@@ -64,98 +50,66 @@ from lakehouse.naming import is_safe_project
 
 log = logging.getLogger(__name__)
 
-#: Operation markers carried in the OpenLineage ``rask_lance`` run facet. A follower of the topic and a notifier read
-#: them to tell one operation from another, so the producers and those readers share these contract strings.
+#: The operation names an event carries in its `rask_lance` facet. Consumers outside this repository match on them.
 CREATE_TABLE = "create_table"
 INSERT = "insert"
 MERGE_INSERT = "merge_insert"
 UPDATE = "update"
 DELETE = "delete"
-#: A table drop — recorded as a versionless run on the dataset (it has no version after the drop). The feed
-#: keeps it as a historical provenance record, as a forwarded graph backend keeps the dropped dataset (Marquez
-#: does); the operation names it a drop so a reader can tell it was deleted, not just last-written.
 DROP_TABLE = "drop_table"
-#: A table deregister — detaches the table from the catalog WITHOUT deleting its data. Recorded as a
-#: versionless run (asymmetric with drop, which deletes) so the detach has a provenance marker instead of
-#: leaving the dataset looking like a still-live, never-touched table.
+#: The table left the catalog and its data stands.
 DEREGISTER_TABLE = "deregister_table"
-#: Schema-evolution ops. Each bumps the Lance version; add/alter/drop change the column set, so their event
-#: carries the NEW per-version schema facet, and a reader of the feed or a forwarded graph backend follows the
-#: evolution instead of freezing at create-time. ``update_field_metadata`` / ``update_schema_metadata`` bump the
-#: version without changing columns but still record a versioned write for provenance completeness.
 ADD_COLUMNS = "add_columns"
 ALTER_COLUMNS = "alter_columns"
 DROP_COLUMNS = "drop_columns"
 UPDATE_FIELD_METADATA = "update_field_metadata"
 UPDATE_SCHEMA_METADATA = "update_schema_metadata"
-#: Index lifecycle. Building/dropping an index bumps the Lance version (new manifest) without touching data
-#: or schema; recorded so provenance shows when a scalar/vector index was (re)built or removed.
 CREATE_INDEX = "create_index"
 DROP_INDEX = "drop_index"
-#: A compaction landed: fragments were merged and the table got a new version. Recorded for the same
-#: reason the index ops are — the version moved and an operator asking "what touched this table at
-#: 03:00?" must get an answer — but kept DISTINCT from the data ops on purpose. A compaction changes
-#: no row, so folding it into ``insert``/``update`` would put a content change in the feed where none
-#: happened, and a consumer replaying the writes would see phantom writes on every maintenance pass.
+#: Kept apart from the operations that write rows: a compaction changes none, and a consumer replaying writes skips it.
 COMPACT_TABLE = "compact_table"
-#: Restore moves the table's current version to a prior one — a real version-state change, recorded as a
-#: versioned write at the new (restored) version.
+#: The table's current version went back to an earlier one's contents, as a new version.
 RESTORE_TABLE = "restore_table"
-#: A create or an insert in Overwrite mode that replaced an EXISTING table's contents ([[LH-242]]): a new
-#: version of the same table, its history and grants intact. Distinct from ``create_table`` because no table
-#: came into being, and from ``insert`` because the rows before it are gone from the tip; it carries the standard ``OVERWRITE`` lifecycle state.
+#: A create or insert replaced the rows of an existing table, which keeps its history and grants.
 OVERWRITE_TABLE = "overwrite_table"
-#: Declare reserves a table id with no data yet (versionless); register attaches an existing storage
-#: location. Both are "the table came into existence in this catalog" events, like ``create_table``.
+#: A table id was reserved, with no data yet.
 DECLARE_TABLE = "declare_table"
+#: An existing dataset was attached under a table id.
 REGISTER_TABLE = "register_table"
-#: A table moved to a new name, its uuid, data and grants kept: one DatasetEvent on the new name, whose standard
-#: ``lifecycleStateChange`` is ``RENAME`` with the old name as ``previousIdentifier`` ([[LH-554]]).
 RENAME_TABLE = "rename_table"
-#: A table coming into the catalog or leaving it: versionless markers whose door files them before its act, so the relay
-#: can send one a failure left ([[LH-576]]).
+#: Operations that change a table's place in the catalog and commit no version. Their event is filed before the change, so
+#: one a failure left behind can still be sent.
 LIFECYCLE_MARKERS = frozenset({DROP_TABLE, DEREGISTER_TABLE, DECLARE_TABLE, REGISTER_TABLE, RENAME_TABLE})
 
-#: OpenLineage ``producer`` URI — identifies the software that emitted the event (spec-required,
-#: and what a Marquez-style consumer records as the event source).
-#: A URN, so the producer is named without a host or an owner.
 _PRODUCER = "urn:rask:catalog"
 
 
 class UuidReader(Protocol):
-    """Reads a table's uuid and its namespace's for an event (``catalog.api.dependencies.ObjectUuids``): ``uuid`` when the
-    door resolved the table, else the claim at ``location``, else the table its name names now. Never raises."""
+    """Reads the uuids an event names its table by. Neither method raises."""
 
-    async def table(self, segments: list[str], *, location: str | None = None, uuid: str | None = None) -> DatasetUuids: ...
+    async def table(self, segments: list[str], *, location: str | None = None, uuid: str | None = None) -> DatasetUuids:
+        """The table's uuid and its namespace's: of `uuid` when given, else of the table at `location`, else by name."""
+        ...
 
     async def branch_identifier(self, segments: list[str], branch: str) -> str | None:
-        """The incarnation of the table's ``branch`` now (``tables.versions.branch_identifier``), or ``None``. Never raises."""
+        """The identifier pylance gave the branch that stands now, or `None`."""
         ...
 
 
 class InputPin(BaseModel):
-    """A source dataset an emitted write derives from, with the EXACT version it consumed.
-
-    The API-surface shape (catalog ``segments``, as any ``{id}`` route uses); ``emit_write_event`` resolves
-    it to the canonical lineage/FGA id. A pinned ``version`` becomes a ``DatasetVersionDatasetFacet`` on the
-    input edge — the reproducibility handshake a derived write (a pipeline's merge_insert from ``source@N``)
-    needs so its provenance names the precise input version, not just the dataset.
-    """
+    """A table a write derives from, at the version it read, named as the API names tables."""
 
     segments: list[str]
     version: int
-    #: The branch the version is on, ``None`` for main: a branch numbers its versions apart from main.
+    #: `None` for main. A branch numbers its versions apart from main.
     branch: str | None = None
-    #: The uuid of the table the write's door judged this input as (`catalog.api.authz.write_doors.declared_inputs`), the
-    #: table the commit read: ``None`` where no door judged it (the commit reconcile, which has only the names the
-    #: version's transaction recorded), and the name is resolved when the event is built.
+    #: The uuid the write's door resolved this input to. `None` where no door did, and then the name is resolved when the
+    #: event is built.
     uuid: str | None = None
 
 
 class InputRef(BaseModel):
-    """A resolved input edge for the wire builder: the table's canonical id, pinned version, its branch and its uuids.
-
-    Named in the event's own dataset namespace, the catalog's: an input the catalog names is one of its tables."""
+    """An `InputPin` resolved to the table's canonical id and uuids."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -163,14 +117,12 @@ class InputRef(BaseModel):
     version: int
     branch: str | None = None
     uuids: InstanceOf[DatasetUuids] = DatasetUuids()
-    #: The incarnation of ``branch`` when the event was built ([[LH-413]]): a branch deleted and created again under the
-    #: name restarts its numbering, so ``(table, branch, version)`` names two commits without it.
+    #: Tells the branch from an earlier one of the same name, whose version numbers it repeats.
     branch_identifier: str | None = None
 
 
 async def input_refs(pins: list[InputPin] | None, *, uuids: UuidReader) -> list[InputRef] | None:
-    """``pins`` resolved to the canonical ids FGA keys on and the uuids the edge list keys on, so an edge names the real table:
-    the uuid a door judged an input as where it judged one, so an input renamed or dropped since is still the table read."""
+    """`pins` resolved to canonical ids and uuids, or `None` when there are none."""
     refs = [
         InputRef(
             name=fga_ids.canonical_object_id(pin.segments),
@@ -185,9 +137,10 @@ async def input_refs(pins: list[InputPin] | None, *, uuids: UuidReader) -> list[
 
 
 def run_inputs(run: RunContext | None, *, judged: Mapping[str, RunInput] | None) -> list[InputPin] | None:
-    """The inputs a run names, as the pins a write's event derives from, each by the uuid ``judged`` (uuid to the input
-    its door judged as that table, `catalog.api.authz.write_doors.declared_inputs`) names for its table; ``judged`` is
-    ``None`` where no door judged the run, and each input's name is resolved when the event is built."""
+    """The inputs a run names, as pins.
+
+    `judged` holds, by table uuid, the inputs a door already resolved; `None` where no door did.
+    """
     if run is None or not run.inputs:
         return None
     by_name = {tuple(entry.table): table_uuid for table_uuid, entry in (judged or {}).items()}
@@ -195,46 +148,20 @@ def run_inputs(run: RunContext | None, *, judged: Mapping[str, RunInput] | None)
 
 
 def _input_dataset(ref: InputRef, *, namespace: str) -> InputDataset:
-    """An OpenLineage INPUT dataset under the catalog's dataset ``namespace``, carrying the standard
-    ``DatasetVersionDatasetFacet`` of the version it read, and rask's ``rask_lance`` facet naming the branch that version
-    is on, its incarnation and the uuids of its table."""
     lance = dataset_lance_facet(_PRODUCER, ref.uuids, ref=ref.branch, branch_identifier=(ref.branch_identifier or None) if ref.branch is not None else None)
     return InputDataset(namespace=namespace, name=ref.name, facets=facet_bag({"version": version_facet(_PRODUCER, ref.version), LANCE_FACET: lance}))
 
 
 def _is_ddl(operation: str) -> bool:
-    """Whether this operation CHANGED THE TABLE'S DEFINITION rather than its rows.
-
-    Read off `_LIFECYCLE_BY_OPERATION` rather than restated: that map already answers "is this DDL" for
-    the standard lifecycle facet, and a second list is a second place for a new operation to be
-    forgotten — it would keep emitting a run, and the phantom it mints is invisible until someone
-    counts the feed's runs.
-
-    ``OVERWRITE`` is not DDL here: an overwrite committed rows at a version, and only a run's output names
-    the version a write made (``docs/COMMIT-EVENTS.md``). A create that committed rows is the same case, but
-    the operation alone cannot say so: :func:`build_write_event` reads ``commits_rows`` for it.
-    """
+    """Whether the operation changes the table's definition. An overwrite does not count: it commits rows."""
     state = lifecycle_state(operation)
     return state is not None and state != "OVERWRITE"
 
 
 def _as_dataset_event(write: _Write, *, event_time: str) -> DatasetEvent:
-    """The same write, shaped as the spec's ``DatasetEvent``: no run, no job, no event type.
+    """The write as a `DatasetEvent`, which has no run.
 
-    THE RUN FACETS MOVE ONTO THE DATASET, they are not dropped. `author` and `lance` are rask's OWN
-    custom facets rather than spec-typed run facets, and two readers depend on them: the ingest
-    authorizer takes `rask_author.sub` (and refuses the standard `ownership` facet, so there is nowhere else
-    for it to go) and `rask_lance.operation` (the relation the change needs, and whether it is a drop), and
-    a notifier takes `rask_author.sub`, `rask_lance.project`, `rask_lance.originator` and `rask_lance.operation`. Leaving them on
-    a run that no longer exists would silently unauthor every DDL change and silence the person it
-    belongs to.
-
-    `processingEngine` DOES NOT MOVE, and the omission is the spec rather than an oversight:
-    `ProcessingEngineRunFacet` is typed for a run, and this event has none. Nothing is lost that a
-    reader can act on — the `catalog` facet already names who governs this table, and for a DDL change
-    the engine is always the catalog committing in-process.
-
-    The dataset's `rask_lance` facet is the run's joined with the dataset's own, which names the table's uuids (ADR 0173 §10).
+    The author and `rask_lance` facets go on the dataset, because a notifier reads whom to tell from them.
     """
     facets = {
         **_output_facets_of(write),
@@ -273,33 +200,13 @@ def build_write_event(
     uuids: DatasetUuids | None = None,
     renamed_from: str | None = None,
 ) -> dict[str, Any]:
-    """Build the OpenLineage ``RunEvent`` (wire JSON) for any catalog write to a table.
+    """The OpenLineage event of a catalog write, as wire JSON.
 
-    ``table_id`` is the catalog's canonical id (e.g. ``alpha$bronze$images``), the lineage ``Dataset`` name a caller of
-    the doors reads, under ``namespace``, the catalog's dataset namespace (``lance-namespace://<host><prefix>``,
-    :data:`lakehouse.naming.CATALOG_DATASET_SCHEME`, [[LH-553]]), which every input is named under too; the table's
-    identity across a rename is the uuid ``uuids`` carries in the output's ``rask_lance`` facet, which its OpenFGA object
-    (``table:<uuid>``) names (ADR 0173 §8, §10). ``operation`` is the catalog op (``create_table`` / ``insert`` /
-    ``merge_insert`` / ``update`` / ``delete``). ``version`` is the Lance version the write produced; when it is ``None``
-    (e.g. an insert whose response carries no version) the standard version facet is omitted so the
-    event records the run without asserting a version. ``run_id`` / ``event_time`` are injected
-    so the builder is pure and deterministically testable.
+    It is a `DatasetEvent` for a change of the table's definition with no rows and no inputs, else a `RunEvent`.
 
-    ``inputs`` names the tables this write is DERIVED FROM, each at the version it read. Default ``None`` → no input
-    edge, the normal case for a fresh write.
-
-    ``run`` is the run the writer named (:mod:`catalog.core.run_context`): the standard ``parent`` run facet, so a graph
-    backend files this commit's run under the writer's ([[LH-554]]). ``run_id`` is this event's own id, the catalog's.
-
-    ``renamed_from`` is the canonical id a rename moved the table from, the lifecycle facet's ``previousIdentifier``
-    under the same dataset ``namespace``.
-
-    ``commits_rows`` says the commit added rows ([[LH-492]]): a table's first version can, through the catalog's
-    ``create`` door or a stock client's ``version/create``. Such a create is announced as a run whose output names
-    the version and whose author is the caller, as an Overwrite is, because only a run's output carries a write.
-
-    ``uuids`` are the table's and its namespace's (ADR 0173 §10): the output's ``rask_lance`` facet carries them beside its
-    name, as each input's carries its own, so lineage keys the table by what a rename keeps.
+    `table_id` is the canonical id, such as `alpha$bronze$images`, and `namespace` the catalog's dataset namespace
+    (`lance-namespace://<host><prefix>`), which the inputs are named under too. `run_id` is this event's own id; the run
+    the writer named is `run`, which becomes its parent. `EmitFields` says what the other optional arguments are.
     """
     write = _Write(
         table_id=table_id,
@@ -320,11 +227,7 @@ def build_write_event(
         uuids=uuids,
         renamed_from=renamed_from,
     )
-    # A DDL change that DERIVED the table from another one keeps its run, and the spec is why: a
-    # `DatasetEvent` has only `dataset` — no `inputs` — and a graph backend builds every edge from a run's
-    # inputs, so moving it would sever the edge its run declared.
-    # A definition change that committed rows keeps its run for the same reason an Overwrite
-    # does: those rows are a write at this version, and a follower acting on writes reads them off a run.
+    # A `DatasetEvent` has no inputs, and a follower reads writes of rows off runs only.
     if _is_ddl(operation) and not inputs and not commits_rows:
         return wire(_as_dataset_event(write, event_time=event_time))
     output = OutputDataset(
@@ -338,9 +241,7 @@ def build_write_event(
         producer=_PRODUCER,
         schema_url=RUN_EVENT_SCHEMA_URL,
         run=Run(run_id=run_id, facets=facet_bag(_run_facets_of(write))),
-        # Job identity is per-TABLE (``<operation>.<table_id>``), not the bare op — else every table's
-        # writes lump into one job (``insert``) whose output set spans every table, in the feed and in a
-        # forwarded graph backend. Per-table keeps a job's output set scoped to the one table it wrote.
+        # The table is in the job's name, or one job `insert` would have every table as its output.
         job=Job(namespace=job_namespace, name=f"{operation}.{table_id}"),
         inputs=[_input_dataset(ref, namespace=namespace) for ref in (inputs or [])],
         outputs=[output],
@@ -349,7 +250,7 @@ def build_write_event(
 
 
 class _Write(BaseModel):
-    """A catalog write as its event describes it: the arguments of :func:`build_write_event` both builders read."""
+    """The arguments of `build_write_event` that both event shapes read."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -373,38 +274,14 @@ class _Write(BaseModel):
 
 
 def _run_lance_of(write: _Write, *, uuids: DatasetUuids | None = None) -> RaskLanceFacet:
-    """The ``rask_lance`` facet of a catalog write's run: the operation, the version and ref it committed, the tenant and
-    the person a service wrote for; with ``uuids`` when it rides a DatasetEvent's dataset, which has no run to ride."""
+    """The `rask_lance` facet of the write.
+
+    `uuids` is given when the facet goes on a dataset. The project is what a notifier finds a project's watchers by. The
+    originator is the person a service wrote for, and grants nothing.
+    """
     branch, branch_identifier, project, originator = write.branch, write.branch_identifier, write.project, write.originator
-    # THE REF THE WRITE LANDED ON, because the version alone does not identify a snapshot. A branch is a
-    # whole parallel dataset under `tree/<name>/` with its OWN version sequence
-    # (`core/namespace.py::open_resolved_dataset`), so one number names two different states. Measured on the
-    # installed pylance: main at v2, a branch write gives branch v3, a later main write gives main v3 —
-    # same dataset, same number, different contents. The edge list records the ref beside the version
-    # (`out_branch`), so `(table, ref, version)` names one commit.
-    #
-    # ABSENT for main rather than the literal "main": every historical write carries no ref, so a literal
-    # would make them all look like a different one, and a consumer asking "was this a branch write?" by
-    # testing presence would get yes for everything.
-    #
-    # WHICH INCARNATION of that ref rides beside it. A deleted and recreated branch restarts its numbering, so
-    # `(table, ref, N)` names two different commits; pylance 12 records a fresh `branch_identifier`
-    # UUID for each create, and it differs across a delete-and-recreate in the same second while
-    # `parentVersion` and `createAt` are identical (measured on 12.0.0). Main has no identifier.
-    #
-    # THE TENANT, and it is WATCH targeting's only key. A notifier reads
-    # `run.facets.rask_lance.project` and its fan-out skips the
-    # watcher loop ENTIRELY when it is absent — so while this facet carried only operation/version,
-    # every catalog-authored event in the estate reached zero watchers. Not a broken watch: a
-    # producer that never named the tenant the watch is keyed on.
-    #
-    # GUARDED, and OMITTED rather than sanitized when it fails. `is_safe_project` is the check, because
-    # a value outside the path-safe shape must never become a lineage-name qualifier. Omitting is the
-    # safe direction — a project-less run reaches its author and no watchers, whereas a coerced one
-    # could reach the WRONG tenant's watchers, which is a disclosure rather than a miss.
-    #
-    # THE ORIGINATOR: `enforce_author` overwrites `author` with the authenticating service's sub, so a service-made
-    # write can only name its human here. Targeting only — it authorizes nothing.
+    # A main write names no ref, so a consumer tells a branch write by the ref being there. A project that is not
+    # path-safe is left out: a corrected one could name another tenant, whose watchers would then be told.
     return lance_facet(
         _PRODUCER,
         operation=write.operation,
@@ -418,14 +295,7 @@ def _run_lance_of(write: _Write, *, uuids: DatasetUuids | None = None) -> RaskLa
 
 
 def _run_facets_of(write: _Write) -> dict[str, BaseFacet | None]:
-    """The run facets of a catalog write's event: the ``rask_lance`` facet, the engine, the parent run and the author."""
     run, author = write.run, write.author
-    # WHICH ENGINE WROTE THIS, in the field a non-rask consumer reads. The catalog commits through
-    # pylance in-process while a user's pipeline writes through whatever engine it runs, so "what produced
-    # this table" has more than one answer and, without this facet, no way for a forwarded graph backend
-    # to tell them apart. Stamped
-    # beside `lance` rather than inside it: `rask_lance.operation` is rask's own vocabulary and opaque to
-    # anyone else, and the engine is exactly the part that is not rask-specific.
     return {
         LANCE_FACET: _run_lance_of(write),
         "processing_engine": processing_engine_facet(_PRODUCER, name="lance", version=lance.__version__),
@@ -435,119 +305,72 @@ def _run_facets_of(write: _Write) -> dict[str, BaseFacet | None]:
 
 
 def _output_facets_of(write: _Write) -> dict[str, BaseFacet | None]:
-    """The facets of a catalog write's output dataset, the table under its canonical id, but its ``rask_lance`` facet."""
+    """The facets of the table written, without its `rask_lance` facet."""
     namespace, version, operation, job_namespace = write.namespace, write.version, write.operation, write.job_namespace
     source_uri, schema_fields, catalog_impl, warehouse_uri = write.source_uri, write.schema_fields, write.catalog_impl, write.warehouse_uri
     renamed_from = write.renamed_from
     facets: dict[str, BaseFacet | None] = {}
     if version is not None:
-        # Standard version facet → the edges this write asserts carry the Lance version, read from
-        # `outputs[].facets.version.datasetVersion`; without it the edge is versionless (#20).
         facets["version"] = version_facet(_PRODUCER, version)
     if source_uri:
-        # Standard dataSource facet → the physical Lance URI, where a graph backend the feed is forwarded to records the
-        # dataset lives.
         facets["dataSource"] = datasource_facet(_PRODUCER, source_uri)
-        # The same location as the IDENTIFIER an engine reading the table by it names (`s3://<bucket>` and the key), so a
-        # graph backend joins that engine's events to this table's ([[LH-553]]; Marquez keys a dataset by every symlink it
-        # was first seen under, `DatasetSymlinkDao`, 0.51.1). Absent where the door names no location: a drop or a
-        # deregister ends the table, and its location's symlink was laid by the event that made it.
+        # An engine that reads the table by its location names it so; the symlink joins that engine's events to this table's.
         facets[SYMLINKS_FACET] = symlinks_facet(_PRODUCER, location=source_uri)
-    # WHAT THIS DID TO THE DATASET, in the spec's own six-value vocabulary. `rask_lance.operation` already
-    # carries rask's more specific name and stays — this is the half a standard consumer can read, and
-    # without it a create, a drop and an alter are one event with a different opaque string. Empty for
-    # a DATA operation, deliberately: see `lifecycle_facet`.
     facets["lifecycleStateChange"] = lifecycle_facet(_PRODUCER, operation, renamed_from=(namespace, renamed_from) if renamed_from is not None else None)
     if schema_fields:
-        # Standard schema facet → the per-version column schema (blob/vector-aware) (#24), so a
-        # catalog-written table carries its real columns in the feed and in a forwarded graph backend.
-        # Built by the SHARED lakehouse.events.openlineage helper — one spec version across all emitters.
         facets["schema"] = schema_facet(_PRODUCER, schema_fields)
-    # WHICH CATALOG GOVERNS THIS, so two estates writing `bronze$events` are not one dataset in a shared
-    # graph backend. `job_namespace` is reused as the catalog's NAME rather than taking a second parameter:
-    # it is already this catalog's identity on every event it emits, and a separate value could drift
-    # into the facet and the job disagreeing about who is speaking.
     facets["catalog"] = catalog_facet(_PRODUCER, impl=catalog_impl, name=job_namespace, warehouse_uri=warehouse_uri)
-    # WHAT KIND of thing this is. Unconditionally TABLE: this builder serves CATALOG writes, and the
-    # catalog writes governed Lance tables and nothing else — an external source reaches the feed as
-    # an INPUT ref, never as something this event wrote.
     facets["datasetType"] = table_type_facet(_PRODUCER)
     return facets
 
 
-#: How the emitter learns which TENANT a write belongs to, given the warehouse the table's name begins with ([[LH-593]]).
-#:
-#: A callable rather than a registry import, for the reason every other seam in this estate is one: the
-#: builder stays pure and testable, and a deployment with no warehouse registry supplies nothing rather
-#: than a stub that lies. Wired once in `main.py`, as one read of the warehouse's record.
-#:
-#: IT CANNOT BE A STRING RULE. A warehouse id is chosen by its project's admin and `CONTROL_ID_PATTERN` allows `-` inside
-#: it, so `acme-bronze` may be project `acme`'s warehouse or project `acme-bronze`'s, and guessing wrong notifies the wrong
-#: tenant's watchers. The warehouse's record is the only sound answer.
+#: Reads the project that owns the warehouse with this id. Never derive it from the id: `acme-bronze` may belong to project
+#: `acme` or to project `acme-bronze`, and a wrong guess tells another tenant's watchers.
 type ProjectResolver = Callable[[str], Awaitable[str | None]]
 
 
 class EmitFields(BaseModel):
-    """The OPTIONAL metadata every emit accepts, declared ONCE (CAT-CORE-07).
-
-    All eight emitter methods (the Protocol's two, and ``OriginatorBoundEmitter``'s, ``NoopEmitter``'s and
-    ``BaseLineageEmitter``'s pairs) take this one model as ``fields`` rather than restating its members, because a copy
-    that misses a keyword does not fail to type: it silently DROPS the field. ``originator`` names the person a service
-    wrote FOR, so dropping it puts the row in the wrong inbox. A forwarding layer hands the model on whole.
-
-    The REQUIRED arguments (``table_id``, ``namespace``, ``author``, ``version``, and ``operation`` on
-    the write side) stay explicit: they differ between ``emit_create`` and ``emit_write``, and a
-    required member of an all-optional bundle would be an optional one.
-
-    The tenant is no field here: the emitter resolves it from the warehouse the table's name begins with in ``emit_write``,
-    so an event names the project the warehouse's record names and no other.
-    """
+    """What an emit may carry beside its required arguments. A wrapping emitter passes it on whole, so none is lost."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: When the commit was made (``tables.versions.CommitReadback.committed_at``), the event's ``eventTime``; now when unknown.
+    #: When the commit was made; the time of the emit when unknown.
     event_time: str | None = None
-    #: The physical Lance URI → the standard ``dataSource`` facet.
+    #: The table's storage location.
     source_uri: str | None = None
-    #: The per-version column schema → the standard ``schema`` facet (#24).
     schema_fields: SchemaFields | None = None
-    #: The version-pinned source dataset(s) this write DERIVES FROM.
+    #: The tables the write derives from.
     inputs: list[InstanceOf[InputRef]] | None = None
-    #: The run the writer named, the event's standard ``parent`` run.
+    #: The run the writer named.
     run: InstanceOf[RunContext] | None = None
-    #: The person a SERVICE made this write for, when ``author`` is the service.
+    #: The person a service made this write for, when `author` is the service.
     originator: str | None = None
-    #: The Lance REF the write committed to (``None`` = main). Absent for main rather than the literal
-    #: "main": every historical write carries none, so a literal would make them all read as a different
-    #: ref, and a consumer testing PRESENCE would answer "was this a branch write?" with yes for every one.
+    #: The branch written; `None` for main, never `"main"`.
     branch: str | None = None
-    #: The incarnation of ``branch`` the write committed to (pylance's ``branch_identifier``): a recreated
-    #: branch restarts its version numbering, so the ref and version alone name two commits.
+    #: Tells the branch from an earlier one of the same name, whose version numbers it repeats.
     branch_identifier: str | None = None
-    #: Whether the commit added rows, which makes a create a write (:func:`build_write_event`).
+    #: Whether the commit added rows, which a create may.
     commits_rows: bool = False
-    #: The uuid of the transaction the commit recorded (``tables.versions.CommitReadback.transaction_uuid``), which the
-    #: run id is derived from with the version (:func:`commit_ids.commit_run_id`); ``None`` when unread.
+    #: The uuid of the commit's Lance transaction, which the run id is derived from; `None` when it was not read.
     transaction_uuid: str | None = None
-    #: The table's and its namespace's uuids (ADR 0173 §10), which the output names beside its name.
     uuids: InstanceOf[DatasetUuids] | None = None
-    #: The canonical id a rename moved the table from, the lifecycle facet's ``previousIdentifier``.
+    #: The canonical id a rename moved the table from.
     renamed_from: str | None = None
-    #: Whether this request committed the version the event names. One that did not (an ExistOk create that kept a
-    #: standing table) records no provenance: the version's own commit holds its row.
+    #: Whether this request committed the version. When it did not, as in an ExistOk create of a table that stands, no
+    #: provenance is recorded.
     committed: bool = True
 
 
-#: An emit that carries none of the optional metadata.
 NO_FIELDS: Final = EmitFields()
 
 
 def provenance_commit(*, table_id: str, author: str | None, version: int | None, operation: str, fields: EmitFields) -> Commit | None:
-    """The commit an announcement of a write names, as the catalog keeps its provenance (ADR 0231), from the fields its
-    event is built from; ``None`` where the event names no version or no table uuid, which no commit is keyed by, or a
-    version this request did not commit.
+    """The provenance record of an announced write.
 
-    An input whose table records no uuid is left out: provenance names tables by what a rename keeps.
+    An input whose table has no uuid is left out.
+
+    Returns:
+        `None` when the write has no version or no table uuid, or this request did not commit the version.
     """
     table_uuid = fields.uuids.table_uuid if fields.uuids is not None else None
     if version is None or not table_uuid or not fields.committed:
@@ -576,17 +399,18 @@ def provenance_commit(*, table_id: str, author: str | None, version: int | None,
 
 
 class UnsignedMarkerError(Exception):
-    """An event the catalog would publish unsigned while it signs (one naming no author), asked to be sealed for a row of
-    events owed: the relay publishes only a row it can verify as the catalog's own, so such an event is sent as it always
-    was, after its change, and never filed."""
+    """An event with no author was asked to be sealed by a catalog that signs its events.
+
+    It cannot be stored and sent later either, because only a stored event that is signed is ever sent.
+    """
 
 
 @runtime_checkable
 class LineageEmitter(Protocol):
-    """Announces the catalog's writes on the lineage topic (best-effort)."""
+    """Announces the catalog's writes. The `emit_*` methods never raise for an event they could not send."""
 
     async def project_for(self, warehouse_id: str) -> str | None:
-        """The tenant owning warehouse ``warehouse_id``, or ``None`` when it cannot be resolved."""
+        """The project that owns the warehouse, or `None` when it cannot be read."""
         ...
 
     async def emit_create(
@@ -620,46 +444,29 @@ class LineageEmitter(Protocol):
         operation: str,
         fields: EmitFields = NO_FIELDS,
     ) -> CloudEvent | None:
-        """The event :meth:`emit_write` would publish, signed and enveloped as the bus carries it and published nowhere;
-        ``None`` where it goes unannounced. What a door files before its change (`catalog.api.announcing`).
+        """The event `emit_write` would send, signed and in its envelope; `None` when emitting is off.
 
         Raises:
-            UnsignedMarkerError: The catalog signs and would leave the event unsigned (it names no author).
-            SigningKeyUnavailableError: The catalog signs and does not hold its key.
-            CanonError: The event has no canonical form.
+            UnsignedMarkerError: The catalog signs its events and this one names no author.
+            SigningKeyUnavailableError: The catalog signs its events and does not hold its key.
+            CanonError: The event has no canonical form to sign.
         """
         ...
 
 
 class OriginatorBoundEmitter(BaseModel):
-    """One request's ORIGINATOR claim bound to the app-scoped emitter.
+    """The app's emitter for one request, naming the person a service writes for.
 
-    `enforce_author` overwrites `author` with the authenticating service's sub, so a write a service
-    makes FOR a person can only name that person through `rask_lance.originator`. Every layer below already
-    carried the field; nothing above could set it, which made the capability unreachable from any door.
-
-    A wrapper rather than a field on the emitter, because the two have different lifetimes: the emitter
-    is built ONCE in the lifespan and shared by every concurrent request, so a claim stored on it would
-    ride onto a different caller's event — a row in the wrong person's inbox, which is worse than the
-    silence. Frozen so that is not merely a convention. The transport stays shared; only the
-    binding is per-request.
-
-    An explicitly passed `originator` still wins: a producer that resolved a better answer than the
-    header is not overruled by the door.
+    An `originator` in the call's own fields wins. Never set it on the inner emitter: every request shares that one, so
+    the event of another caller would name this person.
     """
 
-    # `arbitrary_types_allowed` for `inner`: the emitter is a live collaborator, shared as the very object the app holds.
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     inner: SkipValidation[LineageEmitter]
     originator: str | None
 
     def _bind(self, fields: EmitFields) -> EmitFields:
-        """This request's ORIGINATOR claim, applied only where the producer supplied none.
-
-        An explicitly passed ``originator`` still wins: a producer that resolved a better answer than
-        the header is not overruled by the door.
-        """
         return fields.model_copy(update={"originator": fields.originator or self.originator})
 
     async def project_for(self, warehouse_id: str) -> str | None:
@@ -703,12 +510,14 @@ class OriginatorBoundEmitter(BaseModel):
         )
 
 
-class NoopEmitter:
-    """The emitter used when lineage emission is disabled — does nothing."""
+class NoopEmitter(LineageEmitter):
+    """The emitter of a catalog with lineage events turned off."""
 
+    @override
     async def project_for(self, warehouse_id: str) -> str | None:
         return None
 
+    @override
     async def emit_create(
         self,
         *,
@@ -720,6 +529,7 @@ class NoopEmitter:
     ) -> None:
         return None
 
+    @override
     async def emit_write(
         self,
         *,
@@ -732,6 +542,7 @@ class NoopEmitter:
     ) -> None:
         return None
 
+    @override
     async def seal_write(
         self,
         *,
@@ -746,44 +557,27 @@ class NoopEmitter:
 
 
 class BaseLineageEmitter:
-    """Shared emit logic; a subclass implements only the transport (``_send``) and the envelope it seals an event in
-    (``_sealed``), as `catalog.services.owed_lineage.BusEmitter` does.
-
-    ``emit_create`` is ``emit_write`` with ``operation=create_table``; ``emit_write`` builds the standard
-    OpenLineage RunEvent (identical for every transport) and hands it to ``_send``, which swallows every failure, so
-    nothing after a commit breaks the catalog write."""
+    """Builds the events. A subclass sends one in `_send`, which must not raise, and signs and wraps one in `_sealed`."""
 
     _job_namespace: str
-    #: The namespace every dataset this catalog names is under: its endpoint (:data:`lakehouse.naming.CATALOG_DATASET_SCHEME`,
-    #: [[LH-553]]), required of every transport so no wiring falls back to a name another estate holds too.
+    #: The namespace every dataset of this catalog is named under. It has no default, which another catalog would share.
     _dataset_namespace: str
-    #: Set by `make_emitter`; absent in the hand-constructed emitters the tests build, which is why it
-    #: carries a class-level default rather than being required in every `__init__`.
     _project_resolver: ProjectResolver | None = None
-    #: The catalog's self-description for the standard `catalog` facet ([[LIN-002]]), set the same way
-    #: and for the same reason. Empty renders NO facet rather than a blank one, which is what keeps an
-    #: emitter built without them honest instead of claiming an unnamed catalog.
+    #: What the event's `catalog` facet says of this catalog. Empty leaves the facet out.
     _catalog_impl: str = ""
     _warehouse_uri: str = ""
-    #: The key every versioned announcement's run id is derived under (`catalog.core.commit_ids`). Set by `make_emitter`;
-    #: an emitter built without one derives under the empty key, as a stack with no secret store does.
+    #: Holds the key run ids are derived under; `None` derives them under the empty key.
     _commit_ids: CommitIds | None = None
-    #: What this emitter counts of the events it did not get onto the bus.
+    #: Counts the events that were not sent.
     _undelivered: Undelivered
 
     async def project_for(self, warehouse_id: str) -> str | None:
-        """Resolve the tenant, swallowing failure. BEST-EFFORT LIKE THE EMIT ITSELF: this runs on a
-        committed write, and a registry blip must cost the watchers their notification, never the
-        caller their request. `None` emits the event to its author alone.
-
-        A failure is logged at WARNING with its cause: the event goes out naming no `rask_lance.project`, which reaches
-        none of the project's watchers, and coverage is decided here at the producer, where nothing downstream can
-        tell the miss from a warehouse that has no tenant."""
+        """The project that owns the warehouse. A failed read is logged and answers `None`: then only the author is told."""
         if self._project_resolver is None or not warehouse_id:
             return None
         try:
             return await self._project_resolver(warehouse_id)
-        except Exception as exc:  # noqa: BLE001 — the committed write is answered whatever the registry says
+        except Exception as exc:  # noqa: BLE001 — the write has committed and must be answered
             log.warning("lineage_project_unresolved", extra={"warehouse": warehouse_id, "error": str(exc)[:300]})
             return None
 
@@ -796,9 +590,6 @@ class BaseLineageEmitter:
         version: int,
         fields: EmitFields = NO_FIELDS,
     ) -> None:
-        # The whole optional bundle rides through verbatim: a create can DERIVE FROM a version-pinned
-        # source (a client's publish, a job's first write) and carry producer run facets, the
-        # same metadata merge_insert accepts, and the bundle is named rather than restated so no field is dropped here.
         await self.emit_write(table_id=table_id, namespace=namespace, author=author, version=version, operation=CREATE_TABLE, fields=fields)
 
     async def emit_write(
@@ -814,14 +605,12 @@ class BaseLineageEmitter:
         try:
             event = await self._built(table_id=table_id, namespace=namespace, author=author, version=version, operation=operation, fields=fields)
         except SigningKeyUnavailableError as exc:
-            # The gate (`catalog.api.signing_gate`) refuses the write before its commit while the key is missing, so only a
-            # key lost between the gate and here reaches this; the reconciler announces the commit once the key is back.
+            # `catalog.api.signing_gate` refuses writes while the key is missing, so it was lost during this one. The commit
+            # reconcile announces the write once the key is back.
             self._undelivered.withheld("derive")
             log.warning("lineage_emit_withheld_underived", extra={"operation": operation, "table": table_id, "error": str(exc)})
             return
         except ValidationError as exc:
-            # A value the event's schema refuses (an empty author, a ref with no name) is a lost announcement, counted and
-            # logged, and never a failed request: this runs after the commit.
             self._undelivered.withheld("unbuilt")
             log.error("lineage_emit_unbuilt", extra={"operation": operation, "table": table_id, "error": str(exc)[:300]}, exc_info=exc)
             return
@@ -855,10 +644,6 @@ class BaseLineageEmitter:
         Raises:
             SigningKeyUnavailableError: Its run id is derived under a key the catalog does not hold.
         """
-        # THE EVENT'S TENANT, resolved once, here, the one place every catalog emit passes through: a tenant owns a
-        # warehouse, so the key is the
-        # warehouse the table's name begins with however deep the table lies ([[LH-573]], [[LH-593]]). Best-effort: this
-        # runs on a committed write, so an unresolvable tenant costs a notification, not a request.
         project = await self.project_for(warehouse_of(namespace))
         return build_write_event(
             table_id=table_id,
@@ -885,13 +670,13 @@ class BaseLineageEmitter:
         )
 
     def _run_id(self, version: int | None, operation: str, fields: EmitFields) -> str:
-        """The event's run id, for a version of a table the catalog minted a uuid for: derived from the commit, so every
-        announcement of one commit is one run ([[LH-497]]). A table's lifecycle marker
-        (a drop, a declare) whose door fixed its time when it filed the announcement is derived from that time, so the
-        door's announcement and the relay's are one run ([[LH-576]]). A fresh id for any other versionless event.
+        """The event's run id.
+
+        It is derived from the commit, or for a lifecycle marker from the time its door filed it, so an event sent twice
+        names one run. Any other event gets a fresh id.
 
         Raises:
-            SigningKeyUnavailableError: The catalog reads its key from the store and does not hold it.
+            SigningKeyUnavailableError: The catalog does not hold the key it derives ids under.
         """
         uuids = fields.uuids
         table_uuid = uuids.table_uuid if uuids is not None else None
@@ -899,12 +684,9 @@ class BaseLineageEmitter:
         if version is None and table_uuid and event_time and operation in LIFECYCLE_MARKERS:
             return lifecycle_run_id((self._commit_ids or UnkeyedCommitIds()).key(), table_uuid=table_uuid, operation=operation, announced_at=event_time)
         if version is None or not table_uuid or not fields.transaction_uuid:
-            # Time-ordered (UUIDv7), as the OpenLineage client mints a run id. A version whose transaction was not read
-            # (a read-back that failed, or a create whose response named no version, so nothing was read at one) cannot
-            # be told from another commit that held its number, so it is given no derived id: a derived one could be a
-            # discarded commit's after a restore. Its announcement's row records the commit, so the reconcile announces
-            # it no second time; should that record be lost, the reconcile's announcement carries the derived id, a
-            # second one (docs/COMMIT-EVENTS.md § Run ids across releases), which this warning names.
+            # Without its transaction a version cannot be told from another commit that held its number, so no id is derived.
+            # If the commit reconcile announces it again, that event has another run id (docs/COMMIT-EVENTS.md § Run ids
+            # across releases).
             if version is not None and table_uuid:
                 log.warning("run_id_not_derived", extra={"table_uuid": table_uuid, "version": version, "branch": fields.branch})
             return str(uuid.uuid7())
@@ -944,28 +726,11 @@ async def emit_write_event(
     event_time: str | None = None,
     transaction_uuid: str | None = None,
 ) -> None:
-    """Publish a best-effort lineage event for a catalog mutation, awaited INLINE in the handler.
+    """Announce a committed write to the table `segments` names. `EmitFields` says what each optional argument is.
 
-    Awaited (not queued via FastAPI ``BackgroundTasks``) so the event reaches the durable JetStream
-    transport BEFORE the response returns — ``BackgroundTasks`` have no retry and die with the worker
-    (fastapi anti-pattern). ``emit_write`` is best-effort (it swallows a publish failure), so awaiting it
-    never fails the catalog write; JetStream message-durability + the feed's insert-only merge on its key
-    give at-least-once delivery that lands one row. ``version=None`` records the run without a version.
-    ``source_uri`` attaches the standard dataSource facet (the physical storage URI) — passed by ops that
-    (re)attach a location, e.g. ``register``/``declare``.
-    ``inputs`` names the source dataset(s) this write is DERIVED FROM, each optionally version-pinned (a pipeline's write
-    passes the inputs its run names); ``run`` is that run, the event's ``parent``.
-    ``commits_rows`` says the commit added rows, which makes a create a write (:func:`build_write_event`).
-    ``event_time`` is when the commit was made, the event's ``eventTime``; a versioned event's run id is derived from
-    the commit, ``transaction_uuid`` being its transaction's (:mod:`catalog.core.commit_ids`).
-    Names come from ``fga_ids.canonical_object_id``, so the lineage Dataset is named as the catalog names the table.
-
-    ``uuids`` reads the table's uuid and its namespace's, which the event names beside the names (ADR 0173 §10), and each
-    input's. A door that proved its table's row before acting passes the uuid it proved as ``known``: a door whose act ends
-    the table, and every write through ``lineage_deps.emit_measured_write``, whose row a deregister or a register at the
-    location may have replaced since. Otherwise the claim at ``source_uri``, the location the door acted on, names the
-    table, so a rename landing since cannot lend the event another table's uuid; a door that names no location reads the
-    claim of the table its name names now.
+    `known` holds the table's uuids when the door resolved them before it acted. Pass it for a write that ends the table,
+    or whose table may have been replaced since. Without it `uuids` reads them, by `source_uri` when that is given,
+    because the name may belong to another table by now.
     """
     written = WrittenCommit(
         segments=segments,
@@ -988,8 +753,7 @@ async def emit_write_event(
 
 
 class WrittenCommit(BaseModel):
-    """A commit as its announcement names it (:func:`emit_write_event`'s arguments, which the commit reconcile builds
-    from the version log)."""
+    """A committed write to announce, with the arguments of `emit_write_event`."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
@@ -1018,7 +782,7 @@ class _WriteCall(BaseModel):
 
 
 async def _write_call(written: WrittenCommit, *, uuids: UuidReader) -> _WriteCall:
-    """The emitter's arguments for ``written``: its names as the catalog names the table, and its fields with each uuid."""
+    """The emitter's arguments for `written`."""
     refs = await input_refs(written.inputs, uuids=uuids)
     segments = written.segments
     table_uuids = written.known if written.known is not None else await uuids.table(segments, location=written.source_uri)
@@ -1041,8 +805,7 @@ async def _write_call(written: WrittenCommit, *, uuids: UuidReader) -> _WriteCal
 
 
 class SealedWrite(BaseModel):
-    """A write's announcement as the bus carries it, and the commit it names as the catalog keeps its provenance, under
-    the announcement's id; ``commit`` is ``None`` where the announcement names no version or no table uuid."""
+    """A write's signed event, and its provenance record under that event's id (`None` as in `provenance_commit`)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -1051,14 +814,12 @@ class SealedWrite(BaseModel):
 
 
 async def seal_write_event(emitter: LineageEmitter, written: WrittenCommit, *, uuids: UuidReader) -> SealedWrite | None:
-    """The event :func:`emit_write_event` would announce for ``written``, signed and enveloped as the bus carries it and
-    published nowhere, with the commit it names; ``None`` where it goes unannounced. What the commit reconcile announces
-    again by its row, and records the provenance of with it.
+    """The event `emit_write_event` would send for `written`, not sent; `None` when emitting is off.
 
     Raises:
-        UnsignedMarkerError: The catalog signs and would leave the event unsigned (it names no author).
-        SigningKeyUnavailableError: The catalog signs and does not hold its key.
-        CanonError: The event has no canonical form.
+        UnsignedMarkerError: The catalog signs its events and this one names no author.
+        SigningKeyUnavailableError: The catalog signs its events and does not hold its key.
+        CanonError: The event has no canonical form to sign.
     """
     call = await _write_call(written, uuids=uuids)
     envelope = await emitter.seal_write(

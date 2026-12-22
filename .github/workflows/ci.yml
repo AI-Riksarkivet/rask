@@ -3,58 +3,25 @@ name: CI
 on:
   push:
   pull_request:
-  # Nightly, for the supply-chain legs ONLY (see `supply-chain-images` below). Advisory databases move
-  # without anyone touching this repo, so a scan that runs only on push answers "was it safe when we
-  # last edited it", not "is it safe now" — and the image legs are far too slow to hang off a PR.
+  # New advisories appear without a push, and the image scans and the backup lane are too slow for one.
   schedule:
     - cron: '0 3 * * *'
 
-# Three pushes inside five minutes each start a full ~29-runner-minute workflow, so two of them were
-# already superseded before they finished (measured: runs at 13:43:33, 13:44:35 and 13:48:47 on
-# 2026-07-26 all overlapped). Superseded branch and PR runs are wasted work — cancel them.
-#
-# main is deliberately NOT cancelled. Per-commit green/red on main is the audit trail the whole
-# "evidence, not assertion" rule leans on; a cancelled run leaves a commit with no verdict. Runner
-# minutes are free on a public repo, the signal is not.
-#
-# ONE GROUP PER COMMIT ON MAIN, because `cancel-in-progress: false` does not buy that on its own. A
-# concurrency group holds at most ONE pending run: when a second run is queued behind a running one,
-# the newcomer does not wait its turn, it CANCELS the pending one. Measured 2026-09-24 — five pushes
-# to main inside 40 minutes produced `57a53f83` cancelled 4m44s after creation with ZERO jobs ever
-# created, and four more like it earlier the same day. The setting was honoured exactly as written and
-# the commits still had no verdict, which is the one thing this block exists to prevent. Keying main's
-# group by SHA gives every commit a group of its own, so nothing of main's can cancel anything of
-# main's; every other ref keeps one group and cancels its own superseded runs.
+# Every commit on main gets a verdict, so main's group is keyed by commit. `cancel-in-progress: false` alone does not give
+# that: a group holds one pending run, and a newer run cancels it.
 concurrency:
   group: ci-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-# No job here writes anything: the token reads the repository and nothing else. Every action is pinned by commit, so a
-# moved tag cannot change what runs with it.
+# Every action is pinned by commit, so a moved tag cannot change what runs.
 permissions:
   contents: read
 
 jobs:
-  # ── THE MICROSERVICE PLANE (ms-*) ─────────────────────────────────────────────────────────────
-  # Python: packages/ + services/ + the chart that ships them. The frontend plane is `web-*` and
-  # cross-plane integration is `e2e-*`, so a red check names its plane before anyone opens it.
-  #
-  # These six gates were ONE job with six sequential steps, and that shape hid failures rather than
-  # reporting them: a failing step skips every step after it in the same job. On 2026-07-28 the ty
-  # gate failed (a bare `uv sync` in .dagger/main.go installed no workspace members) and the run read
-  #
-  #   success Lint · failure Typecheck · skipped OpenAPI · skipped Tests · skipped Charts · skipped OpenFGA
-  #
-  # — four gates that never ran, plus the four e2e jobs that hung off `needs: test`. One missing flag
-  # blinded EIGHT gates for six days and the only signal was "the test job is red". Split, each gate
-  # carries its own verdict and one failure costs exactly one gate.
+  # `ms-*` jobs check the services, the chart and the operator, `web-*` the console, and `e2e-*` the parts together. Each
+  # gate is a job of its own, because a failed step skips the ones after it.
 
-  # pytest stands alone because it is the only gate the e2e legs actually depend on (`needs: ms-test`
-  # below). Inside the matrix, e2e would wait on ruff and formatting to decide whether to run.
-  #
-  # Runs the offline suite (`-m "not e2e"`) without the chart's render tests, which the `chart-tests`
-  # gate runs (tests/chart, the claim-lint invariants of tests/chart/test_invariants.py among them). The
-  # tests/e2e-py collection gate (tests/unit/test_e2e_collection_gate.py) is folded in here.
+  # The e2e jobs wait for this one alone, so it is not a leg of `ms-gates`. The chart's render tests are `chart-tests` there.
   ms-test:
     runs-on: ubuntu-latest
     steps:
@@ -65,60 +32,14 @@ jobs:
           DAGGER_NO_NAG: "1"
         run: dagger call test
 
-      # The catalog's database (ADR 0230) is proved by this job: `dagger call test` carries the development
-      # fixture's pinned Postgres (.dagger/postgres.go, at .localbin/postgres), on which every worker builds
-      # a template migrated by the catalog's Alembic revisions through the migration Job's own
-      # `catalog.core.schema.migrate`, and every test that reads a record gets a database cloned from it
-      # (tests/postgres_server.py). The migration command and the data revisions have tests of their own
-      # in that suite (ADR 0230 §11). OpenFGA's Postgres is proved by the e2e-stack job below.
-
-  # The remaining hermetic gates, one runner each. `fail-fast: false` is the whole point of the matrix
-  # here: the default (true) cancels the siblings the moment one leg fails, which would rebuild
-  # exactly the blindness this split exists to remove.
-  #
-  # Every leg is `dagger call <name>` against the module's own functions (.dagger/checks.go, openapi.go,
-  # charts.go), so the gate a developer runs locally (`make check`, `make charts`) and the gate CI runs
-  # are the same code, not two descriptions of it.
-  #   lint      ruff check + ruff format --check
-  #   typecheck ty, with error-on-warning
-  #   openapi   committed specs vs the live apps — drift fails here
-  #   charts    helm lint + full render, the networkPolicy / security-hardening
-  #             `--set` render-and-grep invariants, the prod-overlay HA/security render, and the
-  #             promtool alert-rules validate-and-fire proof. `dagger call charts` == `make charts`.
-  #   chart-tests
-  #             the chart's render tests (tests/chart): pytest over the product chart's and the fixtures'
-  #             renders with the pinned helm. The `test` job runs every other testpath and leaves these out.
-  #   alert-rules-drill
-  #             the OTHER half of the alert proof, and it is not a duplicate of the one above.
-  #             promtool is PROMETHEUS; vmalert queries GreptimeDB, and the two do not accept the same
-  #             PromQL — two rules once shipped that promtool called SUCCESS and GreptimeDB answered
-  #             400 and 500, so they could never fire and nothing said so. This boots the SAME
-  #             GreptimeDB the observability fixture runs as a Dagger service and replays every expression against
-  #             it. An empty store is enough: the drill asserts the endpoint ACCEPTS the query, not
-  #             that any series exists.
-  #   nats-auth the chart's NATS permission table (`nats.auth.users`) on the chart's own nats-server in
-  #             operator mode with test-only keys: each bus client reaches exactly its own subjects, each
-  #             service publishes, pulls and follows on its own connection, and the stream Job's declare and
-  #             retire phases run with their rendered scripts; maintenance's worker shares the work queue, a
-  #             killed replica's task goes to another, and its commit lane settles each announcement. Hermetic,
-  #             public images only. `dagger call nats-auth` == `make nats-auth`.
-  #   release-handoff
-  #             a release built from the image references its scan returned, in a session registry where every
-  #             `<version>-<arch>` tag was then moved: each index must hold exactly the scanned images, the chart
-  #             fetched by its verified digest must pin exactly those indexes, and an unsigned chart, an incomplete
-  #             or foreign handover are refused. `dagger call release-handoff` == `make release-handoff`.
+  # Each gate's comment is on its function in .dagger/ (`dagger functions` lists them). `fail-fast: false` keeps one
+  # failed leg from cancelling the others.
   ms-gates:
     name: ms-${{ matrix.gate }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # install-from-empty: rask installed onto an empty k3s inside Dagger, fixtures then the product chart, until
-        # every workload is Ready ([[XC-133]]); the command a developer runs locally.
-        # gitops-from-empty: the same empty k3s, rask installed by a pinned Argo CD from an in-cluster Helm repository
-        # serving this tree's chart, then one changed input converging on the next automated sync ([[XC-164]]).
-        # release-handoff: a release joins and signs only the images its scan returned, after their tags were moved, and
-        # a chart is installed only as the archive whose signature was verified ([[XC-215]], [[XC-216]]).
         gate: [lint, typecheck, openapi, charts, chart-tests, alert-rules-drill, go-fmt, operator-check, nats-auth, install-from-empty, gitops-from-empty, release-handoff]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -128,12 +49,8 @@ jobs:
           DAGGER_NO_NAG: "1"
         run: dagger call ${{ matrix.gate }}
 
-  # The comment rule's gate (scripts/comment_history_gate.py, ADR 0044) judges only the lines this push or pull request
-  # adds: the rule is forward-only, and the prose already written is not to be drained. The base is the one the change is
-  # measured from: a pull request's base commit, a push's previous tip, or main for a branch's first push (whose previous
-  # tip is forty zeros). The diff is made against its merge-base with HEAD, here where the history is (fetch-depth 0, so
-  # both commits are in the clone), and the Dagger lane, whose tree has no `.git`, judges it. A push whose previous tip
-  # this clone cannot reach fails at the merge-base rather than judging nothing. A nightly run has no change to judge.
+  # The lines a push or pull request adds (scripts/comment_history_gate.py). The diff is made here, because the tree Dagger
+  # gets has no `.git`, and it needs the full history. The first push of a branch names a previous tip of forty zeros.
   ms-comment-gate:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -155,18 +72,8 @@ jobs:
           DAGGER_NO_NAG: "1"
         run: dagger call comment-gate --changes="$RUNNER_TEMP/changes.diff"
 
-  # ── SUPPLY CHAIN ──────────────────────────────────────────────────────────────────────────────
-  # The gates above judge code WE wrote. These judge what we pull in — the ~1100 third-party packages
-  # across the lockfiles, and the base layers the images sit on. Both legs are `dagger call` against
-  # .dagger/scan.go, so `make audit` locally and this job are the same code (the ms-gates contract).
-  #
-  # NEITHER NEEDS A SECRET. osv-scanner and trivy read public advisory data over HTTPS; there is no API
-  # key, no token, and nothing to add to repository secrets to make this work.
-  #
-  # BOTH BLOCK ([[XC-202]]). osv-scanner has no severity threshold, so any advisory fails `audit`; what cannot move yet is
-  # recorded in `osv-scanner.toml`, each entry with its reason and the date it is judged again. `scan-config` fails on a
-  # HIGH or CRITICAL misconfiguration in a dockerfile or in the chart's production render, or a secret in the tree. The
-  # schedule runs them nightly too, so an advisory published against an unchanged lockfile turns the next night red.
+  # Any advisory fails `audit`, whatever its severity. One that cannot be fixed yet goes in `osv-scanner.toml`, with its
+  # reason and an end date.
   supply-chain:
     name: supply-chain-${{ matrix.leg }}
     runs-on: ubuntu-latest
@@ -182,18 +89,8 @@ jobs:
           DAGGER_NO_NAG: "1"
         run: dagger call ${{ matrix.leg }}
 
-  # The history's secrets leg, which blocks on a VERIFIED credential only.
-  #
-  # trufflehog verifies: it calls the provider to ask whether a credential actually works. Measured on
-  # this repo's history — 36 pattern matches across trufflehog and gitleaks, ZERO verified. So gating on
-  # `--results=verified` is green today with nothing baselined and nothing suppressed, and the day it
-  # goes red someone has pushed a key that genuinely authenticates. That is worth blocking a merge for;
-  # a pattern match in old history is not.
-  #
-  # fetch-depth: 0 IS THE WHOLE JOB. This scans GIT HISTORY, and actions/checkout defaults to a depth-1
-  # shallow clone — with the default this gate would scan exactly one commit, pass instantly, and report
-  # green while seeing none of the history it exists to read. A silently-blind security gate is worse
-  # than no gate, because the green check is evidence to everyone who looks at it.
+  # Fails on a credential its provider confirms still works. It scans the git history: with checkout's default depth it
+  # would read one commit and pass.
   supply-chain-secrets:
     runs-on: ubuntu-latest
     steps:
@@ -206,21 +103,8 @@ jobs:
           DAGGER_NO_NAG: "1"
         run: dagger call scan-secrets
 
-  # Nightly only — scanning an image means BUILDING it, and the build dwarfs the scan (a web image
-  # measured ~90 s). On the PR path that cost buys nothing the `audit` leg did not already report,
-  # because the language dependencies inside the image are the same ones the lockfiles pinned. What it
-  # DOES add is the layer no lockfile describes: Debian CVEs in the trixie/bun base images.
-  #
-  # The three deployables: the lakehouse (rest-catalog), the console (frontend) and the operator (operator, its own
-  # release, ADR 0235). The development fixture's
-  # image, bus-signer, is NOT scanned by this job. Widening it is a matter of adding matrix rows and
-  # paying the build minutes.
-  #
-  # BLOCKING ([[XC-184]]): a fixable HIGH, CRITICAL or UNKNOWN finding (how trivy rates a Debian LTS advisory,
-  # .dagger/release.go) in any of them fails the nightly run, so a base image that
-  # falls behind is reported the night its fix ships. Both images scanned clean of them on 2026-11-07 (run 42332264184:
-  # Debian 13.7 and every Python package of rest-catalog, Debian 13.7 of frontend); an unfixed CVE does not gate
-  # (`--ignore-unfixed`, .dagger/scan.go).
+  # Nightly, because each image must be built first. It finds the advisories no lockfile shows, those of the base image's own
+  # packages. An advisory with no fix yet does not fail it. The development fixture's image, bus-signer, is not scanned.
   supply-chain-images:
     name: supply-chain-image-${{ matrix.image }}
     if: github.event_name == 'schedule'
@@ -240,10 +124,7 @@ jobs:
           DAGGER_NO_NAG: "1"
         run: dagger call scan-image --name=${{ matrix.image }}
 
-  # NOT daggerized — it needs the `fga` CLI + jq rather than the uv/helm/promtool toolchain the Dagger
-  # functions carry, so it stays a native step. The OpenFGA authorization model is source-of-truth for
-  # who-can, so gate its tests (7 types, concentric rungs, the tagger rung, create-on-parent)
-  # and a model edit cannot silently regress access.
+  # `make fga-test` runs the same checks on a developer's machine. A change here belongs there too.
   ms-authz:
     runs-on: ubuntu-latest
     steps:
@@ -253,41 +134,18 @@ jobs:
           FGA_V=0.6.4
           bash scripts/fetch_pinned.sh "https://github.com/openfga/cli/releases/download/v${FGA_V}/fga_${FGA_V}_linux_amd64.tar.gz" "$RUNNER_TEMP/fga.tgz"
           tar xzf "$RUNNER_TEMP/fga.tgz" -C /usr/local/bin fga
-          # R19 moved this tree: `services/common/auth/` no longer exists, and these four paths
-          # pointed at it until 2026-07-28 — so this entire step was failing on a missing file and
-          # the authz-model gate had not actually run since the merge. Paths are now the real ones.
           AUTH=packages/lakehouse/src/lakehouse/governed/auth
-          # VALIDITY FIRST — and it reads `.is_valid`, not the exit code. Measured with this exact
-          # CLI version: `fga model validate` prints `{"is_valid":false,"error":"…"}` and EXITS 0,
-          # so a bare call here would run, print the error and pass — a step naming a check it does
-          # not perform.
-          #
-          # The suite below DOES fail on an invalid model (exit 1), so this is not the only thing
-          # standing between one and the estate. What it adds: the defect is named as a MODEL defect
-          # before the suite runs, instead of as `rpc error: code = Code(2056)` from the test runner;
-          # and it covers the path the drift check cannot, since `model transform` exits 0 and emits
-          # well-formed JSON for an invalid model — regenerate `model.json` as this file's own header
-          # instructs and the two copies agree perfectly while both are invalid.
+          # With fga v0.6.4 `model validate` exits 0 on an invalid model, so `.is_valid` is read.
           fga model validate --file $AUTH/model.fga > /tmp/model.validate.json
           jq -e '.is_valid == true' /tmp/model.validate.json > /dev/null \
             || { echo "model.fga is INVALID:"; cat /tmp/model.validate.json; exit 1; }
           fga model test --tests $AUTH/model.fga.yaml
-          # The model exists in three copies (model.fga authored, model.fga.yaml tested above,
-          # model.json the app LOADS). CI previously exercised only the yaml copy — a drift between
-          # the tested model and the shipped one passed silently. Transform the authored .fga and
-          # diff it against the committed .json so drift fails HERE. (jq normalizes key order.)
+          # The services load model.json, which must be what model.fga transforms to. jq sorts the keys.
           fga model transform --file $AUTH/model.fga > /tmp/model.transformed.json
           jq -S . /tmp/model.transformed.json > /tmp/model.a.json
           jq -S . $AUTH/model.json > /tmp/model.b.json
           diff -u /tmp/model.b.json /tmp/model.a.json || { echo "model.json drifted from model.fga"; exit 1; }
 
-  # ── THE FRONTEND PLANE (web-*) ────────────────────────────────────────────────────────────────
-  # Everything under frontend/: the console and the packages it builds on.
-
-  # The bun gates — svelte-check (types over the runes store + generated OpenAPI types), unit tests, lint and
-  # fmt:check — over the console and its packages. ONE linter and ONE formatter cover every extension: oxlint (with
-  # @rsvelte/oxlint-plugin for .svelte) and rsvelte-fmt (which delegates everything that is not .svelte to oxfmt) — see
-  # frontend/TOOLING.md. Hermetic in the pinned oven/bun image via the Dagger module (.dagger/frontend.go).
   web-gate:
     runs-on: ubuntu-latest
     steps:
@@ -298,29 +156,22 @@ jobs:
           DAGGER_NO_NAG: "1"
         run: dagger call frontend
 
-  # Its own job, not a tail of web-gate. The two share no toolchain — this one is browser-bound
-  # (chromium + system deps) and needs the workspace installed on the runner, while the gate above runs
-  # hermetically in a bun container — and as sequential steps a svelte-check failure skipped the e2e
-  # entirely, which is the same failure-hiding shape the ms-* split exists to remove.
-  #
-  # Hermetic: the console's Playwright suite serves the BUILT app with its upstreams (the catalog and a mock
-  # OIDC issuer) mocked, so the real sign-in, routing and data paths run with no backend.
+  # The built console in a browser, with the catalog and the sign-in issuer mocked.
   web-e2e:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@4bc047ad259df6fc24a6c9b0f9a0cb08cf17fbe5 # v2
         with:
-          # The workspace's own pin (`packageManager`), so `--frozen-lockfile` meets the bun that wrote the lockfile.
+          # `--frozen-lockfile` needs the bun version that wrote the lockfile, which `packageManager` pins.
           bun-version-file: frontend/package.json
 
       - name: Install (frozen lockfile)
         working-directory: frontend
         run: bun install --frozen-lockfile
 
-      # INSTALLED BY THE PLAYWRIGHT THE CONSOLE ACTUALLY RUNS, which is why this is not `frontend/`: `@playwright/test`
-      # is declared by the app and by nothing at the workspace root, so `bunx` in `frontend/` would fetch the latest
-      # from npm and install browsers for a version the suite does not run.
+      # Only the console declares `@playwright/test`. In `frontend/`, `bunx` would fetch the newest Playwright and install
+      # browsers for a version the suite does not run.
       - name: Install Playwright chromium
         working-directory: frontend/console
         run: bunx playwright install --with-deps chromium
@@ -337,20 +188,8 @@ jobs:
           path: frontend/console/test-results/
           retention-days: 7
 
-  # THE GUARDED LIVE PROOF (ADR 0001, P0.1: the gap that made every "live-verified" claim in this repo an
-  # anecdote). The offline `test` job runs `-m "not e2e"`, so a live suite is guarded only where a lane runs it.
-  # This job boots a REAL governed kind stack (Dex OIDC + OpenFGA + NATS + RustFS + OpenBao, with the
-  # #3-A/#3-B/#4 flags and maintenance on) and runs every tests/e2e-py module it can serve, then Phase 1's
-  # acceptance and its soak, failing on any skip (ADR 0167).
-  #
-  # `make e2e-ci` and this job both shell out to scripts/e2e_stack.sh, so "green in CI" and "green on my machine"
-  # cannot diverge: a developer box runs every session on one stack, and CI the same sessions on two.
-  # Fork-gated like the other live jobs (no infra guarantees / untrusted docker builds on forked PRs).
-  #
-  # TWO STACKS SIDE BY SIDE, one per session group (`E2E_SESSIONS`, scripts/e2e_stack.sh): `lane` runs every module the
-  # lane can serve, `phase1` the acceptance with its drills and its soak. In one job they ran in sequence, 20m55s and
-  # 19m26s after a 10-minute bring-up (run 45401316507); apart, the job's wall clock is one bring-up and the longer
-  # session. `e2e-stack` below is the one check that reports both.
+  # The e2e suites on a kind cluster (scripts/e2e_stack.sh). The session groups run on two clusters at once, which saves the
+  # shorter one's time. It does not run for a pull request from a fork, whose code is not trusted.
   e2e-stack-sessions:
     name: e2e-stack (${{ matrix.sessions }})
     runs-on: ubuntu-latest
@@ -359,9 +198,8 @@ jobs:
       fail-fast: false
       matrix:
         sessions: [lane, phase1]
-    # 50: the bring-up measured about 10 minutes and each session group about 21 (run 45401316507); criterion 5's seven
-    # drills each wait out an outage, a restore and a settle window, the secret store's alone up to the signer's 300 s
-    # re-read.
+    # The bring-up takes about 10 minutes and a session group about 21, and an outage drill may wait up to 300 s for the
+    # signer to read its key again.
     timeout-minutes: 50
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
@@ -379,14 +217,10 @@ jobs:
 
       - name: Install Helm
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
-      # The script drives kind/kubectl/helm/fga out of .localbin (same as every make target), so the
-      # toolchain bootstrap is the repo's own — not a CI-only fork that can drift from local behavior.
       - name: Bootstrap the pinned toolchain into .localbin
         run: make bootstrap
 
-      # NO DISK RECLAIM. Deleting the runner's preinstalled toolchains took 1.5 min of this lane's budget, and the room it
-      # bought is not needed: measured 2026-10-16, the runner's root is 145G with 100G free after that delete, while the
-      # kind node and the two side-loaded images fit in a few GB. The headroom is printed so a smaller runner is visible.
+      # The kind node and its images need a few GB. This shows when a runner has become too small.
       - name: Runner disk headroom
         run: df -h / | tail -1
 
@@ -402,27 +236,7 @@ jobs:
       - name: Both session groups passed
         run: test "${{ needs.e2e-stack-sessions.result }}" = "success"
 
-  # THE LAKEHOUSE LANES RUN IN CI: a lane that runs nowhere reports nothing when it rots. Measured
-  # 2026-09-24, outside CI, `rustfs-lifecycle` and `governance-chain` had broken 17 and 18 days before, on
-  # three unrelated estate-wide changes: a fail-closed auth assert (`start ... (aliased as catalog): exit
-  # code: 3`), a shared identity default repointed at the chart estate, and an event shape one of two
-  # ingest doors never learned. In CI those fixes stay fixed; the unit gates that ship with them catch the
-  # next one before a build, and this catches what a unit gate cannot see.
-  #
-  # EIGHT PROOFS, one per seam: `smoke-rustfs` that `lakehouse.storage` works against a real S3
-  # backend rather than moto, `rustfs-lifecycle` that the catalog is S3-AGNOSTIC (its lifecycle with
-  # the bytes on a RustFS service bound to one exec), `rustfs-provisioning` that the provisioning hook
-  # fails on a policy the store refuses and leaves the stored one, `governance-chain` that authorization
-  # and the catalog's provenance hold together with real Dex tokens and no hand-written tuple, and
-  # `operator-lane` that a resource the operator reconciles reaches the catalog through its doors as the
-  # operator's own ServiceAccount, against a real API server and catalog, and `schema-compat` that the previous release's
-  # catalog keeps serving, and restarts as the schema's floor allows, through this tree's migration, and
-  # `upgrade-from-previous` that a release upgraded from the previous one keeps every record it holds, read and written
-  # through both images while they serve side by side (ADR 0230 § 11), and `backup-restore` (its own job below) that the
-  # runbook's restore brings the catalog's database, OpenFGA's and every bucket back to the backup's point after both
-  # stores are lost (docs/runbooks/RUNBOOK-restore.md). All eight are pure `dagger call` (the two that read the previous
-  # release through their make recipes, for the repository they name), so `make <lane>` and this job are the same code —
-  # the ms-gates contract every other leg here holds.
+  # Each lane's comment is on its function in .dagger/.
   e2e-lakehouse-lanes:
     runs-on: ubuntu-latest
     needs: ms-test
@@ -434,18 +248,16 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # schema-compat and upgrade-from-previous build the previous release from the commit deploy/upgrade-from.yaml
-          # pins, read from this clone's history; the other lanes read only the checked-out tree.
-          # The operands are strings: a bare 0 is falsy in an expression, so `&& 0 || 1` would always give 1.
+          # These two lanes build the previous release from a commit in the history (deploy/upgrade-from.yaml). The depths are
+          # strings because a bare 0 is false in an expression, and `&& 0 || 1` would always give 1.
           fetch-depth: ${{ (matrix.lane == 'schema-compat' || matrix.lane == 'upgrade-from-previous') && '0' || '1' }}
       - uses: ./.github/actions/dagger
 
       - name: dagger call ${{ matrix.lane }}
         env:
           DAGGER_NO_NAG: "1"
-        # schema-compat and upgrade-from-previous run their make recipes, the ones `make <lane>` runs locally, which name
-        # this clone's git directory as the repository; DAGGER=dagger drops only the local engine's address, which CI's
-        # engine has not.
+        # The make recipes of these two pass this clone's git directory. DAGGER=dagger uses the runner's engine in place of
+        # the one `make dagger-engine` creates.
         run: |
           if [ "${{ matrix.lane }}" = schema-compat ] || [ "${{ matrix.lane }}" = upgrade-from-previous ]; then
             make "${{ matrix.lane }}" DAGGER=dagger
@@ -453,11 +265,8 @@ jobs:
             dagger call ${{ matrix.lane }}
           fi
 
-  # THE BACKUP-AND-RESTORE LANE runs nightly, and on a push or pull request that changes what it proves (owner,
-  # 2026-12-12): it spends about 40 minutes, two of them 15-minute waits for vended credentials to expire, so it does not
-  # run on every push. What it proves changes with its own lane and runbook, the chart (which carries `readOnlyWindow`),
-  # and the run-id derivation and reconcile whose ids it reads off the commit feed. A run that changes none of them
-  # passes the job with the lane skipped, the base judged as the comment gate judges it.
+  # This takes about 40 minutes, with two 15-minute waits for vended credentials to expire. So it runs nightly, and on a
+  # change to a file it depends on, which `paths` below lists.
   e2e-backup-restore:
     runs-on: ubuntu-latest
     needs: ms-test
@@ -477,8 +286,7 @@ jobs:
           if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then BASE=origin/main; fi
           merge_base="$(git merge-base HEAD "$BASE")"
           paths='^(scripts/estate_backup\.sh|scripts/backup_restore\.sh|scripts/lane_steps\.sh|\.dagger/backup_restore\.go|tests/e2e-py/backup_restore\.py|docs/runbooks/RUNBOOK-restore\.md|chart/.*|services/catalog/src/catalog/core/commit_ids\.py|services/catalog/src/catalog/core/lineage_emit\.py|services/catalog/src/catalog/api/commit_reconcile\.py)$'
-          # The names are read whole first: `grep -q` stops at its first match, and under pipefail the diff it cut short
-          # would fail the pipe and read as no match.
+          # Not a pipe: `grep -q` stops at its first match, and pipefail would then read the cut-off diff as no match.
           changed="$(git diff --name-only "$merge_base" HEAD)"
           if grep -Eq "$paths" <<<"$changed"; then echo "run=true" >>"$GITHUB_OUTPUT"; else echo "run=false" >>"$GITHUB_OUTPUT"; fi
       - uses: ./.github/actions/dagger

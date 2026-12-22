@@ -1,12 +1,4 @@
-"""The lance-plane entrypoints are assembled once (docs/adr/0047-the-python-estate-audit-2026-08-07-2026-09-05.md "The Python estate audit" DUP-12).
-
-DUP-12: "The lance-service entrypoint is hand-assembled eight times; there is no
-`make_lance_service_app`." Each opened `app = FastAPI(...)` at module level and then repeated the same five
-steps in prose comments copied between them.
-
-This pins what `lakehouse.service_app.factory` gives the catalog and maintenance: the copies had drifted, one service
-serving no correlation layer at all, and nothing compared them.
-"""
+"""What `lakehouse.service_app.factory` gives every service it builds: a trace, a body cap and one answer per failure."""
 
 import asyncio
 import logging
@@ -36,12 +28,9 @@ def _catalog_needs_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @contextmanager
 def _probe_route(app: FastAPI) -> Generator[None]:
-    """Add a probe route to a REAL, module-level app and take it away again.
+    """Take away again any route the block adds to `app`.
 
-    These apps are process-wide singletons — `catalog.main.app` is imported by every test that touches
-    the catalog — so a route added here and left behind changes the live app's schema for every test
-    that reads it after this one, which then fails for a reason that has nothing to do with it. Testing the real app is the point (a throwaway app built
-    the same way proves only that the builder works), so the route goes on and comes off.
+    The whole test process shares the app, so a route left behind would show in the schema other tests read.
     """
     before = list(app.router.routes)
     schema = app.openapi_schema
@@ -59,7 +48,7 @@ def _app(module_path: str) -> FastAPI:
     return app
 
 
-#: A caller's own trace, as W3C Trace Context's example writes one.
+#: The trace id a caller sends.
 _CALLERS_TRACE = "4bf92f3577b34da6a3ce929d0e0e4736"
 
 
@@ -67,8 +56,6 @@ _CALLERS_TRACE = "4bf92f3577b34da6a3ce929d0e0e4736"
     ("name", "module_path", "sent"),
     [
         *[pytest.param(name, module, None, id=f"{name}-no-trace-sent") for name, module in LANCE_APPS],
-        # The catalog's continuing of a caller's trace is pinned through its doors
-        # (`test_every_event_and_commit_a_write_causes_carries_the_trace_of_the_request_that_caused_it`).
         *[
             pytest.param(name, module, f"00-{_CALLERS_TRACE}-00f067aa0ba902b7-01", id=f"{name}-the-callers-trace")
             for name, module in LANCE_APPS
@@ -77,12 +64,7 @@ _CALLERS_TRACE = "4bf92f3577b34da6a3ce929d0e0e4736"
     ],
 )
 def test_every_lance_app_runs_each_request_in_a_trace(name: str, module_path: str, sent: str | None) -> None:
-    """Every lance app runs each request in a trace, the caller's where it sent one (ADR 0209): its id is the one
-    correlation id, so a request with no ``traceparent`` of its own still has one whether or not an exporter is set.
-
-    Driven through a REQUEST rather than by looking for the instrumentation on the app: what a handler reads as the
-    current trace is the contract.
-    """
+    """The trace id is the only correlation id, so a request has one even when nothing exports traces."""
     app = _app(module_path)
     with _probe_route(app):
 
@@ -95,7 +77,7 @@ def test_every_lance_app_runs_each_request_in_a_trace(name: str, module_path: st
 
 
 _CATALOG, _MAINTENANCE = (row[1] for row in LANCE_APPS)
-#: One byte over the catalog's cap on a JSON body (`LANCE_MAX_JSON_BODY_BYTES`, 8 MiB), far under its bulk ceiling.
+#: One byte over the catalog's limit for a JSON body (`LANCE_MAX_JSON_BODY_BYTES`, 8 MiB) and far below the one for Arrow.
 _OVER_THE_JSON_CAP = 8 * 1024 * 1024 + 1
 
 
@@ -109,10 +91,7 @@ _OVER_THE_JSON_CAP = 8 * 1024 * 1024 + 1
     ],
 )
 def test_every_lance_app_refuses_a_body_over_its_routes_cap_before_reading_it(module_path: str, path: str, declared: int, refused: bool) -> None:
-    """The app factory takes the body cap as a required keyword and installs it (CTL-006), so a body declared over its
-    route's cap is refused 413 from its Content-Length, before a byte of it is read. Only the catalog's bulk Arrow writes
-    take the larger ceiling ([[LH-606]]): a JSON body is read and parsed on the serving loop at whatever size it is
-    admitted."""
+    """The `Content-Length` alone is enough to refuse. A JSON body has the lower limit because it is parsed on the event loop."""
     answered: list[Message] = []
     reads = 0
 
@@ -145,18 +124,18 @@ def test_every_lance_app_refuses_a_body_over_its_routes_cap_before_reading_it(mo
     assert ((start["status"], reads) == (413, 0)) is refused, answered
 
 
-#: An object store that did not answer, as Lance reports one through pyarrow (`lakehouse.problems.outage`).
+#: What Lance says when the object store does not answer.
 _STORE_DID_NOT_ANSWER = "LanceError(IO): Generic S3 error: error sending request for url (http://store:9000/b/t.lance/_versions/1.manifest)"
 
 
 def _a_guards_refusal() -> Exception:
-    """A guard's refusal for a store that did not answer, raised from the store's error (`lakehouse.problems.outage.store_refusal`)."""
+    """A door's own 503 for a store that did not answer, with the store's error as its cause."""
     refusal = ServiceUnavailableError("the object store did not answer reading the record, so nothing was changed")
     refusal.__cause__ = OSError(_STORE_DID_NOT_ANSWER)
     return refusal
 
 
-#: A write a store at its bucket quota refused, as pylance reports RustFS's answer (measured 2026-12-07 on RustFS 1.0.3).
+#: What pylance says when RustFS 1.0.3 refuses a write because the bucket is at its quota.
 _STORE_IS_FULL = (
     "LanceError(IO): single PUT of t/data/0011.lance failed after 3.787728ms (4000491 bytes, LANCE_INITIAL_UPLOAD_SIZE=5242880 bytes, "
     "LANCE_UPLOAD_CONCURRENCY=10): Generic S3 error: Error performing PUT http://store:9000/b/t/data/0011.lance in 1.721584ms - Server returned "
@@ -166,7 +145,7 @@ _STORE_IS_FULL = (
 
 
 def _a_doors_fault_at_a_full_store() -> Exception:
-    """A door's own report of a write that failed, raised from the store's refusal at its quota."""
+    """A door's own 500 for a failed write, with the full store's refusal as its cause."""
     fault = InternalError("the write failed")
     fault.__cause__ = OSError(_STORE_IS_FULL)
     return fault
@@ -177,14 +156,9 @@ def _a_doors_fault_at_a_full_store() -> Exception:
     ("failure", "status", "code", "logged"),
     [
         pytest.param(lambda: UnauthenticatedError("expired token"), 401, int(ErrorCode.UNAUTHENTICATED), [], id="a-lance-error"),
-        # A store outage is answered where it is caught and never raised on: an answer re-raised to the server is logged
-        # by it a second time, as an unhandled exception at ERROR.
         pytest.param(lambda: OSError(_STORE_DID_NOT_ANSWER), 503, int(ErrorCode.SERVICE_UNAVAILABLE), ["object_store_unavailable"], id="a-store-outage"),
-        # A door that names the outage itself, as a guard does, raising its refusal from the store's own error: the same
-        # retryable 503, recorded once as the outage it is, never as a crash with its traceback.
         pytest.param(_a_guards_refusal, 503, int(ErrorCode.SERVICE_UNAVAILABLE), ["object_store_unavailable"], id="a-door-naming-the-outage"),
-        # A store at its bucket quota answered, and the service is not at fault: 507 with the spec's code 17, recorded once
-        # and never as a crash, whether the store's refusal arrives bare or as the cause of a door's own 500 (ADR 0234).
+        # A full store is not the service's fault, even where the door raised a 500 for it.
         pytest.param(lambda: OSError(_STORE_IS_FULL), 507, int(ErrorCode.SERVICE_UNAVAILABLE), ["object_store_full"], id="a-store-at-its-quota"),
         pytest.param(_a_doors_fault_at_a_full_store, 507, int(ErrorCode.SERVICE_UNAVAILABLE), ["object_store_full"], id="a-door-failing-at-a-full-store"),
     ],
@@ -192,8 +166,7 @@ def _a_doors_fault_at_a_full_store() -> Exception:
 def test_every_lance_app_answers_a_failure_once(
     name: str, module_path: str, failure: Callable[[], Exception], status: int, code: int, logged: list[str], caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The handlers and the layers around them answer each failure with its problem body and one record at most, raising
-    nothing to the server: the test client raises whatever the app raises past its answer."""
+    """An exception raised past the answer would be logged again by the server. The test client raises it here instead."""
     app = _app(module_path)
     with _probe_route(app):
 
@@ -205,15 +178,13 @@ def test_every_lance_app_answers_a_failure_once(
             response = TestClient(app).get("/_probe_failure")
     assert (response.status_code, response.json()["code"]) == (status, code), response.text
     assert response.headers["content-type"].startswith("application/problem+json"), response.headers
-    # The real apps are driven without their lifespans, which reach the estate's store, bus and OpenFGA; their answers
-    # to a failure take nothing a lifespan builds. Read are the service's own records, under the logger its handlers write
-    # to: a catalog request run without its lifespan also records the wires only that lifespan sets.
+    # The apps run without their lifespan, which would need a store, a bus and OpenFGA. The catalog then also logs what
+    # its lifespan did not set, under other loggers.
     assert [record.getMessage() for record in caplog.records if record.name == module_path and record.levelno >= logging.WARNING] == logged
 
 
 def test_the_catalog_maintenance_gate_answers_inside_the_requests_trace() -> None:
-    """The read-only gate answers inside the request's trace, so its 503 names the trace (the problem body's
-    ``instance``) an operator correlates the refusal with (ADR 0209)."""
+    """The 503 of a read-only catalog names the trace in `instance`, so an operator can find the request in the logs."""
     from catalog.api.signing_gate import COMMIT_IDS_STATE
     from catalog.core.commit_ids import UnkeyedCommitIds
     from catalog.core.config import get_settings
@@ -222,10 +193,8 @@ def test_the_catalog_maintenance_gate_answers_inside_the_requests_trace() -> Non
     get_settings.cache_clear()
     app = _app("catalog.main")
     client = TestClient(app, raise_server_exceptions=False)
-    # The gate reads the setting per request, so flipping it needs no rebuild — and it is put BACK,
-    # because `app` is the process-wide catalog app every other test in this run also imports.
-    # No lifespan runs here, so the wires the gates in front of this one read are set as a catalog that does not
-    # sign sets them (`catalog.main`): no signing holder, and commit ids that need no key.
+    # The gates read this state on each request. The lifespan, which does not run here, sets the last two like this for a
+    # catalog that does not sign. All are put back, because the test process shares the app.
     wired = {"settings": get_settings().model_copy(update={"maintenance_read_only": True}), SIGNING_STATE: None, COMMIT_IDS_STATE: UnkeyedCommitIds()}
     before = {name: getattr(app.state, name) for name in wired if hasattr(app.state, name)}
     for name, value in wired.items():

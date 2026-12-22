@@ -1,12 +1,10 @@
-"""How many tables and namespaces a warehouse holds, in all and beneath each namespace directly in it or in a namespace.
+"""The endpoint that counts the tables and namespaces of a warehouse.
 
-The tables are counted from the catalog's own table rows in one statement (`catalog.services.table_search.count_beneath`),
-and the namespaces from the warehouse root's index, where a namespace is a row and nothing else
-(`lakehouse.records.namespace_index`): one read of it. A count is not judged object by object, so it counts what the
-caller may not see; the door is gated at the warehouse's describer rung, and it names only the namespaces the caller may
-describe.
+A count is not judged object by object, so it includes what the caller may not see. A namespace is named only to a caller
+that may describe it.
 """
 
+from collections import Counter
 from functools import partial
 from typing import Annotated
 
@@ -40,10 +38,10 @@ class NamespaceCount(BaseModel):
 
 
 class WarehouseStatistics(BaseModel):
-    """What stands beneath a warehouse, or beneath one of its namespaces where one is named, at any depth.
+    """What lies beneath a warehouse or one of its namespaces, at any depth.
 
-    Each count includes the tables and namespaces the caller may not see; ``children`` names only the namespaces directly
-    in the place counted that the caller may describe, so their counts need not add up to the place's.
+    Each count includes the tables and namespaces the caller may not see. `children` names only those the caller may
+    describe, so their counts need not add up to the total.
     """
 
     warehouse: str
@@ -61,22 +59,18 @@ async def warehouse_statistics(
     database: DatabaseDep,
     namespace: Annotated[
         str | None,
-        Query(min_length=1, description="Count beneath this namespace of the warehouse, named in full (`acme$sales`), rather than beneath the warehouse."),
+        Query(min_length=1, description="Count beneath this namespace of the warehouse, named in full (`acme$sales`). Omit to count the whole warehouse."),
     ] = None,
 ) -> WarehouseStatistics:
-    """Every table and namespace standing beneath the warehouse, or beneath ``namespace`` in it, and the same counts for
-    each namespace directly there that the caller may describe.
+    """Count the tables and namespaces beneath a warehouse, or beneath one namespace in it.
 
-    **The counts include tables and namespaces the caller may not see**: they are read from the catalog's rows and the
-    warehouse's index, not judged one by one. So the door asks ``can_get_metadata`` on the warehouse, and, where a
-    namespace is named, on that namespace too, a namespace the caller may not describe answered as one that is not there.
-    A table stands from the door that makes it until its drop; one in the trash is not counted.
+    Requires `can_get_metadata` on the warehouse, and on the namespace when one is named. The counts include tables and
+    namespaces the caller may not see, but not a table in the trash. The same counts are given for each namespace directly
+    there that the caller may describe.
 
-    Raises:
-        PermissionDeniedError: The caller may not describe the warehouse.
-        NamespaceNotFoundError: No such warehouse, or no such namespace in it the caller may describe.
-        InvalidInputError: ``namespace`` does not lie in the warehouse.
-        ServiceUnavailableError: The catalog's database or the warehouse's store did not answer.
+    Refused with 403 without the permission on the warehouse, whether or not it exists; 404 when the namespace does not exist
+    or the caller may not describe it; 400 when the namespace is not in the warehouse; and 503 when the counts cannot be
+    read.
     """
     await door_gates.require_relation(context, relation=visible_pages.LISTING_RELATION, obj=fga_ids.warehouse_object(warehouse_id))
     settings = context.settings
@@ -101,8 +95,9 @@ async def warehouse_statistics(
         raise NamespaceNotFoundError(f"namespace not found: {place}")
     async with database.reading() as session:
         tables = await table_search.count_beneath(session, place)
-    beneath = sorted(name for name in named if name.startswith(f"{place}{CATALOG_DELIMITER}"))
-    children = [name for name in beneath if CATALOG_DELIMITER not in name[len(place) + 1 :]]
+    beneath = [name.removeprefix(f"{place}{CATALOG_DELIMITER}") for name in named if name.startswith(f"{place}{CATALOG_DELIMITER}")]
+    under = Counter(name.partition(CATALOG_DELIMITER)[0] for name in beneath if CATALOG_DELIMITER in name)
+    children = {f"{place}{CATALOG_DELIMITER}{name}": name for name in sorted(beneath) if CATALOG_DELIMITER not in name}
     shown = await _describable(authz, {child: named[child] for child in children})
     return WarehouseStatistics(
         warehouse=warehouse_id,
@@ -110,24 +105,19 @@ async def warehouse_statistics(
         tables=tables.total,
         namespaces=len(beneath),
         children=[
-            NamespaceCount(
-                namespace=child,
-                tables=tables.by_child.get(child[len(place) + 1 :], 0),
-                namespaces=sum(1 for name in beneath if name.startswith(f"{child}{CATALOG_DELIMITER}")),
-            )
-            for child in children
-            if child in shown
+            NamespaceCount(namespace=child, tables=tables.by_child.get(name, 0), namespaces=under[name]) for child, name in children.items() if child in shown
         ],
     )
 
 
 def _names(recorded: RecordedNamespaces) -> dict[str, str | None]:
-    """Each namespace the index records, by name, with the uuid it carries (``None`` for one carrying none)."""
-    return {**dict.fromkeys(recorded.unidentified), **{name: uuid for uuid, name in recorded.by_uuid.items()}}
+    """The uuid of each recorded namespace, by name, `None` for one that carries none."""
+    identified = [(name, uuid) for uuid, name in recorded.by_uuid.items()]
+    return dict([*((name, None) for name in recorded.unidentified), *identified])
 
 
 async def _describes(authz: decisions.Authorization | None, place: str, named: dict[str, str | None]) -> bool:
-    """Whether the index records the namespace ``place`` and the caller may describe it, the decision audited."""
+    """Whether the namespace exists and the caller may describe it; the decision is audited."""
     if place not in named:
         return False
     if authz is None:
@@ -142,8 +132,7 @@ async def _describes(authz: decisions.Authorization | None, place: str, named: d
 
 
 async def _describable(authz: decisions.Authorization | None, namespaces: dict[str, str | None]) -> set[str]:
-    """Those of ``namespaces`` the caller may describe, in one round trip; every one with authorization off. One carrying
-    no uuid holds no grant, so it is describable by no one ([[LH-534]])."""
+    """The namespaces the caller may describe. One without a uuid can hold no grant, so nobody may."""
     if authz is None:
         return set(namespaces)
     objects = {name: fga_ids.namespace_object(uuid) for name, uuid in namespaces.items() if uuid is not None}

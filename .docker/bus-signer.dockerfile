@@ -1,8 +1,6 @@
 # syntax=docker/dockerfile:1.11
-# The development stand-in for the platform's NATS auth-callout signer (deploy/fixtures/nats/callout). A platform runs
-# its own signer; this image exists only so the development fixture and the nats-auth lane have one.
-#
-#   scripts/dagger-image.sh --name bus-signer --push 172.17.0.1:5000/bus-signer:<tag>
+# The NATS auth-callout signer of the development fixture and the nats-auth lane (deploy/fixtures/nats/callout). A platform
+# runs its own.
 FROM golang:1.27-alpine AS build
 WORKDIR /src
 COPY deploy/fixtures/nats/callout/go.mod deploy/fixtures/nats/callout/go.sum ./

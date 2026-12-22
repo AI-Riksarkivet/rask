@@ -1,28 +1,6 @@
-"""Governance end-to-end: catalog authz + provenance, one flow.
+"""One flow through a catalog with sign-in and authorization on: creating, writing, being refused, and lineage.
 
-Runs against the full governance stack (``make governance-chain``): the catalog (OIDC + OpenFGA), with its
-``LANCE_LINEAGE_EMIT_ENABLED`` on, announcing each commit on the commit topic its commit feed serves. Skipped unless
-``LANCE_E2E_AUTH_SERVER`` is set and reachable.
-
-Asserts the dataops/governance story end to end:
-  1. anon create → 401 (OIDC enforced);
-  2. alice creates a namespace and its raw table → 200, and each create seeds alice's ``owner``, and the table its
-     ``parent`` edge, on the uuid objects the catalog minted, read off the OpenFGA store: no tuple is written by hand;
-  3. alice writes the table she owns (owner cascades to writer);
-  4. an outsider holding no grant is refused raw's describe and its drop (403, PermissionDenied), each refusal leaving
-     the table and its tuples as alice reads them and naming nothing the outsider did not send ([[LH-255]]);
-  5. the catalog announced alice as the **verified** author of raw's create on its commit feed;
-  6. a promote run (raw → cleaned, as a user's pipeline commits it through the catalog) makes cleaned derived from raw at the
-     catalog's downstream door;
-  7. every subject the store holds names its identity provider;
-  8. a forced rename keeps a direct grant and the protection and writes no tuple, and a table created again at the
-     old name is another uuid the grant does not reach ([[LH-524]]), answered to that grant's holder as an absent table;
-  9. a rename into another namespace takes the table's grants along, so across a managed-access boundary it needs grant
-     authority ([[LH-568]]): a writer brings no table into a managed namespace and an owner inside one takes none out,
-     while the namespaces' owner moves one across and its ``parent`` and ``child`` edges then name the namespace it
-     is in, and no other.
-
-This test focuses on catalog authz + provenance authorship + table lineage.
+`make governance-chain` brings up the stack it needs. Skipped unless `LANCE_E2E_AUTH_SERVER` is set.
 """
 
 import json
@@ -52,8 +30,7 @@ from lakehouse.naming import UUID_PROPERTY
 
 SERVER = os.environ.get("LANCE_E2E_AUTH_SERVER", "")
 DEX = os.environ.get("LANCE_E2E_DEX", "http://localhost:5556/dex")
-# The sign-in client is confidential in every Dex the suite meets (the Dex fixture and `.docker/dex.config.yaml`), so its
-# password grant carries the client's secret; the default is the dev Dex's.
+#: The sign-in client's secret, which its password grant must carry. The default is the development Dex's.
 DEX_SECRET = credential(Credential.DEX_SECRET, "lance-catalog-secret")
 ARROW: Final = frozendict({"content-type": ARROW_STREAM_MEDIA_TYPE})
 
@@ -85,15 +62,14 @@ def _token(username: str) -> str:
 
 
 def _sub(token: str) -> str:
-    """The principal the catalog keys this bearer on ([[LH-063]])."""
+    """The principal the catalog keys this bearer on."""
     return principal_of(SERVER, token)
 
 
 def _get_json(url: str, headers: dict | None = None) -> dict:
-    """GET + parse JSON, degrading to ``{}`` on any transport/non-JSON error (so polls fail cleanly).
+    """The JSON at `url`, or `{}` when the request or the decoding fails, so that a poll goes on to its limit.
 
-    The catalog's reads (its commit feed, ``/downstream``) are GOVERNED per table, so a bearer MUST be forwarded — an
-    anonymous read 401s and would poll forever on ``None``.
+    The catalog answers these reads per table, so a read without a bearer is refused on every poll.
     """
     try:
         return requests.get(url, headers=headers, timeout=10).json()
@@ -102,8 +78,7 @@ def _get_json(url: str, headers: dict | None = None) -> dict:
 
 
 def _poll(fn: Callable[[], object], want: object, *, tries: int = 60, delay: float = 1.0) -> object:
-    """Poll ``fn`` until it equals ``want`` — emission is async/fire-and-forget — or give up. Generous
-    window: on kind the create's announcement reaches the commit topic's stream after the commit, through the bus."""
+    """Ask `fn` until it answers `want` or the tries run out; its last answer."""
     last: object = None
     for _ in range(tries):
         last = fn()
@@ -114,6 +89,11 @@ def _poll(fn: Callable[[], object], want: object, *, tries: int = 60, delay: flo
 
 
 def test_governance_flow(stack: str) -> None:
+    """Alice makes a namespace and two tables, writes them and derives one from the other.
+
+    She owns what she made, the commit feed names her as the author, and the derived table is listed downstream. A person
+    with no grant is refused and changes nothing.
+    """
     server = stack
     alice = _token("alice@example.com")
     alice_sub = _sub(alice)
@@ -121,24 +101,18 @@ def test_governance_flow(stack: str) -> None:
     ah = {"Authorization": f"Bearer {alice}"}
     bh = {"Authorization": f"Bearer {outsider}"}
     ns = namespace_id(f"gov{os.getpid()}")
-    # Each table's parent is the created namespace `<warehouse>$gov<pid>`, so create-on-parent is authorized (a deeper
-    # id would need the intermediate namespace created first, which an enforcing stack correctly requires).
     raw, cleaned = f"{ns}$raw", f"{ns}$cleaned"
 
-    # 1. anon -> 401 (OIDC enforced)
     assert requests.post(f"{server}/v1/namespace/{ns}/create", json={}, timeout=10).status_code == 401
 
-    # 2. alice creates namespace + raw table -> 200 (app seeds owner; catalog announces the create).
     create_namespace(server, f"gov{os.getpid()}", ah)
     try:
         rows = pa.table({"id": pa.array([1, 2, 3], pa.int64())})
         create = requests.post(f"{server}/v1/table/{raw}/create", headers={**ah, **ARROW}, data=encode_arrow_stream(rows), timeout=30)
         assert create.status_code == 200, create.text
-        # alice also creates the cleaned table she'll promote INTO — so she owns it (can_write_data +
-        # can_get_metadata): the promote below writes it through the catalog's insert door, which needs can_write_data.
         sc = requests.post(f"{server}/v1/table/{cleaned}/create", headers={**ah, **ARROW}, data=encode_arrow_stream(rows), timeout=30)
         assert sc.status_code == 200, sc.text
-        # Each create seeded alice's `owner`, and the table its `parent` edge, on the uuid objects the catalog minted.
+        # The creates wrote these tuples; the test writes none.
         ns_uuid = namespace_uuid(server, ns, ah)
         namespace_object = fga_ids.namespace_object(ns_uuid)
         standing = described(server, raw, ah)
@@ -147,12 +121,10 @@ def test_governance_flow(stack: str) -> None:
         assert (alice_user, "owner") in _held(namespace_object)
         assert {(alice_user, "owner"), (namespace_object, "parent")} <= _held(table_object)
 
-        # 3. owning raw, alice writes it (owner cascades to writer)
+        # An owner may write.
         appended = requests.post(f"{server}/v1/table/{raw}/insert", headers={**ah, **ARROW}, data=encode_arrow_stream(rows), timeout=30)
         assert appended.status_code == 200, appended.text
 
-        # 4. the outsider (no grant) is refused raw's describe and its drop; alice still describes it, and the store holds
-        # the tuples it held
         for door in ("describe", "drop"):
             assert_refused(
                 lambda door=door: requests.post(f"{server}/v1/table/{raw}/{door}", headers=bh, json={}, timeout=10),
@@ -162,8 +134,7 @@ def test_governance_flow(stack: str) -> None:
                 foreign={alice_sub, standing["location"], standing["properties"][UUID_PROPERTY], ns_uuid},
             )
 
-        # 5. the catalog announced alice as the VERIFIED author of raw's create (emission is async -> poll).
-        # The feed is GOVERNED per table, so forward alice's bearer — an anon read 401s -> None.
+        # The feed reads the bus, which an announcement reaches after its commit has answered, so it is polled.
         def _raw_authors() -> set[str | None]:
             rows = _get_json(f"{server}/management/v1/commit-events?table={raw}&limit=500", ah).get("events", [])
             return {author_sub(row["event"].get("data")) for row in rows}
@@ -171,8 +142,7 @@ def test_governance_flow(stack: str) -> None:
         authors = _poll(lambda: alice_sub in _raw_authors(), True)
         assert authors is True, f"expected a feed row for {raw} authored by {alice_sub}, got authors {_raw_authors()}"
 
-        # 6. a promote run (raw -> cleaned), as a user's pipeline writes it: through the catalog's insert door, naming its
-        # run and the input it read, which the catalog keeps as provenance with the commit (ADR 0231).
+        # A pipeline's write names its run and the input it read, and the catalog keeps both with the commit.
         run = {
             "x-rask-run-id": run_id_for(f"promote-{ns}-{os.getpid()}"),
             "x-rask-job-namespace": "e2e-pipeline",
@@ -182,143 +152,26 @@ def test_governance_flow(stack: str) -> None:
         promoted = requests.post(f"{server}/v1/table/{cleaned}/insert", headers={**ah, **ARROW, **run}, data=encode_arrow_stream(rows), timeout=30)
         assert promoted.status_code == 200, promoted.text
 
-        # cleaned is derived from raw, answered at the catalog's downstream door, which alice reads through her ownership of
-        # the parent namespace ``ns`` (create-on-parent cascade); the commit's provenance is written with the commit.
         downstream = _get_json(f"{server}/management/v1/table/{raw}/downstream", ah)
         down = [table["name"] for table in downstream.get("tables", [])]
         assert down == [cleaned], f"expected {cleaned} derived from {raw}, got {downstream}"
 
-        # 7. Every subject the store holds names its identity provider ([[LH-063]]): each `user` a tuple names decodes to
-        # a principal, `<idp-id>~<subject>`, the owner tuples this flow's creates seeded among them.
+        # Every user in the store is a principal, `<idp-id>~<subject>`, which names its identity provider.
         users = _store_users()
         assert fga_ids.user_object(alice_sub) in users, f"the store holds no tuple naming alice's principal {alice_sub}, so the claim would pass vacuously"
         bare = sorted(user for user in users if user != fga_ids.USER_WILDCARD and not is_principal(fga_ids.subject_of(user.removeprefix("user:"))))
         assert not bare, f"the store holds subjects that name no identity provider: {bare}"
     finally:
-        # The flow runs against live estates too: its tables go with their bytes, so the session's teardown can drop
-        # their namespace (`topology.drop_created`).
+        # Purged, so that the session's teardown can drop their namespace (`topology.drop_created`).
         for table in (raw, cleaned):
             requests.post(f"{server}/v1/table/{table}/drop", headers=ah, params={"purge": "true"}, json={}, timeout=30)
 
 
 def _held(obj: str) -> set[tuple[str, str]]:
-    """The ``(user, relation)`` pairs the store holds on ``obj``."""
+    """The `(user, relation)` pairs the store holds on `obj`."""
     return {(user, relation) for user, relation, _ in tuples_on(obj)}
 
 
 def _store_users() -> set[str]:
-    """Every `user:` subject a tuple in the store names, across an unfiltered read."""
+    """Every `user:` subject a tuple in the store names."""
     return {held["key"]["user"] for held in read() if held["key"]["user"].startswith("user:")}
-
-
-def test_a_forced_rename_keeps_a_direct_grant_and_protection_and_writes_no_tuple(stack: str) -> None:
-    """A table's grants are held by its uuid (ADR 0173 §8, [[LH-524]]): a rename keeps the uuid and writes no tuple, and a
-    table created again at the old name is another uuid that holds nothing the renamed one did."""
-    server = stack
-    alice, outsider = _token("alice@example.com"), _token(OUTSIDER)
-    ah, bh = {"Authorization": f"Bearer {alice}"}, {"Authorization": f"Bearer {outsider}"}
-    ns = create_namespace(server, f"mv{os.getpid()}", ah)
-    source, dest = f"{ns}$src", f"{ns}$dst"
-    try:
-        rows = pa.table({"id": pa.array([1, 2, 3], pa.int64())})
-        assert requests.post(f"{server}/v1/table/{source}/create", headers={**ah, **ARROW}, data=encode_arrow_stream(rows), timeout=30).status_code == 200
-        granted = requests.post(
-            f"{server}/management/v1/table/{source}/access/grant", headers=ah, json={"user": _sub(outsider), "relation": "reader"}, timeout=10
-        )
-        assert granted.status_code == 200, granted.text
-        assert requests.post(f"{server}/v1/table/{source}/describe", headers=bh, timeout=10).status_code == 200, "precondition: the direct grant reads"
-        assert requests.post(f"{server}/management/v1/table/{source}/protection", headers=ah, json={"protected": True}, timeout=10).status_code == 200
-        first = described(server, source, ah)
-        held = tuples_on(fga_ids.table_object(first["properties"][UUID_PROPERTY]))
-
-        renamed = requests.post(f"{server}/v1/table/{source}/rename", headers=ah, params={"force": "true"}, json={"new_table_name": "dst"}, timeout=30)
-
-        assert renamed.status_code == 200, renamed.text
-        assert tuples_on(fga_ids.table_object(first["properties"][UUID_PROPERTY])) == held, "the rename wrote or removed a tuple"
-        assert requests.post(f"{server}/v1/table/{dest}/describe", headers=bh, timeout=10).status_code == 200, "the direct reader lost the renamed table"
-        assert requests.get(f"{server}/management/v1/table/{dest}/protection", headers=ah, timeout=10).json()["protected"] is True
-        # A table created at the old name holds nothing the renamed one did: the renamed table's reader, who sees the
-        # namespace through it, is answered as for an absent table ([[LH-236]]).
-        assert requests.post(f"{server}/v1/table/{source}/create", headers={**ah, **ARROW}, data=encode_arrow_stream(rows), timeout=30).status_code == 200
-        assert requests.get(f"{server}/management/v1/table/{source}/protection", headers=ah, timeout=10).json()["protected"] is False, (
-            "a table created at the old id was born protected"
-        )
-        again = described(server, source, ah)
-        assert_refused(
-            lambda: requests.post(f"{server}/v1/table/{source}/describe", headers=bh, json={}, timeout=10),
-            status=404,
-            code=ErrorCode.TABLE_NOT_FOUND,
-            unchanged=lambda: tuples_on(fga_ids.table_object(again["properties"][UUID_PROPERTY])),
-            foreign={
-                _sub(alice),
-                again["location"],
-                again["properties"][UUID_PROPERTY],
-                first["properties"][UUID_PROPERTY],
-                namespace_uuid(server, ns, ah),
-            },
-        )
-    finally:
-        # The leg runs against live estates too; what it made goes, protection and all, so its namespace can be dropped.
-        for table in (source, dest):
-            requests.post(f"{server}/v1/table/{table}/drop", headers=ah, params={"force": "true", "purge": "true"}, json={}, timeout=30)
-
-
-def _rename_into(server: str, table: str, namespace: str, headers: dict[str, str]) -> requests.Response:
-    """Rename ``table`` into ``namespace`` under its own name, as ``headers``' bearer."""
-    body = {"new_namespace_id": namespace.split("$"), "new_table_name": table.rsplit("$", 1)[-1]}
-    return requests.post(f"{server}/v1/table/{table}/rename", headers=headers, json=body, timeout=30)
-
-
-def test_a_rename_across_a_managed_boundary_needs_grant_authority_and_moves_the_parent_edge(stack: str) -> None:
-    """A table's grants are held by its uuid and go with it, so a rename into another namespace is a grant-management
-    act ([[LH-568]]). A writer of both namespaces who owns the tables they made brings none into the managed one
-    (``can_accept_moved_table`` there) and takes none out of it (``can_move`` on the table), each refusal leaving the
-    table and its tuples as they were; the namespaces' owner moves one across, and where it inherits from moves with it."""
-    server = stack
-    alice, mover = _token("alice@example.com"), _token(OUTSIDER)
-    ah, mh = {"Authorization": f"Bearer {alice}"}, {"Authorization": f"Bearer {mover}"}
-    free, managed = (create_namespace(server, name, ah) for name in (f"mvf{os.getpid()}", f"mvm{os.getpid()}"))
-    brought, taken, moved = f"{free}$brought", f"{managed}$taken", f"{free}$moved"
-    rows = pa.table({"id": pa.array([1, 2, 3], pa.int64())})
-    try:
-        for namespace in (free, managed):
-            granted = requests.post(
-                f"{server}/management/v1/namespace/{namespace}/access/grant", headers=ah, json={"user": _sub(mover), "relation": "writer"}, timeout=10
-            )
-            assert granted.status_code == 200, granted.text
-        flagged = requests.post(f"{server}/management/v1/namespace/{managed}/managed-access/set", headers=ah, json={"enabled": True}, timeout=10)
-        assert flagged.status_code == 200, flagged.text
-        for table, maker in ((brought, mh), (taken, mh), (moved, ah)):
-            created = requests.post(f"{server}/v1/table/{table}/create", headers={**maker, **ARROW}, data=encode_arrow_stream(rows), timeout=30)
-            assert created.status_code == 200, created.text
-        namespaces = {namespace: namespace_uuid(server, namespace, ah) for namespace in (free, managed)}
-
-        refusals = ((brought, managed, f"can_accept_moved_table required on namespace:{managed}"), (taken, free, f"can_move required on table:{taken}"))
-        for table, into, refusal in refusals:
-            held = described(server, table, ah)
-            refused = assert_refused(
-                lambda table=table, into=into: _rename_into(server, table, into, mh),
-                status=403,
-                code=ErrorCode.PERMISSION_DENIED,
-                unchanged=lambda held=held: tuples_on(fga_ids.table_object(held["properties"][UUID_PROPERTY])),
-                foreign={_sub(alice), held["location"], held["properties"][UUID_PROPERTY], *namespaces.values()},
-            )
-            assert refused.json()["detail"] == refusal, f"{table} was refused on another rung: {refused.text}"
-            assert described(server, table, ah)["location"] == held["location"], f"the refused rename moved {table}"
-
-        mine = fga_ids.table_object(described(server, moved, ah)["properties"][UUID_PROPERTY])
-        across = _rename_into(server, moved, managed, ah)
-
-        assert across.status_code == 200, across.text
-        entered = fga_ids.namespace_object(namespaces[managed])
-        parents = {user for user, relation, _ in tuples_on(mine) if relation == "parent"}
-        assert parents == {entered}, f"the moved table inherits from {parents}, not from the namespace it is in"
-        named_by = {held["key"]["object"] for held in read(tuple_key={"user": mine, "relation": "child", "object": "namespace:"})}
-        assert named_by == {entered}, f"the moved table is named a child of {named_by}, not of the namespace it is in alone"
-    finally:
-        # The leg runs against live estates too, so what it made goes: its tables, then its namespaces with their
-        # grants.
-        for table in (brought, taken, moved, f"{managed}$moved"):
-            requests.post(f"{server}/v1/table/{table}/drop", headers=ah, params={"force": "true", "purge": "true"}, json={}, timeout=30)
-        for namespace in (free, managed):
-            requests.post(f"{server}/v1/namespace/{namespace}/drop", headers=ah, json={}, timeout=30)

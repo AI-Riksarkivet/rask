@@ -1,9 +1,5 @@
-# The namespaces the operator watches on the local k3s estate besides its release's own, each named in
-# values-local.yaml's `watchNamespaces` with the ids its resources may declare. `make k3s-operator` applies this file
-# before the operator's release, whose chart renders a Role into each watched namespace and so needs it to exist.
-#
-# rask-load: the load suite's size leg (`make e2e-load`) declares its scratch tenants here as a team would declare its
-# own, and the namespace's `load-*` scope keeps them from naming any other tenant's project or warehouse.
+# The namespaces values-local.yaml's `watchNamespaces` names. `make k3s-operator` applies this file first, since the
+# operator's chart renders a Role into each of them. `rask-load` holds the scratch tenants of `make e2e-load`.
 apiVersion: v1
 kind: Namespace
 metadata:

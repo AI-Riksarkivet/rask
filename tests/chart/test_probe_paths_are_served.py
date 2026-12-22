@@ -1,30 +1,7 @@
-"""Every probe the chart configures must be a path the app actually serves — for every app.
+"""Every probe path the chart configures for a uvicorn app is one the app serves under the environment the chart gives it.
 
-open_fastapi-audit — "The probe-path-is-actually-served gate covers exactly one of the fifteen apps,
-and controlplane bypasses the mechanism the gate reads".
-
-The drift class needs a probe path DERIVED at runtime while the chart writes a LITERAL. The lakehouse's apps
-root-mount `/livez` and `/readyz` as literals and `lance.appProbes` writes those same literals, so no mismatch is
-possible today. The gate is written for every app the chart runs anyway, because scoping it to the apps that can
-drift today would encode today's layout into the test. A future `healthPath` edit, a prefix change, or a probe
-moved under an API prefix is caught wherever it happens.
-
-Two things make this a real check rather than a restatement of the chart:
-
-**The uvicorn target is read from the render, not from a list.** `args[0]` is `catalog.main:app`,
-`ingest:create_app`, `gateway:app` — the chart already names the import path of every app it runs, so
-a new Deployment is covered the moment it renders and an app that gets renamed cannot go quietly
-unchecked.
-
-**Each app is imported under the CHART'S OWN env**, assembled from that container's `envFrom`
-ConfigMaps and `env` entries. That is not scaffolding to make the import succeed — it is the property
-under test. `catalog` will not import at all without `LANCE_S3_ACCESS_KEY_ID`, which the chart
-supplies; asking whether an app serves its probe paths is only meaningful under the configuration it
-is actually given.
-
-Run in a subprocess per app, deliberately: these apps build settings singletons and instrument
-themselves at import, and importing thirteen of them into the pytest process would leave that state
-behind for several thousand unrelated tests.
+The apps are read off the render. Each is imported in a process of its own, since importing one builds its settings and
+instruments the process.
 """
 
 import json
@@ -45,7 +22,7 @@ from test_invariants import _first_party_deployments, _rendered_docs  # noqa: E4
 #: `module.path:attribute`, the form uvicorn takes and the chart writes.
 _TARGET = re.compile(r"^[\w.]+:\w+$")
 
-#: Ambient config that must not leak into the child — the point is the chart's env, not this shell's.
+#: This process's own configuration, kept from the child.
 _SCRUB = ("RASK_", "LANCE_", "OTEL_")
 
 _CHILD = """
@@ -68,9 +45,7 @@ def _env_for(docs: list[dict], container: dict) -> dict[str, str]:
         if source:
             env.update({k: str(v) for k, v in (source.get("data") or {}).items()})
     for entry in container.get("env") or []:
-        # A `valueFrom` is a secret or a downward-API field — not resolvable from a render, and never
-        # what decides where a route mounts. A placeholder keeps the import honest without inventing
-        # a credential.
+        # A `valueFrom` cannot be resolved from a render, and never decides where a route mounts.
         env[entry["name"]] = str(entry["value"]) if "value" in entry else "rendered-placeholder"
     return env
 
@@ -102,8 +77,7 @@ def _served_paths(name: str, target: str, chart_env: dict[str, str]) -> set[str]
     """Import the app in a child process under the chart's env and return what it mounts."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(_SCRUB)}
     env.update(chart_env)
-    # The chart points these at a collector that is not running here. Route mounting does not depend
-    # on them, and a live exporter would have the child retrying an export on the way out.
+    # No collector runs here, and a live exporter would retry an export on the way out.
     env.update({"OTEL_SDK_DISABLED": "true", "OTEL_TRACES_EXPORTER": "none", "OTEL_METRICS_EXPORTER": "none", "OTEL_LOGS_EXPORTER": "none"})
 
     result = subprocess.run([sys.executable, "-c", _CHILD, target], capture_output=True, text=True, env=env, timeout=180, check=False)
@@ -113,8 +87,6 @@ def _served_paths(name: str, target: str, chart_env: dict[str, str]) -> set[str]
 
 @pytest.mark.parametrize(("name", "target", "spec"), _APPS, ids=[a[0] for a in _APPS])
 def test_every_probe_path_the_chart_configures_is_actually_served(name: str, target: str, spec: dict) -> None:
-    """A chart probing a path the app does not mount is a CrashLoopBackOff whose cause is in neither
-    file: the kubelet reports a failing probe, and the app's logs show a healthy process."""
     served = _served_paths(name, target, spec["env"])
     missing = sorted(set(spec["paths"]) - served)
     assert not missing, f"{name}: the kubelet probes {missing}, which `{target}` does not serve (it serves {sorted(served)[:8]}…)"

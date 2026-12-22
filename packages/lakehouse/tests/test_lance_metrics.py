@@ -1,5 +1,4 @@
-"""The Lance-native metrics bridge: it puts Lance's own metrics on the process's meter provider, and its failure never
-reaches startup."""
+"""Lance's own metrics, exported with the service's."""
 
 import json
 import subprocess
@@ -12,8 +11,7 @@ from lakehouse import lance_metrics
 from lakehouse.lance_metrics import register_lance_metrics
 
 
-#: A process of its own, because OpenTelemetry takes the global meter provider once per process: it installs a reader as
-#: the provider, registers the bridge, writes and reads a local table, and prints the metric names the reader collected.
+#: Runs in a process of its own, because OpenTelemetry takes the global meter provider once per process.
 _A_PROCESS_THAT_READS_A_TABLE = """
 import json, sys
 import lance, pyarrow as pa
@@ -33,9 +31,7 @@ print(json.dumps({"registered": registered, "names": names}))
 
 
 def test_a_registered_bridge_exports_lance_s_object_store_metrics(tmp_path: Path) -> None:
-    """Asserted against the real dependency: a mocked ``lance.otel`` would pass as happily against a build that shipped
-    without the ``otel`` extra. Without the bridge, the same process collects no Lance metric (measured on pylance
-    15.0.0)."""
+    """The real `lance.otel` runs, so an image built without pylance's `otel` extra fails here."""
     run = subprocess.run([sys.executable, "-c", _A_PROCESS_THAT_READS_A_TABLE, str(tmp_path / "t")], capture_output=True, text=True, check=True, timeout=120)
 
     answer = json.loads(run.stdout.splitlines()[-1])
@@ -48,4 +44,4 @@ def test_bridge_failure_never_raises_into_startup(monkeypatch: pytest.MonkeyPatc
         raise RuntimeError("recorder exploded")
 
     monkeypatch.setattr(lance_metrics, "instrument_lance_metrics", boom)
-    assert register_lance_metrics() is False  # logged, swallowed — startup untouched
+    assert register_lance_metrics() is False

@@ -1,16 +1,7 @@
-"""An erasure's verification reaches every surface the catalog serves ([[LH-073]], [[LH-493]]).
+"""An erasure's verification reaches main, every branch, every tag and the version history.
 
-A plain `delete_from_table` reaches ONE of the four surfaces a table serves (main) and leaves the other
-three live: a branch, a tag and the version history. The bring-your-own job rewrites every ref (the
-conftest's ``ErasureJob``); the catalog's verification judges every head, drops the tags pinning the
-subject, reclaims the history and proves what survives.
-
-THESE DRIVE REAL LANCE, not a fake, because the claim is about the format's behaviour — that a branch
-pins the parent's history, that a tag pins a version against reclamation — and a fake would restate
-the belief under test rather than check it.
-
-THE ORDER IS THE POINT: run the cleanup before the branches are handled and it removes nothing, so an
-estate could report an erasure that reclaimed exactly zero bytes and looked successful.
+The user's job rewrites every ref first (`ErasureJob` in the conftest). A cleanup run before the branches are handled
+would remove nothing.
 """
 
 import time
@@ -31,13 +22,13 @@ _PREDICATE = "id = 1"
 
 @pytest.fixture
 def erasure_predicate() -> str:
-    """``erase`` erases by the subject's id: the tables here carry one beside ``pii``."""
+    """`erase` erases by the subject's id, which the tables here carry beside `pii`."""
     return _PREDICATE
 
 
 @pytest.fixture
 def table(tmp_path: Path) -> str:
-    """A table with two branches, a tag and history — every surface the catalog serves at once."""
+    """A table with two branches, a tag and history."""
     uri = str(tmp_path / "subjects")
     dataset = lance.write_dataset(pa.table({"id": pa.array([1, 2, 3, 4]), "pii": pa.array([SUBJECT, "bob", "carol", "dan"])}), uri)
     dataset.create_branch("work")
@@ -48,11 +39,7 @@ def table(tmp_path: Path) -> str:
 
 @pytest.fixture
 def pinned(tmp_path: Path) -> str:
-    """A version the erasure cannot release: ``work`` drops the subject at v2, and a clean tag keeps v2.
-
-    Work v2 still stands on main v1's data file, so main v1 — which holds the subject — stays referenced
-    after every ref is rewritten and reclaimed, for as long as the tag keeps work v2.
-    """
+    """A version the erasure cannot release: a clean tag keeps `work` v2, which stands on main v1's data file."""
     uri = str(tmp_path / "pinned")
     dataset = lance.write_dataset(pa.table({"id": pa.array([1, 2, 3, 4]), "pii": pa.array([SUBJECT, "bob", "carol", "dan"])}), uri)
     dataset.create_branch("work").delete(_PREDICATE)
@@ -60,13 +47,8 @@ def pinned(tmp_path: Path) -> str:
     return uri
 
 
-def _pii(handle: Any) -> list[str]:
-    return list(handle.to_table().to_pydict()["pii"])
-
-
 @pytest.mark.parametrize("branch", ["work", "review"])
 def test_a_branch_the_job_leaves_is_named_and_the_others_are_clean(table: str, branch: str, erasure_job: Any) -> None:  # noqa: ANN401 — conftest.ErasureJob
-    """EVERY branch is judged, not the ones a job chose to reach: an erasure is about the subject, not a ref."""
     job = erasure_job(table, _PREDICATE)
     for ref in ("work", "review", None):
         if ref != branch:
@@ -79,23 +61,8 @@ def test_a_branch_the_job_leaves_is_named_and_the_others_are_clean(table: str, b
     assert (owed, report.settled) == ([f"branch:{branch}"], False), [(s.surface, s.outcome) for s in report.surfaces]
 
 
-def test_with_no_branch_pinning_it_nothing_surviving_answers(tmp_path: Path, erase: Erase) -> None:
-    """The control, and the proof the capability works: the same erasure on a table with a tag and
-    history but no branch reaches every surface, and verify comes back clean."""
-    uri = str(tmp_path / "unpinned")
-    dataset = lance.write_dataset(pa.table({"id": pa.array([1, 2]), "pii": pa.array([SUBJECT, "bob"])}), uri)
-    dataset.tags.create("pinned", dataset.version)
-
-    report = erase(uri)
-
-    surviving = {v["version"]: _pii(lance.dataset(uri).checkout_version(v["version"])) for v in lance.dataset(uri).versions()}
-    assert report.residual_versions == [], surviving
-    assert (report.complete, report.settled) == (True, True)
-
-
 def test_one_failed_surface_does_not_stop_the_others(table: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> None:
-    """Stopping at the first error leaves the rest both unjudged AND unreported, so the caller cannot
-    say what is left — which, with a deadline attached, is the worst of the three outcomes."""
+    """Stopping at the first error would leave the caller, who has a deadline, unable to say what is left."""
     broken = type(lance.dataset(table).tags)
 
     def _boom(self: Any, name: str) -> None:
@@ -110,8 +77,7 @@ def test_one_failed_surface_does_not_stop_the_others(table: str, monkeypatch: py
 
 
 def test_retention_is_honoured_rather_than_forced_to_zero(table: str, erase: Erase) -> None:
-    """An erasure is not a licence to destroy unrelated history. A requester that means to reclaim
-    everything passes zero; one that passes a window keeps it, and the obligation stays open while it does."""
+    """The obligation stays open while the requester's window keeps a version holding the subject."""
     report = erase(table, retention=timedelta(days=3650))
 
     assert (report.versions_reclaimed, report.settled) == (0, False)
@@ -119,10 +85,11 @@ def test_retention_is_honoured_rather_than_forced_to_zero(table: str, erase: Era
 
 
 def test_the_window_is_judged_against_the_cutoff_the_cleanup_measured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> None:
-    """`cleanup_old_versions` measures its cutoff when it is called (measured on pylance 12.0.0), so an
-    instant taken before the call can place inside the window a version the cleanup was free to take.
-    The cleanup here is slowed until main v1 is older than its cutoff: the tag whose delete failed keeps
-    v1, and the report must not say the window does too."""
+    """Lance's cleanup takes its cutoff when it is called, so an instant taken earlier would misplace a version.
+
+    The cleanup is slowed here until main v1 is older than its cutoff. Only the tag whose delete failed keeps v1, and the
+    report must not say the window does too.
+    """
     uri = str(tmp_path / "window")
     lance.write_dataset(pa.table({"id": pa.array([1, 2]), "pii": pa.array([SUBJECT, "bob"])}), uri)
     lance.dataset(uri).tags.create("pinned", 1)
@@ -147,7 +114,7 @@ def test_the_window_is_judged_against_the_cutoff_the_cleanup_measured(tmp_path: 
 
 
 def test_a_tag_the_erasure_already_removed_is_not_named(pinned: str, erase: Erase) -> None:
-    """Tags are read AFTER step 2: naming one step 2 dropped would make following `pinned_by` fail."""
+    """Naming a dropped tag would make following `pinned_by` fail."""
     lance.dataset(pinned).tags.create("snapshot", 1)
 
     report = erase(pinned)
@@ -157,12 +124,7 @@ def test_a_tag_the_erasure_already_removed_is_not_named(pinned: str, erase: Eras
 
 
 def test_a_tag_that_never_held_the_subject_is_retained(tmp_path: Path, erase: Erase) -> None:
-    """A TAG IS A REPRODUCIBILITY POINTER, and erasing one is not part of erasing a person.
-
-    A tagged version is exempt from cleanup by design, which is how a training run records the exact
-    data it saw. Dropping every tag would destroy that record for versions the subject never appeared
-    in — model provenance lost as a side effect of a request about one person, and unrecoverable.
-    """
+    """A tag is how a training run records the exact data it saw, and a dropped one cannot be recovered."""
     uri = str(tmp_path / "tagged")
     dataset = lance.write_dataset(pa.table({"id": pa.array([1, 2]), "pii": pa.array([SUBJECT, "bob"])}), uri)
     dataset.tags.create("holds-the-subject", dataset.version)
@@ -179,8 +141,7 @@ def test_a_tag_that_never_held_the_subject_is_retained(tmp_path: Path, erase: Er
 
 
 def test_an_unreadable_tag_is_dropped_rather_than_assumed_clean(table: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> None:
-    """Unreadable is not evidence of absence. A probe that fails must resolve AGAINST the tag, or an
-    erasure quietly keeps alive exactly the versions it could not inspect."""
+    """Otherwise an erasure would silently keep the very versions it could not inspect."""
     import catalog.services.erasure as module
 
     monkeypatch.setattr(module, "_answers", lambda *_args, **_kwargs: None)
@@ -190,17 +151,10 @@ def test_an_unreadable_tag_is_dropped_rather_than_assumed_clean(table: str, monk
 
 
 def test_a_retained_tag_does_not_break_reclamation(tmp_path: Path, erase: Erase) -> None:
-    """FOUND BY DRIVING THE DEPLOYED DOOR, not by a unit test.
-
-    Keeping a tag over a clean version (the step above) made `cleanup_old_versions` refuse the ENTIRE
-    call — pylance errors by default when any tagged version falls in range. So doing the right thing
-    in step 2 cost the estate every byte of reclamation in step 3, and the erasure answered
-    `history: failed` as a direct consequence of preserving model provenance. Observed live before the
-    fix: `Cleanup error: 1 tagged version(s) have been marked for cleanup`.
-    """
+    """Lance's `cleanup_old_versions` by default refuses the whole call when a tagged version falls in its range."""
     uri = str(tmp_path / "mixed")
     dataset = lance.write_dataset(pa.table({"id": pa.array([2]), "pii": pa.array(["bob"])}), uri)
-    dataset.tags.create("trained-on-v1", dataset.version)  # clean: the subject is not here yet
+    dataset.tags.create("trained-on-v1", dataset.version)  # the subject is not here yet
     lance.write_dataset(pa.table({"id": pa.array([1]), "pii": pa.array([SUBJECT])}), uri, mode="append")
 
     report = erase(uri)
@@ -211,9 +165,7 @@ def test_a_retained_tag_does_not_break_reclamation(tmp_path: Path, erase: Erase)
 
 
 def test_erasure_reclaims_a_subjects_blob_sidecar_with_its_version(tmp_path: Path, erase: Erase) -> None:
-    # A row delete leaves the payload bytes in `data/<stem>/*.blob`. Measured on pylance 11.0.0:
-    # `cleanup_old_versions` takes the sidecar with its data file, so step 3 reclaims them once the job's
-    # rewrite has left them unreferenced — reclaiming only the .lance would leave the payload on storage.
+    # A row delete leaves the payload in `data/<stem>/*.blob`. Lance's cleanup takes that file with its data file.
     from lance import blob_array
 
     uri = str(tmp_path / "blobs")

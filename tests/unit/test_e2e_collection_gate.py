@@ -1,9 +1,6 @@
-"""Collection gate for the live e2e suites (tests/e2e-py), run offline.
+"""What a run of the live tests in `tests/e2e-py` selects.
 
-Every case collects `tests/e2e-py` in a child pytest (`--collect-only`), so a conftest or import regression in any
-live module fails here in the offline suite, naming the module, instead of inside a 45-minute kind-cluster job. Each
-case then asserts what a live drive selects: the chaos drills and the soak only when the run asks for them, and the
-drills after every other test.
+The tests are only collected. A live test module that cannot be imported fails here too, long before its own CI job.
 """
 
 import subprocess
@@ -16,7 +13,7 @@ E2E_DIR = "tests/e2e-py"
 
 
 def _collected(*args: str) -> list[str]:
-    """The node ids `pytest --collect-only` selects from the live suites under ``args``, in the order the run would take."""
+    """The ids of the tests that pytest would run with `args`, in that order."""
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "--collect-only", "-q", "--no-cov", "-p", "no:cacheprovider", E2E_DIR, *args],
         cwd=REPO_ROOT,
@@ -29,11 +26,11 @@ def _collected(*args: str) -> list[str]:
 
 
 def test_a_plain_live_drive_selects_no_chaos_drill_no_soak_and_no_load():
-    """A chaos drill takes down the release it runs against, so it runs only where the run asks for it with `--chaos`:
-    the e2e-stack lane's throwaway cluster, or an explicit drive of the deployed release (XC-095). The soak reads a drive
-    an earlier run kept, so it runs only where the run names that drive with `--soak` (XC-090). A load leg takes the
-    estate's capacity and scales the catalog, so it runs only with `--load` (XC-244). A plain drive, `scripts/e2e_live.sh`
-    with no flag or `-m phase1`, selects none of them."""
+    """Each of these needs a flag of its own.
+
+    A chaos drill (`--chaos`) takes services down, and a load test (`--load`) uses up the cluster's capacity. The soak
+    (`--soak`) reads what an earlier run left.
+    """
     drills = set(_collected("-m", "chaos", "--chaos"))
     soak = set(_collected("-m", "soak", "--soak", "kept-drive.json"))
     load = set(_collected("-m", "load", "--load"))
@@ -44,8 +41,7 @@ def test_a_plain_live_drive_selects_no_chaos_drill_no_soak_and_no_load():
 
 
 def test_a_drive_that_asks_for_the_drills_runs_them_after_every_other_test():
-    """A drill takes a dependency of the release down and brings it back, so a test read after one reads an estate just
-    through an outage: a run that asks for the drills, the whole live set or Phase 1's acceptance, runs them last."""
+    """A test that ran after a drill would meet services that have only just come back."""
     drills = set(_collected("-m", "chaos", "--chaos"))
     every = _collected("--chaos")
     acceptance = _collected("-m", "phase1", "--chaos")

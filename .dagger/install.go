@@ -9,7 +9,6 @@ import (
 	"dagger/rask/internal/dagger"
 )
 
-// The empty cluster and its image source, pinned. k3s v1.31 matches the kind node the e2e lanes ran on.
 const (
 	k3sImage       = "rancher/k3s:v1.31.2-k3s1"
 	registryImage  = "registry:2.8.3"
@@ -17,9 +16,14 @@ const (
 	kubectlVersion = "v1.31.2"
 )
 
-// k3sEntrypoint moves the container's processes out of the root cgroup before k3s starts, so the kubelet can enable
-// the controllers it needs under cgroup v2; k3s inside a container cannot start its pods without it. Taken from moby's
-// hack/dind (Apache 2.0), as k3d and the daggerverse k3s module do.
+// kubectlSHA256 is the digest of kubectlVersion's binary per architecture, from dl.k8s.io's `kubectl.sha256` files.
+var kubectlSHA256 = map[string]string{
+	"amd64": "399e9d1995da80b64d2ef3606c1a239018660d8b35209fba3f7b0bc11c631c68",
+	"arm64": "bb9fd6e5a92c2e2378954a2f1a8b4ccb2e8ba5a3635f870c3f306a53b359f971",
+}
+
+// k3sEntrypoint moves the container's processes out of the root cgroup before k3s starts. Under cgroup v2 the kubelet
+// cannot otherwise enable the controllers its pods need. Taken from moby's hack/dind (Apache 2.0).
 const k3sEntrypoint = `#!/bin/sh
 set -eu
 if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
@@ -30,11 +34,9 @@ fi
 exec "$@"
 `
 
-// k3sRegistries sends every Docker Hub pull, and every pull from ECR Public, through the session's registry first. rask's
-// images render as a bare `<component>:<tag>` (image.localImages), which containerd reads as
-// docker.io/library/<component>, so pushing them under library/ makes them pullable with the render unchanged; the
-// GitOps lane copies the images Argo CD names from ECR Public under docker/library/ (mirrorArgoCDImages). Anything the
-// registry lacks falls through to its own registry.
+// k3sRegistries sends pulls from Docker Hub and ECR Public through the session's registry first; an image it lacks comes
+// from its own registry. rask's images render as a bare `<component>:<tag>` (image.localImages), which containerd reads
+// as docker.io/library/<component>, so the lanes push them under library/.
 const k3sRegistries = `mirrors:
   docker.io:
     endpoint:
@@ -44,12 +46,9 @@ const k3sRegistries = `mirrors:
       - "http://rask-registry:5000"
 `
 
-// InstallFromEmpty installs rask onto an empty cluster the way a platform team does ([[XC-133]], ADR 0153): an empty
-// k3s, the development prerequisites and stand-ins from deploy/fixtures, then the product chart, until every workload
-// is Ready (scripts/install_from_empty.sh). The images the render names are built from this source and served to the
-// cluster by a registry inside the session, so the same call runs on a laptop and in CI with nothing but Dagger.
-//
-// Returns the install's output; a failed install returns its diagnostics in the error.
+// InstallFromEmpty installs rask on an empty k3s: the prerequisites from deploy/fixtures, then the product chart, until
+// every workload is Ready (scripts/install_from_empty.sh). The images are built from this source. A failed install
+// returns its diagnostics in the error.
 func (m *Rask) InstallFromEmpty(
 	ctx context.Context,
 	// +ignore=["**/.venv", ".git", "**/node_modules", "**/.svelte-kit", "**/.turbo",
@@ -119,15 +118,10 @@ func pushImages(ctx context.Context, registry *dagger.Service, images []sessionI
 	return nil
 }
 
-// sessionRegistry starts the registry a run's lane pushes to and reads from, keyed by `run`, and returns it running. Its
-// storage lives only as long as the service, so whatever fills it must run against this run's instance: keyed by the
-// run, every exec that binds it is a new cache key, where an unkeyed registry let a later session reuse an earlier
-// one's cached push and pull from an empty registry (measured 2026-11-03: the second `Lakehouse` of rc.2 ran its
-// `crane copy` CACHED and every catalog pod went ImagePullBackOff). It is started here, so it runs until the session
-// ends: a service no exec binds is stopped, and its storage with it, so a registry left to start on demand is a new,
-// empty one for the step after a pause (measured 2026-11-07: every rask image fell through to Docker Hub and sat in
-// ImagePullBackOff; 2026-11-29, CI run 46265041806: the registry logged a second start between the push and cosign's
-// read, which answered "entity not found in registry").
+// sessionRegistry starts the registry a run's lane pushes to and reads from. Its storage lives only as long as the
+// service, which forces two things. It is keyed by `run`, or a later session's push is answered from Dagger's cache and
+// the registry stays empty. It is started here, so it runs until the session ends: a service no exec binds is stopped,
+// and the next step would find a new, empty one and its pods in ImagePullBackOff.
 func sessionRegistry(ctx context.Context, run string) (*dagger.Service, error) {
 	registry, err := dag.Container().From(registryImage).WithEnvVariable("RUN", run).WithExposedPort(5000).
 		AsService(dagger.ContainerAsServiceOpts{UseEntrypoint: true}).Start(ctx)
@@ -137,12 +131,9 @@ func sessionRegistry(ctx context.Context, run string) (*dagger.Service, error) {
 	return registry, nil
 }
 
-// metricsAPI is whether a lane's cluster serves the resource metrics API (metrics.k8s.io). A lane that judges the
-// release's health needs it, as every platform running the chart's catalog autoscaler does: without it the autoscaler's
-// ScalingActive condition stays False, which Argo CD from 3.5 reads as Degraded on every sync (measured 2026-12-20 on
-// the GitOps lane: its sync result read "could not find version \"v2\" of autoscaling/HorizontalPodAutoscaler", Argo
-// CD's rewording of the metrics API's 404). A lane whose catalog pods must stay as they are omits it, so the autoscaler
-// holds `minReplicas` and scales nothing.
+// metricsAPI is whether a lane's cluster serves the resource metrics API (metrics.k8s.io). Without it the catalog's
+// autoscaler scales nothing, which keeps a lane's pods as they are, but its ScalingActive condition stays False, which
+// Argo CD from 3.5 reports as Degraded with "could not find version \"v2\" of autoscaling/HorizontalPodAutoscaler".
 type metricsAPI bool
 
 const (
@@ -150,10 +141,8 @@ const (
 	withMetrics    metricsAPI = true
 )
 
-// emptyCluster is an empty k3s whose Docker Hub pulls go through `registry` first (k3sRegistries), writing its
-// kubeconfig to `kubeconfig`. `run` keys the service, so each call starts a cluster of its own; the kubeconfig volume is
-// named by the same run, so no earlier run's kubeconfig satisfies clusterReady's wait. `metrics` says whether the
-// cluster serves the resource metrics API through k3s's own metrics-server.
+// emptyCluster is an empty k3s that pulls through `registry` first (k3sRegistries) and writes its kubeconfig to
+// `kubeconfig`. Name that volume by `run` too, or an earlier run's kubeconfig satisfies clusterReady's wait.
 func emptyCluster(registry *dagger.Service, kubeconfig *dagger.CacheVolume, run string, metrics metricsAPI) *dagger.Service {
 	disabled := "traefik"
 	if metrics == withoutMetrics {
@@ -197,8 +186,7 @@ const clusterReady = "set -euo pipefail\nexec 2>&1\nset -x\n" +
 	"until [ -n \"$(kubectl get nodes -o name 2>/dev/null)\" ]; do sleep 2; done\n" +
 	"kubectl wait --for=condition=Ready node --all --timeout=180s\nset +x\n"
 
-// runInstall runs scripts/install_from_empty.sh in `cluster` (installer's container), returning its output; a cluster
-// that never readies or an install that fails returns that output in the error, naming `what`.
+// runInstall is runScript of scripts/install_from_empty.sh.
 func runInstall(ctx context.Context, cluster *dagger.Container, what string) (string, error) {
 	return runScript(ctx, cluster, "scripts/install_from_empty.sh", what)
 }
@@ -228,14 +216,14 @@ func ranScript(ctx context.Context, cluster *dagger.Container, script string, wh
 	return run, out, nil
 }
 
-// kubectlBinary is the pinned kubectl for the client side of InstallFromEmpty, read off the release archive for the
-// container's own architecture, as helmBinary does.
+// kubectlBinary is the pinned kubectl for the container's own architecture.
 func kubectlBinary() *dagger.File {
 	return dag.Container().
 		From(chartsBaseImage).
 		WithExec([]string{"apt-get", "update"}).
 		WithExec([]string{"apt-get", "install", "-y", "--no-install-recommends", "curl", "ca-certificates"}).
-		WithExec([]string{"sh", "-c", "set -eu; a=\"$(dpkg --print-architecture)\"; " +
-			"curl -fsSLo /usr/local/bin/kubectl https://dl.k8s.io/release/" + kubectlVersion + "/bin/linux/${a}/kubectl && chmod 0755 /usr/local/bin/kubectl"}).
+		WithExec([]string{"sh", "-c", fetchPinned(kubectlSHA256,
+			"https://dl.k8s.io/release/"+kubectlVersion+"/bin/linux/${a}/kubectl", "/usr/local/bin/kubectl") +
+			"chmod 0755 /usr/local/bin/kubectl"}).
 		File("/usr/local/bin/kubectl")
 }

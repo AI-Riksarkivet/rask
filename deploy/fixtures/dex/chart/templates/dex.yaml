@@ -36,14 +36,10 @@ data:
     oauth2:
       skipApprovalScreen: true
       passwordConnector: local
-      # Every authorization code is bound to an S256 challenge (v2.46.1 `server/authflow/request.go:246-254`); the
-      # password, client-credentials and token-exchange grants never pass /auth, so the rule does not reach them.
       pkce:
         enforce: true
         codeChallengeMethodsSupported: [S256]
-      # The grants Dex serves by default, less the device grant, and the client-credentials grant, which it serves only
-      # when listed. The device flow's own /auth redirect carries no challenge (v2.46.1 `server/device/device.go:276-290`),
-      # so under the enforced PKCE above it could not complete.
+      # The device grant is left out: its /auth redirect carries no challenge (Dex v2.46.1), so enforced PKCE refuses it.
       grantTypes:
         - authorization_code
         - refresh_token
@@ -131,7 +127,7 @@ spec:
     metadata:
       labels: {{- toYaml $labels | nindent 8 }}
       annotations:
-        # Dex reads its config at boot only, so a config change must roll the pod.
+        # Dex reads its config at boot only.
         checksum/config: {{ omit .Values "resources" | toYaml | sha256sum }}
     spec:
       serviceAccountName: {{ .Values.name }}
@@ -154,8 +150,7 @@ spec:
             capabilities: { drop: ["ALL"] }
           volumeMounts:
             - { name: config, mountPath: /etc/dex }
-            # Dex's entrypoint renders its config to a temp file before it serves, measured on v2.42.0 under a
-            # read-only root: `cannot create temp file: open /tmp/dex.config.yaml-…`.
+            # Dex's entrypoint writes its config to a temp file before it serves.
             - { name: tmp, mountPath: /tmp }
           readinessProbe:
             httpGet: { path: /dex/.well-known/openid-configuration, port: {{ .Values.port }} }

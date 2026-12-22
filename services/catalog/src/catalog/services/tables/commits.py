@@ -1,6 +1,8 @@
-"""The commit path every catalog write takes: a transaction planned on the latest version of its ref and committed with
-the catalog's stamp, planned again when another writer took that version, and Lance's own operation staged through a
-capturing namespace so the catalog finalizes it."""
+"""Commits a transaction to a table with the catalog's `rask.*` properties, and plans it again after a lost race.
+
+A plan is made on the latest version of a branch and may only become the version after it. `captured` turns one of Lance's
+own operations, such as an update, into such a plan.
+"""
 
 import json
 import logging
@@ -10,7 +12,7 @@ from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import replace
 from functools import partial
-from typing import Any, Final
+from typing import Any, Final, override
 
 import lance
 import pyarrow as pa
@@ -60,19 +62,19 @@ __all__ = [
     "commit_stamped",
     "committed_manifest_digest",
     "expressions_reading_a_label",
+    "forget_unlanded_author",
 ]
 
 
 log = logging.getLogger(__name__)
 
 
-#: How many times a stamped commit plans again after another writer took the version it followed.
+#: How many times a commit is planned in all.
 _STAMPED_COMMIT_ATTEMPTS: Final = 10
 
 
-#: The wait before the next plan of a commit that lost its race and could not take its ref's turn (``commit_turns.backoff``),
-#: so writers refused the turn plan again apart rather than in step: the nine waits ten attempts can make come to 2.75 s in
-#: all, and up to half as much again.
+#: The first and the longest wait after a lost race, for a commit that could not get the branch's turn. All waits of one
+#: commit come to 2.75 s, and up to half as much again.
 _RETRY_WAIT_SECONDS: Final = 0.05
 
 
@@ -80,10 +82,10 @@ _RETRY_WAIT_CAP_SECONDS: Final = 0.4
 
 
 def _turn_for_the_next_attempt(table: table_claims.DoorTable, ref: str | None, held: ExitStack, *, turn: str | None, attempt: int) -> str | None:
-    """The ref's commit turn the attempt after the lost attempt ``attempt`` plans under: the one the commit holds, else one it
-    takes now, held until ``held`` closes. A commit refused the turn (another commit held it past the take's wait, every seat
-    a thread waits in was taken, or the table's row went) plans again without one, after a wait; after its last attempt a
-    commit takes nothing and waits for nothing."""
+    """After a lost race, take the branch's turn if the commit does not have it, and return it. It is held until `held` ends.
+
+    If the turn cannot be had, wait and return `None`: the next attempt goes without it.
+    """
     if turn is not None or attempt + 1 == _STAMPED_COMMIT_ATTEMPTS:
         return turn
     try:
@@ -104,50 +106,36 @@ def commit_stamped[T](
     opened: lance.LanceDataset | None = None,
     fence: KeyFence | None = None,
 ) -> tuple[int, T]:
-    """Commit the transaction ``plan`` builds on the latest version of ``branch`` (``None`` = main) with ``properties``;
-    return the version.
+    """Commit a planned transaction with extra transaction properties. Return its version, and what `plan` measured.
 
-    Every catalog door's commit carries the ``rask.*`` stamp ([[LH-497]]), and most Lance operations take no transaction
-    properties (pylance 13.0.0: ``update``, ``delete``, ``add_columns``, ``alter_columns``, ``drop_columns``, both metadata
-    updates, ``drop_index`` and ``MergeInsertBuilder.execute``), so the door's transaction is planned, then committed
-    here. ``plan`` also returns what it measured (a merge's row counts), handed back beside the version.
+    Never commit the transaction with `LanceDataset.commit` alone. That rebases it over a writer who came first, and a
+    merge planned in Python then no longer checks its keys, so that two writers can insert the same key (pylance
+    13.0.0). Here the commit is written detached and then becomes exactly the version after the one it was planned on,
+    or loses to whoever got there first.
 
-    A commit through ``LanceDataset.commit`` would rebase over a writer that landed first, and a merge_insert
-    transaction loses its key check on the way through Python (pylance 13.0.0: ``LanceOperation.Update`` carries no
-    inserted-rows filter): measured, two racing ``when_matched_fail`` inserts of one key both landed, with
-    ``max_retries=0`` as well. So the transaction is committed detached and finalized as exactly the version after the
-    one it was planned on, through the backend's put-if-not-exists (the ``version/create`` finalize, which takes the
-    branch it names, [[LH-490]]); a lost race plans again on the new latest version, which a planned operation then
-    sees. An attempt that cannot land, its finalize lost or a judge refusing it, deletes what it wrote first
-    (:func:`_discard_unlanded_attempt`, [[LH-564]]); one whose outcome is unknown keeps everything.
+    After a lost race the transaction is planned again on the new latest version, now with the branch's turn, for which
+    other commits wait (`catalog.services.commit_turns`). Without it, a slow plan would lose every time to a writer that
+    commits often. What a lost or refused attempt wrote is deleted. If it is not known whether an attempt was
+    committed, its files stay.
 
-    A COMMIT THAT LOST ITS RACE TAKES ITS REF'S TURN for its remaining attempts ([[LH-259]],
-    :mod:`catalog.services.commit_turns`), whether Lance refused the plan for a version committed since or the finalize
-    lost: a writer committing more often than one plan takes would otherwise win every version, and Lance cannot rebase a
-    schema change over an append (``lance_docs/lance/format/table/transaction.md`` § Merge Compatibility). While the turn is
-    held every other finalize of the ref waits, so the next plans meet only the writers already past their wait; a commit
-    refused the turn plans again after a wait that doubles each attempt
-    (:func:`_turn_for_the_next_attempt`). Every finalize, this one's included, waits out a turn another commit holds.
-
-    The finalize names the table and no location, so it is the door's guarded native write ([[LH-530]]), asking the name
-    again after the plan has written its data files, which can take as long as the rows do. ``opened`` is the ref as the
-    door already opened it (:meth:`table_claims.DoorTable.open`), which the first attempt plans on rather than opening it
-    again.
-
-    A KEYED WRITE IS FENCED (``fence``, :class:`KeyFence`): before each plan, the attempt records the version it plans, and
-    the committed versions any attempt under its key planned are read; one carrying the key ends the commit with
-    :class:`CommittedUnderKey`. Each attempt lands as exactly the version it recorded, so an earlier attempt's commit under
-    the key either precedes the plan, and is read, or wins the race for the version, and is read when this one plans again.
+    Args:
+        table: The table.
+        so: The storage options.
+        properties: The properties to add, with the operation and the author.
+        plan: Makes the transaction for a version of the dataset. It may be called several times.
+        branch: The branch to commit to, or `None` for main.
+        opened: The dataset, if the caller has it open. The first plan uses it.
+        fence: Finds a commit that an earlier request with the same idempotency key has made.
 
     Raises:
-        CommittedUnderKey: A version an attempt under the key planned carries it: that attempt committed this write.
-        ConcurrentModificationError: Every attempt lost its race, another attempt took the key over, or a version an
-            attempt planned cannot be read.
-        TableChangedError: The table changed since the door's resolution.
-        InvalidInputError: The commit adds or changes a field's encoding knob to one Lance cannot honour ([[LH-246]]).
-        InvalidInputError: The commit's new rows repeat a value of the table's primary key, within themselves or with a row it
-            carries ([[LH-540]]), as ``version/create`` refuses a stock commit's.
-        InvalidTableStateError: The commit breaks the data contract the table holds (ADR 0212).
+        CommittedUnderKey: An earlier request with the same key has committed this write.
+        ConcurrentModificationError: Every attempt lost its race, another request has taken over the key, or a version
+            that has to be checked for the key cannot be read.
+        TableChangedError: The table has changed since the request found it.
+        InvalidInputError: The commit sets an encoding that Lance cannot use, or its rows repeat a value of the primary
+            key.
+        InvalidTableStateError: The commit breaks the table's data contract.
+        ServiceUnavailableError: The object store or the database did not answer.
     """
     return _land(_stamped_commit(table, so, properties, branch=branch), plan, opened=opened, fence=fence)
 
@@ -161,21 +149,19 @@ def commit_stamped_keeping_labels[T](
     branch: str | None = None,
     opened: lance.LanceDataset | None = None,
 ) -> tuple[int, T]:
-    """:func:`commit_stamped` for a schema door, held to the rule ``version/create`` applies to a stock commit
-    ([[LH-207]]): a field's ``rask.*`` metadata changes only through ``update_field_metadata``, which asks
-    ``can_classify``. Measured on pylance 13.0.0, a same-type re-type re-mints the field id with no metadata and a drop
-    removes the field, either of which would leave a classified table directly vendable; such a commit is discarded
-    before its finalize.
+    """Do what `commit_stamped` does, and refuse a commit that removes or changes the `rask.*` metadata of a column.
+
+    Use it for every change of the schema. A dropped column, or one whose type is set again, loses its classification
+    (pylance 13.0.0), and clients could then get credentials for the table.
 
     Raises:
-        InvalidInputError: The commit loses or changes a field's ``rask.*`` metadata, or :func:`commit_stamped` refuses it.
+        InvalidInputError: The commit changes such metadata, or `commit_stamped` refuses it.
     """
     commit = _stamped_commit(table, so, properties, branch=branch).model_copy(update={"keeps_labels": True})
     return _land(commit, plan, opened=opened)
 
 
 def _stamped_commit(table: table_claims.DoorTable, so: StorageOptions, properties: dict[str, str], *, branch: str | None) -> _StampedCommit:
-    """What every attempt of one commit commits with, on the ref ``branch`` names, its author the one ``properties`` name."""
     return _StampedCommit(table=table, so=so, properties=properties, ref=recorded_branch(branch), author=properties.get(AUTHOR_PROPERTY))
 
 
@@ -186,7 +172,7 @@ def _land[T](
     opened: lance.LanceDataset | None,
     fence: KeyFence | None = None,
 ) -> tuple[int, T]:
-    """Attempt ``commit`` until one attempt lands: the version, and what ``plan`` measured."""
+    """Try the commit until one attempt succeeds or none is left."""
     table, ref = commit.table, commit.ref
     turn: str | None = None
     fenced = None if fence is None else _Fenced(fence=fence)
@@ -205,20 +191,18 @@ def _land[T](
 
 
 class KeyFence(BaseModel):
-    """Where a keyed write looks for its own commit (:func:`commit_stamped`): the key its commit carries, and the call that
-    records the version an attempt plans before it commits it, answering every version an attempt under the key planned."""
+    """How a write with an idempotency key finds out whether an earlier request with that key was committed."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: The key's mark, as the commit carries it under ``rask.idempotency_key``.
+    #: The value of `rask.idempotency_key` in the transaction properties.
     mark: str
-    #: Records that this attempt plans ``version``, and answers every version an attempt under the key planned.
+    #: Records that a version is about to be planned, and returns every version that was planned under the key.
     plan: Callable[[int], frozenset[int]]
 
 
-class CommittedUnderKey(Exception):  # noqa: N818 — an outcome the door answers, not a failure
-    """A version an attempt under a keyed write's key planned carries the key: that attempt committed the write, and
-    ``answer`` is what it answered, stamped beside the key."""
+class CommittedUnderKey(Exception):
+    """An earlier request with the same key has committed the write. This is an outcome, and `answer` is its response."""
 
     def __init__(self, version: int, answer: dict[str, JsonValue]) -> None:
         super().__init__(f"version {version} carries the write's key")
@@ -227,22 +211,21 @@ class CommittedUnderKey(Exception):  # noqa: N818 — an outcome the door answer
 
 
 class _Fenced:
-    """A keyed commit's fence: the versions the attempts under its key planned, each read once it is committed."""
+    """A `KeyFence` for the attempts of one commit. It reads each version only once."""
 
     def __init__(self, fence: KeyFence) -> None:
         self._fence = fence
         self._read: set[int] = set()
 
     def refuse_landed(self, dataset: lance.LanceDataset) -> None:
-        """Record that this attempt plans the version after ``dataset``'s, then raise :class:`CommittedUnderKey` when a
-        version an attempt under the key planned, and ``dataset``'s ref holds, carries the key.
+        """Record the version that is planned next, then look for the key in the versions planned under it.
 
-        The record comes first: an attempt records its version before it commits, so a takeover whose own commit loses a
-        version to the attempt it took over from finds that version planned on its next look, and reads no other.
+        The order matters. A request that loses a version to an earlier one with its key finds that version among the
+        planned ones when it tries again.
 
         Raises:
-            CommittedUnderKey: A version an attempt under the key planned carries the key.
-            ConcurrentModificationError: A version an attempt planned cannot be read, so whether it carries the key is unknown.
+            CommittedUnderKey: One of the versions has the key.
+            ConcurrentModificationError: One of the versions cannot be read, so it is not known whether it has the key.
         """
         latest = int(dataset.version)
         for version in sorted(self._fence.plan(latest + 1)):
@@ -252,10 +235,8 @@ class _Fenced:
                 transaction = dataset.read_transaction(version)
             except LanceNamespaceError:
                 raise
-            except Exception as exc:  # noqa: BLE001 — any reading that is not the transaction leaves the outcome untold
-                # An ``OSError`` for a manifest gone or not one (measured on pylance 14.0.3), or an operation this binding
-                # cannot convert: either way whether the version carries the key cannot be told. A namespace error is the
-                # store's own answer (unavailable, say) and is answered as such.
+            except Exception as exc:
+                # The manifest is missing or damaged, or its operation is one that pylance cannot convert.
                 raise ConcurrentModificationError(
                     f"version {version} of the table cannot be read, so whether an earlier attempt under the key committed cannot be told: "
                     "read the table, then send a new key"
@@ -267,47 +248,49 @@ class _Fenced:
 
 
 class _StampedCommit(BaseModel):
-    """What every attempt of one :func:`commit_stamped` call commits with: ``keeps_labels`` for
-    :func:`commit_stamped_keeping_labels`."""
+    """What is the same for every attempt of one commit."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
-    # The door's table is a collaborator holding the open namespace, not a value: a test stands in a double for it.
+    # Tests pass a double here.
     table: SkipValidation[table_claims.DoorTable]
     so: StorageOptions
     properties: dict[str, str]
+    #: The branch, or `None` for main.
     ref: str | None
     author: str | None
+    #: Whether to refuse a commit that changes a column's `rask.*` metadata.
     keeps_labels: bool = False
 
 
 class _Attempt(BaseModel):
-    """One attempt's detached commit, to land as ``version`` under ``turn``."""
+    """One attempt, written to the table as a detached version that no reader sees yet."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
-    # pylance's dataset handles and transaction are native objects pydantic cannot validate.
+    #: The version it was planned on.
     dataset: SkipValidation[lance.LanceDataset]
     stamped: SkipValidation[Transaction]
     detached: SkipValidation[lance.LanceDataset]
     location: str
+    #: The version it should become.
     version: int
+    #: The id of the second detached manifest, which already has that version's number in it.
     finalize_id: int
     turn: str | None
 
 
 class _AttemptOutcome[T](BaseModel):
-    """What one attempt landed (its version and what ``plan`` measured), else ``None``, and the turn the next plans under."""
+    """The version and what `plan` measured, or `None` where another attempt is needed, and the turn if it is held."""
 
     model_config = ConfigDict(frozen=True)
 
-    # What ``plan`` measured is the caller's own value, of the caller's own type, handed back as it was given.
     landed: SkipValidation[tuple[int, T] | None]
     turn: str | None
 
 
 class _Finalized(BaseModel):
-    """Whether an attempt's finalize landed, and the turn the next attempt plans under."""
+    """Whether an attempt was committed, and the turn if it is held."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -316,7 +299,7 @@ class _Finalized(BaseModel):
 
 
 class _PlantedFinalize(BaseModel):
-    """The ``version/create`` request that finalizes an attempt, and the digest of the manifest bytes it names."""
+    """The request that commits an attempt, and the digest of its manifest."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -332,7 +315,7 @@ def _attempt_once[T](
     turn: str | None,
     next_turn: Callable[[], str | None],
 ) -> _AttemptOutcome[T]:
-    """Plan, judge and finalize one attempt: what it landed, and the turn the next attempt plans under."""
+    """Plan, check and commit once. A failure before the commit itself deletes everything that the attempt wrote."""
     try:
         transaction, measured = plan(dataset)
     except _PlannedOnAStaleVersion:
@@ -374,11 +357,10 @@ def _attempt_once[T](
 
 
 def _await_the_finalize(commit: _StampedCommit, attempt: _Attempt, planted: _PlantedFinalize) -> None:
-    """Wait for the ref's turn, then record the commit's author for the planted manifest: both before the finalize, so a
-    wait refused or unanswered lands nothing, and is discarded as an attempt refused before its finalize is.
+    """Wait while another commit has the branch's turn, then record the author.
 
     Raises:
-        TurnWaitRefusedError: Every seat a thread waits in was taken.
+        TurnWaitRefusedError: Too many threads are already waiting.
         ServiceUnavailableError: The catalog's database did not answer.
     """
     commit.table.wait_for_turn(commit.ref, mine=attempt.turn)
@@ -387,28 +369,27 @@ def _await_the_finalize(commit: _StampedCommit, attempt: _Attempt, planted: _Pla
 
 
 def _file_the_attempt(commit: _StampedCommit) -> None:
-    """File that an attempt is about to land (:meth:`table_claims.DoorTable.file_pending_commit`,
-    [[XC-204]]). Each attempt files its own entry, once it is judged and before anything records it: an attempt planned
-    again after a lost race can land long after the first one's entry was filed, and one the store refuses the entry of is
-    discarded whole, as a judge's refusal is."""
+    """Record that a commit is about to happen, so that it is announced even if this process stops after it.
+
+    Do it for every attempt, since a later one may be committed long after the first record.
+    """
     commit.table.file_pending_commit()
 
 
 def _discard_an_attempt_refused_before_its_finalize(
     commit: _StampedCommit, dataset: lance.LanceDataset, attempt: _Attempt, *, wrote: CommittedFiles | None
 ) -> None:
-    """Delete what an attempt refused before its finalize wrote, reading what it added where it was refused first."""
+    """Delete what an attempt wrote. `wrote` is `None` where it was refused before its files were listed."""
     if wrote is None:
         wrote = _read_attempt_files(commit.table, commit.so, dataset, after=attempt.detached, transaction=attempt.stamped, branch=commit.ref)
     _discard_unlanded_attempt(commit.table, commit.so, attempt.stamped, wrote=wrote, branch=commit.ref)
 
 
 def _commit_detached(commit: _StampedCommit, dataset: lance.LanceDataset, transaction: Transaction, *, turn: str | None) -> _Attempt:
-    """Commit ``transaction`` stamped with the commit's properties, detached, as the version after ``dataset``'s."""
+    """Add the properties to the transaction and write it as a detached version."""
     stamped = replace(transaction, read_version=dataset.version, transaction_properties={**(transaction.transaction_properties or {}), **commit.properties})
     detached = lance.LanceDataset.commit(dataset, stamped, detached=True)
-    # The ref's own location: a branch handle reports the table's root, while its versions live under
-    # `tree/<branch>/`, where the detached commit wrote (measured on pylance 13.0.0).
+    # Take it from the detached version. `dataset` reports the table's root even for a branch (pylance 13.0.0).
     location = detached.uri
     version = dataset.version + 1
     finalize_id = manifest_bytes.detached_id()
@@ -416,7 +397,7 @@ def _commit_detached(commit: _StampedCommit, dataset: lance.LanceDataset, transa
 
 
 def _judge_attempt(commit: _StampedCommit, attempt: _Attempt) -> None:
-    """Refuse the attempt a judge refuses, as :func:`commit_stamped` states."""
+    """Refuse a commit with a lost label, a bad encoding, a repeated primary key or a broken data contract."""
     if commit.keeps_labels:
         _refuse_a_lost_label(attempt.dataset, attempt.detached)
     encoding.require_no_new_invalid_encoding(attempt.dataset, attempt.detached)
@@ -425,7 +406,7 @@ def _judge_attempt(commit: _StampedCommit, attempt: _Attempt) -> None:
 
 
 def _write_the_finalize_manifest(commit: _StampedCommit, attempt: _Attempt) -> _PlantedFinalize:
-    """Write the detached manifest again as the attempt's version under its finalize id, and the request that finalizes it."""
+    """Write a copy of the detached manifest with the final version number in it, and make the request that commits it."""
     fs, base = dataset_fs(attempt.location, commit.so)
     versions = f"{base.rstrip('/')}/_versions"
     with fs.open_input_stream(f"{versions}/{manifest_names.detached_name(attempt.detached.version)}") as source:
@@ -443,9 +424,11 @@ def _write_the_finalize_manifest(commit: _StampedCommit, attempt: _Attempt) -> _
 
 
 def _record_attempt_author(commit: _StampedCommit, attempt: _Attempt, planted: _PlantedFinalize, *, author: str) -> None:
-    """Record the commit's author for the attempt's planted manifest."""
-    # BEFORE THE FINALIZE: the reconciler signs a re-announcement only for the author recorded for exactly these bytes (ADR
-    # 0187), which the backend moves into the version slot unchanged, under the ref's incarnation as this attempt reads it.
+    """Record who makes the commit, before it is made.
+
+    A commit that was not announced is announced later only in the name of the author recorded for exactly this manifest
+    (ADR 0187).
+    """
     ref_key = commit_ref_key(commit.table.location, commit.so, commit.table.segments, branch=commit.ref)
     commit.table.record_author(attempt.stamped.uuid, version=attempt.version, ref=ref_key, author=author, manifest=planted.judged)
 
@@ -453,30 +436,34 @@ def _record_attempt_author(commit: _StampedCommit, attempt: _Attempt, planted: _
 def _finalize_attempt(
     commit: _StampedCommit, attempt: _Attempt, planted: _PlantedFinalize, *, wrote: CommittedFiles | None, next_turn: Callable[[], str | None]
 ) -> _Finalized:
-    """Finalize the planted attempt under its turn: whether it landed, and the turn the next attempt plans under."""
+    """Commit the attempt. If another writer came first, delete what it wrote."""
     try:
         commit.table.finalize_version(planted.request)
     except table_claims.TableChangedError:
-        if commit.author is not None:
-            _forget_unlanded_author(commit.table, commit.so, attempt.stamped.uuid, location=attempt.location, version=attempt.version, judged=planted.judged)
+        _discard_a_lost_finalize_unless_it_landed(commit, attempt, planted, wrote=wrote)
         raise
     except ConcurrentModificationError:
         if _discard_a_lost_finalize_unless_it_landed(commit, attempt, planted, wrote=wrote):
-            # The store answered a conditional put that landed as a conflict: the version is this commit, and
-            # planning it again would apply the change twice.
+            # The store can report a conflict for a put that succeeded. Another attempt would apply the change twice.
             return _Finalized(landed=True, turn=attempt.turn)
         return _Finalized(landed=False, turn=next_turn())
     return _Finalized(landed=True, turn=attempt.turn)
 
 
 def _discard_a_lost_finalize_unless_it_landed(commit: _StampedCommit, attempt: _Attempt, planted: _PlantedFinalize, *, wrote: CommittedFiles | None) -> bool:
-    """Whether a lost finalize landed after all; one that did not forgets its author and deletes what it wrote."""
+    """Return whether the version is this attempt's after all. If it is another writer's, delete what the attempt wrote.
+
+    Raises:
+        ServiceUnavailableError: The store did not answer, so it is not known, and nothing but the staged manifest is
+            deleted.
+    """
     discard_detached_manifest(attempt.location, commit.so, attempt.finalize_id)
     landed = _landed_digest(commit.table, commit.so, location=attempt.location, version=attempt.version)
     if landed == planted.judged:
         return True
     if commit.author is not None:
-        _forget_unlanded_author(commit.table, commit.so, attempt.stamped.uuid, location=attempt.location, version=attempt.version, judged=planted.judged)
+        forget = partial(commit.table.forget_author, attempt.stamped.uuid, version=attempt.version)
+        forget_unlanded_author(forget, commit.so, location=attempt.location, version=attempt.version, judged=planted.judged)
     if landed != _AMBIGUOUS_VERSION:
         _discard_unlanded_attempt(commit.table, commit.so, attempt.stamped, wrote=wrote, branch=commit.ref)
         _forget_committed_files(commit.table, attempt.stamped)
@@ -491,26 +478,19 @@ def _discard_unlanded_attempt(
     wrote: CommittedFiles | None,
     branch: str | None,
 ) -> None:
-    """Delete what a commit attempt that never landed wrote ([[LH-564]]): its transaction file, and every file it added when
-    its operation writes its own (:func:`committed_files.written_by`). An attempt that recorded them then forgets that
-    record (:func:`_forget_committed_files`).
+    """Delete the files that an attempt wrote. Call it only once the attempt can no longer be committed.
 
-    Called only once the attempt cannot land, its finalize lost to another commit's manifest or the attempt refused before
-    its finalize, so no version names these files, and the next attempt plans afresh and writes its own. Lance would keep
-    them 7 days, since a store cannot tell a dead commit's file from one still being written
-    (``lance_docs/lance/guide/read_and_write.md:1633-1640``); the catalog knows them for its own. It raises nothing, since it
-    runs while another error is on its way: a delete the store refuses is logged and leaves its file to Lance's rule.
+    A delete that fails is logged, since another error may be on its way. Lance's cleanup removes such a file after 7
+    days.
     """
     own = committed_files.written_by(transaction, wrote, branch=branch)
-    root = committed_files.table_root(table.location)
     for path in own:
-        delete_table_object(root, so, path)
+        delete_table_object(table.location, so, path)
     log.info("commit_attempt_discarded", extra={"table": table.segments, "transaction": transaction.uuid, "files": len(own)})
 
 
 def _forget_committed_files(table: table_claims.DoorTable, transaction: Transaction) -> None:
-    """Forget the committed-files record of an attempt :func:`_discard_unlanded_attempt` discarded. It raises nothing, for
-    the same reason: a delete the database does not answer is logged and leaves the record."""
+    """Delete the record of an attempt's files. A failure is logged and leaves the record."""
     try:
         table.forget_committed_files(transaction.uuid)
     except LanceNamespaceError as exc:
@@ -520,8 +500,7 @@ def _forget_committed_files(table: table_claims.DoorTable, transaction: Transact
 def _read_attempt_files(
     table: table_claims.DoorTable, so: StorageOptions, before: lance.LanceDataset, *, after: lance.LanceDataset, transaction: Transaction, branch: str | None
 ) -> CommittedFiles | None:
-    """What a refused attempt added, read on its way out; ``None`` when the store does not answer, which leaves the files it
-    wrote but its transaction file to Lance's rule rather than replace the refusal."""
+    """List the files that a refused attempt added, or return `None` where the store does not answer."""
     try:
         return committed_files.added(
             before, after, table_location=table.location, branch=branch, so=so, transaction_uuid=transaction.uuid, read_version=transaction.read_version
@@ -531,19 +510,16 @@ def _read_attempt_files(
         return None
 
 
-#: What :func:`committed_manifest_digest` answers for a version found under both naming schemes: it proves no commit's
-#: manifest there, so an attempt that lost to it keeps what it wrote.
+#: The digest of a version that has two manifests (`committed_manifest_digest`). It does not show whose commit it is, so
+#: nothing is deleted.
 _AMBIGUOUS_VERSION: Final = ""
 
 
 def _landed_digest(table: table_claims.DoorTable, so: StorageOptions, *, location: str, version: int) -> str | None:
-    """The digest of the manifest ``version`` of the ref whose own location is ``location`` holds
-    (:func:`committed_manifest_digest`): an attempt's own judged digest when its commit landed there, ``None`` for no
-    manifest, ``""`` for an ambiguous version.
+    """Return what `committed_manifest_digest` does.
 
     Raises:
-        ServiceUnavailableError: The store did not answer the read, so whether the commit landed is unknown: planning it
-            again could apply it twice, and its author record is kept.
+        ServiceUnavailableError: The store did not answer. Do not try again: the attempt may have been committed.
     """
     try:
         return committed_manifest_digest(location, so, version)
@@ -552,27 +528,32 @@ def _landed_digest(table: table_claims.DoorTable, so: StorageOptions, *, locatio
         raise ServiceUnavailableError(f"the object store did not answer whether version {version} landed; describe the table before retrying") from exc
 
 
-def _forget_unlanded_author(table: table_claims.DoorTable, so: StorageOptions, transaction_uuid: str, *, location: str, version: int, judged: str) -> None:
-    """Delete the author an attempt recorded before a finalize that did not land, unless the version holds the very
-    manifest it judged, which a store that did not answer may hide (ADR 0187). Every attempt plans a transaction of its
-    own, so no other attempt relies on the record. A read the store refuses, or a delete the database does not answer, is
-    logged and leaves it."""
+def forget_unlanded_author(forget: Callable[[], None], so: StorageOptions, *, location: str, version: int, judged: str) -> None:
+    """Delete the author of an attempt with `forget`, unless `version` holds the attempt's manifest, whose digest is `judged`.
+
+    A failure is only logged.
+    """
     try:
         if committed_manifest_digest(location, so, version) == judged:
             return
-        table.forget_author(transaction_uuid, version=version)
+        forget()
     except (OSError, LanceNamespaceError) as exc:
-        log.warning("commit_author_unforgotten", extra={"table": table.segments, "transaction": transaction_uuid, "version": version, "error": str(exc)[:300]})
+        log.warning("commit_author_unforgotten", extra={"location": location, "version": version, "manifest": judged, "error": str(exc)[:300]})
 
 
 def committed_manifest_digest(location: str, so: StorageOptions, version: int) -> str | None:
-    """The :func:`commit_rows.manifest_digest` of the manifest committed as ``version`` on the ref whose own location is
-    ``location`` (the table's root, or a branch's ``tree/<name>``); ``None`` when the ref holds no such version. A version
-    found under both naming schemes is ambiguous and answers ``""``, which names no manifest: Lance opens one of them by
-    the table's scheme, and a record must not be matched against the other.
+    """Return the digest of a version's manifest, or `None` where there is no such version.
+
+    Lance has two ways to name a manifest and reads only one of them for a table. If both files are there, the answer is
+    an empty string.
+
+    Args:
+        location: The table's location, or `<location>/tree/<branch>` for a branch.
+        so: The storage options.
+        version: The version.
 
     Raises:
-        OSError: The store refused, or could not be reached for, the read.
+        OSError: The store refused the read or did not answer.
     """
     fs, base = dataset_fs(location, so)
     found: list[str] = []
@@ -587,7 +568,7 @@ def committed_manifest_digest(location: str, so: StorageOptions, version: int) -
     return found[0] if len(found) == 1 else ""
 
 
-#: What Lance raises planning an expression it cannot resolve: an unknown column is a ``ValueError`` (pylance 13.0.0).
+#: What Lance raises for an expression that it cannot plan.
 _UNPLANNED: Final = (ValueError, OSError, RuntimeError, pa.ArrowException)
 
 
@@ -599,24 +580,21 @@ def _plans(dataset: lance.LanceDataset, expression: str) -> bool:
     return True
 
 
-def expressions_reading_a_label(dataset: Any, expressions: Sequence[str]) -> list[str]:  # noqa: ANN401 — a lance.LanceDataset
-    """The ``expressions`` that read a classified column of this ref, each as given ([[LH-207]]).
+def expressions_reading_a_label(dataset: lance.LanceDataset, expressions: Sequence[str]) -> list[str]:
+    """Return those SQL expressions that read a classified column.
 
-    LANCE RESOLVES THE COLUMNS, not a reading of the SQL here: each expression is planned on an empty table of the ref's
-    schema and on one with every top-level column holding a label left out (copying a struct copies the field under it).
-    One that plans on the first and not the second reads a label; one that plans on neither is invalid, which the door's
-    own call answers. Measured on pylance 13.0.0, quoting, backticks, non-ASCII names and a quote inside an identifier are
-    each resolved as Lance resolves them when it runs the expression, which a reading of the SQL got wrong.
+    Never parse the SQL for this: quoted and unusual names are easy to get wrong. Lance plans each expression on an empty
+    table with all columns and on one without the classified ones, and an expression that works only on the first reads
+    a classified column. One that works on neither is invalid and is left out.
 
     Raises:
-        OSError: The ref's schema could not be read.
+        OSError: The schema could not be read.
     """
     labelled = {path.split(".", 1)[0] for path in classified_columns(dataset)}
     if not labelled or not expressions:
         return []
     schema = dataset.schema
     with tempfile.TemporaryDirectory() as scratch:
-        # Two empty probe tables in a scratch directory the call removes: no table of the estate is written.
         full = lance.write_dataset(schema.empty_table(), f"{scratch}/full")  # noqa: TID251
         unlabelled = pa.schema([field for field in schema if field.name not in labelled])
         kept = lance.write_dataset(unlabelled.empty_table(), f"{scratch}/kept")  # noqa: TID251
@@ -624,11 +602,7 @@ def expressions_reading_a_label(dataset: Any, expressions: Sequence[str]) -> lis
 
 
 def _refuse_a_lost_label(before: lance.LanceDataset, after: lance.LanceDataset) -> None:
-    """Refuse a commit that loses or changes any field's ``rask.*`` metadata, by Lance field id ([[LH-207]]).
-
-    Raises:
-        InvalidInputError: A labelled field is gone, or its ``rask.*`` keys differ.
-    """
+    """Raise `InvalidInputError` if a field with `rask.*` metadata is gone or its metadata differs."""
     kept = labelled_fields(after)
     lost = sorted(path for field_id, (path, governed) in labelled_fields(before).items() if kept.get(field_id, ("", {}))[1] != governed)
     if lost:
@@ -638,54 +612,39 @@ def _refuse_a_lost_label(before: lance.LanceDataset, after: lance.LanceDataset) 
 
 
 class _StagedCapture(Exception):
-    """Raised by :class:`_CapturingNamespace` in place of a finalize, ending the operation that staged its manifest."""
+    """Ends an operation once its commit has been captured."""
 
 
 class NothingStaged(InternalError):
-    """A captured operation ended without staging a version. An update whose predicate matches no row does (pylance 15.0.0
-    commits no version for one, measured 2026-12-03), which its door answers; for every other operation it means the
-    handle was not opened under managed versioning, and it is answered as the internal error it is."""
+    """A captured operation made no commit.
+
+    An update that matches no row does this (pylance 15.0.0), and its caller must handle it. For any other operation it
+    is a fault of ours.
+    """
 
     def __init__(self, version: int, measured: object) -> None:
         super().__init__(f"the operation planned on version {version} staged no version; its handle was not opened under managed versioning")
-        #: The version the operation was planned on, which it left as it was.
+        #: The version that the operation was planned on. It is still the latest.
         self.version = version
-        #: What the plan's ``measure`` read off that version before the operation ran.
+        #: What `measure` returned.
         self.measured = measured
 
 
 class _PlannedOnAStaleVersion(Exception):
-    """A captured operation met a version committed after the one it was planned on: :func:`commit_stamped` plans again.
-
-    Lance checks the latest version before it stages (pylance 13.0.0): an operation that conflicts with one committed
-    since is refused there as a retryable conflict, and one that does not is rebased and staged as a later version.
-    """
+    """Another writer has committed since the plan was made, so it has to be made again."""
 
 
 class _CapturingNamespace(LanceNamespace):
-    """The namespace a handle is opened through so that Lance's own operation stages its commit and finalizes none.
+    """A namespace that lets Lance prepare the commit of an operation, and then takes it instead of committing it.
 
-    Under managed versioning (``lance_docs/ns_catalog/spec.yaml`` CreateTableVersion) a handle's commit writes the version
-    as a staged manifest and hands its path to the namespace's ``create_table_version``; this answers that call by
-    keeping the request and raising, so the operation's transaction, planned and written by Lance itself, can be read
-    off the staged manifest and committed with the door's stamp (:func:`captured`). Measured on pylance 13.0.0: update,
-    delete, add_columns, alter_columns (rename and nullability), drop_columns, both metadata updates and drop_index each
-    stage one manifest this way, on main and on a branch, and the transaction re-committed with transaction properties
-    leaves the rows, schema, indices and version Lance's own call leaves.
+    It exists because Lance's update, delete, merge, schema and metadata operations take no transaction properties
+    (pylance 13.0.0). Once they do, it can go.
 
-    The ref's versions are answered off its own location, as the ``dir`` backend answers them (a ``TableVersion`` naming
-    the V2 manifest's object-store path), with the version planned on as the latest and none after it, so Lance stages
-    exactly the next version and the finalize's put-if-not-exists decides the race ([[LH-259]]). Measured on pylance 13.0.0
-    with a writer appending through the catalog's ``/insert`` in a tight loop: answered as found, a version committed since
-    cost a delete, an update and a drop Lance's own retries on every plan, 214-302 s before :func:`commit_stamped` answered
-    409; answered as absent, each plan lost within a second. Lance can still find such a version on the store itself, which
-    :class:`_PlannedOnAStaleVersion` covers. Nothing here names the table, so nothing resolves its name again ([[LH-530]]).
+    With managed versioning, Lance writes a manifest and asks the namespace to make it the next version. This one keeps
+    that request and raises.
 
-    THIS PATH IS rask's ONLY BECAUSE THESE OPERATIONS TAKE NO TRANSACTION PROPERTIES. pylance 13.0.0 takes them on
-    ``write_dataset``, ``insert`` and ``LanceDataset.commit`` alone; lance-format/lance#9888 (merged 2026-10-24) passes
-    ``WriteParams`` to merge insert and states that ``transaction_properties`` do not apply there, and a search of
-    lance-format/lance on 2026-10-30 found no issue asking for them on the operations above. Once Lance takes them, these doors commit through Lance's own call, which
-    retries a lost race itself, and this namespace and its re-planning ([[LH-542]]) go.
+    It says that the version planned on is the latest, even when a newer one is there. Otherwise Lance would retry by
+    itself against a busy table, for minutes, before `commit_stamped` could take the turn.
     """
 
     def __init__(self, table: table_claims.DoorTable, so: StorageOptions, *, ref: str | None, planned: int) -> None:
@@ -696,26 +655,27 @@ class _CapturingNamespace(LanceNamespace):
         self.staged: dict[str, Any] | None = None
 
     def ref_location(self, branch: str | None) -> str:
-        """Where ``branch``'s versions live: the table's root for main, else its ``tree/<branch>``."""
+        """The location of a branch, or of the table for `None`."""
         root = self._table.location.rstrip("/")
         return root if branch is None else f"{root}/{branch_layout.BRANCH_CONTAINER}/{branch}"
 
     def _latest(self, branch: str | None) -> int:
-        """The version planned on for the ref planned on; any other ref's own latest (pylance opens main first)."""
+        """The version planned on, or the real latest version of another branch. pylance always opens main first."""
         if branch == self._ref:
             return self._planned
         return int(open_dataset(self.ref_location(branch), storage_options=self._so.in_clear() or None, session=shared_lance_session()).version)
 
+    @override
     def namespace_id(self) -> str:
         return "rask-stamped-commit"
 
+    @override
     def describe_table(self, request: DescribeTableRequest) -> DescribeTableResponse:
         return DescribeTableResponse(location=self._table.location, managed_versioning=True, storage_options=self._so.in_clear() or None)
 
     def _version(self, branch: str | None, version: int) -> TableVersion:
         location = self.ref_location(branch)
         fs, base = dataset_fs(location, self._so)
-        # V2 names first, as every table the catalog creates is named; a table written with V1 paths names `<n>.manifest`.
         for name in manifest_names.committed_names(version):
             info = fs.get_file_info(f"{base.rstrip('/')}/_versions/{name}")
             if info.type == pafs.FileType.File:
@@ -725,16 +685,15 @@ class _CapturingNamespace(LanceNamespace):
         when = info.mtime_ns // 1_000_000 if info.mtime_ns is not None else None
         return TableVersion(version=version, manifest_path=f"{object_store_path(location)}/_versions/{name}", manifest_size=info.size, timestamp_millis=when)
 
+    @override
     def list_table_versions(self, request: ListTableVersionsRequest) -> ListTableVersionsResponse:
         branch = recorded_branch(dict(request).get("branch"))
         return ListTableVersionsResponse(versions=[self._version(branch, self._latest(branch))])
 
+    @override
     def describe_table_version(self, request: DescribeTableVersionRequest) -> DescribeTableVersionResponse:
-        # Once the capture holds the staged manifest, Lance's verification of the "failed" finalize reads here
-        # (`verify_commit_outcome`, `rust/lance-table-runtime/src/commit/publish.rs` at v15.0.0). Answered as absent, it
-        # probes the store, finds a version another writer committed since and re-plans in its own retry loop (measured on
-        # pylance 15.0.0: 26 s in the lost-race test); answered as unreadable, it ends the operation as "result unknown"
-        # after its three reads, and the capture is what the door commits.
+        # After the capture, Lance asks here whether its commit went through (pylance 15.0.0). An error makes it give up
+        # after three reads. "Not found" would make it look at the store, find another writer's version and start again.
         if self.staged is not None:
             raise _StagedCapture
         asked = dict(request)
@@ -744,17 +703,13 @@ class _CapturingNamespace(LanceNamespace):
             raise TableVersionNotFoundError(f"version {version} is not on the ref")
         return DescribeTableVersionResponse(version=self._version(branch, version))
 
+    @override
     def create_table_version(self, request: CreateTableVersionRequest) -> CreateTableVersionResponse:
         self.staged = dict(request)
         raise _StagedCapture
 
     def moved(self) -> bool:
-        """Whether the ref holds a version after the one planned on: another writer committed since the plan.
-
-        Asked of the store, never of Lance's wording: Lance learns of the version only by probing it here, so it either
-        stages over it, proves that staging lost and deletes it, or exhausts its own retries against the planned version
-        this namespace keeps answering as the latest ([[LH-542]]).
-        """
+        """Whether the store has a newer version than the one planned on."""
         try:
             self._version(self._ref, self._planned + 1)
         except TableVersionNotFoundError:
@@ -770,13 +725,19 @@ def captured[T](
     branch: str | None,
     measure: Callable[[lance.LanceDataset], T] | None = None,
 ) -> Callable[[lance.LanceDataset], tuple[Transaction, T | None]]:
-    """A :func:`commit_stamped` plan running Lance's own ``operation`` on the version planned on, and taking the
-    transaction it stages (:class:`_CapturingNamespace`) without committing it. ``branch`` is the ref
-    :func:`commit_stamped` plans on, which a handle does not report.
+    """Make a plan for `commit_stamped` that runs one of Lance's own operations and takes its transaction.
 
-    ``measure`` reads what the door answers off the same version before the operation runs (an update's matched rows),
-    since the operation ends in the capture and returns nothing. A failure of the operation before it staged anything
-    (a predicate Lance refuses, a missing column) is raised as Lance raised it.
+    An error that Lance raises for the operation itself, such as an invalid predicate, passes through.
+
+    Args:
+        table: The table.
+        so: The storage options.
+        operation: Runs the operation on a dataset. It never returns normally if it makes a commit.
+        branch: The branch, which has to be the one given to `commit_stamped`.
+        measure: Reads something from the same version before the operation, such as how many rows match.
+
+    Raises:
+        NothingStaged: The operation made no commit. The plan raises this.
     """
 
     def plan(dataset: lance.LanceDataset) -> tuple[Transaction, T | None]:
@@ -789,14 +750,10 @@ def captured[T](
             operation(handle)
         except Exception as exc:
             if namespace.staged is None:
-                # Lance's own answer for it, never the broad conflict markers: a column a caller named `concurrent` is
-                # missing, not raced.
                 if is_retryable_conflict(exc):
                     raise _PlannedOnAStaleVersion from exc
-                # Lance gave up against the planned version, which this namespace keeps answering as the latest, while
-                # another writer's version stood after it ([[LH-542]]): measured on pylance 13.0.0, a delete exhausts its
-                # own retries ("Too many concurrent writers"). Conflict-shaped and found on the store, so a refusal of the
-                # caller's own keeps its answer however busy the table is.
+                # This also matches on the message, which can quote the caller's own words, such as a column named
+                # `concurrent`. So it counts only if there really is a newer version.
                 if classify_commit_failure(exc) is CommitVerdict.RETRYABLE_CONFLICT and namespace.moved():
                     raise _PlannedOnAStaleVersion from exc
                 raise
@@ -807,8 +764,7 @@ def captured[T](
         try:
             transaction = _staged_transaction(namespace.ref_location(ref), so, str(namespace.staged["manifest_path"]))
         except FileNotFoundError as exc:
-            # Lance deletes a manifest it staged once it proves that version another writer's (`lose_or_retain`,
-            # `rust/lance-table/src/io/commit/external_manifest.rs` at v13.0.0); 1 race in 20 of six `add_columns` met it.
+            # Lance deletes the manifest it wrote once it sees that another writer has the version (pylance 13.0.0).
             if namespace.moved():
                 raise _PlannedOnAStaleVersion from exc
             raise
@@ -820,11 +776,12 @@ def captured[T](
 
 
 def _staged_transaction(location: str, so: StorageOptions, manifest_path: str) -> Transaction:
-    """The transaction of the manifest Lance staged at ``manifest_path`` under the ref at ``location``, read by planting a
-    copy as a detached version; the staged manifest and the copy are both deleted.
+    """Read the transaction of a manifest that Lance staged, and delete the manifest.
+
+    pylance can only read it from a version, so a copy is written as a detached one, and deleted too.
 
     Raises:
-        InternalError: The staged manifest names no transaction pylance can read.
+        InternalError: The manifest has no transaction.
     """
     name = manifest_path.rsplit("/", 1)[-1]
     fs, base = dataset_fs(location, so)

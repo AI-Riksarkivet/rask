@@ -7,127 +7,107 @@ import (
 	"dagger/rask/internal/dagger"
 )
 
-// chartsBaseImage is a small Debian userland matching the uv image's `trixie` release. The prod-render
-// check (scripts/prod_render_check.sh) leans on GNU grep (`-A`, `-o`) + awk + bash `set -o pipefail`, so a
-// busybox base would silently misbehave — Debian gives the same tools CI's ubuntu-latest runner has.
+// chartsBaseImage is Debian because scripts/prod_render_check.sh needs GNU grep, awk and bash, not busybox.
 const chartsBaseImage = "debian:trixie-slim"
 
-// greptimeImage is the SAME image the observability fixture's GreptimeDB runs (deploy/fixtures/observability,
-// greptimedb-standalone 0.4.5, whose `image.registry/repository/tag` it carries), because the drill's whole
-// claim is that the engine the rules are evaluated against accepts an expression — promtool is Prometheus
-// and the two do not take the same PromQL. A bump on either side has to reach the other in the same change.
+// greptimeImage is the GreptimeDB the observability fixture runs (deploy/fixtures/observability). Move both together:
+// the alert drill checks the rules against this engine.
 const greptimeImage = "docker.io/greptime/greptimedb:v1.1.1"
 
-// helmVersion pins Helm deliberately. The CI `test` job uses azure/setup-helm@v4 with no version input
-// (latest stable Helm 3, a moving target) — nothing in the repo pins one — so Dagger fixes it here for a
-// reproducible render. The render invariants are object-count / string greps, insensitive to the Helm
-// minor, and the chart deps are vendored (chart/charts/*.tgz) so template/lint run fully offline.
 const helmVersion = "3.16.4"
 
-// helmSHA256 is each architecture's helmVersion archive digest, from get.helm.sh's own `.sha256sum` files (read 2026-11-16).
+// helmSHA256 is the digest of helmVersion's archive per architecture, from get.helm.sh's `.sha256sum` files.
 var helmSHA256 = map[string]string{
 	"amd64": "fc307327959aa38ed8f9f7e66d45492bb022a66c3e5da6063958254b9767d179",
 	"arm64": "d3f8f15b3d9ec8c8678fbf3280c3e5902efabe5912e2f9fcf29107efbc8ead69",
 }
 
-// helmDocsVersion is the helm-docs that generates chart/README.md; the Makefile's HELM_DOCS_V pins the same one,
-// because a different version renders a different README and the staleness check would then disagree with itself.
+// helmDocsVersion must equal the Makefile's HELM_DOCS_V: another version renders another chart/README.md, which the
+// staleness check refuses.
 const helmDocsVersion = "1.14.2"
 
-// helmSchemaVersion is the helm-values-schema-json that generates chart/values.schema.json; the Makefile's HELM_SCHEMA_V
-// pins the same one, for the same reason.
+// helmDocsSHA256 is the archive's digest per architecture, from the release's `checksums.txt`.
+var helmDocsSHA256 = map[string]string{
+	"amd64": "a8cf72ada34fad93285ba2a452b38bdc5bd52cc9a571236244ec31022928d6cc",
+	"arm64": "c3787212332386dcd122debef7848feb165aa701467ae3e3442df7638f3ac4e4",
+}
+
+// helmSchemaVersion is the helm-values-schema-json that writes chart/values.schema.json, and must equal the Makefile's
+// HELM_SCHEMA_V.
 const helmSchemaVersion = "2.6.0"
 
-// promVersion matches the CI job's promtool exactly (PV=2.55.1) — the version that authored rules_test.yml.
+// helmSchemaSHA256 is the archive's digest per architecture, from the release's `helm-values-schema-json-checksum.sha`.
+var helmSchemaSHA256 = map[string]string{
+	"amd64": "c3447c1be91b987678e70996451b6cf2169b9f44fea8fe670dc0f340281f11e8",
+	"arm64": "baf7c867fb4cb6903f49e5698b74a850912b6af9c84108668351e312b59e0e4f",
+}
+
 const promVersion = "2.55.1"
 
-// helmBinary is the pinned helm executable on its own, so every lane that needs helm gets the SAME one.
-// Extracted 2026-08-03 when the pytest lane gained helm too (test.go): the thirteen chart-render
-// invariants in tests/chart/test_invariants.py had been calling `pytest.skip("helm not available")` on
-// every CI run because .dagger/base() is a uv image with no helm — a silent hole, since a skipped test
-// reads as a passing suite. Two independently-curled helm installs would let the render gates and the
-// pytest invariants disagree about the same chart under different Helm minors, which is exactly what
-// helmVersion exists to prevent — so both take this file.
+// promSHA256 is the archive's digest per architecture, from the release's `sha256sums.txt`.
+var promSHA256 = map[string]string{
+	"amd64": "19700bdd42ec31ee162e4079ebda4cd0a44432df4daa637141bdbea4b1cd8927",
+	"arm64": "af43368bc6379c3c8bd5ac0b82208060bba22267bf01ad3ab5df56ad5725bf88",
+}
+
+// fetchPinned is the shell that reads the container's architecture into $a, downloads `url` (which may name ${a}) to
+// `file` and holds it to the digest `sums` gives that architecture, before anything unpacks or runs it.
+func fetchPinned(sums map[string]string, url string, file string) string {
+	return "set -eu; a=\"$(dpkg --print-architecture)\"; " +
+		"case \"$a\" in amd64) sum=" + sums["amd64"] + ";; arm64) sum=" + sums["arm64"] + ";; *) echo \"no pinned digest for $a\" >&2; exit 1;; esac; " +
+		"curl -fsSL -o " + file + " \"" + url + "\"; " +
+		"echo \"$sum  " + file + "\" | sha256sum -c --strict -; "
+}
+
+// helmBinary is the pinned helm, for the container's own architecture.
 func helmBinary() *dagger.File {
 	return dag.Container().
 		From(chartsBaseImage).
 		WithExec([]string{"apt-get", "update"}).
 		WithExec([]string{"apt-get", "install", "-y", "--no-install-recommends", "curl", "ca-certificates"}).
-		// The official get.helm.sh archive extracts to linux-<arch>/helm, and the arch is READ off the
-		// container rather than written here ([[XC-070]]). `dpkg --print-architecture` spells it exactly
-		// as get.helm.sh does — `amd64`, `arm64` — so no translation table sits between them to drift.
-		// The archive is held to its published sha256 before it is unpacked: the release path renders and pushes the chart
-		// with this helm, so a swapped download must not run there.
 		WithExec([]string{"sh", "-c",
-			"set -eu; a=\"$(dpkg --print-architecture)\"; " +
-				"case \"$a\" in amd64) sum=" + helmSHA256["amd64"] + ";; arm64) sum=" + helmSHA256["arm64"] + ";; *) echo \"no pinned helm digest for $a\" >&2; exit 1;; esac; " +
-				"curl -fsSL -o /tmp/helm.tgz https://get.helm.sh/helm-v" + helmVersion + "-linux-${a}.tar.gz; " +
-				"echo \"$sum  /tmp/helm.tgz\" | sha256sum -c --strict -; " +
+			fetchPinned(helmSHA256, "https://get.helm.sh/helm-v"+helmVersion+"-linux-${a}.tar.gz", "/tmp/helm.tgz") +
 				"tar xzf /tmp/helm.tgz -C /tmp && install -m0755 /tmp/linux-${a}/helm /usr/local/bin/helm"}).
 		File("/usr/local/bin/helm")
 }
 
-// chartsBase builds the tool container for the non-Python hermetic gates: a small Debian base with the
-// pinned helm + promtool binaries curled from their release archives onto PATH, plus the repo source.
-// `.localbin` is excluded (on top of base()'s excludes) so a host-downloaded binary cannot shadow the
-// pinned one — the curled /usr/local/bin binaries are the sole source of truth in here.
-//
-// This comment used to justify that exclusion by "the Makefile's `export PATH := $(LOCALBIN):…` prepend".
-// NO SUCH LINE HAS EVER EXISTED (`git log -S 'export PATH := $(LOCALBIN)' -- Makefile` returns nothing),
-// and believing it hid a real defect: `make alert-rules-check` called a bare `promtool` that was on PATH
-// nowhere, so it was dead on a developer box as well as in this container. The target now resolves
-// promtool itself — PATH first, `$(LOCALBIN)` second — which is what makes the exclusion above load-
-// bearing rather than decorative: PATH here holds the pinned binary, and .localbin is not mounted to
-// compete with it.
+// chartsBase is the container of the chart gates: make, the pinned helm, promtool, helm-docs and helm-schema, and the
+// source without `.localbin`, whose binaries the make targets could otherwise run.
 func (m *Rask) chartsBase(src *dagger.Directory) *dagger.Container {
 	return dag.Container().
 		From(chartsBaseImage).
 		WithExec([]string{"apt-get", "update"}).
-		// make (runs the gate targets) + curl/ca-certificates (fetch the tool archives). bash, tar, grep,
-		// awk and coreutils are already in the Debian base.
 		WithExec([]string{"apt-get", "install", "-y", "--no-install-recommends", "make", "curl", "ca-certificates"}).
-		// Pinned helm, shared with the pytest lane so the two cannot drift onto different Helm minors.
 		WithFile("/usr/local/bin/helm", helmBinary()).
-		// Pin promtool — same URL + version the CI job uses; the archive nests promtool under its dir.
-		// Arch read off the container for the same reason helm's is: prometheus spells it `amd64`/`arm64`
-		// too, so one `dpkg --print-architecture` serves both fetches.
 		WithExec([]string{"sh", "-c",
-			"set -eu; a=\"$(dpkg --print-architecture)\"; " +
-				"curl -fsSL https://github.com/prometheus/prometheus/releases/download/v" + promVersion +
-				"/prometheus-" + promVersion + ".linux-${a}.tar.gz" +
-				" | tar xz -C /tmp && install -m0755 /tmp/prometheus-" + promVersion +
+			fetchPinned(promSHA256, "https://github.com/prometheus/prometheus/releases/download/v"+promVersion+
+				"/prometheus-"+promVersion+".linux-${a}.tar.gz", "/tmp/prometheus.tgz") +
+				"tar xzf /tmp/prometheus.tgz -C /tmp && install -m0755 /tmp/prometheus-" + promVersion +
 				".linux-${a}/promtool /usr/local/bin/promtool"}).
-		// Pin helm-docs, whose assets spell the arch x86_64/arm64 where dpkg says amd64/arm64.
+		// helm-docs names its amd64 archive x86_64.
 		WithExec([]string{"sh", "-c",
-			"set -eu; a=\"$(dpkg --print-architecture | sed s/amd64/x86_64/)\"; " +
-				"curl -fsSL https://github.com/norwoodj/helm-docs/releases/download/v" + helmDocsVersion +
-				"/helm-docs_" + helmDocsVersion + "_Linux_${a}.tar.gz" +
-				" | tar xz -C /usr/local/bin helm-docs"}).
-		// Pin helm-schema, the release's standalone `schema` binary.
+			fetchPinned(helmDocsSHA256, "https://github.com/norwoodj/helm-docs/releases/download/v"+helmDocsVersion+
+				"/helm-docs_"+helmDocsVersion+"_Linux_$(echo $a | sed s/amd64/x86_64/).tar.gz", "/tmp/helm-docs.tgz") +
+				"tar xzf /tmp/helm-docs.tgz -C /usr/local/bin helm-docs"}).
 		WithExec([]string{"sh", "-c",
-			"set -eu; a=\"$(dpkg --print-architecture)\"; " +
-				"curl -fsSL https://github.com/losisin/helm-values-schema-json/releases/download/v" + helmSchemaVersion +
-				"/helm-values-schema-json_" + helmSchemaVersion + "_linux_${a}.tgz" +
-				" | tar xz -C /tmp schema && install -m0755 /tmp/schema /usr/local/bin/helm-schema"}).
+			fetchPinned(helmSchemaSHA256, "https://github.com/losisin/helm-values-schema-json/releases/download/v"+helmSchemaVersion+
+				"/helm-values-schema-json_"+helmSchemaVersion+"_linux_${a}.tgz", "/tmp/helm-schema.tgz") +
+				"tar xzf /tmp/helm-schema.tgz -C /tmp schema && install -m0755 /tmp/schema /usr/local/bin/helm-schema"}).
 		WithDirectory("/src", src, dagger.ContainerWithDirectoryOpts{
 			Exclude: []string{"**/.env", "**/.env.*", ".venv", ".git", "node_modules", ".dagger", "frontend/node_modules", ".localbin"},
 		}).
 		WithWorkdir("/src")
 }
 
-// Charts runs the CI `test` job's non-Python hermetic gates that aren't daggerized elsewhere: helm lint,
-// the chart render + `--set` invariant gates (networkPolicy / security service-accounts),
-// the prod-overlay HA/security render check, and the promtool alert-rules validate-and-fire gate. Each
-// WithExec fails the whole function on the first non-zero exit (Dagger surfaces the container error), so a
-// green `dagger call charts` == that whole subset of CI green. Byte-for-byte equal to the ci.yml shell.
+// Charts runs the chart's gates: helm lint, the renders and what they must hold, the production overlay's render check,
+// the alert rules under promtool, and whether the generated chart docs are current. It stops at the first failure.
 func (m *Rask) Charts(
 	ctx context.Context,
 	// +defaultPath="/"
 	// +optional
 	src *dagger.Directory,
 ) (string, error) {
-	// The chart's lint through the helm Dagger module (owner, 2026-10-12), on the pinned helm rather than the module's
-	// unpinned default image.
+	// The helm module's own default image is not pinned.
 	lintBase := dag.Container().From(chartsBaseImage).
 		WithExec([]string{"apt-get", "update"}).
 		WithExec([]string{"apt-get", "install", "-y", "--no-install-recommends", "ca-certificates"}).
@@ -136,78 +116,21 @@ func (m *Rask) Charts(
 		return "", fmt.Errorf("helm lint: %w", err)
 	}
 	return m.chartsBase(src).
-		// Fetch the subcharts FIRST. `chart/charts/` is gitignored (.gitignore: "vendored helm subcharts
-		// — rebuilt via `make k3s-deps`"), so a fresh checkout has Chart.yaml's ten dependencies declared
-		// and none of them present. Every `helm template` below then dies with "found in Chart.yaml, but
-		// missing in charts/ directory", which is what this gate did on every run — while passing on a
-		// developer box, because there `make k3s-deps` had already populated the directory. `helm lint`
-		// does NOT catch it: it exits 0 on the same tree ("1 chart(s) linted, 0 chart(s) failed") and the
-		// render one line later is what fails, so the log opens with a green lint.
-		//
-		// Via `make k3s-deps`, not a bare `helm dependency build` here. The bare form fails with "no
-		// repository definition for https://nvidia.github.io/k8s-device-plugin, …": `dependency build`
-		// resolves Chart.lock against the LOCAL helm repo config, and a fresh container has none. The
-		// Makefile target already carries that list (K3S_DEP_REPOS -> `helm repo add` -> `helm repo
-		// update` -> `helm dependency build ./chart`), so calling it keeps ONE list of repositories
-		// instead of a second copy here that drifts the first time a subchart moves — and holds the
-		// same `dagger call charts` == `make charts` contract the gates below already do.
-		//
-		// The target uses `build`, not `update`: build installs the versions pinned in the COMMITTED
-		// Chart.lock, while update re-resolves and rewrites it — which would let CI render a different
-		// subchart version than a deploy does, and make this verdict depend on upstream release timing.
+		// Git ignores chart/charts/, so a fresh checkout has no subcharts and no render succeeds.
 		WithExec([]string{"make", "k3s-deps"}).
-		// 'Helm render': prove a render succeeds. The lint above exits 0 on a chart whose `required` guards refuse every
-		// render, printing the guard text only as `[INFO]`, so it says nothing about whether the chart renders.
-		//
-		// The arguments are not a workaround: a `required` guard means the chart HAS no valid default
-		// render, so a gate that renders must state a configuration. renderArgs is that statement, in
-		// one place, used by every render below.
+		// `helm lint` exits 0 on a chart whose `required` guards refuse every render.
 		WithExec([]string{"sh", "-c", "helm template rask chart " + renderArgs + " >/dev/null"}).
-		// 'Helm render network-policy layer (flag on) + invariants'.
 		WithExec([]string{"bash", "-c", networkPolicyGate}).
-		// 'Helm render security hardening (flags on) + invariants'.
 		WithExec([]string{"bash", "-c", securityGate}).
-		// 'Helm render prod overlay + HA/security invariants' == make prod-render-check.
 		WithExec([]string{"make", "prod-render-check"}).
-		// 'Alert rules — validate + prove they fire (promtool)' == make alert-rules-check.
 		WithExec([]string{"make", "alert-rules-check"}).
-		// The generated chart README and values schema are current and every value carries a `# --` description.
 		WithExec([]string{"make", "chart-docs-check"}).
 		Stdout(ctx)
 }
 
-// renderArgs is the minimum configuration that makes the chart RENDERABLE — the values behind its two
-// `required` guards. Every `helm template` in this file uses it, so there is one answer to "what does a
-// gate render" instead of one per gate drifting apart.
-//
-// image.repository, NOT image.localImages. The alternative satisfies the same guard, and every one of
-// the thirteen chart-render invariants in tests/chart/test_invariants.py takes it (`_helm_template()`
-// appends `--set image.localImages=true` unconditionally, :401). That is the SIDE-LOAD path — what
-// `make k3s-import` produces for a local kind/k3s node. It means the production path, where every image
-// reference is a real registry address, is rendered by NO test in the estate. This gate is where that
-// gets covered, so it takes the registry and the pytest suite keeps the side-load path. The value is a
-// placeholder: the guard is about SHAPE (a registry-qualified name, not a bare one that would resolve
-// to Docker Hub and ImagePullBackOff), not about which registry.
-//
-// NO CREDENTIAL IS AN ARGUMENT ([[XC-004]]): the chart takes none as a value and refuses one, so a
-// real-registry render points at the platform's store (`openbao.enabled=false`, `openbao.externalAddr`, [[XC-149]]) and
-// the External Secrets Operator, a prerequisite the render checks through `.Capabilities`, is named with `--api-versions`.
-// The bundled dev Dex is refused on a real deployment (its credentials are published, XC-025), so this
-// real-registry shape turns it off as values-prod.yaml does, and names the idp id of the platform IdP's connector
-// (`auth.oidc.connectors`), which a person's principal key carries and the render refuses to go without ([[LH-063]]).
-// `signing.provisioned` is the operator's attestation that the event-signing keys exist, without which
-// `templates/signing-provisioned.yaml` refuses the platform's store;
-// `nats.auth.provisioned` attests every bus client's NATS user the same way (`templates/nats-provisioned.yaml`), and
-// `objectStore.events.provisioned` that the platform's store delivers its change events to the bus
-// (`templates/object-store-events-provisioned.yaml`).
-// `nats.url` names the platform's NATS bus: a prerequisite rask never installs ([[XC-129]]), and `route.*` the platform's Gateway
-// the routes attach to and the hostnames it routes to this release, which a real deployment refuses to go without
-// ([[XC-146]], ADR 0165). `networkPolicy.apiServerEgress`, `openbao.egress`, `objectStore.egress`, `nats.egress`,
-// `auth.oidc.egress` and `postgres.egress` state the peers the isolation layer admits the API server, the platform's secret
-// store, S3, bus, IdP and Postgres at, which no URL can derive ([[XC-143]], [[XC-202]]). `objectStore.externalEndpoint` names the platform's S3: a real deployment
-// refuses the development store (`templates/prod-credentials.yaml`), whose root signs every STS token on RustFS.
-// `image.tags` is the pin a released chart carries for each first-party image: the `dev` default names no build, which a
-// real deployment refuses (`templates/prod-credentials.yaml`, [[XC-164]]).
+// renderArgs is the least a real deployment must state for the chart to render: each argument answers a guard in
+// chart/templates that refuses the render without it. Naming `image.repository` is what makes it a real deployment;
+// tests/chart renders with `image.localImages` instead. The addresses are documentation ranges and example.com names.
 const renderArgs = "--set image.repository=ghcr.io/example/rask " +
 	"--set-string image.tags.lance-rest-catalog=1.2.3 --set-string image.tags.web-console=1.2.3 " +
 	"--set-string nats.url=tls://nats.example.com:4222 " +
@@ -220,6 +143,7 @@ const renderArgs = "--set image.repository=ghcr.io/example/rask " +
 	"--set-string auth.oidc.issuer=https://auth.example.com/dex " +
 	"--set-string auth.oidc.idpId=corp " +
 	"--set-string auth.oidc.connectors.ldap=corp " +
+	"--set-string auth.bootstrapAdmin=corp~estate-admin " +
 	"--set openbao.enabled=false " +
 	"--set-string openbao.externalAddr=https://vault.example.com:8200 " +
 	"--set openbao.egress[0].to[0].ipBlock.cidr=198.51.100.20/32 " +
@@ -242,25 +166,13 @@ const renderArgs = "--set image.repository=ghcr.io/example/rask " +
 	"--set auth.oidc.egress[0].ports[0].port=443 " +
 	"--set dex.enabled=false"
 
-// networkPolicyGate: the NetworkPolicy layer is off by default and, when flipped on, renders the full
-// isolation set (default-deny, DNS allow, the egress that admits only the secret store's readers).
+// networkPolicyGate checks that `networkPolicy.enabled=false` renders no NetworkPolicy and `true` the isolation set.
 const networkPolicyGate = `set -euo pipefail
 RENDER_ARGS="` + renderArgs + `"
-# Render CONFIGURATION, not prose. Every assertion in these gates is about what the chart produces for
-# the API server, and a YAML comment is neither. Two assertions were failing on comments alone when this
-# gate was first run after its 923-commit outage: '-sa-jobs' inside a note explaining why the sweep SA
-# is exempt, and MEDALLION_DLQ_TOPIC inside a note about a historical subject name. Stripping comment
-# lines at the source makes every check below mean what it says — and prevents the mirrored bug, where a
-# "must be present" grep is satisfied by documentation rather than by a rendered field.
+# Comment lines are dropped, so no check below is met, or failed, by a comment.
 render() { helm template rask chart $RENDER_ARGS "$@" | grep -v '^[[:space:]]*#'; }
-# THE ABSENCE ASSERTIONS RENDER TO A FILE FIRST, and that is the whole point of the extra line.
-# Written as 'off=$(render ... | grep -c "kind: X" || true)', the '|| true' sits OUTSIDE the pipeline, so
-# 'set -euo pipefail' cannot propagate a render failure into the substitution: a render that produces
-# NOTHING makes grep -c print 0 and exit 1, || true swallows the exit, and [ "0" = "0" ] passes. The gate
-# then reports "the toggle correctly rendered no such object" about a chart that rendered no objects at
-# all. Redirecting to a file puts the render on its own command, where set -e sees its status, and the
-# 'kind: Deployment' probe is the non-vacuity floor: it proves the render produced a real manifest before
-# anything concludes something is absent from it.
+# A render goes to a file first, so that one that fails stops the script: in '$(render | grep -c X || true)' it would count
+# as no X. The Deployment shows that something was rendered.
 render --set networkPolicy.enabled=false > /tmp/np-off.yaml
 grep -q "kind: Deployment" /tmp/np-off.yaml
 off=$(grep -c "kind: NetworkPolicy" /tmp/np-off.yaml || true); [ "$off" = "0" ] || exit 1
@@ -272,31 +184,23 @@ grep -q "k8s-app: kube-dns" /tmp/np.yaml
 grep -q -- "-allow-secret-store-egress" /tmp/np.yaml
 grep -q "NotIn" /tmp/np.yaml`
 
-// securityGate: the DEFAULT render wires a dedicated tokenless SA into every first-party pod, and runs no pod as
-// a database's uid: the chart renders no database server.
+// securityGate checks that every workload names a ServiceAccount the chart renders, that a first-party account has no
+// token unless a binding uses it, and that no pod runs as a database's uid.
 const securityGate = `set -euo pipefail
 RENDER_ARGS="` + renderArgs + `"
-# Render CONFIGURATION, not prose. Every assertion in these gates is about what the chart produces for
-# the API server, and a YAML comment is neither. Two assertions were failing on comments alone when this
-# gate was first run after its 923-commit outage: '-sa-jobs' inside a note explaining why the sweep SA
-# is exempt, and MEDALLION_DLQ_TOPIC inside a note about a historical subject name. Stripping comment
-# lines at the source makes every check below mean what it says — and prevents the mirrored bug, where a
-# "must be present" grep is satisfied by documentation rather than by a rendered field.
+# Comment lines are dropped, so no check below is met, or failed, by a comment.
 render() { helm template rask chart $RENDER_ARGS "$@" | grep -v '^[[:space:]]*#'; }
-# RENDERED TO A FILE FIRST, so set -e sees a failed render: inside '$(render | grep -c X || true)' the
-# '|| true' swallows it and a render of nothing reads as a count of zero. The 'kind: Deployment' probe
-# proves the render produced a manifest before anything is concluded from it.
+# To a file first, as in networkPolicyGate: a render that fails stops the script.
 render > /tmp/sa.yaml
 grep -q "kind: Deployment" /tmp/sa.yaml
-# The claim, not a count of it: every workload's pod names a ServiceAccount this render creates, so none runs as
-# the namespace's shared 'default'. Measured on this render 2026-10-15: 24 workloads, 24 names, 18 accounts.
+# Every workload's pod names a ServiceAccount this render creates, so none runs as the namespace's shared 'default'.
 workloads=$(grep -cE '^kind: (Deployment|StatefulSet|DaemonSet|Job|CronJob)$' /tmp/sa.yaml || true)
 named=$(grep -E '^ +serviceAccountName: ' /tmp/sa.yaml | awk '{print $2}' | tr -d '"' | sort || true)
 [ "$(grep -c . <<<"$named" || true)" -ge "$workloads" ] || exit 1
 rendered=$(awk '/^kind: ServiceAccount$/{sa=1;next} sa && /^  name: /{print $2; sa=0}' /tmp/sa.yaml | tr -d '"' | sort -u)
 [ -z "$(comm -23 <(sort -u <<<"$named") <(echo "$rendered"))" ] || exit 1
-# And every first-party account (security-sa.yaml's '-sa-' names) is tokenless unless a binding gives it work in
-# the API (OpenBao under ESO, the issuer mirror): a token nothing uses is a credential for whoever reads the pod.
+# A first-party account ('-sa-' in its name) has no token unless a binding uses it: a token nothing uses is a credential for
+# whoever reads the pod.
 tokened=$(awk '/^---/{if(n!="" && !off) print n; n=""; off=0; sa=0} /^kind: ServiceAccount$/{sa=1} sa && /^  name: /{n=$2} sa && /^automountServiceAccountToken: false/{off=1} END{if(n!="" && !off) print n}' /tmp/sa.yaml | tr -d '"' | grep -- '-sa-' | sort -u || true)
 bound=$(grep -A1 -E '^ +- kind: ServiceAccount$' /tmp/sa.yaml | awk '/name:/{print $2}' | tr -d '"' | sort -u || true)
 [ -z "$(comm -23 <(echo "$tokened") <(echo "$bound"))" ] || exit 1
@@ -304,22 +208,11 @@ bound=$(grep -A1 -E '^ +- kind: ServiceAccount$' /tmp/sa.yaml | awk '/name:/{pri
 if grep -q "runAsUser: 999" /tmp/sa.yaml; then exit 1; fi
 grep -q "runAsUser: 65532" /tmp/sa.yaml`
 
-// AlertRulesDrill replays every shipped alert rule against a REAL GreptimeDB, hermetically.
+// AlertRulesDrill checks that GreptimeDB accepts the expression of every shipped alert rule. promtool, which
+// `make alert-rules-check` runs, accepts expressions GreptimeDB answers with an error, and such a rule never fires. An
+// empty store is enough.
 //
-// `make alert-rules-check` proves the LOGIC on synthetic series with promtool; this proves the
-// production ENGINE will accept the expression at all, and the two do not substitute for each other —
-// two rules once shipped that promtool called SUCCESS and GreptimeDB answered HTTP 400 and 500, so
-// they could never fire and nothing said so. Until now the only way to run this half needed a live
-// cluster, so CI ran `alert-rules-check` on every commit and the engine proof whenever someone
-// remembered.
-//
-// AN EMPTY STORE IS ENOUGH, which is what makes it hermetic: the drill asserts the endpoint answers
-// `status: success`, not that any series exists. A fresh standalone GreptimeDB evaluates every
-// expression to an empty vector and refuses the malformed ones exactly as a populated one would.
-//
-// The SCRIPT is called rather than `make alert-rules-drill`, on purpose: that target maps exit 2 (no
-// reachable datasource) to success so a laptop with no cluster is not a red build. Here the datasource
-// is bound as a service, so an unreachable one is a broken lane and must fail rather than skip.
+// It runs the script and not `make alert-rules-drill`, which passes when no datasource answers.
 func (m *Rask) AlertRulesDrill(
 	ctx context.Context,
 	// +defaultPath="/"
@@ -329,10 +222,7 @@ func (m *Rask) AlertRulesDrill(
 	greptime := dag.Container().
 		From(greptimeImage).
 		WithExposedPort(4000).
-		// The BINARY is named here, not left to the image's entrypoint: this module's services all pass
-		// a full command (`/openfga run`, `dex serve …`) because Dagger does not apply an image
-		// ENTRYPOINT to a service's default args. Copying the chart's `args` alone exec'd `standalone`
-		// as the program and the service died before it listened.
+		// Dagger does not put an image's ENTRYPOINT before a service's default args, so the binary is named.
 		WithDefaultArgs([]string{"greptime", "standalone", "start", "--http-addr", "0.0.0.0:4000"}).
 		AsService()
 

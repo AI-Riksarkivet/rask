@@ -1,8 +1,4 @@
-"""The manifest wire's varint codec reads back what it writes, and refuses a varint cut short or past 64 bits.
-
-A Lance manifest's fields and the length inside Dex's subject are both read with :func:`read_varint` and written with
-:func:`encode_varint`, so the two must agree on every value a uint64 holds.
-"""
+"""The varint codec that Lance manifests are read with reads back what it writes, and refuses one cut short or past 64 bits."""
 
 import pytest
 from hypothesis import example, given

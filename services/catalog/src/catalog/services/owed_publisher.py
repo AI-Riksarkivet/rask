@@ -1,16 +1,7 @@
-"""The publish of the events the catalog owes the bus, one seam for both lanes (ADR 0230 §7).
+"""Publishes the events the catalog owes the bus, each a row of `rask.events_owed` holding its signed envelope.
 
-Every event the catalog announces is a row of ``rask.events_owed`` (`catalog.services.events_owed`), its ``body`` the
-signed envelope exactly as the bus carries it (:func:`owed_body`). Whatever sends a row, a door, the relay of events owed
-(`catalog.api.events_relay`) or the commit reconcile (`catalog.api.commit_reconcile`), publishes that body through
-:func:`publish_owed` under the row's ``event_id``, the message id the stream deduplicates on. :class:`OwedPublisher` is
-the process's one publisher, built by the catalog's start on its connection to the bus and its database: a door owes an
-event made outside the database in a transaction of its own and sends it (:meth:`OwedPublisher.owe`), sends a row its
-change's transaction owed (:meth:`OwedPublisher.publish`, :meth:`OwedPublisher.mark_sent`), publishes an event no row
-may hold (:meth:`OwedPublisher.direct`), and the commit reconcile announces a commit again by its row's state
-(:meth:`OwedPublisher.reannounce`).
-
-Nothing here holds a transaction across a publish, and nothing a door calls after its change raises into it.
+A row is published exactly as it is stored, under its `event_id`, which the stream deduplicates on. No transaction is held
+open across a publish.
 """
 
 import logging
@@ -33,14 +24,17 @@ from lakehouse.problems.ns_errors import CommitOutcomeUnknownError
 from lakehouse.process.request_commits import LateCommitRefusedError
 
 
-__all__ = ["Delivery", "OwedPublisher", "Reannounced", "Reannouncement", "bounded", "create_series", "publish_owed"]
+__all__ = ["PUBLISH_TIMEOUT_SECONDS", "Delivery", "OwedPublisher", "Reannounced", "Reannouncement", "bounded", "create_series", "publish_owed"]
 
 log = logging.getLogger(__name__)
 
-#: The most of a writer's own words (an event id, an action, an error) one log line carries.
+#: How long one publish on the bus may take, so that a bus that does not answer cannot hold a request. The event stays owed.
+PUBLISH_TIMEOUT_SECONDS: Final = 5.0
+
+#: The most characters of an event id or an error one log line carries.
 _MAX_LOGGED_CHARS: Final = 300
 
-#: What `catalog.lineage_emit.failed` says it counts, which an operator reads to judge what a rising count lost.
+#: The description of the counter `catalog.lineage_emit.failed`.
 _LINEAGE_UNDELIVERED: Final = (
     "Catalog lineage events (a write's announcement, a filed lifecycle marker) that did not reach the bus when they were "
     "announced, by `reason`: `publish` (the bus refused or did not answer), `unsigned` (the catalog had no signing key, or "
@@ -55,78 +49,76 @@ _meter = metrics.get_meter("lance.catalog")
 _provenance_unrecorded = _meter.create_counter(
     "catalog.provenance.unrecorded",
     unit="{commit}",
-    description="Commits whose announcement the catalog published with no row behind it by design (an event it sends "
-    "unsigned while it signs) and whose provenance the database did not take (ADR 0231): the lineage doors name no link "
-    "of it, and the commit reconcile announces it again, recording its provenance then.",
+    description="Commits announced by an event that names no author, so no row holds it, and whose provenance the database "
+    "did not take. The lineage doors name no link of such a commit until the commit reconciler announces it again and "
+    "records its provenance.",
 )
 
 
 def create_series() -> None:
-    """Create ``catalog.provenance.unrecorded`` at 0 when the catalog starts, so its first count is an increase."""
+    """Create `catalog.provenance.unrecorded` at 0, so that its first count shows as an increase."""
     _provenance_unrecorded.add(0)
 
 
-#: What keeps a row from being written that is an outage of the database or of the request, not a fault of the catalog:
-#: the database not answering (503), a commit whose outcome it did not answer, and a request past its deadline.
+#: The failures to write a row that are logged as warnings: the database did not answer, or the request ran out of time.
+#: Anything else is a fault of the catalog and logged as an error.
 _OUTAGES: Final = (ServiceUnavailableError, CommitOutcomeUnknownError, LateCommitRefusedError)
 
 
 def bounded(text: str) -> str:
-    """``text`` cut to what one log line carries of a writer's own words."""
+    """`text` cut to the length one log line carries."""
     return text if len(text) <= _MAX_LOGGED_CHARS else f"{text[:_MAX_LOGGED_CHARS]}..."
 
 
 def said(failure: BaseException) -> str:
-    """``failure`` as one log line carries it: a bare ``TimeoutError()`` has no text, so its type leads."""
+    """`failure` for a log line, led by its type because a bare `TimeoutError()` has no text."""
     return bounded(f"{type(failure).__name__}: {failure}")
 
 
 async def publish_owed(bus: Bus, owed: OwedEvent, *, lineage_topic: str, timeout_seconds: float) -> None:
-    """Publish the envelope the row ``owed`` holds, as it was written: its attributes, its ``data`` and the trace it was
-    written under, which the publish continues (`lakehouse.events.bus.publish_event`), under its ``event_id``. The one way
-    a door, the relay and the commit reconcile publish an owed event.
+    """Publish the envelope the row `owed` holds, unchanged, continuing the trace it was written under.
 
     Raises:
         pydantic.ValidationError: The row holds no envelope.
-        ValueError: The envelope is past the bus's size; nothing was sent.
+        ValueError: The envelope is larger than the bus takes; nothing was sent.
         TimeoutError: The bus did not acknowledge in time.
-        BusUnavailableError: No connection is up, or the bus refused the publish (`MessageIdTakenError` where it holds
-            another message under the id).
+        BusUnavailableError: No connection is up, or the bus refused the publish. `MessageIdTakenError` when it holds
+            another message under the id.
     """
     topic = CONTROL_TOPIC if owed.topic == "control" else lineage_topic
     await publish_event(bus, CloudEvent.model_validate_json(owed.body), topic=topic, timeout_seconds=timeout_seconds)
 
 
 class Delivery(BaseModel):
-    """What one event's own send did: whether a row of events owed holds it for the relay, whether a row should have and
-    could not be written (``no_row``), and what kept the bus from taking it, ``None`` where the bus took it or its row was
-    settled already."""
+    """What announcing one event did."""
 
     model_config = ConfigDict(frozen=True)
 
+    #: A row of the event stands, so the relay sends it if this publish failed.
     owing: bool
+    #: A row should hold the event and could not be written.
     no_row: bool = False
+    #: Why the bus did not take it. `None` when it did, or when nothing was published because the row was settled already.
     failure: InstanceOf[Exception] | None = None
 
 
 class Reannounced(StrEnum):
-    """What the commit reconcile's announcement of a commit did, by the state of the commit's row."""
+    """What announcing a commit again did, by the state of its row."""
 
-    #: No row stood: one was written owed, published and taken.
+    #: No row stood. One was written and published.
     WRITTEN = "written"
-    #: A row stands owed (or a door's filing stands intended, or the row just written was not taken): the relay sends
-    #: it, so the reconcile counts nothing.
+    #: A row stands that the relay will send, or one a door filed and has not settled.
     PENDING = "pending"
-    #: The row was sent, and its stored body was published again and taken.
+    #: The row had been sent, and was published again.
     RESENT = "resent"
-    #: The row was sent, and the bus did not take its stored body again.
+    #: The row had been sent, and the bus did not take it again.
     UNSENT = "unsent"
-    #: The row was refused: an operator's to ask for again or end at the refused events door; nothing is published.
+    #: The row was refused, which an operator settles. Nothing was published.
     REFUSED = "refused"
 
 
 class Reannouncement(BaseModel):
-    """What :meth:`OwedPublisher.reannounce` did, and what kept the bus from taking a publish it made."""
+    """What `OwedPublisher.reannounce` did, and why the bus did not take a publish it made."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -135,28 +127,20 @@ class Reannouncement(BaseModel):
 
 
 class OwedPublisher:
-    """The process's publisher of the rows the catalog owes, on its connection to the bus and its database.
-
-    Args:
-        bus: This process's connection to the bus.
-        database: The catalog's database, where each event is owed.
-        timeout_seconds: How long one publish may take.
-        lineage_topic: The lineage lane's topic, where a row of that lane is published.
-    """
+    """The process's one publisher of the rows the catalog owes. `timeout_seconds` bounds each publish."""
 
     def __init__(self, bus: Bus, database: Database, *, timeout_seconds: float, lineage_topic: str) -> None:
         self._bus = bus
         self._database = database
         self._timeout_seconds = timeout_seconds
         self._lineage_topic = lineage_topic
-        #: The lineage lane's count of what did not reach the bus, which the lane's emitter and this publisher's sends of
-        #: filed markers both count on.
+        #: Counts the lineage events that did not reach the bus. The lineage emitter adds to it too.
         self.lineage_undelivered = Undelivered(
             "catalog", "lineage", description=_LINEAGE_UNDELIVERED, withheld=("unsigned", "derive", "unbuilt"), publishes=True
         )
 
     async def publish(self, owed: OwedEvent) -> Exception | None:
-        """Publish the row ``owed`` once; what kept the bus from taking it, ``None`` where it took it. Never raises."""
+        """Publish the row `owed` once, and answer why the bus did not take it, `None` when it did. Never raises."""
         try:
             await publish_owed(self._bus, owed, lineage_topic=self._lineage_topic, timeout_seconds=self._timeout_seconds)
         except Exception as exc:  # noqa: BLE001 — after the change: the bus's failure is never the request's, and the row stays owed
@@ -164,8 +148,10 @@ class OwedPublisher:
         return None
 
     async def mark_sent(self, event_ids: list[str]) -> None:
-        """Mark the rows ``event_ids`` sent; never raises. A row published and left unmarked is the relay's to send again,
-        under its id, which the stream stores once inside its duplicate window."""
+        """Mark the rows `event_ids` sent. Never raises.
+
+        The relay sends an unmarked row again under the same id, which the stream stores once inside its duplicate window.
+        """
         if not event_ids:
             return
         try:
@@ -175,8 +161,10 @@ class OwedPublisher:
             log.warning("event_owed_sent_unmarked", extra={"event_ids": event_ids[:20], "error": said(exc)})
 
     async def send(self, *owed: OwedEvent | None) -> None:
-        """Publish what each lineage row ``owed`` holds once its transaction committed, and mark it sent; never raises. One
-        the bus did not take stays owed for the relay, and is counted so."""
+        """Publish each lineage row and mark it sent, once its transaction committed. Never raises.
+
+        One the bus did not take stays owed for the relay, and is counted.
+        """
         published: list[str] = []
         for event in owed:
             if event is None:
@@ -189,22 +177,17 @@ class OwedPublisher:
         await self.mark_sent(published)
 
     async def owe(self, owed: OwedEvent, commit: Commit | None = None) -> Delivery:
-        """Write ``owed`` in a transaction of its own, right after the change it announces, with the provenance of the
-        ``commit`` it announces, then publish what its row holds and mark it sent; where no row can be written, publish
-        ``owed`` once and hold no copy, and no provenance either: a commit has both or neither. Never raises: the change is
-        made, and a publish the bus did not take leaves the row owed for the relay.
+        """Write `owed` and the provenance of the `commit` it announces in one transaction, then publish it. Never raises.
 
-        A row of the id that stands already is the event: one owed is published as it holds it, and one sent or refused is
-        published by nobody here.
+        If the transaction fails, neither the row nor the provenance is kept, and `owed` is published once. When a row of the
+        id already stands, that row is what gets published, unless it was sent or refused.
         """
         try:
             async with self._database.writing() as session:
                 held = await events_owed.owe(session, [owed])
                 if commit is not None:
                     await provenance.record(session, commit)
-        except Exception as exc:  # noqa: BLE001 — after the change: whatever kept the row from being written is never the request's
-            # No row holds it, so the publish below is the only delivery it gets. An outage is expected and logged as one;
-            # anything else (a refused statement, a fault) is the catalog's own and logged as an error.
+        except Exception as exc:
             log.log(
                 logging.WARNING if isinstance(exc, _OUTAGES) else logging.ERROR,
                 "event_not_owed",
@@ -220,14 +203,15 @@ class OwedPublisher:
         return Delivery(owing=True)
 
     async def direct(self, owed: OwedEvent, commit: Commit | None = None) -> Delivery:
-        """Publish ``owed`` once with no row behind it, an event the relay could never prove the catalog's (one the catalog
-        sends unsigned while it signs), and record the provenance of the ``commit`` it announces in a transaction of its
-        own. Never raises: provenance the database did not take is logged."""
+        """Publish `owed` once with no row behind it, and record the provenance of the `commit` it announces. Never raises.
+
+        For an unsigned event of a catalog that signs: the relay could not verify it, so no row may hold it.
+        """
         if commit is not None:
             try:
                 async with self._database.writing() as session:
                     await provenance.record(session, commit)
-            except Exception as exc:  # noqa: BLE001 — after the change: provenance the database did not take is never the request's failure
+            except Exception as exc:
                 _provenance_unrecorded.add(1)
                 log.log(
                     logging.WARNING if isinstance(exc, _OUTAGES) else logging.ERROR,
@@ -238,11 +222,10 @@ class OwedPublisher:
         return Delivery(owing=False, failure=await self.publish(owed))
 
     async def reannounce(self, owed: OwedEvent, commit: Commit | None = None) -> Reannouncement:
-        """Announce ``owed`` again for the commit reconcile, by the state of the row of its id: no row, written owed and
-        published as a door would; a row owed, left to the relay; a row sent, its stored body published again, which the
-        stream stores again outside its duplicate window and a reader records once by its key; a row refused, nothing. The
-        provenance of the ``commit`` it announces is recorded in the same transaction whatever the row's state: every
-        statement of it is idempotent.
+        """Announce a commit again, as `Reannounced` says for each state of its row, and record its provenance.
+
+        May be called twice for one commit. A row sent before is published again, and outside its duplicate window the stream
+        stores it twice, so a reader must drop the repeat by its id.
 
         Raises:
             ServiceUnavailableError: The catalog's database did not answer; nothing was announced.
@@ -255,7 +238,6 @@ class OwedPublisher:
         match held.state:
             case "owed" if held.written:
                 if (failure := await self.publish(held.event)) is not None:
-                    # Written and not taken: the row is the relay's to send, as any row owed is.
                     return Reannouncement(outcome=Reannounced.PENDING, failure=failure)
                 await self.mark_sent([held.event.event_id])
                 return Reannouncement(outcome=Reannounced.WRITTEN)

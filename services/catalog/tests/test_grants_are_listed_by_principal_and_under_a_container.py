@@ -1,17 +1,7 @@
-"""The grants inside a project, listed for one principal, and every grant under a warehouse or a namespace, in pages.
+"""The grants one principal holds in a project, and every grant under a warehouse or a namespace.
 
-A project's admin asks what one principal holds in the project before removing them, and anyone asks what they hold
-themself: `GET /management/v1/projects/{id}/grants` reads the principal's tuples and keeps those on the project, its
-roles, its warehouses and every table and namespace named in them, each named as it is now. Asking about anyone else
-needs `can_read_assignments` on the project, the rung its access listing asks, and shows the subject's grants only on
-the objects whose assignments the caller may read, so the project's security admin, who reads none of its warehouses',
-namespaces' or tables' assignments, is shown none of them; asking about oneself needs membership and shows the objects
-the caller can see. The warehouse's and the namespace's rungs reach every object beneath them, so their listings judge
-none again.
-`GET /management/v1/warehouses/{id}/grants` and `GET /management/v1/namespace/{id}/grants` list every grant on the
-container and beneath it, page by page, ending each page at an object's last grant.
-
-The catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's own.
+Asking about somebody else needs `can_read_assignments` on the project, and shows only objects whose assignments the
+caller may read. Asking about oneself needs membership.
 """
 
 from typing import Any
@@ -29,9 +19,17 @@ OUTSIDE = "lance_catalog$other"
 
 
 @pytest.fixture
+def recoverable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A grace period, so a drop keeps its object in the trash. Request it before `estate`, whose catalog reads it."""
+    monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7")
+
+
+@pytest.fixture
 def estate(governed_catalog: Any) -> Any:  # noqa: ANN401 — the catalog conftest's GovernedCatalog
-    """acme, administered by alice and security-administered by sam, holding a warehouse with two namespaces and a table in each; bob a member of acme,
-    a reader of `lake`, a writer of the deeper table and a reader of a namespace outside acme; carol a reader of `t`."""
+    """acme, with alice its admin and sam its security admin, and a warehouse of two namespaces with a table in each.
+
+    bob is a member of acme, reads `lake`, writes the deeper table and reads a namespace outside acme. carol reads `t`.
+    """
     catalog = governed_catalog
     catalog.store.write((catalog.person("alice"), "admin", "estate:rask"))
     catalog.ok("/management/v1/projects", "alice", json={"id": PROJECT})
@@ -59,45 +57,59 @@ def estate(governed_catalog: Any) -> Any:  # noqa: ANN401 — the catalog confte
 _BOBS = {("project", PROJECT, "member"), ("namespace", LAKE, "reader"), ("table", DEEP_TABLE, "writer")}
 
 
+_IN_PROJECT, _IN_WAREHOUSE, _IN_LAKE = f"projects/{PROJECT}", f"warehouses/{WAREHOUSE}", f"namespace/{LAKE}"
+
+
 @pytest.mark.parametrize(
-    ("caller", "query", "status", "listed"),
+    ("listing", "caller", "query", "status", "listed"),
     [
-        pytest.param("alice", {"user": "dex~bob"}, 200, _BOBS, id="the-projects-admin-lists-what-bob-holds-in-it"),
-        pytest.param("bob", {}, 200, _BOBS, id="bob-lists-his-own"),
-        pytest.param("bob", {"user": "dex~bob", "kind": "table"}, 200, {("table", DEEP_TABLE, "writer")}, id="narrowed-to-a-kind"),
-        pytest.param("bob", {"user": "dex~carol"}, 403, None, id="a-member-who-may-not-read-its-assignments-about-anyone-else"),
-        pytest.param("sam", {"user": "dex~bob"}, 200, {("project", PROJECT, "member")}, id="a-security-admin-only-where-it-may-read-assignments"),
-        pytest.param("sam", {"user": "dex~bob", "limit": "1"}, 200, {("project", PROJECT, "member")}, id="whose-page-tokens-name-only-what-it-is-shown"),
-        pytest.param("carol", {}, 403, None, id="nor-a-non-member-about-herself"),
+        pytest.param(_IN_PROJECT, "alice", {"user": "dex~bob"}, 200, _BOBS, id="the-projects-admin-lists-what-bob-holds-in-it"),
+        pytest.param(_IN_PROJECT, "bob", {}, 200, _BOBS, id="bob-lists-his-own"),
+        pytest.param(_IN_PROJECT, "bob", {"user": "dex~bob", "kind": "table"}, 200, {("table", DEEP_TABLE, "writer")}, id="narrowed-to-a-kind"),
+        pytest.param(_IN_PROJECT, "bob", {"relation": "member"}, 200, {("project", PROJECT, "member")}, id="narrowed-to-a-relation-only-a-project-grants"),
+        pytest.param(_IN_PROJECT, "bob", {"user": "dex~carol"}, 403, None, id="a-member-who-may-not-read-its-assignments-about-anyone-else"),
+        pytest.param(_IN_PROJECT, "sam", {"user": "dex~bob"}, 200, {("project", PROJECT, "member")}, id="a-security-admin-only-where-it-may-read-assignments"),
+        pytest.param(
+            _IN_PROJECT, "sam", {"user": "dex~bob", "limit": "1"}, 200, {("project", PROJECT, "member")}, id="whose-page-tokens-name-only-what-it-is-shown"
+        ),
+        pytest.param(_IN_PROJECT, "carol", {}, 403, None, id="nor-a-non-member-about-herself"),
+        pytest.param(_IN_PROJECT, "bob", {"relation": "reeder"}, 400, None, id="a-relation-the-model-lacks-is-no-empty-list"),
+        pytest.param(_IN_PROJECT, "bob", {"relation": "reader", "kind": "role"}, 400, None, id="nor-is-one-the-kind-lacks"),
+        pytest.param(_IN_PROJECT, "bob", {"relation": "parent"}, 400, None, id="nor-is-one-that-is-no-grant"),
+        pytest.param(_IN_WAREHOUSE, "alice", {"relation": "member"}, 400, None, id="nor-is-one-nothing-in-a-warehouse-grants"),
+        pytest.param(_IN_LAKE, "alice", {"relation": "member"}, 400, None, id="nor-is-one-nothing-in-a-namespace-grants"),
+        pytest.param(_IN_LAKE, "alice", {"relation": "member", "kind": "project"}, 400, None, id="nor-is-one-of-a-kind-no-namespace-holds"),
     ],
 )
 def test_a_projects_admin_lists_what_one_principal_holds_in_it_and_anyone_lists_their_own(
     estate: Any,  # noqa: ANN401 — the GovernedCatalog above
+    listing: str,
     caller: str,
     query: dict[str, str],
     status: int,
     listed: set[tuple[str, str, str]] | None,
 ) -> None:
-    answered = estate.client.get(f"/management/v1/projects/{PROJECT}/grants", params=query, headers=estate.bearer(caller))
+    door = f"/management/v1/{listing}/grants"
+    answered = estate.client.get(door, params=query, headers=estate.bearer(caller))
     pages, tokens = [answered], []
     while answered.status_code == 200 and (token := answered.json()["page_token"]) is not None:
         tokens.append(token)
-        answered = estate.client.get(f"/management/v1/projects/{PROJECT}/grants", params={**query, "page_token": token}, headers=estate.bearer(caller))
+        answered = estate.client.get(door, params={**query, "page_token": token}, headers=estate.bearer(caller))
         pages.append(answered)
 
     assert answered.status_code == status, answered.text
     if listed is None:
-        assert answered.json()["code"] == 15
+        assert answered.json()["code"] == {403: 15, 400: 13}[status]
         return
     grants = [grant for page in pages for grant in page.json()["grants"]]
     assert {(grant["kind"], grant["name"], grant["relation"]) for grant in grants} == listed
     assert {grant["user"] for grant in grants} == {"user:dex~bob"}
-    # A token names the last object a page served, never one the caller was not shown, and no page is empty.
+    # A token must not name an object the caller was not shown.
     assert (set(tokens) - {grant["object"] for grant in grants}, [len(page.json()["grants"]) for page in pages if not page.json()["grants"]]) == (set(), [])
 
 
 def _every_page(catalog: Any, door: str, **query: Any) -> list[tuple[str, str, str, str]]:  # noqa: ANN401 — the GovernedCatalog above
-    """Every grant ``door`` lists to alice, read page by page, each page ending at an object's last grant."""
+    """Every grant `door` lists to alice, read page by page. A page never splits an object's grants."""
     listed: list[tuple[str, str, str, str]] = []
     paged: set[str] = set()
     token: str | None = None
@@ -114,13 +126,16 @@ def _every_page(catalog: Any, door: str, **query: Any) -> list[tuple[str, str, s
 
 
 def test_every_grant_under_a_warehouse_or_a_namespace_is_listed_in_pages(estate: Any) -> None:  # noqa: ANN401 — the GovernedCatalog above
+    """The deeper namespace is under managed access, a switch stored as tuples naming everyone, which no list shows as a grant."""
     warehouse_grants = f"/management/v1/warehouses/{WAREHOUSE}/grants"
+    estate.ok(f"/management/v1/namespace/{DEEP}/managed-access/set", "alice", json={"enabled": True})
 
     whole = _every_page(estate, warehouse_grants)
     paged = _every_page(estate, warehouse_grants, limit=1)
     beneath_lake = _every_page(estate, f"/management/v1/namespace/{DEEP}/grants")
     readers = _every_page(estate, warehouse_grants, relation="reader")
     carols = _every_page(estate, warehouse_grants, user="dex~carol")
+    drawn = estate.ok(f"/management/v1/namespace/{DEEP}/access/graph", "alice", json={})
 
     alice, bob, carol = (f"user:dex~{who}" for who in ("alice", "bob", "carol"))
     assert (sorted(paged), len(paged)) == (sorted(whole), len(whole))
@@ -136,3 +151,98 @@ def test_every_grant_under_a_warehouse_or_a_namespace_is_listed_in_pages(estate:
     assert set(beneath_lake) == {("namespace", DEEP, alice, "owner"), ("table", DEEP_TABLE, alice, "owner"), ("table", DEEP_TABLE, bob, "writer")}
     assert set(readers) == {("namespace", LAKE, bob, "reader"), ("table", TABLE, carol, "reader")}
     assert carols == [("table", TABLE, carol, "reader")]
+    assert sorted(edge["relation"] for edge in drawn["edges"]) == ["child", "owner", "parent"], drawn
+
+
+def test_a_namespaces_grants_leave_out_a_sibling_whose_name_begins_or_matches_as_its_own(estate: Any) -> None:  # noqa: ANN401 — the GovernedCatalog above
+    """`_` matches any character in SQL's `LIKE`, and is a character of its own in a name."""
+    asked = f"{LAKE}$q_1"
+    for namespace in (asked, f"{asked}0", f"{LAKE}$qx1"):
+        estate.ok(f"/v1/namespace/{namespace}/create", "alice", json={})
+        estate.create_table("alice", f"{namespace}$t")
+
+    listed = _every_page(estate, f"/management/v1/namespace/{asked}/grants")
+
+    assert {name for _, name, _, _ in listed} == {asked, f"{asked}$t"}
+
+
+def test_a_grant_held_in_a_time_box_is_listed_with_when_it_ends(estate: Any) -> None:  # noqa: ANN401 — the GovernedCatalog above
+    """carol holds her rung for good, dave for a window, and erin past the last year a date can name."""
+    table = f"table:{estate.uuid('table', TABLE, 'alice')}"
+    for who, granted, duration in (("dave", "2026-01-01T00:00:00+02:00", "1h1.5m"), ("erin", "9999-12-31T23:59:59Z", "1h")):
+        box = {"name": "non_expired_grant", "context": {"grant_time": granted, "grant_duration": duration}}
+        estate.ok("/management/v1/access/tuples", "alice", json={"user": f"dex~{who}", "relation": "reader", "object": table, "condition": box})
+
+    listed = estate.client.get(f"/management/v1/warehouses/{WAREHOUSE}/grants", params={"relation": "reader", "kind": "table"}, headers=estate.bearer("alice"))
+
+    assert listed.status_code == 200, listed.text
+    assert {grant["user"]: grant.get("expires_at", "absent") for grant in listed.json()["grants"]} == {
+        "user:dex~carol": None,
+        "user:dex~dave": "2025-12-31T23:01:30Z",
+        "user:dex~erin": "9999-12-31T23:59:59.999999Z",
+    }
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "refused"),
+    [pytest.param("table", TABLE, 403, id="a-table"), pytest.param("namespace", DEEP, 404, id="a-namespace-its-cascade-dropped")],
+)
+def test_a_dropped_objects_grants_are_listed_as_trashed_and_one_revoked_by_name_does_not_come_back(
+    recoverable: None,
+    estate: Any,  # noqa: ANN401 — the GovernedCatalog above
+    kind: str,
+    name: str,
+    refused: int,
+) -> None:
+    """An undrop brings an object's grants back, so a revoke must reach them while it is in the trash.
+
+    Where several dropped objects held one name, the revoke names the one by `?uuid=`.
+    """
+
+    def make() -> str:
+        if kind == "table":
+            estate.create_table("alice", name)
+        else:
+            estate.ok(f"/v1/namespace/{name}/create", "alice", json={})
+        return estate.uuid(kind, name, "alice")
+
+    def drop() -> None:
+        estate.ok(f"/v1/{kind}/{name}/drop", "alice", json={} if kind == "table" else {"behavior": "Cascade"})
+
+    door, carols = f"/management/v1/{kind}/{name}", {"user": "dex~carol", "relation": "reader"}
+    estate.ok(f"{door}/access/grant", "alice", json=carols)
+    first = estate.uuid(kind, name, "carol")
+    drop()
+
+    for listing in (f"projects/{PROJECT}", f"warehouses/{WAREHOUSE}", f"namespace/{LAKE}"):
+        answered = estate.client.get(f"/management/v1/{listing}/grants", params={"user": "dex~carol", "kind": kind}, headers=estate.bearer("alice"))
+        listed = [grant for grant in answered.json()["grants"] if grant["object"] == f"{kind}:{first}"]
+        assert [(grant["name"], (grant.get("trashed") or {}).get("uuid")) for grant in listed] == [(name, first)], f"{listing}: {answered.text}"
+        assert listed[0]["trashed"]["expires_at"], answered.text
+
+    second = make()
+    assert estate.ok(f"{door}/access/revoke", "alice", json=carols)["changed"] is False, "the revoke left the object that stands"
+    drop()
+    asked = estate.client.post(f"{door}/access/revoke", json=carols, headers=estate.bearer("alice"))
+    assert (asked.status_code, first in asked.text, second in asked.text) == (409, True, True), asked.text
+    taken = estate.ok(f"{door}/access/revoke", "alice", params={"uuid": first}, json=carols)
+    assert (taken["object"], taken["changed"]) == (f"{kind}:{first}", True)
+    estate.ok(f"{door}/undrop", "alice", params={"uuid": first})
+
+    read = estate.client.post(f"/v1/{kind}/{name}/describe", json={}, headers=estate.bearer("carol"))
+    assert (estate.uuid(kind, name, "alice"), read.status_code) == (first, refused), read.text
+
+
+def test_a_namespace_made_under_a_dropped_ones_name_lists_none_of_the_dropped_ones_grants(recoverable: None, estate: Any) -> None:  # noqa: ANN401
+    """dave owns the namespace that holds the name now, which gives him no sight of what was dropped under it before."""
+    estate.ok(f"/v1/namespace/{LAKE}/drop", "alice", json={"behavior": "Cascade"})
+    with estate.holding((estate.person("dave"), "creator", f"warehouse:{WAREHOUSE}")):
+        estate.ok(f"/v1/namespace/{LAKE}/create", "dave", json={})
+    estate.create_table("dave", TABLE)
+    his = estate.uuid("table", TABLE, "dave")
+    estate.ok(f"/v1/table/{TABLE}/drop", "dave", json={})
+
+    answered = estate.client.get(f"/management/v1/namespace/{LAKE}/grants", headers=estate.bearer("dave"))
+
+    listed = {(grant["object"], grant["user"]) for grant in answered.json()["grants"] if grant["kind"] == "table"}
+    assert listed == {(f"table:{his}", estate.person("dave"))}, answered.text

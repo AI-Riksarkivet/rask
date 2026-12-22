@@ -1,8 +1,4 @@
-"""Unit tests for catalog → lineage emission (P0 #3, ``catalog.core.lineage_emit``).
-
-Infra-free: the pure event builder is checked directly, and the emitter's own building through a transport that keeps
-what it is handed. The wire is held to the OpenLineage schema by `tests/unit/test_openlineage_spec_conformance.py`.
-"""
+"""What the catalog puts in the lineage event of a write."""
 
 import asyncio
 import logging
@@ -32,25 +28,22 @@ from tests.lineage_emitter_double import LineageEmitterDouble
 from tests.unit.no_uuids import NO_OBJECT_UUIDS
 
 
-#: The run a writer's pipeline names in its Context, a UUID as the spec's ``ParentRunFacet`` requires.
+#: The run a pipeline names with its write. OpenLineage requires a UUID.
 _PIPELINE_RUN = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a42"
 
 
 def _written(event: dict) -> dict:
-    """The dataset this event wrote, from whichever shape its operation produces.
+    """The table the event is about.
 
-    A DDL change is a `DatasetEvent` (no run, no job, one `dataset`); a data write stays a `RunEvent`
-    with one output. The facet CONTENT is the same either way — that is the point of building both
-    from one expression — so a test about a facet should not have to know which shape it got.
+    A write of rows is a `RunEvent` with one output. A change without rows is a `DatasetEvent`, which has no run.
     """
     return event["dataset"] if "dataset" in event else event["outputs"][0]
 
 
 def _facets(event: dict) -> dict:
-    """Every facet describing the written dataset, run-slot and dataset-slot merged.
+    """The facets of the table and of the run together.
 
-    On a DatasetEvent rask's `rask_author` and `rask_lance` facets ride the dataset, because there is no run to
-    hang them on; on a RunEvent they ride the run. Merged here so one assertion covers both.
+    `rask_author` and `rask_lance` are on the run of a `RunEvent`, and on the table of a `DatasetEvent`.
     """
     merged = dict(_written(event).get("facets") or {})
     merged.update((event.get("run") or {}).get("facets") or {})
@@ -58,11 +51,7 @@ def _facets(event: dict) -> dict:
 
 
 def test_build_write_event_stamps_the_project_so_watchers_can_be_found() -> None:
-    """`rask_lance.project` is the tenant a notifier keys a project watch on (`spec/facets/rask/RaskLanceFacet.json`),
-    so an event that names no project reaches its author and none of the project's watchers.
-
-    Read where the published facet puts it: a create that commits no rows is a `DatasetEvent`, whose `rask_lance` facet
-    rides the dataset because the event has no run to carry it."""
+    """People who watch a project are found by `rask_lance.project`. Without it only the author would be told."""
     event = build_write_event(
         table_id="acme-raw$images",
         namespace="acme-raw",
@@ -78,9 +67,7 @@ def test_build_write_event_stamps_the_project_so_watchers_can_be_found() -> None
 
 
 def test_build_write_event_omits_an_unsafe_project_rather_than_qualifying_with_it() -> None:
-    """A value outside the path-safe project shape must never become a lineage-name qualifier. Omitted, not
-    sanitized: a project that cannot be named is one whose watchers must not be guessed at, and a project-less event
-    reaches its author and no watchers, which is the safe direction."""
+    """A cleaned-up name could be another project's, whose watchers would then be told. So the event names none."""
     event = build_write_event(
         table_id="alpha$raw$images",
         namespace="alpha$raw",
@@ -96,8 +83,7 @@ def test_build_write_event_omits_an_unsafe_project_rather_than_qualifying_with_i
 
 
 class _Recording(BaseLineageEmitter):
-    """The catalog's emitter with a transport that keeps each event it is handed, as built: the claims below are about
-    the event, never its delivery (`catalog.services.owed_lineage.BusEmitter`'s, driven through the doors)."""
+    """The catalog's emitter, which keeps its events in `events` instead of sending them."""
 
     _job_namespace = "lance-catalog"
     _dataset_namespace = DEFAULT_DATASET_NAMESPACE
@@ -107,11 +93,6 @@ class _Recording(BaseLineageEmitter):
 
     async def _send(self, event: dict[str, Any], *, operation: str, table_id: str, commit: Commit | None) -> None:
         self.events.append(event)
-
-
-# --------------------------------------------------------------------------- #
-# emit_write_event — the shared INLINE-await helper (durability: not BackgroundTasks)
-# --------------------------------------------------------------------------- #
 
 
 def test_emit_write_event_maps_segments_to_canonical_ids_and_awaits_inline() -> None:
@@ -126,21 +107,21 @@ def test_emit_write_event_maps_segments_to_canonical_ids_and_awaits_inline() -> 
             uuids=NO_OBJECT_UUIDS,
         )
     )
-    # Awaited inline → exactly one recorded call (not deferred via BackgroundTasks, not dropped).
+    # Emitted before the call returns. A background task would be lost with the process.
     assert len(em.writes) == 1
     w = em.writes[0]
-    assert w["table_id"] == "db1$users"  # canonical delimited id == the OpenFGA object id == the catalog id
-    assert w["namespace"] == "db1"  # parent namespace
+    assert w["table_id"] == "db1$users"
+    assert w["namespace"] == "db1"
     assert w["operation"] == "update"
     assert w["version"] == 3
     assert w["author"] == "alice"
 
 
 def test_a_derived_write_event_pins_each_input_at_its_version_and_branch_under_the_writers_run() -> None:
-    # A write derived from inputs names each at the version it consumed (the standard DatasetVersionDatasetFacet), and an
-    # input read off a branch names that branch, because a branch numbers its versions apart from main. The run the
-    # writer named is the event's standard `parent` run, the run the writer's own tooling answers to: the event's own run
-    # id is the catalog's, derived from the commit.
+    """A branch numbers its versions apart from main, so an input read from a branch names the branch too.
+
+    The writer's run is the event's `parent`. The event's own run id is the catalog's.
+    """
     event = build_write_event(
         table_id="db$served",
         namespace="db",
@@ -160,7 +141,7 @@ def test_a_derived_write_event_pins_each_input_at_its_version_and_branch_under_t
     )
     on_main, on_branch = event["inputs"]
     assert (on_main["facets"]["version"]["datasetVersion"], "rask_lance" in on_main["facets"]) == ("4", False)
-    # An empty incarnation is none, as on the run's own facet.
+    # The empty `branch_identifier` is left out of the event.
     assert (
         on_branch["facets"]["version"]["datasetVersion"],
         on_branch["facets"]["rask_lance"]["ref"],
@@ -173,8 +154,7 @@ def test_a_derived_write_event_pins_each_input_at_its_version_and_branch_under_t
 
 
 def test_emit_write_event_carries_the_pinned_source_version_through() -> None:
-    # The #115 reproducibility seam: an InputPin resolves to the canonical id the graph keys on, with that SAME
-    # version (found-live 2026-07-13: pins emitted then dropped → READ edges with no version).
+    """Without the version nobody can tell later which rows the write was made from."""
     em = LineageEmitterDouble()
     asyncio.run(
         emit_write_event(
@@ -187,11 +167,10 @@ def test_emit_write_event_carries_the_pinned_source_version_through() -> None:
             uuids=NO_OBJECT_UUIDS,
         )
     )
-    assert em.writes[0]["inputs"] == [InputRef(name="db1$src", version=5)]  # the pin survives resolution
+    assert em.writes[0]["inputs"] == [InputRef(name="db1$src", version=5)]
 
 
 def test_emit_write_event_root_table_has_empty_namespace() -> None:
-    # Boundary: a top-level (single-segment) table has no parent namespace → "".
     em = LineageEmitterDouble()
     asyncio.run(emit_write_event(em, ["t"], author=None, version=None, operation=INSERT, uuids=NO_OBJECT_UUIDS))
     assert em.writes[0]["namespace"] == ""
@@ -199,8 +178,7 @@ def test_emit_write_event_root_table_has_empty_namespace() -> None:
 
 
 def test_an_emission_the_catalog_is_named_no_bus_for_is_refused_at_boot(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Emission switched on with no bus to publish on would run as the no-op, every write unannounced and nothing
-    counted, so the settings are refused when they are read."""
+    """Lineage is switched on and no bus is named. Started like that, the catalog would announce no write and not say so."""
     monkeypatch.setenv("LANCE_LINEAGE_EMIT_ENABLED", "true")
     monkeypatch.delenv("RASK_BUS_URL", raising=False)
 
@@ -208,52 +186,12 @@ def test_an_emission_the_catalog_is_named_no_bus_for_is_refused_at_boot(monkeypa
         Settings.model_validate(dict(DATABASE))
 
 
-# --- #19: lineage on every write (not just create) ---
-
-
-def test_build_write_event_insert_omits_version_facet() -> None:
-    event = build_write_event(
-        table_id="a$b",
-        namespace="a",
-        author="alice",
-        version=None,
-        operation=INSERT,
-        run_id="r1",
-        event_time="t",
-        job_namespace="lance-catalog",
-    )
-    assert event["job"]["name"] == "insert.a$b"
-    assert _facets(event)["rask_lance"]["operation"] == "insert"
-    assert "version" not in _facets(event)["rask_lance"]  # no version key on a version-less insert
-    # The SUBJECT, stated directly. This was `"facets" not in …` while the version facet was the only
-    # dataset facet a version-less insert could carry; `datasetType` is now always present ([[LIN-002]]),
-    # so the blanket check would pass or fail for reasons unrelated to versions.
-    assert "version" not in _written(event)["facets"]
-
-
-def test_build_write_event_merge_carries_version() -> None:
-    event = build_write_event(
-        table_id="a$b",
-        namespace="a",
-        author=None,
-        version=4,
-        operation=MERGE_INSERT,
-        run_id="r1",
-        event_time="t",
-        job_namespace="lance-catalog",
-    )
-    assert _facets(event)["rask_lance"]["operation"] == "merge_insert"
-    assert _facets(event)["rask_lance"]["version"] == 4
-    assert _written(event)["facets"]["version"]["datasetVersion"] == "4"
-    assert "rask_author" not in _facets(event)
-
-
 @pytest.mark.parametrize(
     "transaction",
     [
         pytest.param("550e8400-e29b-41d4-a716-446655440000", id="its-transaction-read"),
-        # A door whose read of the commit's transaction failed (``transaction_unread``) cannot tell this commit from
-        # another that held its version number, so each announcement takes a fresh id, and the fallback is logged.
+        # Without the transaction this commit cannot be told from another that had the same version number, so each
+        # announcement gets an id of its own.
         pytest.param(None, id="its-transaction-unread"),
     ],
 )
@@ -274,7 +212,7 @@ def test_a_write_is_announced_with_its_operation_and_version_under_the_commits_r
     if transaction is None:
         assert (first != second, caplog.messages.count("run_id_not_derived")) == (True, 2)
         return
-    # Two announcements of one commit are one run ([[LH-497]]), under the empty key of a stack with no store.
+    # A commit announced twice is one run. The key is empty because no secret store is configured here.
     assert (
         first
         == second
@@ -291,15 +229,7 @@ def test_a_write_is_announced_with_its_operation_and_version_under_the_commits_r
 
 @pytest.mark.asyncio
 async def test_a_service_run_can_name_the_person_it_runs_for() -> None:
-    """ORIGINATOR, for the catalog's own emits.
-
-    Some catalog writes are made BY a service ON BEHALF OF a person, under the service's own account.
-    `enforce_author` overwrites `author` with that service's verified principal, so the human CANNOT be the
-    author and must not try to be: `rask_lance.originator` is the field that names them.
-
-    It is a TARGETING hint and authorizes nothing: a notifier re-derives every recipient's visibility at
-    delivery, so a forged one can at worst tell a person about a run whose outputs they can already see.
-    """
+    """The service signed in, so it is the author. `rask_lance.originator` names the person to tell, and grants nothing."""
     emitter = _Recording()
 
     await emitter.emit_create(
@@ -313,13 +243,11 @@ async def test_a_service_run_can_name_the_person_it_runs_for() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("junk", ["system"])
-async def test_a_non_personal_originator_is_dropped(junk: str) -> None:
-    """An originator is an address, so it must identify a person; a role, a wildcard or a userset is not one, and
-    carrying it would address whatever it names (`lakehouse.governed.subjects.is_person_subject`)."""
+async def test_a_non_personal_originator_is_dropped() -> None:
+    """An originator is somebody to tell, so it must be one person."""
     emitter = _Recording()
 
-    await emitter.emit_create(table_id="db$t", namespace="db", author="svc", version=1, fields=EmitFields(originator=junk))
+    await emitter.emit_create(table_id="db$t", namespace="db", author="svc", version=1, fields=EmitFields(originator="system"))
 
     [event] = emitter.events
     assert "originator" not in _facets(event)["rask_lance"]

@@ -1,29 +1,7 @@
-"""The decision door (``/management/v1/decisions``): the authorization questions a check-only service asks ([[LH-442]]).
+"""The endpoints that answer authorization questions for a service that writes no grants.
 
-OpenFGA authenticates its callers and authorizes none of them, so a service holding an OpenFGA token can write any
-tuple. The services that only CHECK therefore hold no OpenFGA credential and ask here, so the catalog is the store's
-one reader for every service that writes no grant. The wire contract is :mod:`lakehouse.governed.decider`.
-
-A check is answered inside the caller's scope ([[LH-563]]): every object, for a caller holding ``can_decide_access`` on
-the estate root (a service that serves every tenant); otherwise each object on which it holds that relation, which a
-``decider`` grant on a project or a warehouse confers on everything beneath. An object outside the scope is answered
-refused without being asked, exactly as an object that does not exist is, so a service scoped to one tenant learns
-nothing about another and a table dropped since an event named it never fails the service's whole question. List-users
-opens on its own estate rung, checked on the root object: ``can_expand_members``, and a caller without it is refused 403
-for the whole call.
-
-What may be asked is closed: a check names a ``can_*`` permission or the ``member`` a gate checks, never a role such
-as ``owner`` or ``writer`` and never a decision rung; list-users expands only a membership userset. Anything else is 400.
-
-A check may name tables by name as well as objects by id ([[LH-531]]): every grant is held by a table's uuid (ADR 0173
-§8), and a producer's event names its tables only. The catalog is the one resolver of a name, so the door resolves each
-through the request's `Resolver`, as every door resolves the name it is addressed by, decides on the uuid, and answers
-keyed by the name, with the table's uuid and its namespace's when the subject holds the relation, since the event a
-check-only service records keys a table by its uuid (ADR 0173 §10). A name that names no table, one no grant can be held
-on and one in a quarantined warehouse are answered refused. A store fault is 503, and no route answers part of what it
-was asked. Every call is audited once with what was asked and what was answered, also when it is refused or fails:
-asking what a subject may do reads the authorization graph, so the question is itself an access. A caller without the
-route's role is audited by the gate itself (`door_gates.require_relation`).
+An OpenFGA token can write any tuple, so such a service holds none and asks here. Every call is audited once with what was
+asked and answered, because the question itself reads the authorization graph.
 """
 
 import logging
@@ -56,25 +34,20 @@ from lakehouse.governed.settings import FgaSettings
 log = logging.getLogger(__name__)
 
 
-#: The relation a check's scope is: the caller holds it on the estate root, or on each object it asks about ([[LH-563]]).
+#: What the caller must hold on the estate root, or on each object it asks about, to be answered.
 _SCOPE: Final = "can_decide_access"
 
-#: The permissions that open the door's routes and grant its scope, which no route may be asked about: a check-only
-#: service has no business learning which services may decide, or who may make one.
+#: The permissions of these endpoints themselves, refused in a question: they tell which services may decide.
 _DECISION_PERMISSIONS: Final = frozenset({_SCOPE, "can_grant_decider", "can_expand_members"})
 
-#: The relation a check may name besides the `can_*` permissions: the `project#member` a notifier re-checks at
-#: delivery. Every other role (`owner`, `writer`, `reader`, `admin`, `operator`, the decision roles) is refused, so a
-#: client gates on a lakehouse verb, never a raw relation: a raw relation would let a caller read the grant structure
-#: itself.
+#: The relations a check may name besides the `can_*` permissions. Any other role would let a caller read who was granted what.
 _DECIDABLE_ROLES: Final = frozenset({"member"})
 
-#: The usersets list-users may expand: the groups a task or a grant names, resolved to the people in them.
+#: The usersets that may be expanded to the people in them.
 _EXPANDABLE_USERSETS: Final = frozenset({("role", "assignee"), ("project", "member")})
 
 
 def _is_decidable(relation: str) -> bool:
-    """Whether a check may ask about ``relation``."""
     return (relation.startswith("can_") and relation not in _DECISION_PERMISSIONS) or relation in _DECIDABLE_ROLES
 
 
@@ -82,10 +55,7 @@ management_router = APIRouter(prefix=DECISIONS_PREFIX, tags=["decisions"])
 
 
 async def require_a_caller(context: AuthzContextDep) -> Caller:
-    """The signed-in caller, with authorization wired: 406 with it off, 503 unwired, 401 with no caller.
-
-    The check route's whole gate: what the caller is answered is then its scope's ([[LH-563]]).
-    """
+    """The signed-in caller; refused with 406 when authorization is off, 503 when it is unreachable, 401 when nobody is signed in."""
     decisions.require_fga(context.settings, context.client, feature="authorization decisions")
     if context.token is None:
         raise UnauthenticatedError("authentication required")
@@ -96,18 +66,18 @@ SignedInCaller = Annotated[Caller, Depends(require_a_caller)]
 
 
 async def _require(context: AuthzContext, *, permission: str) -> None:
-    """Refuse a caller that does not hold ``permission`` on the estate root: 401, 403, 406 or 503."""
+    """Refuse a caller that does not hold `permission` on the estate root: 401, 403, 406 or 503."""
     await require_a_caller(context)
     await door_gates.require_relation(context, relation=permission, obj=context.settings.fga_root_object)
 
 
 async def require_can_expand_members(context: AuthzContextDep) -> None:
-    """The list-users route's gate: the caller is a `member_expander`."""
+    """Refuse a caller without `can_expand_members` on the estate root."""
     await _require(context, permission="can_expand_members")
 
 
 async def _wired_client(client: FgaClientDep) -> OpenFgaClient:
-    """The client the gate has already proved wired; typed non-optional for the handlers."""
+    """The OpenFGA client, typed as present."""
     return decisions.require_wired(client)
 
 
@@ -115,7 +85,7 @@ WiredFgaClient = Annotated[OpenFgaClient, Depends(_wired_client)]
 
 
 def _relations_of(obj: str) -> frozenset[str]:
-    """Every relation the compiled model defines on ``obj``'s type (empty for a type it does not define)."""
+    """Every relation the model defines on the object's type, none for a type it does not define."""
     obj_type = obj.partition(":")[0]
     for td in fga_model.load_model()["type_definitions"]:
         if td["type"] == obj_type:
@@ -124,17 +94,16 @@ def _relations_of(obj: str) -> frozenset[str]:
 
 
 async def _named_table(resolver: Resolver, name: str) -> tuple[str, str | None] | None:
-    """The uuid of the table ``name`` names now and its namespace's, or ``None`` where no grant on it can be decided.
+    """The uuids of the table `name` names now and of its namespace, or `None` where no grant on it can be decided.
 
-    ``None`` for a name that is no table identifier (fewer than two segments, or a segment that is no name), one naming
-    no table, one in a quarantined warehouse (which suspends every door on it), and one whose table or namespace records
-    no uuid ([[LH-534]]): each names no table a grant is held on.
+    That is a name that is no table identifier or names no table, a table in a deactivated warehouse, and one with no uuid.
     """
     segments = parse_identifier(name)
     try:
         require_names(segments)
         if len(segments) < 2:
             return None
+        await resolver.require_active_warehouse(segments[0])
         resolved = await resolver.table(segments)
         if resolved.location is None:
             return None
@@ -146,19 +115,14 @@ async def _named_table(resolver: Resolver, name: str) -> tuple[str, str | None] 
         return None
 
 
-def _refused(caller: str, route: str, reason: str, **asked: str) -> InvalidInputError:
-    """A question the door does not answer, audited with what was asked before it is refused 400."""
-    audit(AuditAction.AUTHZ_DECISION, AuditOutcome.FAILURE, subject=caller, route=route, reason="question_refused", **asked)
+def _refused(caller: str, reason: str, **asked: str) -> InvalidInputError:
+    """The 400 for a question that is not answered, after auditing what was asked."""
+    audit(AuditAction.AUTHZ_DECISION, AuditOutcome.FAILURE, subject=caller, reason="question_refused", **asked)
     return InvalidInputError(reason)
 
 
 async def _in_scope(client: OpenFgaClient, settings: FgaSettings, *, caller: Caller, objects: list[str]) -> frozenset[str]:
-    """The objects of ``objects`` the caller may be answered about ([[LH-563]]).
-
-    Every one, for a caller holding the scope on the estate root, asked first as one check on the estate root. Otherwise
-    each object it holds the scope on, of a type the model gives the scope: a project's or warehouse's ``decider``
-    reaches what they hold, and no object of another type is in any but the estate's scope.
-    """
+    """The objects the caller may be answered about: every one for a caller holding the scope on the estate root."""
     if not objects:
         return frozenset()
     if await fga_reads.check(client, user=caller.subject, relation=_SCOPE, obj=settings.fga_root_object):
@@ -168,44 +132,48 @@ async def _in_scope(client: OpenFgaClient, settings: FgaSettings, *, caller: Cal
     return frozenset(o for o in scoped if held.get(o))
 
 
+def _why_not_asked(body: DecisionCheck) -> str | None:
+    """Why the question is refused, or `None` when it may be asked."""
+    if not _is_decidable(body.relation):
+        return f"{body.relation!r} is not a relation a decision may ask about"
+    if undefined := sorted(o for o in body.objects if fga_ids.is_object_id(o) and body.relation not in _relations_of(o)):
+        return f"the model defines no {body.relation!r} on {', '.join(undefined[:5])}"
+    if body.tables and body.relation not in _relations_of("table:"):
+        return f"the model defines no {body.relation!r} on a table"
+    try:
+        fga_ids.user_object(body.user)
+    except InvalidInputError as exc:
+        return str(exc)
+    return None
+
+
 @management_router.post("/check")
 async def decide_check(
     *, caller: SignedInCaller, client: WiredFgaClient, settings: SettingsDep, resolver: ResolverDep, body: DecisionCheck
 ) -> DecisionCheckResult:
-    """Whether ``user`` holds ``relation`` on each object, and on the table each name names now, inside the caller's scope.
+    """Answer whether a user holds a permission on each of the objects and tables named.
 
-    An object outside the caller's scope is answered False unasked, as is one that is no object id, which no tuple can
-    name. A table asked about by name is decided on the uuid the name resolves to now, and answered with that uuid and
-    its namespace's when allowed; a name naming no table a grant is held on, or one outside the scope, is answered
-    refused. The scope is asked, then the question, each as one round trip.
-    \f
+    Any signed-in caller may ask. It is answered about the objects on which it holds `can_decide_access`, or about every
+    object when it holds that on the estate. An object outside that scope is answered as not allowed, exactly as one that
+    does not exist, and so is a table name that names no table now or lies in a deactivated warehouse. An allowed table is
+    answered with its uuid and its namespace's.
 
-    Args:
-        caller: The signed-in service asking, resolved first: the door's whole gate.
-        client: The OpenFGA client.
-        settings: The catalog's settings.
-        resolver: The request's name resolver.
-        body: The question.
+    An object given by its uuid in `objects` is decided from the grants alone, so a table in the trash or in a deactivated
+    warehouse can be answered as allowed. Asked about by name in `tables`, such a table is answered as not allowed, whatever
+    the `relation`.
 
-    Returns:
-        One verdict per object and one decision per table, keyed as asked.
-
-    Raises:
-        InvalidInputError: The question names a relation the door does not answer, or one the model does not define.
-        ServiceUnavailableError: OpenFGA did not answer.
+    `relation` is a `can_*` permission or `member`. Refused with 400 for any other relation, for one the named objects do not
+    have, and for a user that is no principal; with 401 when nobody is signed in, 406 when authorization is off, and 503 when
+    the permissions or a table's name cannot be read. A refused or failed call answers no part of the question.
     """
     asked = {"grantee": body.user, "relation": body.relation, "objects": ",".join(body.objects), "tables": ",".join(body.tables)}
     subject = caller.subject
-    if not _is_decidable(body.relation):
-        raise _refused(subject, "check", f"{body.relation!r} is not a relation a decision may ask about", **asked)
-    if undefined := sorted(o for o in body.objects if fga_ids.is_object_id(o) and body.relation not in _relations_of(o)):
-        raise _refused(subject, "check", f"the model defines no {body.relation!r} on {', '.join(undefined[:5])}", **asked)
-    if body.tables and body.relation not in _relations_of("table:"):
-        raise _refused(subject, "check", f"the model defines no {body.relation!r} on a table", **asked)
+    if refusal := _why_not_asked(body):
+        raise _refused(subject, refusal, **asked)
     try:
         resolved = {name: uuids for name in body.tables if (uuids := await _named_table(resolver, name)) is not None}
     except Exception:
-        audit(AuditAction.AUTHZ_DECISION, AuditOutcome.FAILURE, subject=subject, route="check", reason="resolution_failed", **asked)
+        audit(AuditAction.AUTHZ_DECISION, AuditOutcome.FAILURE, subject=subject, reason="resolution_failed", **asked)
         raise
     objects = list(dict.fromkeys([*body.objects, *(fga_ids.table_object(table) for table, _ in resolved.values())]))
     try:
@@ -213,7 +181,7 @@ async def decide_check(
         decided_on = [o for o in objects if o in in_scope]
         allowed = await fga_reads.batch_check(client, user=body.user, relation=body.relation, objects=decided_on) if decided_on else {}
     except ServiceUnavailableError:
-        audit(AuditAction.AUTHZ_DECISION, AuditOutcome.FAILURE, subject=subject, route="check", reason="authz_unavailable", **asked)
+        audit(AuditAction.AUTHZ_DECISION, AuditOutcome.FAILURE, subject=subject, reason="authz_unavailable", **asked)
         raise
     decided = {name: TableDecision(allowed=False) for name in body.tables}
     decided |= {
@@ -223,22 +191,35 @@ async def decide_check(
     }
     granted = [*(o for o in body.objects if allowed.get(o)), *(name for name, decision in decided.items() if decision.allowed)]
     outside = ",".join(o for o in objects if o not in in_scope)
-    audit(AuditAction.AUTHZ_DECISION, AuditOutcome.SUCCESS, subject=subject, route="check", allowed=",".join(granted), outside_scope=outside, **asked)
+    audit(AuditAction.AUTHZ_DECISION, AuditOutcome.SUCCESS, subject=subject, allowed=",".join(granted), outside_scope=outside, **asked)
     return DecisionCheckResult(allowed={o: allowed.get(o, False) for o in body.objects}, tables=decided)
 
 
 @management_router.post("/list-users", dependencies=[Depends(require_can_expand_members)])
-async def decide_list_users(client: WiredFgaClient, token: CurrentToken, body: DecisionListUsers) -> DecisionListUsersResult:
-    """The people in a membership userset (``role:<id>#assignee``, ``project:<id>#member``)."""
+async def decide_list_users(*, client: WiredFgaClient, settings: SettingsDep, token: CurrentToken, body: DecisionListUsers) -> DecisionListUsersResult:
+    """List the people in a role or a project.
+
+    Requires `can_expand_members` on the estate. The object is `role:<id>` with the relation `assignee`, or `project:<id>`
+    with the relation `member`; anything else is refused with 400. `truncated` is true when the answer may be missing people.
+    Refused with 403 without the permission, 406 when authorization is off, and 503 when the permissions cannot be read.
+    """
     caller = caller_subject(token)
     asked = {"resource": body.object, "relation": body.relation}
     obj_type, sep, obj_id = body.object.partition(":")
     if not (sep and obj_id and fga_ids.is_object_id(body.object)) or (obj_type, body.relation) not in _EXPANDABLE_USERSETS:
-        raise _refused(caller, "list-users", f"{body.object}#{body.relation} is not a membership userset a decision may expand", **asked)
+        raise _refused(caller, f"{body.object}#{body.relation} is not a membership userset a decision may expand", **asked)
     try:
-        users = await fga_reads.list_users(client, relation=body.relation, obj=body.object)
+        listing = await fga_reads.list_users(client, relation=body.relation, obj=body.object, deadline_seconds=settings.fga_list_deadline_seconds)
     except ServiceUnavailableError:
-        audit(AuditAction.AUTHZ_DECISION, AuditOutcome.FAILURE, subject=caller, route="list-users", reason="authz_unavailable", **asked)
+        audit(AuditAction.AUTHZ_DECISION, AuditOutcome.FAILURE, subject=caller, reason="authz_unavailable", **asked)
         raise
-    audit(AuditAction.AUTHZ_DECISION, AuditOutcome.SUCCESS, subject=caller, route="list-users", users=",".join(users), delivered=len(users), **asked)
-    return DecisionListUsersResult(users=users)
+    audit(
+        AuditAction.AUTHZ_DECISION,
+        AuditOutcome.SUCCESS,
+        subject=caller,
+        users=",".join(listing.users),
+        delivered=len(listing.users),
+        truncated=listing.truncated,
+        **asked,
+    )
+    return DecisionListUsersResult(users=listing.users, truncated=listing.truncated)

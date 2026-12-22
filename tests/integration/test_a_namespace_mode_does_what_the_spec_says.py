@@ -1,27 +1,17 @@
-"""The namespace doors' `mode` field, as spec.yaml defines it, on the real catalog app over real pylance.
+"""What `mode` does when a namespace that exists is created again, or one that is gone is dropped.
 
-CreateNamespaceRequest.mode (spec.yaml): "Overwrite: the existing namespace is dropped and a new empty
-namespace with this name is created." The catalog drops with Restrict semantics, so an empty namespace is
-replaced with fresh ownership and a non-empty one is refused 409 code 3 (NamespaceNotEmpty).
-
-DropNamespaceRequest.mode: "Skip: the server must return 204 indicating the drop operation has
-succeeded." Skip is the retry lever for a drop that removed the namespace and died before its trailer
-ran, so a Skip over an absent namespace finishes that trailer: no tuple, protection or policy survives for the
-next namespace created at the id.
-
-Against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's
-own: alice and bob may each create a namespace in the warehouse (``writer`` on it), and only a namespace's owner may
-drop it, so the seed and revoke paths run as written and every refusal is the model's.
+alice and bob may each create a namespace in the warehouse, and only a namespace's owner may drop it.
 """
+
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from lance_namespace import DropNamespaceRequest, LanceNamespace
 
-from catalog.core.config import get_settings
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records.warehouse_records import WarehouseRecord
-from tests import seeding, served_warehouses
+from tests import seeding
+from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import GovernedCatalog
 from tests.postgres_server import PostgresDatabase
 
@@ -34,13 +24,13 @@ type Triple = tuple[str, str, str]
 
 @pytest.fixture
 def warehouse(governed_catalog: GovernedCatalog) -> WarehouseRecord:
-    """Warehouse ``WAREHOUSE`` of acme, on its bucket as its create door provisions one ([[LH-593]])."""
+    """Warehouse `WAREHOUSE` of project acme."""
     return governed_catalog.serve_warehouse({"id": WAREHOUSE, "project": "acme"})
 
 
 @pytest.fixture
 def governed(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord) -> GovernedCatalog:
-    """The catalog as deployed, acting as alice, who may create a namespace in ``warehouse``."""
+    """The catalog, acting as alice."""
     del warehouse
     governed_catalog.store.write((governed_catalog.person("alice"), "writer", WAREHOUSE_OBJECT))
     governed_catalog.act_as("alice")
@@ -48,49 +38,82 @@ def governed(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord) -> G
 
 
 def _naming(catalog: GovernedCatalog, obj: str) -> set[Triple]:
-    """Every tuple the store holds that names ``obj`` as its object or its user."""
+    """Every tuple that names `obj` as its object or its user."""
     return {t for t in catalog.store.tuples() if obj in (t[0], t[2])}
 
 
 def _create_top_level(client: TestClient, name: str) -> None:
-    """A namespace ``name`` directly in the warehouse, through the namespace door."""
+    """Create namespace `name` directly in the warehouse."""
     resp = client.post(f"/v1/namespace/{WAREHOUSE}${name}/create", json={})
     assert resp.status_code == 200, resp.text
 
 
-def _ns(warehouse: WarehouseRecord) -> LanceNamespace:
-    """The directory catalog ``warehouse`` is served from, as the catalog opens it."""
-    return served_warehouses.catalog_of(get_settings(), warehouse)
+@pytest.mark.parametrize(
+    ("caller", "name", "mode", "answer"),
+    [
+        pytest.param("bob", "ghost", "Skip", (200, None), id="a-missing-namespace-is-skipped"),
+        pytest.param("bob", "hidden", "skip", (200, None), id="one-the-caller-cannot-see-is-answered-as-missing"),
+        pytest.param("bob", "shown", "Skip", (403, 15), id="one-the-caller-sees-and-may-not-drop-is-refused"),
+        pytest.param("carol", "ghost", "Skip", (403, 15), id="a-caller-who-sees-nothing-above-the-name-is-refused"),
+        pytest.param("bob", "ghost", "Fail", (403, 15), id="fail-is-refused-as-any-drop-without-the-right"),
+    ],
+)
+def test_a_drop_that_skips_succeeds_on_a_namespace_missing_to_its_caller_and_drops_nothing(
+    governed: GovernedCatalog, caller: str, name: str, mode: str, answer: tuple[int, int | None]
+) -> None:
+    """bob reads `shown`, so he sees the warehouse, and holds nothing on `hidden`. carol holds nothing."""
+    for made in ("shown", "hidden"):
+        _create_top_level(governed.client, made)
+    shown = f"namespace:{_properties(governed.client, 'shown')[UUID_PROPERTY]}"
+    governed.store.write((governed.person("bob"), "reader", shown))
+    held = governed.store.tuples()
+    # The app module reads its settings at import, so it is imported after the fixture has set the environment.
+    from catalog.api.dependencies import get_control_emitter
+    from catalog.main import app
+
+    control = ControlEmitterDouble()
+    app.dependency_overrides[get_control_emitter] = lambda: control
+    governed.act_as(caller)
+
+    resp = governed.client.post(f"/v1/namespace/{WAREHOUSE}${name}/drop?force=true", json={"mode": mode})
+
+    assert (resp.status_code, resp.json().get("code")) == answer, resp.text
+    assert resp.status_code == 403 or resp.json() == {}, "a skipped drop tells what it skipped"
+    governed.act_as("alice")
+    for made in ("shown", "hidden"):
+        _properties(governed.client, made)
+    assert governed.store.tuples() == held, f"the drop changed who holds what: {governed.store.tuples() ^ held}"
+    assert control.events == [], "a drop that dropped nothing was announced"
 
 
-def test_skip_over_a_half_dropped_namespace_is_refused_as_any_destructive_door_on_an_absent_name(governed: GovernedCatalog, warehouse: WarehouseRecord) -> None:
-    """A forced drop removed the namespace and died before its trailer; with FGA on, the Skip retry is refused.
+def test_a_skipped_drop_resent_under_its_key_leaves_the_namespace_made_since(governed: GovernedCatalog) -> None:
+    """The first answer is the one the key keeps, so the resend is no drop of a namespace bob made in between."""
+    _create_top_level(governed.client, "shown")
+    shown = f"namespace:{_properties(governed.client, 'shown')[UUID_PROPERTY]}"
+    governed.store.write((governed.person("bob"), "reader", shown))
+    governed.act_as("bob")
+    keyed = {"Idempotency-Key": str(uuid4())}
+    first = governed.client.post(f"/v1/namespace/{WAREHOUSE}$late/drop", json={"mode": "Skip"}, headers=keyed)
+    assert first.status_code == 200, first.text
+    governed.store.write((governed.person("bob"), "writer", WAREHOUSE_OBJECT))
+    _create_top_level(governed.client, "late")
 
-    The namespace's grants are held by its uuid ([[LH-524]]), and once it is gone nothing maps its name to that uuid,
-    so no rung can be asked: a destructive door refuses an absent name 403, as it refuses a forbidden one, and so
-    discloses no existence. What the dead namespace leaves is grants and records on a uuid no namespace will hold again.
-    """
-    _create_top_level(governed.client, "ghost")
-    _ns(warehouse).drop_namespace(DropNamespaceRequest(id=[WAREHOUSE, "ghost"]))
+    resent = governed.client.post(f"/v1/namespace/{WAREHOUSE}$late/drop", json={"mode": "Skip"}, headers=keyed)
 
-    resp = governed.client.post(f"/v1/namespace/{WAREHOUSE}$ghost/drop?force=true", json={"mode": "Skip"})
-
-    assert (resp.status_code, resp.json()["code"]) == (403, 15), resp.text
+    assert (resent.status_code, resent.json()) == (200, first.json()), resent.text
+    _properties(governed.client, "late")
 
 
 def _properties(client: TestClient, namespace: str) -> dict[str, str]:
-    """The properties of ``namespace``, a name inside the warehouse."""
+    """The properties of `namespace` in the warehouse."""
     described = client.post(f"/v1/namespace/{WAREHOUSE}${namespace}/describe", json={})
     assert described.status_code == 200, described.text
     return described.json().get("properties") or {}
 
 
 def test_overwrite_replaces_an_empty_namespace_with_fresh_ownership_and_a_new_uuid(governed: GovernedCatalog, catalog_database: PostgresDatabase) -> None:
-    """The old owner, a later grant and the old policy die with the old namespace; the overwriter owns the new one,
-    which is a new namespace under a new uuid ([[LH-519]], ADR 0173 §2).
-
-    A namespace directly in a warehouse: the replacement hangs off the same warehouse, the parent its name names.
-    """
+    """The old namespace's owner, grants and policy end with it. Whoever overwrote it owns the new one, in the same
+    warehouse."""
     _create_top_level(governed.client, "ghost")
     assert governed.client.post(f"/management/v1/namespace/{WAREHOUSE}$ghost/policy/set", json={"retention_days": 7}).status_code == 200
     replaced = _properties(governed.client, "ghost")[UUID_PROPERTY]
@@ -101,6 +124,12 @@ def test_overwrite_replaces_an_empty_namespace_with_fresh_ownership_and_a_new_uu
     edges = {t for t in _naming(governed, old) if t[1] in ("parent", "child")}
     assert edges, "the create seeded no edge to the warehouse"
     governed.act_as("bob")
+    # The app module reads its settings at import, so it is imported after the fixture has set the environment.
+    from catalog.api.dependencies import get_control_emitter
+    from catalog.main import app
+
+    control = ControlEmitterDouble()
+    app.dependency_overrides[get_control_emitter] = lambda: control
 
     resp = governed.client.post(f"/v1/namespace/{WAREHOUSE}$ghost/create", json={"mode": "Overwrite", "properties": {"team": "b"}})
 
@@ -109,6 +138,7 @@ def test_overwrite_replaces_an_empty_namespace_with_fresh_ownership_and_a_new_uu
     assert properties.get(UUID_PROPERTY) not in (None, replaced), f"the replacement answers the replaced namespace's uuid: {properties}"
     assert {key: value for key, value in properties.items() if key != UUID_PROPERTY} == {"team": "b"}
     new = f"namespace:{properties[UUID_PROPERTY]}"
+    assert [(event.action, event.object_id) for event in control.events] == [("namespace_dropped", old), ("namespace_created", new)]
     assert _naming(governed, old) == set(), "a grant on the replaced namespace survived it"
     policy = governed.client.post(f"/management/v1/namespace/{WAREHOUSE}$ghost/policy/describe")
     assert (policy.status_code, policy.json()) == (200, {"kind": "namespace", "id": f"{WAREHOUSE}$ghost", "uuid": properties[UUID_PROPERTY], "set": False})
@@ -118,9 +148,7 @@ def test_overwrite_replaces_an_empty_namespace_with_fresh_ownership_and_a_new_uu
 
 @pytest.mark.parametrize(("mode", "status"), [pytest.param("ExistOk", 200, id="exist-ok-keeps-it"), pytest.param("Create", 409, id="create-conflicts")])
 def test_a_create_over_a_standing_namespace_keeps_it_and_grants_its_caller_nothing(governed: GovernedCatalog, mode: str, status: int) -> None:
-    """[[LH-416]] ExistOk over a namespace directly in a warehouse keeps it and answers it as it stands, never the
-    properties asked for, and Create answers the conflict. The namespace is alice's either way: bob, who may create one,
-    gains no tuple by asking for hers."""
+    """bob asks for a namespace alice already has. It keeps its own properties, and bob gains nothing on it."""
     _create_top_level(governed.client, "kept")
     standing = _properties(governed.client, "kept")
     governed.store.write((governed.person("bob"), "writer", WAREHOUSE_OBJECT))
@@ -137,9 +165,8 @@ def test_a_create_over_a_standing_namespace_keeps_it_and_grants_its_caller_nothi
 
 
 def test_overwrite_by_a_caller_who_may_not_delete_the_namespace_is_refused(governed: GovernedCatalog) -> None:
-    """[[LH-416]] Overwrite drops the namespace, so it asks the drop's `can_delete` first: bob, who may create a
-    namespace in the warehouse but owns none of alice's, is refused 403 (code 15), and the namespace and every grant stay
-    as they were."""
+    """Overwrite drops the namespace first, so it needs the right to delete it. bob may create in the warehouse and does
+    not own alice's namespace."""
     _create_top_level(governed.client, "kept")
     kept = _properties(governed.client, "kept")[UUID_PROPERTY]
     governed.store.write((governed.person("bob"), "writer", WAREHOUSE_OBJECT))
@@ -155,7 +182,7 @@ def test_overwrite_by_a_caller_who_may_not_delete_the_namespace_is_refused(gover
 
 
 def test_overwrite_refuses_a_namespace_that_holds_anything(governed: GovernedCatalog) -> None:
-    """Overwrite drops with Restrict semantics: a namespace with a child answers NamespaceNotEmpty naming it."""
+    """The refusal, NamespaceNotEmpty, names the child."""
     _create_top_level(governed.client, "full")
     assert governed.client.post(f"/v1/namespace/{WAREHOUSE}$full$inner/create", json={}).status_code == 200
     held = governed.store.tuples()

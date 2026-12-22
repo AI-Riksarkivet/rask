@@ -1,17 +1,12 @@
-# Alert rules for the Lance-lakehouse estate, in Prometheus rule-file format: an artefact the platform's
-# evaluator loads (vmalert, Prometheus, a GreptimeDB ruler), never part of the rask chart. In development the
-# observability fixture's vmalert loads this file (deploy/fixtures/observability) against its GreptimeDB's PromQL
-# endpoint and routes through Alertmanager. Every metric below is one this estate's services export to the platform's OTLP gateway.
-# Proven to FIRE on synthetic series by rules_test.yml (`make alert-rules-check` → promtool), and accepted by the
-# GreptimeDB engine by `make alert-rules-drill` (docs/adr/0032-p3b-alerting-rule-logic-proven-hermetically-the-live.md).
-# The point: these turn SILENT failures (data quietly stops flowing) into a page. See docs/runbooks/RUNBOOK-oncall.md.
+# The lakehouse's alert rules, for the platform's evaluator to load. `make alert-rules-check` tests them on synthetic series
+# (rules_test.yml), and `make alert-rules-drill` runs them on GreptimeDB, which refuses some PromQL promtool accepts.
+#
+# A counter whose series exists at 0 from the process's start reads its first event as an increase. One labelled by an open
+# set is born at 1, which `increase()` reads as nothing: such a rule has a second arm, `unless … offset`, for a new series.
 groups:
   - name: lance-events
     rules:
-      # The events the catalog owes the bus (ADR 0230 §7): a change happened and its event has not reached the bus. The
-      # relay publishes what is owed every few seconds, so an event owed for five minutes is a bus that takes nothing, a
-      # relay that does not run, or keys it cannot verify with. Reported by the replica that ran the relay's last window.
-      # A control event tells a pipeline that waits on it (a tag's move, a drop) to start its next hop.
+      # The relay publishes what is owed every few seconds.
       - alert: CatalogEventsOwedAging
         expr: max(catalog_events_owed_oldest_age_seconds) > 300
         for: 5m
@@ -27,7 +22,6 @@ groups:
             `events_relay_no_bus` logs, `catalog_events_owed_owed` for how many wait, and `LakehouseTimerStopped` for the
             relay's timer. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
-      # An event the bus can never take is kept, refused with its reason, until an operator asks for it again.
       - alert: CatalogEventsRefused
         expr: max(catalog_events_owed_refused) > 0
         for: 5m
@@ -38,14 +32,13 @@ groups:
           summary: "The catalog holds events the bus refused"
           description: >-
             The catalog holds events it owes the bus that the bus can never take: too large for it, a row that is no
-            control event, one that does not verify as signed by the catalog's own key, or one whose id the stream holds
-            for another event. Each is kept with its reason: list them at `GET /management/v1/events-owed/refused`, ask for
+            control or lineage event, one not signed by the role its event names, one holding an event under another id
+            than its row's, or one whose id the stream holds for another event. Each is kept with its reason: list them at `GET /management/v1/events-owed/refused`, ask for
             one again at `POST /management/v1/events-owed/{event_id}/retry` once its cause is fixed, or end one nobody
             will send at `DELETE /management/v1/events-owed/{event_id}`; the catalog's `event_owed_refused` log names each. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
-      # [[LH-576]] A door writes the events it will announce intended before its change, and the relay judges each filing
-      # its door left once the lease (15 minutes) has passed, every few seconds: an event intended for 30 minutes is a
-      # filing the relay leaves, or a relay that does not run. Reported by the replica that ran the relay's last window.
+      # A door files its event before its change. The relay judges a filing whose door stopped once the 15-minute lease has
+      # passed.
       - alert: CatalogEventsIntendedPastLease
         expr: max(catalog_events_owed_oldest_intended_age_seconds) > 1800
         for: 10m
@@ -68,7 +61,6 @@ groups:
             counted in `catalog_events_owed_filings_unreadable_total` and logged as `event_owed_filing_unreadable`.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
-      # A filing deleted unread announced nothing and never will: each one is an announcement lost, so one is enough.
       - alert: CatalogEventsFilingDeletedUnread
         expr: sum(increase(catalog_events_owed_filings_unreadable_total[1h])) > 0
         labels:
@@ -83,30 +75,22 @@ groups:
             its age, and `ListTables` and `DescribeTable` remain the truth for what changed. Runbook:
             docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
-      # A control emit that did not reach the bus when it was announced (`<service>_control_emit_failed_total`, by
-      # `reason`, every series at 0 from the emitter's start). One nothing holds is lost, so any pages: an event withheld
-      # unsigned is never written, maintenance publishes none and counts only a control event no row holds (`unsigned`,
-      # `no_row`; its counter carries no `staged`, and every count on it is lost), and a catalog event whose row could not
-      # be written either is published once and no more. A catalog event a row holds (`staged="true"`) waits for the relay.
+      # `staged="true"` means a row holds the event and the relay will send it.
       - alert: ControlEventsLost
-        expr: >-
-          (sum(increase(catalog_control_emit_failed_total{lance_catalog_staged="false",lance_catalog_reason!="no_row"}[15m])) or vector(0))
-          + (sum(increase(maintenance_control_emit_failed_total[15m])) or vector(0)) > 0
+        expr: sum(increase(catalog_control_emit_failed_total{lance_catalog_staged="false",lance_catalog_reason!="no_row"}[15m])) > 0
         labels:
           severity: critical
           service: lakehouse
         annotations:
           summary: "Control events were not published and nothing holds them"
           description: >-
-            In the last 15 minutes a service lost control events that nothing holds: it could not sign them (its
-            signing key is unresolved, or the event has no canonical form), the catalog's bus refused them and no row of
-            events owed holds them, or maintenance's row of events owed was not taken by the catalog's database. Each
-            change happened and is audited, and no subscriber is told. Read the `control_emit_withheld_unsigned`,
-            `control_publish_failed` (the catalog) and `control_event_unowed` (maintenance) logs for the action and
-            event id, and the service's readiness, which reports its signing key.
+            In the last 15 minutes the catalog lost control events that nothing holds: it could not sign them (its
+            signing key is unresolved, or the event has no canonical form), or the bus refused them and no row of events
+            owed holds them. Each change happened and is audited, and no subscriber is told. Read the
+            `control_emit_withheld_unsigned` and `control_publish_failed` logs for the event id, and the catalog's
+            readiness, which reports its signing key.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#a-bus-door-refusing-events
 
-      # Only the catalog's control events wait as rows: a failed maintenance control emit is lost (ControlEventsLost).
       - alert: ControlEmitFailing
         expr: sum(rate(catalog_control_emit_failed_total{lance_catalog_staged="true"}[5m])) > 0
         for: 15m
@@ -120,10 +104,7 @@ groups:
             once the bus takes it; subscribers hear late. Read the `control_publish_failed` log for the bus's answer.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
-      # AN EVENT THE CATALOG SENT WITH NO ROW BEHIND IT (`reason="no_row"`, either lane): its row could not be written,
-      # so it was published once and no relay holds it; whether that publish went out is counted under `publish` beside it.
-      # Each one is an announcement without its backstop, however seldom the catalog writes, so one in a window warns: a
-      # window of 30 minutes catches a catalog that writes once every ten. Every series exists at 0 from the start.
+      # `no_row`: the event was published once and no row holds it. Whether that publish went out is counted under `publish`.
       - alert: CatalogEventsSentWithoutRow
         expr: >-
           (sum(increase(catalog_lineage_emit_failed_total{lance_catalog_reason="no_row"}[30m])) or vector(0))
@@ -140,16 +121,7 @@ groups:
             fault such as a refused grant, WARNING for an outage) and the database's health and grants on
             `rask.events_owed`. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
-      # A CATALOG WRITE WHOSE ANNOUNCEMENT DID NOT REACH THE BUS when it was announced. The events-owed rules above measure
-      # rows the catalog holds; this counts the emits that did not reach the bus, by `reason` and by whether a row of events
-      # owed holds the event (`staged`), the shape every lane counts in (`lakehouse.events.undelivered`). A write's
-      # announcement no row holds reaches the bus only when the commit reconcile announces that version from the table's
-      # log (the LH-497 rules below), so this warns on any sustained increase and the labels say which to read.
-      #
-      # `_total` because the OTLP->Prometheus exporter suffixes counters — the identical defect this file
-      # records twice already, where a rule naming the bare form matches nothing and can never fire.
-      # Every series exists at 0 from the emitter's start (`lakehouse.events.undelivered.Undelivered`), so the first
-      # failure is an increase the rate reads.
+      # The OTLP exporter appends `_total` to a counter's name; a rule naming the bare form never fires.
       - alert: CatalogLineageEmitFailing
         expr: sum(rate(catalog_lineage_emit_failed_total{lance_catalog_reason!="no_row"}[5m])) > 0
         for: 5m
@@ -160,20 +132,15 @@ groups:
           summary: "Catalog write announcements are not reaching the bus when announced"
           description: >-
             A catalog mutation committed to Lance and its announcement did not reach the bus when it was announced, so a
-            pipeline following the commit feed has not heard of it. Read `lance.catalog.reason` — `publish` means the bus
+            pipeline following the commit feed has not heard of it. Read `lance.catalog.reason`: `publish` means the bus
             refused or did not answer, `unsigned` that the catalog had no signing key or the event no canonical form,
             `derive` that its run id could not be derived while the catalog's key was away, `unbuilt` that its envelope
-            could not be built, a fault of the catalog's own whose `lineage_emit_unbuilt` ERROR log carries the
-            traceback — and `lance.catalog.staged`,
-            `true` when a row of events owed holds the event for the catalog's relay, `false` when only the commit
-            reconcile will announce it. Runbook: docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
+            could not be built, the catalog's own fault, whose `lineage_emit_unbuilt` ERROR log carries the traceback.
+            `lance.catalog.staged` is `true` when a row of events owed holds the event for the catalog's relay, `false`
+            when only the commit reconcile will announce it. Runbook:
+            docs/runbooks/RUNBOOK-oncall.md#events-owed-not-sent
 
-      # A MAINTENANCE RUN REPORT IS A ROW THE CATALOG'S RELAY PUBLISHES (`maintenance.core.lineage_emit`, ADR 0230 §9), so
-      # maintenance counts only a report no row holds: every count on `maintenance_lineage_emit_failed_total` is a report
-      # lost, and its counter carries `reason` alone. A row written and not yet sent is the relay's backlog, measured there. Any warns;
-      # not a page, because the pass itself is recorded on `lance.audit` and nothing in the lakehouse reads the report.
-      # Every series exists at 0 from the emitter's start (`lakehouse.events.undelivered.Undelivered`), so the first loss
-      # is an increase.
+      # The catalog's relay sends the reports, so maintenance counts only those no row holds, each one lost.
       - alert: MaintenanceLineageEventsLost
         expr: sum(increase(maintenance_lineage_emit_failed_total[15m])) > 0
         labels:
@@ -189,16 +156,7 @@ groups:
             `maintenance_event_withheld_unsigned` or `maintenance_event_unowed` log lines for the table.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#maintenance-run-reports-lost
 
-      # LH-497: the commit is the outbox. A find is a write whose own announcement was lost between its commit and its
-      # row of events owed (the row and the commit's provenance are one transaction), or one published with no row, which
-      # the catalog's commit reconcile has just announced from the version log: a pipeline following the commit feed was
-      # late to hear of it. Any find pages, as the closes-when of the row asks.
-      # THE SECOND ARM IS A POD'S FIRST FIND. This counter is labelled by operation, an open set, so a series is born at
-      # its first find: its first sample is already 1 and `increase()` reads 0 across it; a series present now and absent
-      # a window ago is that find. Measured against GreptimeDB 2026-10-25 on the first live re-announcement: the
-      # `increase` arm alone returned no point, the pair fired for the window after it. The reconciler's unlabelled
-      # counters below exist at 0 from the catalog's start (`catalog.api.commit_reconcile.create_series`), so their rules
-      # read the increase alone.
+      # The counter is labelled by operation, an open set.
       - alert: CatalogCommitsReannounced
         expr: (sum(increase(catalog_commit_reconcile_reannounced_total[15m])) > 0) or (sum(catalog_commit_reconcile_reannounced_total unless catalog_commit_reconcile_reannounced_total offset 15m) > 0)
         labels:
@@ -213,8 +171,6 @@ groups:
             hop late. Read the `lance.catalog.operation` label and the catalog's `commit_reannounced` logs for the tables.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#committed-versions-re-announced
 
-      # A version of an announced operation the catalog recorded no author for, whatever rask.author it carries, was
-      # committed past every catalog door (or its record failed); nothing can announce it on anyone's behalf.
       - alert: CatalogCommitsUnauthored
         expr: sum(increase(catalog_commit_reconcile_unauthored_total[15m])) > 0
         labels:
@@ -230,7 +186,6 @@ groups:
             and versions.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#committed-versions-re-announced
 
-      # A ref the reconciler cannot read past keeps its mark, so every lost announcement after that point waits on it.
       - alert: CatalogCommitReconcileBlocked
         expr: sum(increase(catalog_commit_reconcile_unreadable_total[30m])) > 0
         for: 30m
@@ -249,10 +204,6 @@ groups:
             `commit_reannounce_failed` logs for the table and the error.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#committed-versions-re-announced
 
-      # The commit feed (`GET /management/v1/commit-events`) answers 503 while the bus does not answer its read of the
-      # commit topic's stream. One failed page is a blip a follower's next poll repairs; fifteen minutes of them is a feed
-      # no pipeline can follow. The counter exists at 0 from the catalog's start (`commit_events.create_series`), so the
-      # rule reads the increase alone.
       - alert: CatalogCommitFeedUnreadable
         expr: sum(increase(catalog_commit_feed_unreadable_total[15m])) > 0
         for: 15m
@@ -268,12 +219,7 @@ groups:
             `commit_feed_unreadable` logs for the error, then the bus.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#the-commit-feed-cannot-be-read
 
-      # A root whose __manifest history the catalog cannot reclaim keeps a version per namespace operation again, and keeps
-      # every id dropped there readable in that history (LH-251, ADR 0185). One tick's failure is a blip the next tick
-      # repairs: the tick runs every ten minutes (`catalog.manifestReclaim.periodSeconds`), so one failure holds the
-      # 15m increase for fifteen minutes and the 20m `for:` outlasts it, while failures on consecutive ticks hold it
-      # throughout. The counter names no root (a root's URI names a tenant's bucket); the log line does. Its series
-      # exists at 0 from the catalog's start.
+      # The tick runs every ten minutes. The 20m `for:` outlasts the 15m window, so one failed tick does not page.
       - alert: CatalogManifestReclaimFailing
         expr: sum(increase(catalog_manifest_reclaim_failed_total[15m])) > 0
         for: 20m
@@ -288,11 +234,8 @@ groups:
             readable in that history. Read the catalog's `manifest_reclaim_failed` logs for the root and the error.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#a-roots-namespace-index-is-not-reclaimed
 
-      # A change of a table's name whose request stopped is settled by the catalog's owed-steps tick, every 30 s
-      # (`LANCE_OWED_STEPS_PERIOD_SECONDS`), which catches a table it cannot settle and goes on, so the timer itself
-      # reports the tick as ran. One failure is a blip the next tick repairs; failures held for 30 minutes are a step no
-      # tick settles: a rename whose two names other tables took since, or the catalog's database or the backend refusing
-      # it. The series is made by the first failure.
+      # The owed-steps tick goes on past a table it cannot settle, so the timer rules see it as run. The next tick repairs a
+      # blip; a failure held for 30 minutes is a step no tick settles, such as a rename whose two names other tables took.
       - alert: CatalogNameStepUnsettled
         expr: sum by (lance_catalog_step) (increase(catalog_name_steps_failed_total[15m])) > 0
         for: 30m
@@ -307,9 +250,6 @@ groups:
             `name_step_not_settled` logs for the table and the error, and `name_step_rename_without_a_name` for a rename whose
             two names other tables took. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-tables-owed-name-step-is-not-settled
 
-      # The catalog converges the estate's own grants (its administrators and its services' roles) onto what git declares, once a minute
-      # (XC-213, ADR 0206). One tick's failure is a blip the next tick repairs; the same object failing on three ticks
-      # within fifteen minutes is a declaration the estate does not hold.
       - alert: CatalogDeclarationNotConverging
         expr: (max by (lance_catalog_object) (increase(catalog_declaration_converge_failed_total[15m])) >= 3) or (max by (lance_catalog_object) (catalog_declaration_converge_failed_total unless catalog_declaration_converge_failed_total offset 15m) >= 3)
         labels:
@@ -320,12 +260,8 @@ groups:
           description: >-
             The catalog's declaration converge tick could not grant, revoke or release {{ $labels.lance_catalog_object }} on three ticks within fifteen minutes, so the estate is not what git declares: an administrator or service role of the estate is missing or held beyond the declaration, or the declaration itself cannot be read. Read the catalog's `declaration_converge_failed` and `declaration_unreadable` logs for the object and the error. Runbook: docs/runbooks/RUNBOOK-oncall.md#the-estate-is-not-what-git-declares
 
-      # Each fixed timer of the catalog is a loop in every replica that takes the timer's lock and claims each window in
-      # the timer's row of the catalog's database (`rask.timer_windows`), and each replica reports when the window it last
-      # saw claimed began. A timer whose newest window began three periods ago runs on no replica. A read-only window holds every
-      # timer on purpose, which the held turns say. A timer that has never read its claim reports no window at all, so
-      # the second arm pages on one whose every turn for fifteen minutes found the claim unreadable. A turn that claimed
-      # or found a claim counts from its series' first sample too, which an increase reads as nothing.
+      # A read-only window holds every timer, which the `held` turns show. A timer that has never read its claim reports no
+      # window, so the second arm fires when every turn in fifteen minutes found the claim unreadable.
       - alert: LakehouseTimerStopped
         expr: >-
           (
@@ -350,13 +286,9 @@ groups:
           description: >-
             The timer {{ $labels.timer }} has claimed no window for three of its periods and is not held by a read-only window, or every turn it took in fifteen minutes could not read or claim its window, so its work runs on no replica: each replica's loop takes the timer's lock and claims the window in its row of the catalog's database (`rask.timer_windows`), and none has, or one replica's tick hangs holding the timer's lock. Read the service's `timer_claim_unread` WARN logs for the error (the catalog's database, or the service's login at it) and `timer_work_failed` for a tick that raises. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-timer-has-stopped
 
-      # A timer whose work raises on every window it claims: the window is claimed, so `LakehouseTimerStopped` stays
-      # quiet, and what the tick does (a relay's drain, the reconcile, the converge) does not happen. A relay tick that
-      # cannot read the events owed raises and reports no backlog, so this is also what says that backlog is unmeasured.
-      # Failed turns and none that ran, over a window that holds three turns of the timer: one failed turn between turns that
-      # ran pages nothing. A range is fixed in a rule, so the timers are judged in two classes by the period each
-      # reports: half an hour for one of ten minutes a turn or less, three hours for a slower one (the commit walk, an
-      # hour a turn). Every outcome's series exists at 0 from the loop's start.
+      # A relay tick that cannot read the events owed raises and reports no backlog, so CatalogEventsOwedAging stays quiet and
+      # only this fires. The window must hold three turns of a timer and a rule's range is fixed: hence one arm for periods
+      # up to ten minutes and one for slower timers.
       - alert: LakehouseTimerFailing
         expr: >-
           (
@@ -381,12 +313,6 @@ groups:
             returned, for 20 minutes and three of its turns before, so what it does on a tick has not happened since. Read the service's `timer_work_failed` log for the error.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#a-timer-has-stopped
 
-      # A tick's work is sequential and grows with the estate (the commit reconcile reads each table written in the last
-      # twenty-five minutes and the commit walk every claimed table, 16 to 21 store requests each, measured 2026-11-24,
-      # XC-204), and it runs in a replica that also serves requests. One whose mean run over an hour takes more than half
-      # its period is on its way to overrunning the window: the next window then starts late and the tick's bound (a lost
-      # announcement found within one period) no longer holds. The mean is
-      # over the runs that returned or raised; a timer that ran nothing in the hour has no mean and pages nothing here.
       - alert: LakehouseTimerSlow
         expr: >-
           (
@@ -402,8 +328,6 @@ groups:
           description: >-
             One run of the timer {{ $labels.timer }} has taken {{ $value | humanizeDuration }} on average over the last hour, more than half the period git gives it, so a larger estate will make it overrun its window. Read `timer_work_duration_seconds` by timer against `timer_period_seconds`, and the service's CPU: the work is sequential store reads in a replica that also serves requests. Lengthen the timer's period in git, or give the service more CPU. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-timer-has-stopped
 
-      # A released erasure obligation is final, so a table found derived from its table after the release, written before
-      # it, may still hold the subject (ADR 0183 §5). One is enough to page.
       - alert: ErasureDerivedAfterRelease
         expr: sum(increase(catalog_erasure_late_derived_total[15m])) > 0
         labels:
@@ -417,7 +341,6 @@ groups:
             Read the catalog's `erasure_late_derived` logs for the obligation and the tables.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#a-table-derived-from-an-erased-table-found-after-the-release
 
-      # A watch that cannot read what it judges finds no late derived table, tick after tick.
       - alert: ErasureLateDerivedUnwatched
         expr: sum(increase(catalog_erasure_late_derived_unwatched_total[30m])) > 0
         for: 30m
@@ -432,9 +355,20 @@ groups:
             `erasure_late_derived_unread` logs for the error.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#a-table-derived-from-an-erased-table-found-after-the-release
 
-      # A write Lance committed whose author the catalog could not record: the reconciler cannot announce it on anyone's
-      # behalf, and finds it unauthored (`CatalogCommitsUnauthored`) once it is past the grace. The series exists at 0
-      # from the catalog's first commit record.
+      - alert: ErasureReleaseFailing
+        expr: sum(increase(catalog_erasure_releases_attempts_total{lance_catalog_outcome="failed"}[15m])) > 0
+        for: 30m
+        labels:
+          severity: warning
+          service: catalog
+        annotations:
+          summary: "An erasure's pins are not released past their deadline"
+          description: >-
+            The catalog has failed for over 30 minutes to delete or recreate the tags and branches that keep an erased
+            subject's bytes, past the date the people they cost were told. Read the catalog's `erasure_release_failed` logs
+            for the release, its table and the class of the failure.
+            Runbook: docs/runbooks/RUNBOOK-oncall.md#an-erasures-pins-are-not-released
+
       - alert: CatalogCommitAuthorsUnrecorded
         expr: sum(increase(catalog_commit_authors_unrecorded_total[1h])) > 0
         labels:
@@ -443,14 +377,11 @@ groups:
         annotations:
           summary: "A commit's author was not recorded"
           description: >-
-            The catalog committed a version and could not write the record of who committed it on its control root, so
+            The catalog committed a version and could not write the record of who committed it in its database, so
             if that version's announcement is lost the reconciler has no author to announce it under. The
-            `commit_author_unrecorded` ERROR log names the location, the version and the store's error.
+            `commit_author_unrecorded` ERROR log names the location, the version and the error.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#committed-versions-re-announced
 
-      # [[XC-078]] A bus door's refusal is ACKED, so its counter is the only trace. Every reason pages: every bus publisher
-      # signs, so any refusal is a forgery or a signer that broke.
-      # Runbook: docs/runbooks/RUNBOOK-oncall.md#a-bus-door-refusing-events
       - alert: MaintenanceArrivalRefusingEvents
         expr: sum by (lance_maintenance_door, lance_maintenance_reason) (rate(maintenance_signature_refused_total[5m])) > 0
         for: 2m
@@ -458,13 +389,12 @@ groups:
           severity: warning
           service: maintenance
         annotations:
-          summary: "Maintenance is REFUSING write events ({{ $labels.lance_maintenance_door }}, {{ $labels.lance_maintenance_reason }}) — their tables wait for their next pass"
+          summary: "Maintenance is refusing write events ({{ $labels.lance_maintenance_door }}, {{ $labels.lance_maintenance_reason }}): their tables wait for their next pass"
           description: >-
-            A write event no listed signer's key verifies was ACKED and held no pass, so only this alert and the
+            A write event no listed signer's key verifies was acknowledged and held no pass, so only this alert and the
             `maintenance_signature_refused` log line record it; the table's next scheduled pass still reads it. Forged
-            events are reaching the bus, or a signer broke.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#a-bus-door-refusing-events
-      # [[CTL-32]] The catalog's own subscription to its control lane.
+            events are reaching the bus, or a signer broke. Runbook:
+            docs/runbooks/RUNBOOK-oncall.md#a-bus-door-refusing-events
       - alert: CatalogControlLaneRefusingEvents
         expr: sum by (lance_catalog_reason) (rate(catalog_signature_refused_total[5m])) > 0
         for: 2m
@@ -472,19 +402,14 @@ groups:
           severity: critical
           service: catalog
         annotations:
-          summary: "The catalog is REFUSING control events ({{ $labels.lance_catalog_reason }}) — its feed skips them"
+          summary: "The catalog is refusing control events ({{ $labels.lance_catalog_reason }}): its feed skips them"
           description: >-
-            A control event its role's signature does not verify was ACKED and reached no change-event feed, so only this
-            alert and the `catalog_signature_refused` log line record it. Forged events are reaching the bus, or a signer
-            broke.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#a-bus-door-refusing-events
+            A control event its role's signature does not verify was acknowledged and reached no change-event feed, so
+            only this alert and the `catalog_signature_refused` log line record it. Forged events are reaching the bus,
+            or a signer broke. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-bus-door-refusing-events
 
   - name: lance-catalog
     rules:
-      # [[LH-559]] The catalog's control lane hands each event it follows on once: one a replica cannot judge (the signers'
-      # keys unread, or a handling that raised) is given up, and nothing judges it on that replica again, so a forgery
-      # among them goes uncounted. The bus seam counts it (`bus.deliveries`, outcome `failed`, under the subject the
-      # replica follows), per replica, and creates the series at 0 when the lane starts, so the first one is an increase.
       - alert: CatalogControlLaneDroppingEvents
         expr: sum by (lance_bus_consumer) (increase(bus_deliveries_total{lance_bus_outcome="failed"}[10m])) > 0
         labels:
@@ -505,19 +430,13 @@ groups:
           severity: warning
           service: catalog
         annotations:
-          summary: "Catalog shedding writes for 15m — persistently over write-concurrency capacity"
+          summary: "The catalog has shed writes for 15 minutes: it is over its write-concurrency capacity"
           description: >-
-            The catalog has been returning 429 on bulk Arrow-IPC writes (the concurrent-write cap, P5
-            load-shedding) for 15m — it is persistently over capacity, not just riding out a burst. Scale
-            catalog replicas or raise LANCE_MAX_CONCURRENT_WRITES (watch the pod memory: each write buffers
-            up to 256MiB). Runbook: docs/runbooks/RUNBOOK-oncall.md
+            The catalog has answered bulk Arrow IPC writes 429 for 15 minutes, which is its limit on writes at once.
+            Scale the catalog's replicas or raise LANCE_MAX_CONCURRENT_WRITES, and watch the pods' memory: each write
+            buffers up to 256 MiB. Runbook: docs/runbooks/RUNBOOK-oncall.md
 
-      # [[LH-615]] The catalog's database pool gives a transaction no connection within its acquire timeout, and the door
-      # answers 503 code 17 (`db.client.connection.timeouts`, OpenTelemetry's database client connection metric, by
-      # `db_client_connection_pool_name`, its series at 0 from the pool's opening, so the first timeout is an increase). A
-      # burst of them ends inside the 5m window and the 10m `for:` outlasts it, so only timeouts that keep coming page:
-      # connections held by transactions that do not end, or a pool too small for the requests. A database that refuses
-      # connections fails each door at once and times out no wait; readiness names that (`database: unavailable`).
+      # A database that refuses connections fails a request at once and times out no wait: readiness reports that one.
       - alert: CatalogDatabasePoolExhausted
         expr: sum(increase(db_client_connection_timeouts_total{service_name="catalog"}[5m])) > 0
         for: 10m
@@ -533,15 +452,8 @@ groups:
             the database's pg_stat_activity, for application_name rask-catalog, says by what.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#the-catalogs-database-unavailable-or-its-pool-exhausted
 
-      # [[LH-614]] A pool's credential is files ESO writes from the store's database engine, a new one every refresh git
-      # declares, each ending with its lease. ESO stamps each with the time it issued it (`issued_at`), which the pool
-      # exports as `database.credential.issued` beside the refresh (`database.credential.refresh`); the exporter appends
-      # the unit, so the series are `database_credential_issued_seconds` and `database_credential_refresh_seconds`, one per
-      # replica's pool. The stamp travels with the credential, so a pod started during a stall reports the age the
-      # credential really has, where the files' own times would be its mount. Older than two refreshes, the renewal
-      # stopped: ESO, the store or the kubelet stopped delivering. The oldest replica's credential is judged, so one pod
-      # whose files stopped updating pages too. The pool keeps working until that credential's lease ends, when its logins
-      # are refused; at the chart's defaults (900 s refresh, 3600 s lease) the 5m `for:` pages about twenty-five minutes before.
+      # `min`: one replica whose files stopped updating is enough. At the chart's defaults (900 s refresh, 3600 s lease) this
+      # fires about twenty-five minutes before the lease ends.
       - alert: DatabaseCredentialNotRenewed
         expr: >-
           (time() - min by (service_name, db_client_connection_pool_name) (database_credential_issued_seconds))
@@ -559,10 +471,6 @@ groups:
             maintenance's passes fail. The ExternalSecret <release>-database-<consumer> says whether ESO renewed it, in its
             status and events; if it did, the kubelet stopped updating the pod's files, and a new pod reads the current ones.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#the-catalogs-database-unavailable-or-its-pool-exhausted
-      # [[LH-614]] A pool that exports the refresh it is renewed at and no issue time holds no readable stamp in its files
-      # (`issued_at`), so DatabaseCredentialNotRenewed cannot judge it: the ExternalSecret writes none, or the pod's volume
-      # projects none. The 15m `for:` outlasts the release that brings the stamp, which ESO writes at the refresh a
-      # changed ExternalSecret starts.
       - alert: DatabaseCredentialUndated
         expr: >-
           max by (service_name, db_client_connection_pool_name) (database_credential_refresh_seconds)
@@ -579,15 +487,7 @@ groups:
             chart's ExternalSecret <release>-database-<consumer> writes the stamp and the pod's credential volume projects it.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#the-catalogs-database-unavailable-or-its-pool-exhausted
 
-      # THE CATALOG'S ESTATE-WAREHOUSE TASK HOLDS INSTEAD OF ENDING THE REPLICA (ADR 0203, 2026-11-22): it keeps the
-      # estate warehouse's row in the root's namespace index from the replica's start, retrying every failed try with a
-      # doubling wait capped at 60 s, so a held task fails at least once a minute and the 5m rate stays above 0 while it
-      # holds. Every try is counted by `lance_catalog_kind`, each series at 0 from the task's start, so the first failure
-      # is an increase. A `fault` is one no wait clears (an answer refusing the call, a record no reader can parse, a
-      # defect): the 10m `for:` outlasts the 5m window, so a try that failed once and then held does not page, and a fault
-      # still failing after it is one a person clears. An `outage` is the object store not answering, which shows first as
-      # NotReady catalog pods and the store's own rules (`LanceObjectStore*`) and which a starting estate waits out, so it
-      # waits the 30m its neighbours give a blocked reconcile. The task touches the object store alone.
+      # The task retries at least once a minute, so the 5m rate stays above 0 while it fails.
       - alert: CatalogEstateWarehouseFaulting
         expr: sum(rate(catalog_estate_warehouse_failed_total{lance_catalog_kind="fault"}[5m])) > 0
         for: 10m
@@ -619,21 +519,7 @@ groups:
             catalog's `estate_warehouse_error` WARN lines with `kind=outage` for the error, then the store's own alerts.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#the-estate-warehouses-row-is-not-made
 
-      # THE TRIPWIRE FOR ADR 0217 (decision 3), so the threshold re-reads itself. That decision parks a query store on a
-      # NUMBER rather than a ruling: no listing cache exists because listing load is nowhere near
-      # interactive. Measured 2026-09-24 against this estate's GreptimeDB over a 1h window —
-      # `/v1/namespace/{id}/list` and `/v1/namespace/{id}/table/list` do not appear among the catalog's
-      # top eight routes at all, and `/management/v1/warehouses` read 0.000627 req/s on 2026-09-20, one request
-      # every 27 minutes and three to four orders below the trigger. A threshold nobody re-reads is a row
-      # that sits forever, so the wire trips itself instead of waiting to be re-run by hand.
-      #
-      # THE ROUTE LABEL IS `http_route`, and it carries the TEMPLATED path (`/v1/namespace/{id}/list`), under the
-      # stable HTTP conventions the chart opts the services into (the `lance-http` group's note).
-      #
-      # `/v1/table/{id}/tags/list` IS EXCLUDED THOUGH IT IS A LISTING ROUTE, and the exclusion is
-      # measured rather than tidy: at 0.265 req/s it is the maintenance sweep polling tags, not a person
-      # browsing. Folding it in would park this alert a quarter of the way to its threshold on machine
-      # traffic alone, and the trigger being asked about is INTERACTIVE frequency.
+      # `/v1/table/{id}/tags/list` is left out: maintenance polls it, and the threshold is about people browsing.
       - alert: CatalogListingLoadReachedInteractiveFrequency
         expr: >-
           sum(rate(http_server_request_duration_seconds_count{service_name="catalog", http_route=~"/v1/namespace/.*list|/management/v1/warehouses"}[30m])) > 1
@@ -642,22 +528,17 @@ groups:
           severity: warning
           service: catalog
         annotations:
-          summary: "Catalog listing load reached interactive frequency — ADR 0217's query-store trigger"
+          summary: "Catalog listings are served more than once a second"
           description: >-
-            Namespace/table/warehouse listing has been served above 1 req/s for 30m, which is the order
-            of magnitude ADR 0217 parked a query store on. Nothing is broken; the assumption the
-            decision rests on has expired. Re-read the per-route rates and reopen the decision.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md
+            Namespaces, tables and warehouses have been listed more than once a second for 30 minutes, the rate at which
+            ADR 0217 says to consider a query store again. Nothing is broken. Read the rate of each route and reopen
+            that decision. Runbook: docs/runbooks/RUNBOOK-oncall.md
 
   - name: lance-audit
     rules:
-      # [[LH-585]] The governance trail rides the log export, which drops records without a word (a full export queue,
-      # a gateway whose retries ran out, a sender the gateway's filter does not list). Each service counts every record
-      # it emits (`audit.records`), and the gateway counts every record it admits to the trail (`audit.records.admitted`,
-      # the development Collector's `count/audit` connector; a platform's gateway owes the same series). The two are
-      # exported on different clocks, a minute apart at most, so the difference is read over an hour with a margin of a
-      # twentieth and twenty records. A process killed with a batch unsent loses that minute's count with it, which no
-      # rule here sees.
+      # A platform's gateway must count what it admits as `audit.records.admitted`, as the fixture's Collector does. The two
+      # counters are exported up to a minute apart, hence the margin. A process killed with a batch unsent loses its count
+      # too, which no rule here sees.
       - alert: AuditRecordsNotReachingTheTrail
         expr: >-
           sum(increase(audit_records_total[1h])) - sum(increase(audit_records_admitted_total[1h]))
@@ -675,8 +556,8 @@ groups:
             queue filled or was refused (its `Failed to export logs` lines), or the gateway's sender filter does not
             list the service's ServiceAccount.
 
-      # ABSENT IS NOT ZERO: with no admitted series the difference above is a vector that does not exist. Bare
-      # `absent()` in its own rule, as GreptimeDB refuses the composite form.
+      # With no admitted series the rule above has nothing to compare and stays quiet. `absent()` stands in a rule of its own
+      # because GreptimeDB answers 500 to it inside a set operator.
       - alert: AuditAdmissionsUncounted
         expr: absent(audit_records_admitted_total)
         for: 30m
@@ -692,11 +573,7 @@ groups:
 
   - name: lance-infra
     rules:
-      # The infra-tier signal: a follower that cannot read its subject. A follower reads a stream the chart's stream Job
-      # declares and creates none. One the Job did not converge, a permission the bus does not grant, or a bus that does
-      # not answer shows as reads the bus refuses (`bus.pulls.failed`, created at 0 when the follow starts): the follower
-      # asks again without end and takes nothing, with no message to count. Maintenance's own pulls are its queue's, read
-      # by `MaintenanceQueueUnsampled` and `MaintenanceQueueStalled`.
+      # Maintenance's own pulls are read by MaintenanceQueueUnsampled and MaintenanceQueueStalled.
       - alert: BusConsumerUnreachable
         expr: sum by (lance_bus_consumer) (rate(bus_pulls_failed_total[5m])) > 0
         for: 10m
@@ -704,18 +581,16 @@ groups:
           severity: critical
           service: fleet
         annotations:
-          summary: "{{ $labels.lance_bus_consumer }}: the bus has refused every read for 10m — the follower takes nothing"
+          summary: "{{ $labels.lance_bus_consumer }}: the bus has refused every read for 10 minutes, so the follower takes nothing"
           description: >-
             For 10 minutes the bus has refused or dropped the reads of {{ $labels.lance_bus_consumer }}: its stream does
             not exist as the chart's stream Job declares it (the Job failed, or has not run), the bus does not grant the
             service the read, or the bus does not answer. What the follower acts on has stopped. Read the service's
-            `bus_follow_failed` log for the bus's answer, and the stream Job's last run
-            (`kubectl get jobs -l app.kubernetes.io/component=nats-streams`).
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#a-subscriber-retries-without-end
+            `bus_follow_failed` log for the bus's answer, and the stream Job's last run (`kubectl get jobs -l
+            app.kubernetes.io/component=nats-stream`). Runbook:
+            docs/runbooks/RUNBOOK-oncall.md#a-subscriber-retries-without-end
 
-      # An event past the claim-check size is refused before anything is sent, so nothing downstream sees it. Labelled
-      # by topic, so a series is born at its first refusal: the second arm reads a series present now and absent an
-      # hour ago as that refusal.
+      # The counter is labelled by topic, so a series is born at its first refusal.
       - alert: BusPublishRefused
         expr: (sum by (lance_bus_topic) (increase(bus_publish_refused_total[1h])) > 0) or (sum by (lance_bus_topic) (bus_publish_refused_total unless bus_publish_refused_total offset 1h) > 0)
         labels:
@@ -728,8 +603,6 @@ groups:
             publish was refused before anything was sent: no subscriber hears of it. Read the publisher's
             `lineage_publish_failed` or `control_publish_failed` log, whose error gives the event's size.
 
-      # Every blocking call a door makes runs on the serving loop's thread pool (`lakehouse.service_app.thread_pool`). Calls
-      # waiting for a thread mean every thread is held: requests queue, and latency rises with no error.
       - alert: RequestThreadPoolExhausted
         expr: max by (service_name) (threadpool_waiting) > 0
         for: 5m
@@ -744,14 +617,8 @@ groups:
             OpenFGA, the secret store) answers slowly, or the service needs more replicas.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#a-service-answers-5xx-or-slowly
 
-      # [[LH-574]] The object store under every Lance read and write, as Lance's own client sees it. pylance 13.0.0's
-      # `lance.otel` bridge (`lakehouse.lance_metrics`, exported by the catalog and maintenance) counts each request on
-      # `lance_object_store_requests_total`, each answer a retry may clear (5xx, 429, 408) on
-      # `lance_object_store_retryable_responses_total` and each throttling answer (429, 503) on
-      # `lance_object_store_throttle_total`, each labelled with its `service_name`. The last two are created at the first
-      # such answer, so a healthy estate holds neither series. Lance backs off and retries both inside its store bounds
-      # (`LANCE_STORE_*`, `MAINTENANCE_STORE_*`), so a degrading store slows writes and passes long before one fails:
-      # these are the signal before `HttpServerErrorRatioHigh`. The 15m `for` rides out a burst.
+      # Exported by pylance's `lance.otel`. The throttle and retryable series appear at the first such answer, so a healthy
+      # estate holds neither.
       - alert: LanceObjectStoreThrottled
         expr: sum by (service_name) (rate(lance_object_store_throttle_total[5m])) > 0
         for: 15m
@@ -782,17 +649,13 @@ groups:
 
   - name: lance-maintenance
     rules:
-      # [[LH-559]] The worker's write-event lane settles each commit announcement itself and counts how
-      # (`maintenance.arrivals.settled`, every outcome's series created at 0 when the worker starts): `ended` is an
-      # announcement no delivery could settle, for which no pass was held, and a sustained `retried` is a lane that cannot
-      # reach what it needs. An announcement is a hint the table's recheck backs up, so both are warnings.
       - alert: MaintenanceArrivalLaneEndingEvents
         expr: sum(increase(maintenance_arrivals_settled_total{lance_maintenance_outcome="ended"}[10m])) > 0
         labels:
           severity: warning
           service: maintenance
         annotations:
-          summary: "Maintenance ended commit announcements unhandled — their tables wait for their next pass"
+          summary: "Maintenance ended commit announcements unhandled: their tables wait for their next pass"
           description: >-
             The worker's write-event lane could not settle a commit announcement on any of its deliveries and ended
             it, so no pass was held for the commit; the table's next scheduled pass, within
@@ -816,19 +679,8 @@ groups:
             `maintenance_arrival_retried` log for the error. Runbook:
             docs/runbooks/RUNBOOK-oncall.md#a-subscriber-retries-without-end
 
-      # The drift report decides whether the purge may run at all and is the estate's answer to "is the
-      # storage state understood". It reached a log line and nothing else until `maintenance.drift.items`
-      # landed, so nothing here could name it.
-      #
-      # THE DELTA IS THE INCIDENT, not the level: this estate carries a KNOWN backlog — 989 orphaned trash records measured 2026-09-20, residue
-      # from warehouse deletes that predate the fix clearing them — and a `> 0` on the level would fire
-      # on the first tick after deploy and stay firing on something no on-call window can clear. That is
-      # how an alert becomes one people route to a muted channel. Drift that appeared TODAY is a
-      # different claim: something started producing it.
-      #
-      # No `lance_maintenance_category` in the expr on purpose. A per-category rule is a hand-kept list, and the drift
-      # categories are exactly the thing that grows — `orphaned_trash` itself was added the same day.
-      # The label rides the firing series, so the alert still says WHICH category moved.
+      # Reads the rise and not the level: an estate may carry old drift nobody on call can clear, and the alert would never
+      # stop firing.
       - alert: MaintenanceDriftRising
         expr: delta(maintenance_drift_items[2h]) > 0
         for: 30m
@@ -836,21 +688,18 @@ groups:
           severity: warning
           service: maintenance
         annotations:
-          summary: "A reconcile drift category grew in the last two hours — {{ $labels.lance_maintenance_category }}"
+          summary: "A reconcile drift category grew in the last two hours: {{ $labels.lance_maintenance_category }}"
           description: >-
-            The drift report (the hourly audit's, and the daily scan's, which adds the storage walk's two categories) is finding MORE of this drift category than it did two hours ago.
-            Each category names a different disagreement between the registry, OpenFGA and object
-            storage, and a rising one means something is producing it now rather than leaving residue
-            from before. A gating category also blocks the expired-trash purge, so reclamation stops
-            until it clears. Find the named objects in the `reconcile_drift` log line for the
-            matching category; `orphaned_trash` and the other non-gating categories are counted and
-            reported but never block the purge.
+            The drift report (the hourly audit's, and the daily scan's, which adds the storage walk's two categories)
+            finds more of this category than it did two hours ago. Each category names a different disagreement between
+            the registry, OpenFGA and object storage, and a rising one means something is producing it now rather than
+            leaving residue from before. A gating category also blocks the expired-trash purge, so reclamation stops
+            until it clears. Find the named objects in the `reconcile_drift` log line for the matching category;
+            `orphaned_trash` and the other non-gating categories are counted and reported but never block the purge.
             Runbook: docs/runbooks/RUNBOOK-oncall.md#alerts-by-name
 
-      # A failing dataset's pass is retried every `maintenance.queue.retrySeconds` (15 minutes) and counted once each
-      # time, so the 1h window holds four, and a narrower one would drop to 0 between retries and reset the `for:`. The
-      # counter is labelled by error class, an open set, so a class's series is born at its first failure, which an
-      # increase reads as nothing: the second arm reads a series present now and absent an hour ago as that failure.
+      # The window must stay wider than `maintenance.queue.retrySeconds` (15 minutes), or it drops to 0 between retries and
+      # resets the `for:`. The counter is labelled by error class, an open set.
       - alert: MaintenanceDatasetsFailing
         expr: (sum(increase(maintenance_datasets_failed_total[1h])) > 0) or (sum(maintenance_datasets_failed_total unless maintenance_datasets_failed_total offset 1h) > 0)
         for: 1h
@@ -865,11 +714,6 @@ groups:
             indefinitely. Break down by error.type; the per-dataset URI is on the trace span and in the
             maintenance_dataset_outcome log line, deliberately not on the metric (unbounded cardinality).
 
-      # The worker's heartbeat is the hourly audit (`maintenance.queue.auditSchedule`): a NATS message schedule puts it
-      # on the work queue once an hour whatever the replica count, and one worker runs it. Its stopping is silent by
-      # construction: nothing raises, the schedule simply never reaches a worker that completes it. A 2h window over
-      # the hourly audit, so one slow audit does not page. The series exists from a worker's start at 0
-      # (`create_task_series`), so a flat zero is a worker that runs and completes no audit.
       - alert: MaintenanceAuditNotCompleting
         expr: sum(increase(maintenance_tasks_completed_total{lance_maintenance_kind="audit"}[2h])) == 0
         for: 30m
@@ -884,10 +728,7 @@ groups:
             longer reaches a worker, or every audit fails or overruns: compare maintenance_tasks_ended_total and
             maintenance_passes_overran_total where lance_maintenance_kind is audit, and read the maintenance_task_retried log lines.
 
-      # ABSENT IS NOT ZERO. A worker that has died, or whose export broke, emits no maintenance_tasks_completed_total
-      # at all, and the `== 0` above cannot fire over a vector that does not exist. Bare `absent()` in its own rule:
-      # GreptimeDB answers HTTP 500 to the composite form. The series exists from a worker's start, so the `for:` is
-      # the export's own lag.
+      # With no worker the series is gone, and the `== 0` above cannot fire on a series that does not exist.
       - alert: MaintenanceTaskMetricsMissing
         expr: absent(maintenance_tasks_completed_total)
         for: 15m
@@ -901,9 +742,6 @@ groups:
             broken: nothing passes a table, releases a drop or audits the estate, and nothing else in this file can
             tell you.
 
-      # The daily scan (`maintenance.queue.scanSchedule`): the drift report with the storage walk, and the expired-trash
-      # purge, which acts only on its own scan's report. A 26h window over the daily schedule, so one late scan does
-      # not page.
       - alert: MaintenanceScanNotCompleting
         expr: sum(increase(maintenance_tasks_completed_total{lance_maintenance_kind="scan"}[26h])) == 0
         for: 1h
@@ -917,7 +755,6 @@ groups:
             Either its schedule no longer reaches a worker, or the scan fails or overruns every time: compare
             maintenance_tasks_ended_total and maintenance_passes_overran_total where lance_maintenance_kind is scan.
 
-      # A task a worker ended: it failed, or outlived its worker, on every delivery. No `for:`: an end is final.
       - alert: MaintenanceTasksEnded
         expr: sum by (lance_maintenance_kind) (increase(maintenance_tasks_ended_total[1h])) > 0
         labels:
@@ -930,10 +767,6 @@ groups:
             deliveries, and a worker ended it. The maintenance_task_ended ERROR line names the subject and the last error; kind unreadable is a
             message no task parses. Its next try is held `maintenance.queue.recheckHours` out, unless a commit queues it sooner.
 
-      # A task running past its bound (`maintenance.queue.maxPassSeconds`; the audit's, the scan's and an orphan check's
-      # own are `maintenance.queue.auditMaxSeconds`, `.scanMaxSeconds` and `maintenance.orphanCheck.maxSeconds`). It keeps
-      # its task until twice that, when its replica exits and the task is delivered again,
-      # so until then this count is the only sign.
       - alert: MaintenancePassesOverran
         expr: sum by (lance_maintenance_kind) (increase(maintenance_passes_overran_total[1h])) > 0
         labels:
@@ -949,11 +782,7 @@ groups:
             maintenance_task_overran ERROR line names its subject and how long it had run; while it runs, no later
             commit's pass of its table can start.
 
-      # The queue as the worker samples it every 15 s (`maintenance.services.queue_sampler.sample_queue`). The gauge's
-      # instrument is `maintenance.queue.oldest` with unit `s`, which the exporter appends, as for
-      # `catalog_events_owed_oldest_age_seconds` above. Every replica samples the same streams, so `max` reads one value. MAINTENANCE_TASKS drops a message at its
-      # 24 h max age (`chart/templates/nats-stream-job.yaml`) with no consumer told, so a task waiting 6 h is the warning
-      # while 18 h are left to act.
+      # Every replica samples the same streams, so `max` reads one value.
       - alert: MaintenanceTaskAging
         expr: max by (lance_maintenance_stream) (maintenance_queue_oldest_seconds{lance_maintenance_stream="MAINTENANCE_TASKS"}) > 21600
         for: 30m
@@ -969,12 +798,8 @@ groups:
             delivered again and again), maintenance_passes_overran_total (a pass holding its replica), and whether any worker replica runs and
             is ready (maintenance_tasks_completed_total).
 
-      # Tasks wait and no worker holds one: the durable has messages it has not delivered (`maintenance.queue.waiting`) and
-      # awaits no acknowledgement (`maintenance.queue.ack_pending`), sampled every 15 s. A worker between two tasks reads
-      # so for milliseconds; ten minutes of it is a fleet that pulls nothing, as when no replica is ready (its signing key
-      # unresolved) or its task loop no longer asks. A long pass keeps ack_pending at 1 or more, so tasks waiting behind
-      # it stay quiet here and are MaintenancePassesOverran's and MaintenanceTaskAging's. A fleet that is gone samples
-      # nothing, which is MaintenanceTaskMetricsMissing's.
+      # Tasks waiting behind a long pass stay quiet here, since the pass holds ack_pending at 1: MaintenancePassesOverran and
+      # MaintenanceTaskAging cover them.
       - alert: MaintenanceQueueStalled
         expr: (max(maintenance_queue_waiting{lance_maintenance_consumer="maintenance-worker"}) > 0) and (max(maintenance_queue_ack_pending{lance_maintenance_consumer="maintenance-worker"}) == 0)
         for: 10m
@@ -990,9 +815,6 @@ groups:
             no task), and read their maintenance_bind_failed and maintenance_bus_unanswered WARNING lines;
             maintenance_tasks_wait_seconds_bucket shows how long tasks waited before this.
 
-      # A store event the worker ended (its handling refused on every delivery, or outlived its worker every time) or could
-      # not read: its table's overwrite check waits for the daily recheck. Every outcome's series is created at 0 when a
-      # worker starts, so the first end is an increase. No `for:`: an end is final.
       - alert: MaintenanceStoreEventsEnded
         expr: sum by (lance_maintenance_outcome) (increase(maintenance_store_events_settled_total{lance_maintenance_outcome=~"ended|unreadable"}[1h])) > 0
         labels:
@@ -1007,8 +829,7 @@ groups:
             instead of after the write. The maintenance_store_event_ended and maintenance_store_event_unreadable ERROR lines
             name the subject and the error.
 
-      # Delivery of store events stops when the durable's deliveries awaiting an ack reach its `max_ack_pending` (1000,
-      # `chart/templates/nats-stream-job.yaml`): 900 is 90 % of it.
+      # 900 is 90 % of the consumer's `max_ack_pending` (`lance.busConsumers` in the chart); move the two together.
       - alert: MaintenanceStoreEventsStuck
         expr: max by (lance_maintenance_consumer) (maintenance_queue_ack_pending{lance_maintenance_consumer="maintenance-store-events"}) >= 900
         for: 15m
@@ -1025,11 +846,7 @@ groups:
             is STORE_EVENTS, and the
             maintenance_store_event_retried WARNING lines.
 
-      # A governed bucket the hourly audit found configured with no store event for its writes
-      # (`maintenance.services.bucket_events`): a file overwritten in place there is found only at its table's daily
-      # recheck. The audit counts each bucket once per run on `maintenance_store_event_buckets_checked_total` by
-      # outcome, a counter that sums across replicas and stops rising once the buckets are fixed; 2h spans two audits, so
-      # a bucket the catalog just made waits one for its store's operator to configure it.
+      # The hourly audit counts each bucket once a run. 2h spans two audits.
       - alert: MaintenanceBucketWithoutStoreEvents
         expr: sum(increase(maintenance_store_event_buckets_checked_total{lance_maintenance_outcome="without"}[2h])) > 0
         labels:
@@ -1044,9 +861,6 @@ groups:
             WARNING line names each bucket; configure it to deliver every object write to the bus subject store.events
             (`objectStore.events` in the chart's values).
 
-      # A governed bucket the store would not answer about: the read was refused (measured: a canned policy without
-      # s3:GetBucketNotification answers 403 for every bucket) or failed, so whether it sends its events is unknown,
-      # and an estate where every read is refused would otherwise report nothing missing.
       - alert: MaintenanceBucketStoreEventsUnknown
         expr: sum(increase(maintenance_store_event_buckets_checked_total{lance_maintenance_outcome="unknown"}[2h])) > 0
         labels:
@@ -1061,10 +875,6 @@ groups:
             names each bucket and the error; grant maintenance's store identity s3:GetBucketNotification on the bucket,
             or restore the store.
 
-      # A fired schedule the queue refused or did not answer is given back and moved again within its retry's bound (15 s
-      # at first, `redelivery_delay`), so one refusal
-      # heals; a refusal standing an hour is a table whose time never comes. Its series is created at 0 when a worker
-      # starts.
       - alert: MaintenanceSchedulesNotQueued
         expr: sum(increase(maintenance_schedules_not_queued_total[1h])) > 0
         for: 1h
@@ -1079,10 +889,7 @@ groups:
             names the subject and the bus's answer; check that MAINTENANCE_TASKS exists as the chart's stream Job declares
             it (`nats stream info MAINTENANCE_TASKS` as the monitor user).
 
-      # `SUPPORTED` is a whitelist, so a pylance upgrade that introduces a legitimate new manifest flag
-      # makes a pass refuse datasets it used to maintain — and refusals are NOT errors, so nothing
-      # else in this file would fire. Measured 2026-08-16: 17 refused datasets were exactly the ones
-      # that needed compaction, and the estate looked healthy throughout.
+      # A refused dataset is not counted as an error, so no other rule fires for it.
       - alert: MaintenanceRefusalsRising
         expr: sum(increase(maintenance_datasets_refused_total[1h])) > sum(increase(maintenance_datasets_swept_total[1h])) / 2
         for: 1h
@@ -1096,11 +903,8 @@ groups:
             running without reclaiming. Usually a pylance upgrade introducing a flag the guard does not
             know. Check the refusal reasons in the maintenance_dataset_outcome log line.
 
-      # One mixed table is an incident the ratio rule above cannot see (45.3-46.5% of every sweep is refused,
-      # measured 2026-09-24). No `for:`: the flag cannot be removed, so waiting buys nothing. The window sets how
-      # long the alert HOLDS between counts: a refused table is passed again only at its recheck
-      # (`maintenance.queue.recheckHours`, a day) or its next commit, so the window spans a recheck; a policy-skipped
-      # table is never opened, so it is not counted.
+      # A refused table is passed again, and counted again, only at its recheck (`maintenance.queue.recheckHours`, a day) or
+      # its next commit. The 25h windows here and below span a recheck, so the alert holds between counts.
       - alert: LanceMixedDataFileVersions
         expr: sum(increase(maintenance_datasets_mixed_file_versions_total[25h])) > 0
         labels:
@@ -1116,10 +920,7 @@ groups:
             indices. Find the table in the maintenance_dataset_outcome records where
             mixed_data_file_versions is true, and the writer that appended at another data_storage_version.
 
-      # A file a commit added, replaced in place ([[LH-419]]): readers are served bytes no commit wrote. No `for:`: a page
-      # delayed is a noncurrent version nearer its expiry. The table's pass counts the file each time it runs, the one its
-      # store event holds and then its recheck a day later, so the window is 25h: the page stands until a day's passes
-      # find the file restored.
+      # No `for:`: the noncurrent object version that restores the file expires.
       - alert: CommittedFileOverwritten
         expr: sum(increase(maintenance_files_overwritten_total[25h])) > 0
         labels:
@@ -1134,8 +935,6 @@ groups:
             noncurrent object version, which a platform store keeps for this, and find the writer in the store's
             access log.
 
-      # A commit whose added files the catalog could not record ([[LH-419]]): no pass reads them, so an overwrite
-      # of them would go unseen. The table still serves what was committed, so this warns rather than pages critical.
       - alert: CommittedFilesUnrecorded
         expr: sum(increase(catalog_committed_files_unrecorded_total[1h])) > 0
         labels:
@@ -1145,15 +944,10 @@ groups:
           summary: "A commit's files were not recorded, so maintenance never checks them"
           description: >-
             A write Lance commits in one call (the create door's write, an unkeyed /insert) landed a version whose
-            added files the catalog could not record on its control root, so maintenance never reads them again and an
+            added files the catalog could not record in its database, so maintenance never reads them again and an
             overwrite of them goes unseen. The committed_files_unrecorded ERROR log names the location, the version and
-            the store's error.
+            the error.
 
-      # One table the catalog keeps refusing, which the ratio rule cannot see: an
-      # id that holds no tuples is answered 403 at the vend door on every pass. Counted by what refused it, a closed
-      # set whose series exist at 0 from a worker's start, so the first parked pass is an increase. A refused table is
-      # passed again at its recheck (a day) or its next commit, so the 25h window holds the alert from one refused pass
-      # to the next. The counter names no table; the pass's log line does.
       - alert: MaintenanceTableParked
         expr: sum by (lance_maintenance_refused_by) (increase(maintenance_tables_parked_total[25h])) > 0
         labels:
@@ -1168,9 +962,6 @@ groups:
             table_not_governed is a 404. Grant the id, or fix the stamp or the location. The
             maintenance_vend_denied and maintenance_table_not_governed WARNING lines name the dataset.
 
-      # A stream or a durable consumer the worker's sampler asks the bus about and gets no answer for
-      # (`maintenance.queue.unsampled`, at 0 from the first sample): the chart's stream Job declares each, so one it did
-      # not converge is unanswered on every sample, while that stream's gauges stand still or do not exist.
       - alert: MaintenanceQueueUnsampled
         expr: (sum by (lance_maintenance_stream) (increase(maintenance_queue_unsampled_total{lance_maintenance_stream!=""}[10m])) > 0) or (sum by (lance_maintenance_consumer) (increase(maintenance_queue_unsampled_total{lance_maintenance_consumer!=""}[10m])) > 0)
         for: 15m
@@ -1185,8 +976,6 @@ groups:
             down. The queue alerts read gauges this leaves unset. Read the worker's `maintenance_queue_unsampled`
             WARNING line for the bus's answer, and the stream Job's last run.
 
-      # A declared base path sanctioned by nothing: a writer planted it, and it protects no table. The series exists at
-      # 0 from a table's first pass. The table's pass counts it each time it runs, so the window spans a recheck.
       - alert: MaintenanceBasesUnrecorded
         expr: sum(increase(maintenance_bases_unrecorded_total[25h])) > 0
         labels:
@@ -1200,8 +989,20 @@ groups:
             names is maintained as usual. Read the `maintenance_unrecorded_base` log for the table and the path, and
             find the writer.
 
-      # An expired trash record the purge would not reclaim: still registered, outside the maintained estate, a control
-      # prefix, or a grant it could not revoke. Counted on every scan including zero; a dry run's are its own series.
+      # Each pass of such a table counts its fragments again, so the alert stands while passes keep finding them.
+      - alert: MaintenanceBaseFragmentsHoldingDeletedRows
+        expr: sum(increase(maintenance_base_fragments_holding_deleted_rows_total[25h])) > 0
+        labels:
+          severity: warning
+          service: maintenance
+        annotations:
+          summary: "A table on a data base holds deleted rows whose bytes nothing removes"
+          description: >-
+            A table's pass found fragments on a data base that hold rows a delete marked deleted. Their bytes stay: no
+            compaction can rewrite a fragment on its base, and the compaction gate refuses such a table, so an erasure keeps
+            naming those rows. Read `base_fragments_holding_deleted_rows` in the `maintenance_dataset_outcome` log for the
+            table. To be rid of the bytes, write its live rows to a new table and drop this one.
+
       - alert: MaintenanceTrashPurgeRefused
         expr: sum by (lance_maintenance_kind) (increase(maintenance_trash_purge_refused_total{lance_maintenance_dry_run="false"}[26h])) > 0
         labels:
@@ -1214,9 +1015,6 @@ groups:
             still registered, lies outside the maintained estate or under a control prefix, or its grants could not be
             revoked. Their bytes stay until it clears. Read the `trash_purge_refused` log for each record and its reason.
 
-      # Files above a table's listing floor, which Lance's own cleanup cannot list, past their grace and left because the
-      # catalog withheld the table's vend ([[LH-642]]), and checks that could not finish. Every outcome's series exists at
-      # 0 from a worker's start; a file within its grace counts nowhere, since the next check deletes it once aged.
       - alert: MaintenanceOrphansStranded
         expr: sum(increase(maintenance_orphans_stranded_total[25h])) > 0
         labels:
@@ -1242,32 +1040,11 @@ groups:
             files or versions failed. Those tables' unreferenced files are not found until a check completes. Read the
             `maintenance_orphan_check` log for the table and the error.
 
-  # ==================================================================================================
-  # THE HTTP PLANE — fourteen apps emitted RED metrics and not one rule read them.
-  #
-  # `grep 'http_server\|ingest_\|flows_\|gateway\|compute_\|controlplane' rules.yml` returned ZERO at
-  # HEAD on 2026-08-26. Every app emits `http.server.*` automatically (`opentelemetry-instrument` wires the
-  # FastAPI instrumentor), the chart provisions a Perses "Fleet — RED" dashboard from those very
-  # series, and nothing turned any of it into a page. Eight of fourteen apps had no group at all —
-  # including the gateway and every app a browser talks to.
-  #
-  # The concrete scenario, and it is not hypothetical: the catalog starts answering 500 on every
-  # `POST /v1/table/{id}/describe`. The only rule in `lance-catalog` counts 429s on Arrow-IPC WRITES,
-  # which stays at zero throughout. A catalog failing 100% of reads pages nobody.
-  #
-  # THE SERIES ARE OPENTELEMETRY'S STABLE HTTP CONVENTIONS', which the chart opts every service into
-  # (`OTEL_SEMCONV_STABILITY_OPT_IN=http`, `lance.otelEnv`): `http.server.request.duration` in seconds, so
-  # `http_server_request_duration_seconds_*` once the OTLP->Prometheus exporter appends the unit, labelled
-  # `http_route` (the templated path) and `http_response_status_code`. Measured on
-  # opentelemetry-instrumentation-fastapi 0.66b2, 2026-11-16: without the opt-in the instrumentor emits
-  # `http.server.duration` in milliseconds under `http.target` and `http.status_code`, and these rules select nothing.
+  # These series exist only with `OTEL_SEMCONV_STABILITY_OPT_IN=http`, which the chart sets (`lance.otelEnv`). Without it
+  # opentelemetry-instrumentation-fastapi 0.66b2 emits `http.server.duration` in milliseconds and these rules match nothing.
   - name: lance-http
     rules:
 
-      # THE LOAD-BEARING ONE. A ratio, not a count: absolute 5xx tells you nothing without traffic,
-      # and a service that serves ten requests an hour would never cross a count threshold however
-      # broken it is. `service_name` is the instrumentor's own label (verified live: the catalog and
-      # maintenance report it).
       - alert: HttpServerErrorRatioHigh
         expr: sum by (service_name) (rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m])) / sum by (service_name) (rate(http_server_request_duration_seconds_count[5m])) > 0.05
         for: 10m
@@ -1277,25 +1054,11 @@ groups:
         annotations:
           summary: "More than 5% of one service's HTTP responses are 5xx"
           description: >-
-            A service is failing its own requests. This is the estate's only fleet-wide failure
-            signal — before it existed, a service could 500 on every read and no rule anywhere
-            noticed. Split by `service_name` to find which. Runbook:
+            A service is failing its own requests. Split by `service_name` to find which. Runbook:
             docs/runbooks/RUNBOOK-oncall.md#a-service-answers-5xx-or-slowly
 
-      # LATENCY, and the threshold is deliberately far above the observed estate rather than tuned to
-      # it. Measured over a 10m window on 2026-08-26: one service's p95 at 500ms. A latency rule that cries wolf is
-      # one people mute, and a muted rule is worse than none.
-      #
-      # THE THRESHOLD IS A BUCKET BOUNDARY BELOW THE LAST. The instrument's boundaries end at 10 s (0.005 ... 5, 7.5,
-      # 10), and `histogram_quantile` answers the highest finite boundary for any quantile that falls in the `+Inf`
-      # bucket: no p95 reads above 10, so a threshold at or past it can never be crossed. 5 s is a boundary with two
-      # above it.
-      #
-      # `histogram_quantile` over the bucket series is supported by GreptimeDB — verified by running
-      # this exact expression against the live store, because promtool accepting it proves nothing
-      # about the engine that evaluates it.
-      # Maintenance is held to it like any service: its work runs on its work queue (ADR 0198 §2), never inside a
-      # request, so its doors (the write-event lane's delivery, the probes) answer as quickly as the rest.
+      # Keep the threshold below 10: the instrument's last finite bucket is 10 s, and `histogram_quantile` never answers more
+      # than that.
       - alert: HttpServerLatencyHigh
         expr: histogram_quantile(0.95, sum by (service_name, le) (rate(http_server_request_duration_seconds_bucket[10m]))) > 5
         for: 15m
@@ -1305,14 +1068,10 @@ groups:
         annotations:
           summary: "One service's p95 HTTP latency is above 5s"
           description: >-
-            Sustained p95 over 5 seconds means requests are queueing behind something — a blocking
-            call on the event loop, an exhausted threadpool, or an upstream that stopped answering.
-            Runbook: docs/runbooks/RUNBOOK-oncall.md#a-service-answers-5xx-or-slowly
+            Sustained p95 over 5 seconds means requests are queueing behind something: a blocking call on the event
+            loop, an exhausted threadpool, or an upstream that stopped answering. Runbook:
+            docs/runbooks/RUNBOOK-oncall.md#a-service-answers-5xx-or-slowly
 
-      # The watcher's watcher. Both rules above evaluate over an empty vector and go quiet if the
-      # instrumentor stops exporting — indistinguishable from an estate serving no errors. Bare
-      # `absent()` in its own rule, never as an operand of a set operator: GreptimeDB refuses the
-      # composite form outright (HTTP 500).
       - alert: HttpServerMetricsMissing
         expr: absent(http_server_request_duration_seconds_count)
         for: 15m

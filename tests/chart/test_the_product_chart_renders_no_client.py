@@ -1,21 +1,7 @@
-"""The product chart renders no client of the lakehouse: deleting every client changes nothing in it (XC-175).
+"""Nothing the product chart renders names a client of the lakehouse; the console is the lakehouse's own.
 
-rask's annotator (XC-167, ADR 0171), its media plane, viewer and search (XC-180), and flows (XC-179) are clients of the
-lakehouse, as Label Studio or a user's own service would be, and so are the web zones (XC-181), the bring-your-own
-engine and its companions (ADR 0189): the Ray engine, compute, Kueue, the compaction job and the model-download token
-a runner uses, and the notifications inbox, retired with the SMTP relay its email channel sent to ([[XC-195]]). The
-console is no client: it is the lakehouse's own UI, which the product chart renders. So nothing the product chart
-renders names a client: no workload, ServiceAccount, route, state-store scope,
-bus user, store user, OpenFGA subject, secret-store role, session or sign-in secret, scrape job, alert
-or network policy admitting one by label.
-
-Read from the render in the three overlays that ship: the default values, the deployed estate (`values-local.yaml`)
-and production. A client is granted its roles at the catalog's access doors as its own identity ([[LH-563]]), so no
-value of the chart admits one to the authorization store.
-Every string a rendered object holds, its keys included, is searched, so a client's name in a ConfigMap's
-script or a policy document fails as surely as one in a Deployment. What the gate cannot read is stated: an object a
-template renders only behind a switch none of these overlays turns on, and NOTES.txt, which an install prints and
-`helm template` does not render.
+Every string of every rendered object is searched, keys included. An object behind a switch none of the overlays turns on,
+and NOTES.txt, are not seen.
 """
 
 import re
@@ -38,9 +24,8 @@ _OVERLAYS: dict[str, tuple[str, ...]] = {
     "prod": PROD_ARGS,
 }
 
-#: client -> what names it in a rendered string. `search` alone is Postgres's `search_path` and `compute` alone a verb, so
-#: the media plane and compute are matched by their own objects, identities and routes; `ray` is matched as a word, so
-#: an `array` is not the engine.
+#: What names each client in a rendered string. `search` and `compute` alone also occur in names that are no client's
+#: (`search_path`), so those two are matched by their own objects, identities and routes.
 _CLIENTS: dict[str, re.Pattern[str]] = {
     "annotator": re.compile(r"annotator|-assist"),
     "media": re.compile(r"viewer|rask-search|sa-search|media-s3|media-corpus|/api/explorer|corpus", re.IGNORECASE),
@@ -51,9 +36,7 @@ _CLIENTS: dict[str, re.Pattern[str]] = {
     "kueue": re.compile(r"kueue", re.IGNORECASE),
     "table-maintenance": re.compile(r"table-maintenance", re.IGNORECASE),
     "hf": re.compile(r"hf[-_]?token|hugging\s*face", re.IGNORECASE),
-    # NATS's reply subjects are `_INBOX.>`, which every bus user subscribes to; the inbox client is any other `inbox`. S3's
-    # `s3:GetBucketNotification`, which maintenance's store policy grants to read a bucket's event configuration, is the
-    # store's action, not the client.
+    # NATS's reply subjects (`_INBOX.>`) and the S3 action `s3:GetBucketNotification` are no client's.
     "notifications": re.compile(r"(?<!GetBucket)notification|(?<![_a-z])inbox|mailpit", re.IGNORECASE),
 }
 

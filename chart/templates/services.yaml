@@ -17,7 +17,7 @@ spec:
       labels:
         {{- include "lance.labels" . | nindent 8 }}
         app.kubernetes.io/component: catalog
-        lance.dev/logs: otlp # ships logs via the OTel SDK (OTLP), so a platform collector can drop the file-tailed copy
+        lance.dev/logs: otlp # the logs already leave over OTLP, so a collector that tails files can skip this pod
     spec:
       terminationGracePeriodSeconds: {{ include "lance.deadlineGrace" (list . .Values.catalog.requestDeadlineSeconds) }}
       {{- if .Values.podDisruptionBudget.enabled }}
@@ -60,6 +60,7 @@ spec:
             - "--host=0.0.0.0"
             - "--port={{ .Values.services.catalog.port }}"
             {{- include "rask.shutdownArg" (list . (include "lance.deadlineGrace" (list . .Values.catalog.requestDeadlineSeconds) | int)) | nindent 12 }}
+            {{- include "rask.headerLimitArgs" . | nindent 12 }}
             {{- include "rask.proxyHeaderArgs" . | nindent 12 }}
           ports:
             - { name: http, containerPort: {{ .Values.services.catalog.port }} }
@@ -72,35 +73,39 @@ spec:
             {{- include "lance.otelEnv" (list $root "catalog") | nindent 12 }}
             {{- end }}
             - { name: LANCE_REST_DOCS, value: {{ $root.Values.docs.enabled | quote }} }
-            - { name: LANCE_MAINTENANCE_READ_ONLY, value: {{ required "readOnlyWindow is unset — upgrade with --reset-then-reuse-values, not --reuse-values" $root.Values.readOnlyWindow | quote }} }
+            - { name: LANCE_MAINTENANCE_READ_ONLY, value: {{ required "readOnlyWindow is unset: upgrade with --reset-then-reuse-values, not --reuse-values" $root.Values.readOnlyWindow | quote }} }
             - { name: LANCE_REST_IMPL, value: "dir" }
             - { name: LANCE_REST_ROOT, value: "s3://{{ .Values.objectStore.bucket }}" }
             - { name: LANCE_PUBLIC_PATH_PREFIX, value: {{ include "rask.catalogPublicPrefix" . | quote }} }
             - { name: LANCE_EXTERNAL_BLOB_BASES, value: {{ include "lance.externalBlobBases" . | quote }} }
             - { name: LANCE_MAX_BODY_BYTES, value: {{ .Values.catalog.maxBodyBytes | int64 | quote }} }
-            - { name: LANCE_MAX_JSON_BODY_BYTES, value: {{ required "catalog.maxJsonBodyBytes is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.maxJsonBodyBytes | int64 | quote }} }
+            - { name: LANCE_MAX_JSON_BODY_BYTES, value: {{ required "catalog.maxJsonBodyBytes is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.maxJsonBodyBytes | int64 | quote }} }
             - { name: LANCE_REQUEST_DEADLINE_SECONDS, value: {{ .Values.catalog.requestDeadlineSeconds | quote }} }
+            - { name: LANCE_STORE_CONNECT_TIMEOUT_S, value: {{ required "catalog.store.connectTimeoutSeconds is required" .Values.catalog.store.connectTimeoutSeconds | quote }} }
+            - { name: LANCE_STORE_REQUEST_TIMEOUT_S, value: {{ required "catalog.store.requestTimeoutSeconds is required" .Values.catalog.store.requestTimeoutSeconds | quote }} }
+            - { name: LANCE_DATA_STORE_REQUEST_TIMEOUT_S, value: {{ required "catalog.store.dataRequestTimeoutSeconds is required" .Values.catalog.store.dataRequestTimeoutSeconds | quote }} }
+            - { name: LANCE_QUERY_MAX_RESPONSE_MB, value: {{ required "catalog.queryMaxResponseMb is required" .Values.catalog.queryMaxResponseMb | int | quote }} }
+            - { name: LANCE_METADATA_CACHE_MB, value: {{ required "catalog.lanceCache.metadataMb is required" .Values.catalog.lanceCache.metadataMb | int | quote }} }
+            - { name: LANCE_INDEX_CACHE_MB, value: {{ required "catalog.lanceCache.indexMb is required" .Values.catalog.lanceCache.indexMb | int | quote }} }
             - { name: LANCE_PROBES_PORT, value: {{ .Values.services.catalog.probesPort | quote }} }
-            {{- $writes := hasKey .Values.catalog "maxConcurrentWrites" | ternary .Values.catalog.maxConcurrentWrites 16 | int }}
-            {{- /* 4 = catalog.core.config.COMMIT_TURN_THREAD_WAITERS, the threads that may wait for a commit turn; tests/chart holds the two equal. */}}
+            {{- $writes := hasKey .Values.catalog "maxConcurrentWrites" | ternary .Values.catalog.maxConcurrentWrites 8 | int }}
+            {{- /* 4 = catalog.core.config.COMMIT_TURN_THREAD_WAITERS */}}
             {{- if or (lt $writes 1) (ge (add $writes 4) (.Values.services.catalog.requestThreads | int)) }}
             {{- fail "catalog.maxConcurrentWrites must be at least 1, and it plus the 4 threads that may wait for a commit turn must stay below services.catalog.requestThreads: each admitted write holds a request thread while it commits, so writers would hold every thread and reads wait" }}
             {{- end }}
             - { name: LANCE_REQUEST_THREADS, value: {{ .Values.services.catalog.requestThreads | quote }} }
             - { name: LANCE_MAX_CONCURRENT_WRITES, value: {{ $writes | quote }} }
-            - { name: LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES, value: {{ required "catalog.commitFeed.maxConcurrentPages is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.commitFeed.maxConcurrentPages | int | quote }} }
-            - { name: LANCE_COMMIT_FEED_VERDICTS_KEPT, value: {{ required "catalog.commitFeed.verdictsKept is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.commitFeed.verdictsKept | int | quote }} }
+            - { name: LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES, value: {{ required "catalog.commitFeed.maxConcurrentPages is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.commitFeed.maxConcurrentPages | int | quote }} }
+            - { name: LANCE_COMMIT_FEED_VERDICTS_KEPT, value: {{ required "catalog.commitFeed.verdictsKept is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.commitFeed.verdictsKept | int | quote }} }
             - { name: LANCE_TRASH_GRACE_DAYS, value: {{ hasKey .Values.catalog "trashGraceDays" | ternary .Values.catalog.trashGraceDays 7 | quote }} }
 
-            {{- /* A client's bucket on the development store is reserved too: a warehouse over it would hand its tables to the client's own store identity. */}}
+            {{- /* A client's bucket is reserved because the client's own store identity could read any table a warehouse put there. */}}
             - { name: LANCE_RESERVED_BUCKETS, value: {{ join "," (compact (concat (splitList "," (include "lance.platformBuckets" .)) (include "lance.storeClients" . | fromJson).buckets)) | quote }} }
             - { name: LANCE_MULTIBASE_DATA_BASES, value: {{ .Values.catalog.multibase.dataBases | default (list) | join "," | quote }} }
 
             {{- include "lance.databaseEnv" (list $root "catalog") | nindent 12 }}
             {{- with .Values.postgres.catalog.pool }}
-            {{- /* Each admitted write holds at most one connection at a time (its transactions run one after another and none
-            is held across a call), so the derived default is a connection for each of catalog.maxConcurrentWrites and
-            four for the doors that only read and the catalog's timers. */}}
+            {{- /* One connection for each admitted write, which holds one at a time, and four for reads and timers. */}}
             - { name: RASK_DATABASE_POOL_SIZE, value: {{ .size | default (add $root.Values.catalog.maxConcurrentWrites 4) | quote }} }
             - { name: RASK_DATABASE_ACQUIRE_TIMEOUT_SECONDS, value: {{ required "postgres.catalog.pool.acquireTimeoutSeconds is required" .acquireTimeoutSeconds | quote }} }
             - { name: RASK_DATABASE_RECYCLE_SECONDS, value: {{ required "postgres.catalog.pool.recycleSeconds is required" .recycleSeconds | quote }} }
@@ -110,6 +115,7 @@ spec:
 
             - { name: LANCE_S3_ENDPOINT, value: "{{ include "lance.s3Endpoint" . }}" }
             {{- include "lance.objectStoreSessionEnv" (list $root "LANCE" "catalog") | nindent 12 }}
+            {{- include "lance.objectStoreCa" (list $root "env") | nindent 12 }}
             {{- include "lance.secretStoreEnv" (list $root .Values.services.catalog.appId) | nindent 12 }}
             {{- with include "lance.signingEnv" (list $root .Values.services.catalog.appId) }}{{ . | nindent 12 }}{{- end }}
             - { name: LANCE_S3_REGION, value: "us-east-1" }
@@ -137,21 +143,21 @@ spec:
             - { name: LANCE_LINEAGE_DATASET_NAMESPACE, value: {{ include "rask.lineageDatasetNamespace" $ | quote }} }
             - { name: RASK_LINEAGE_TOPIC, value: {{ .Values.pubsub.topic | quote }} }
             - { name: LANCE_CONTROL_EMIT_ENABLED, value: {{ hasKey .Values.catalog "controlEmit" | ternary .Values.catalog.controlEmit false | quote }} }
-            - { name: LANCE_EVENTS_RELAY_PERIOD_SECONDS, value: {{ required "catalog.eventsRelay.periodSeconds is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.eventsRelay.periodSeconds | quote }} }
-            - { name: LANCE_EVENTS_SENT_RETENTION_DAYS, value: {{ required "catalog.eventsRelay.sentRetentionDays is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.eventsRelay.sentRetentionDays | quote }} }
+            - { name: LANCE_EVENTS_RELAY_PERIOD_SECONDS, value: {{ required "catalog.eventsRelay.periodSeconds is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.eventsRelay.periodSeconds | quote }} }
+            - { name: LANCE_EVENTS_SENT_RETENTION_DAYS, value: {{ required "catalog.eventsRelay.sentRetentionDays is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.eventsRelay.sentRetentionDays | quote }} }
             {{- with include "lance.doorEnv" (list $root true (list "catalog" "maintenance")) }}{{ . | nindent 12 }}{{- end }}
             - { name: LANCE_ERASURE_DEADLINE_DAYS, value: {{ required "catalog.erasure.deadlineDays is required" .Values.catalog.erasure.deadlineDays | quote }} }
             - { name: LANCE_ERASURE_RELEASE_GRACE_DAYS, value: {{ required "catalog.erasure.releaseGraceDays is required" .Values.catalog.erasure.releaseGraceDays | quote }} }
             - { name: LANCE_ERASURE_CLEANUP_WINDOW_DAYS, value: {{ required "maintenance.olderThanDays is required" .Values.maintenance.olderThanDays | quote }} }
-            - { name: LANCE_MANIFEST_RETAIN_SECONDS, value: {{ required "catalog.manifestReclaim.retainSeconds is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.manifestReclaim.retainSeconds | quote }} }
-            - { name: LANCE_ERASURE_RELEASE_PERIOD_SECONDS, value: {{ required "catalog.erasure.releasePeriodSeconds is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.erasure.releasePeriodSeconds | quote }} }
-            - { name: LANCE_COMMIT_RECONCILE_PERIOD_SECONDS, value: {{ required "catalog.commitReconcile.periodSeconds is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.commitReconcile.periodSeconds | quote }} }
+            - { name: LANCE_MANIFEST_RETAIN_SECONDS, value: {{ required "catalog.manifestReclaim.retainSeconds is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.manifestReclaim.retainSeconds | quote }} }
+            - { name: LANCE_ERASURE_RELEASE_PERIOD_SECONDS, value: {{ required "catalog.erasure.releasePeriodSeconds is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.erasure.releasePeriodSeconds | quote }} }
+            - { name: LANCE_COMMIT_RECONCILE_PERIOD_SECONDS, value: {{ required "catalog.commitReconcile.periodSeconds is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.commitReconcile.periodSeconds | quote }} }
             - { name: LANCE_BRANCH_TRASH_ENABLED, value: {{ ne (toString .Values.catalog.branchTrash.enabled) "false" | quote }} }
-            - { name: LANCE_BRANCH_TRASH_PERIOD_SECONDS, value: {{ required "catalog.branchTrash.periodSeconds is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.branchTrash.periodSeconds | quote }} }
-            - { name: LANCE_COMMIT_WALK_PERIOD_SECONDS, value: {{ required "catalog.commitReconcile.walkPeriodSeconds is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.commitReconcile.walkPeriodSeconds | quote }} }
+            - { name: LANCE_BRANCH_TRASH_PERIOD_SECONDS, value: {{ required "catalog.branchTrash.periodSeconds is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.branchTrash.periodSeconds | quote }} }
+            - { name: LANCE_COMMIT_WALK_PERIOD_SECONDS, value: {{ required "catalog.commitReconcile.walkPeriodSeconds is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.commitReconcile.walkPeriodSeconds | quote }} }
             - { name: LANCE_DECLARATION_FILE, value: "/etc/rask/declaration/declaration.json" }
-            - { name: LANCE_DECLARATION_CONVERGE_PERIOD_SECONDS, value: {{ required "catalog.declarationConverge.periodSeconds is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.declarationConverge.periodSeconds | quote }} }
-            - { name: LANCE_MANIFEST_RECLAIM_PERIOD_SECONDS, value: {{ required "catalog.manifestReclaim.periodSeconds is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.manifestReclaim.periodSeconds | quote }} }
+            - { name: LANCE_DECLARATION_CONVERGE_PERIOD_SECONDS, value: {{ required "catalog.declarationConverge.periodSeconds is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.declarationConverge.periodSeconds | quote }} }
+            - { name: LANCE_MANIFEST_RECLAIM_PERIOD_SECONDS, value: {{ required "catalog.manifestReclaim.periodSeconds is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.catalog.manifestReclaim.periodSeconds | quote }} }
             - { name: LANCE_COMMIT_RECONCILE_GRACE_SECONDS, value: {{ required "catalog.commitReconcile.graceSeconds is required" .Values.catalog.commitReconcile.graceSeconds | quote }} }
             {{- $horizon := required "catalog.commitReconcile.horizonSeconds is required" .Values.catalog.commitReconcile.horizonSeconds | int }}
             {{- if ge (.Values.catalog.commitReconcile.walkPeriodSeconds | int) $horizon }}
@@ -185,6 +191,7 @@ spec:
             {{- include "lance.saVerifier" (list $root "mounts" "catalog") | nindent 12 }}
             {{- if .Values.auth.enabled }}{{ include "lance.fgaToken" (list "mounts") | nindent 12 }}{{ end }}
             {{- include "lance.identityTokens" (list "mounts" (include "lance.objectStoreAudience" .)) | nindent 12 }}
+            {{- include "lance.objectStoreCa" (list $root "mounts") | nindent 12 }}
             {{- include "lance.busIdentity" (list $root "mounts") | nindent 12 }}
             {{- include "lance.otlpIdentity" (list $root "mounts") | nindent 12 }}
       volumes:
@@ -198,6 +205,7 @@ spec:
         {{- include "lance.saVerifier" (list $root "volumes" "catalog") | nindent 8 }}
         {{- if .Values.auth.enabled }}{{ include "lance.fgaToken" (list "volumes") | nindent 8 }}{{ end }}
         {{- include "lance.identityTokens" (list "volumes" (include "lance.objectStoreAudience" .)) | nindent 8 }}
+        {{- include "lance.objectStoreCa" (list $root "volumes") | nindent 8 }}
         {{- include "lance.busIdentity" (list $root "volumes") | nindent 8 }}
         {{- include "lance.otlpIdentity" (list $root "volumes") | nindent 8 }}
 ---

@@ -207,6 +207,8 @@ def _uvicorn(tmp_path: Path, loop: str, source: str = _APP) -> Generator[_Server
             str(port),
             "--loop",
             loop,
+            "--http",
+            "h11",
             "--timeout-graceful-shutdown",
             str(_GRACEFUL_S),
         ],

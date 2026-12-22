@@ -1,23 +1,7 @@
-"""A catalog write's lineage event names the commit that write made: its version, its ref, its incarnation.
+"""The event of a write names the commit that write made: its version, its branch, and which branch of that name.
 
-[[LH-214]]. The WROTE edge is how the graph says which snapshot a run produced, so it must carry the
-commit that happened, never a re-read. Three ways the event named some other commit:
-
-* **a reopen for the version.** The ``dir`` backend's ``insert_into_table`` answers ``{}`` on pylance
-  12.0.0, so the door reopened the table and stamped whatever was latest — under concurrent appends, the
-  other writer's version.
-* **a branch write recorded as main.** A branch keeps its own version sequence, so a door that pins the
-  branch's number but names no ref (update, delete, the in-pod compact and reindex, schema metadata)
-  records a different snapshot.
-* **a recreated branch.** It restarts its numbering, so ``(table, ref, N)`` names two commits; pylance's
-  ``branch_identifier`` tells the incarnations apart, and the event must carry it.
-
-The event also names the tenant whose watchers it reaches, ``rask_lance.project``: the project of the warehouse the
-table's name begins with, however deep the table lies ([[LH-573]]).
-
-Driven through the real catalog app on real pylance, and the event is captured on the WIRE: the real
-``BusEmitter`` builds it, owes it as a row of the catalog's database and publishes it, and the bus double stands in for
-the bus.
+The latest version may be another writer's. Each branch counts its versions on its own, and a branch deleted and created
+again starts over, so a version number alone can name several commits.
 """
 
 import json
@@ -49,10 +33,9 @@ from tests.door_tables import door_table
 
 
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
-TABLE = "lance_catalog$lh214$t"
+TABLE = "lance_catalog$written$t"
 BRANCH = "dev"
-#: The tenants the emitter's resolver answers, keyed by the warehouse a name begins with ([[LH-593]],
-#: `catalog.services.warehouses.project_of`), never by a namespace.
+#: The project of each warehouse, by the warehouse id a table's name begins with.
 TENANTS: Final = frozendict({"lance_catalog": "acme"})
 
 
@@ -62,15 +45,14 @@ def _rows(*ids: int) -> pa.Table:
 
 @pytest.fixture
 def bus(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> BusDouble:
-    """The bus the catalog publishes on, which keeps every lineage event as a follower of the topic receives it."""
+    """The bus the catalog publishes on. It keeps every event as a follower would receive it."""
     bus = BusDouble()
 
     async def _tenant_of(warehouse_id: str) -> str | None:
         return TENANTS.get(warehouse_id)
 
     state = app_of(real_ns_client).state
-    # Each announcement is a row the door publishes once it is owed: a write's right after its commit, a filed marker once
-    # its door marks it owed.
+    # The emitter writes each event as a row in the catalog's database before it publishes it.
     publisher = OwedPublisher(bus, state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1")
     emitter = make_emitter(
         enabled=True,
@@ -84,19 +66,19 @@ def bus(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> BusDoubl
 
 @pytest.fixture
 def location(real_ns_client: TestClient) -> str:
-    assert real_ns_client.post("/v1/namespace/lance_catalog$lh214/create", json={}).status_code == 200
+    assert real_ns_client.post("/v1/namespace/lance_catalog$written/create", json={}).status_code == 200
     created = real_ns_client.post(f"/v1/table/{TABLE}/create?mode=overwrite", content=encode_arrow_stream(_rows(1, 2, 3)), headers=ARROW)
     assert created.status_code == 200, created.text
     return str(real_ns_client.post(f"/v1/table/{TABLE}/describe", json={}).json()["table_uri"])
 
 
 def _dataset(event: dict[str, Any]) -> dict[str, Any]:
-    """The written dataset: a run event's one output, or a DDL change's ``DatasetEvent`` dataset."""
+    """The written dataset: the one output of a run event, or the dataset of a `DatasetEvent`."""
     return dict(event["outputs"][0] if "outputs" in event else event["dataset"])
 
 
 def _lance(event: dict[str, Any]) -> dict[str, Any]:
-    """The ``rask_lance`` facet: on the run, or on the dataset of a ``DatasetEvent``, which has no run."""
+    """The `rask_lance` facet, from the run, or from the dataset of a `DatasetEvent`, which has no run."""
     facets = event["run"]["facets"] if "run" in event else event["dataset"]["facets"]
     return dict(facets["rask_lance"])
 
@@ -120,7 +102,7 @@ def _identifier(location: str) -> str:
 
 
 def test_concurrent_appends_each_emit_the_version_that_carries_their_own_rows(real_ns_client: TestClient, location: str, bus: BusDouble) -> None:
-    """Each append's event names the version whose commit added THAT append's rows, and no other's."""
+    """The backend does not say which version an insert made, so the door has to find its own commit."""
     markers = list(range(100, 108))
     start = threading.Barrier(len(markers))
     answered: dict[int, int] = {}
@@ -147,8 +129,7 @@ def test_concurrent_appends_each_emit_the_version_that_carries_their_own_rows(re
 def test_a_schema_change_names_its_own_commit_when_another_writer_commits_before_the_read_back(
     real_ns_client: TestClient, location: str, bus: BusDouble, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The read-back a schema change's event is built from opens the version the change committed, not the head: another
-    writer's commit landing between the two is not attached to this change's WROTE edge."""
+    """The door reads the table again to build its event, and must read the version it committed."""
     read_back = versions.read_version_and_schema
     landed: list[int] = []
 
@@ -171,11 +152,9 @@ def test_a_schema_change_names_its_own_commit_when_another_writer_commits_before
 
 
 def test_every_branch_door_emits_its_branch_and_that_branchs_version(real_ns_client: TestClient, location: str, bus: BusDouble) -> None:
-    """Every door keyed on a ``branch`` request field emits that ref, the branch's head version and schema, and commits
-    that version naming its verified caller and the door's own operation ([[LH-497]]).
+    """Every door that takes a `branch` announces it, and stamps the commit with the caller and its own operation.
 
-    Main is moved ahead of the branch first, so a version number read off main is a different number
-    rather than a coincidentally equal one.
+    Main is moved ahead first, so that a version read from main by mistake is another number.
     """
     from catalog.api.security import CurrentToken
 
@@ -251,10 +230,9 @@ def test_every_branch_door_emits_its_branch_and_that_branchs_version(real_ns_cli
 def test_a_recreated_branch_emits_a_different_identifier_for_the_same_version(
     real_ns_client: TestClient, location: str, bus: BusDouble, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``dev@2`` before a delete-and-recreate and ``dev@2`` after it are two commits, and the events say so.
+    """Version 2 of `dev` before it is deleted and created again is another commit than version 2 after.
 
-    The ref's own announcements name the same incarnations: the branch created and deleted events, a tag
-    pinned on it, and ``list_branches``, so a consumer holding a write event can match it to them.
+    The events of the branch and its tags, and the branch list, carry the same identifier, so they can be matched.
     """
     client = real_ns_client
     control = ControlEmitterDouble()
@@ -288,9 +266,8 @@ def test_a_recreated_branch_emits_a_different_identifier_for_the_same_version(
 def test_a_branch_lookup_that_walks_past_the_branch_point_finds_nothing_and_raises_nothing(
     real_ns_client: TestClient, location: str, tmp_path: Path, catalog_pool: Database
 ) -> None:
-    """A transaction the branch never committed walks down to the branch's first manifest, which panics on
-    ``read_transaction`` (pylance 12.0.0). The lookup runs after a committed restore, so it must answer
-    "unknown" rather than raise into a 500 that skips the door's idempotency record."""
+    """Reading the transaction of a branch's first version panics (pylance 12). The lookup runs after a restore has
+    committed, so a panic would answer 500 for a write that landed."""
     assert real_ns_client.post(f"/v1/table/{TABLE}/branches/create", json={"name": BRANCH}).status_code == 200
     assert real_ns_client.post(f"/v1/table/{TABLE}/insert?branch={BRANCH}", content=encode_arrow_stream(_rows(9)), headers=ARROW).status_code == 200
     ns = connect("dir", {"root": str(tmp_path)})
@@ -298,32 +275,28 @@ def test_a_branch_lookup_that_walks_past_the_branch_point_finds_nothing_and_rais
     from catalog.core.config import get_settings
     from catalog.services import table_claims
 
-    table = door_table(ns, table_claims.control_root(get_settings()), ["lance_catalog", "lh214", "t"], database=catalog_pool)
+    table = door_table(ns, table_claims.control_root(get_settings()), ["lance_catalog", "written", "t"], database=catalog_pool)
     assert versions.committed_version(table, StorageOptions(), "00000000-0000-0000-0000-000000000000", branch=BRANCH) is None
 
 
 def test_every_event_names_the_table_and_its_namespace_by_their_uuids(real_ns_client: TestClient, bus: BusDouble, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A write, a rename, a write and a definition change under the new name, and a drop each announce the table and its
-    namespace by their uuids beside their names, on the lineage event and the control event, and the file's
-    ``lineage.dataset_id`` is the table's uuid ([[LH-522]], ADR 0173 §10).
-
-    The drop's event is built after the table is gone, so it names what the door resolved before it acted.
-    """
+    """The uuids stay the same across a rename. The event of a drop is built after the table is gone, so it names what the
+    door found before it acted."""
     client = real_ns_client
     control = ControlEmitterDouble()
     monkeypatch.setattr(app_of(client).state, "control_emitter", control, raising=False)
-    assert client.post("/v1/namespace/lance_catalog$lh522/create", json={}).status_code == 200
-    assert client.post("/v1/table/lance_catalog$lh522$t/create", content=encode_arrow_stream(_rows(1)), headers=ARROW).status_code == 200
-    described = client.post("/v1/table/lance_catalog$lh522$t/describe", json={}).json()
+    assert client.post("/v1/namespace/lance_catalog$renamed/create", json={}).status_code == 200
+    assert client.post("/v1/table/lance_catalog$renamed$t/create", content=encode_arrow_stream(_rows(1)), headers=ARROW).status_code == 200
+    described = client.post("/v1/table/lance_catalog$renamed$t/describe", json={}).json()
     table_uuid = described["properties"][UUID_PROPERTY]
-    namespace_uuid = client.post("/v1/namespace/lance_catalog$lh522/describe", json={}).json()["properties"][UUID_PROPERTY]
+    namespace_uuid = client.post("/v1/namespace/lance_catalog$renamed/describe", json={}).json()["properties"][UUID_PROPERTY]
     stamped = (lance.dataset(described["location"]).schema.metadata or {}).get(b"lineage.dataset_id")
     for call in (
-        lambda: client.post("/v1/table/lance_catalog$lh522$t/insert", content=encode_arrow_stream(_rows(2)), headers=ARROW),
-        lambda: client.post("/v1/table/lance_catalog$lh522$t/rename", json={"new_table_name": "u"}),
-        lambda: client.post("/v1/table/lance_catalog$lh522$u/insert", content=encode_arrow_stream(_rows(3)), headers=ARROW),
-        lambda: client.post("/v1/table/lance_catalog$lh522$u/add_columns", json={"new_columns": [{"name": "w", "expression": "id + 1"}]}),
-        lambda: client.post("/v1/table/lance_catalog$lh522$u/drop", json={}),
+        lambda: client.post("/v1/table/lance_catalog$renamed$t/insert", content=encode_arrow_stream(_rows(2)), headers=ARROW),
+        lambda: client.post("/v1/table/lance_catalog$renamed$t/rename", json={"new_table_name": "u"}),
+        lambda: client.post("/v1/table/lance_catalog$renamed$u/insert", content=encode_arrow_stream(_rows(3)), headers=ARROW),
+        lambda: client.post("/v1/table/lance_catalog$renamed$u/add_columns", json={"new_columns": [{"name": "w", "expression": "id + 1"}]}),
+        lambda: client.post("/v1/table/lance_catalog$renamed$u/drop", json={}),
     ):
         assert call().status_code == 200
 
@@ -334,20 +307,20 @@ def test_every_event_names_the_table_and_its_namespace_by_their_uuids(real_ns_cl
 
     announced = [(_lance(event)["operation"], _named(_dataset(event))) for event in bus.events]
     assert announced == [(operation, uuids) for operation in ("create_table", "insert", "rename_table", "insert", "add_columns", "drop_table")], announced
-    # One table renamed in place: a DatasetEvent on its new name, naming the old one as the spec's previousIdentifier.
+    # A rename is a DatasetEvent on the new name, with the old one as OpenLineage's previousIdentifier.
     renamed = bus.events[2]
     lifecycle = {key: value for key, value in renamed["dataset"]["facets"]["lifecycleStateChange"].items() if not key.startswith("_")}
     assert ("run" in renamed, renamed["dataset"]["name"], lifecycle) == (
         False,
-        "lance_catalog$lh522$u",
-        {"lifecycleStateChange": "RENAME", "previousIdentifier": {"namespace": renamed["dataset"]["namespace"], "name": "lance_catalog$lh522$t"}},
+        "lance_catalog$renamed$u",
+        {"lifecycleStateChange": "RENAME", "previousIdentifier": {"namespace": renamed["dataset"]["namespace"], "name": "lance_catalog$renamed$t"}},
     ), renamed
     assert [named for named in [(e.action, e.object_uuid, e.namespace_uuid) for e in control.events] if named[0].startswith("table_")] == [
         ("table_created", table_uuid, namespace_uuid),
         ("table_renamed", table_uuid, namespace_uuid),
         ("table_dropped", table_uuid, namespace_uuid),
     ], [(e.action, e.object_uuid, e.namespace_uuid) for e in control.events]
-    # A namespace directly in a warehouse names no namespace above it: the warehouse is governed under its own type.
+    # A namespace directly in a warehouse has no parent namespace to name.
     assert [named for named in [(e.action, e.object_uuid, e.namespace_uuid) for e in control.events] if named[0] == "namespace_created"] == [
         ("namespace_created", namespace_uuid, None)
     ], [(e.action, e.object_uuid, e.namespace_uuid) for e in control.events]
@@ -355,15 +328,13 @@ def test_every_event_names_the_table_and_its_namespace_by_their_uuids(real_ns_cl
 
 
 class _NativePanic(BaseException):
-    """Where pylance's panic sits: ``pyo3_runtime.PanicException`` derives from BaseException alone (measured on pylance
-    14.0.3), so a stand-in of that shape is how a test raises one by choice."""
+    """Stands in for pylance's `PanicException`, which derives from `BaseException` and not from `Exception`."""
 
 
 def test_an_input_whose_namespace_cannot_be_read_is_announced_without_its_namespace_uuid(
     real_ns_client: TestClient, location: str, bus: BusDouble, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A write names its run's input by its uuids after it committed, and the input's namespace is one the request did not
-    describe before: a native panic reading it leaves the event without that uuid, and the door answers its commit."""
+    """The input's namespace is read after the commit. If that panics, the write has still landed and must say so."""
     from catalog.services import object_uuids
 
     client = real_ns_client
@@ -399,20 +370,38 @@ def test_an_input_whose_namespace_cannot_be_read_is_announced_without_its_namesp
 
 
 def test_a_tables_create_names_the_tenant_of_its_warehouse_at_any_depth(real_ns_client: TestClient, bus: BusDouble) -> None:
-    """A project's watchers are reached through the event's ``rask_lance.project`` alone, and a tenant is its warehouse's
-    project, so a table two namespaces deep is announced under the tenant of the warehouse its name begins with
-    ([[LH-573]], [[LH-593]])."""
-    for namespace in ("lance_catalog$lh214", "lance_catalog$lh214$raw"):
+    """The people who watch a project are found through the event's `rask_lance.project` alone."""
+    for namespace in ("lance_catalog$written", "lance_catalog$written$raw"):
         assert real_ns_client.post(f"/v1/namespace/{namespace}/create", json={}).status_code == 200
 
-    created = real_ns_client.post("/v1/table/lance_catalog$lh214$raw$t/create", content=encode_arrow_stream(_rows(1)), headers=ARROW)
+    created = real_ns_client.post("/v1/table/lance_catalog$written$raw$t/create", content=encode_arrow_stream(_rows(1)), headers=ARROW)
 
     assert created.status_code == 200, created.text
     assert [(_lance(event)["operation"], _lance(event).get("project")) for event in bus.events] == [("create_table", "acme")]
 
 
+def test_a_write_made_for_a_person_names_them_and_the_next_callers_write_names_nobody(real_ns_client: TestClient, location: str, bus: BusDouble) -> None:
+    """A service writes as itself and names the person it writes for in `x-lance-originator`. All requests share one
+    emitter, so a name kept on it would end up on another caller's write."""
+    bus.sent.clear()
+    claimed = {"x-lance-originator": "dex~carol"}
+
+    answers = [
+        real_ns_client.post(f"/v1/table/{TABLE}/insert", content=encode_arrow_stream(_rows(4)), headers=ARROW | claimed),
+        real_ns_client.post(f"/v1/table/{TABLE}/insert", content=encode_arrow_stream(_rows(5)), headers=ARROW),
+        real_ns_client.post(f"/v1/table/{TABLE}/drop", json={}, headers=claimed),
+    ]
+
+    assert [answer.status_code for answer in answers] == [200, 200, 200], [answer.text for answer in answers]
+    assert [(_lance(event)["operation"], _lance(event).get("originator")) for event in bus.events] == [
+        ("insert", "dex~carol"),
+        ("insert", None),
+        ("drop_table", "dex~carol"),
+    ]
+
+
 def _incarnations(location: str) -> dict[str, str]:
-    """Each branch's incarnation as pylance records it: the last uuid of its ``branch_identifier`` chain."""
+    """The identifier of each branch: the last uuid of pylance's `branch_identifier` chain."""
     return {name: str(entry["branch_identifier"][-1][1]) for name, entry in lance.dataset(location).branches.list().items()}
 
 
@@ -420,20 +409,19 @@ def _incarnations(location: str) -> dict[str, str]:
     ("pinned_meanwhile", "status", "removed"),
     [
         pytest.param(False, 200, ["a/b", "a"], id="nested-ones-first"),
-        # A tag on `a` landing after the door's check and after `a/b` went: the delete stops at `a`, and `a/b` is gone.
+        # A tag is set on `a` after the door checked and after `a/b` was deleted, so the delete stops at `a`.
         pytest.param(True, 409, ["a/b"], id="a-pin-since-the-check-stops-it-part-way"),
     ],
 )
 def test_a_branch_delete_announces_every_branch_it_removes_as_the_incarnation_it_was(
     real_ns_client: TestClient, location: str, monkeypatch: pytest.MonkeyPatch, pinned_meanwhile: bool, status: int, removed: list[str]
 ) -> None:
-    """[[LH-413]] Deleting ``a`` removes ``a/b`` with it ([[LH-203]]), so a console holding the branch list hears both, and
-    hears what went even when a pin made since the check stops the delete part-way."""
+    """Deleting `a` removes `a/b` too. Both are announced, and what went is announced even when a new tag stops the delete
+    half-way."""
     client = real_ns_client
     control = ControlEmitterDouble()
     monkeypatch.setattr(app_of(client).state, "control_emitter", control, raising=False)
-    # Planted through pylance: the create door refuses a name nesting with another, so only a table made before that
-    # refusal carries the pair.
+    # Made with pylance, because the create door refuses a branch name nested under another.
     lance.dataset(location).create_branch("a")
     lance.dataset(location).create_branch("a/b")
     incarnations = _incarnations(location)
@@ -456,19 +444,18 @@ def test_a_branch_delete_announces_every_branch_it_removes_as_the_incarnation_it
 
 
 def test_an_edge_names_the_incarnation_of_each_branch_it_joins(real_ns_client: TestClient, location: str, bus: BusDouble) -> None:
-    """[[LH-413]] An edge reads ``src@feed`` into ``t@dev``; the event names each ref with its incarnation, the input's on
-    its dataset and the write's on the run, since a branch deleted and created again under the name restarts its
-    numbering."""
+    """A run reads branch `feed` of `src` and writes branch `dev` of `t`. The input's identifier is on its dataset, the
+    write's on the run."""
     client = real_ns_client
-    created = client.post("/v1/table/lance_catalog$lh214$src/create?mode=create", content=encode_arrow_stream(_rows(7)), headers=ARROW)
+    created = client.post("/v1/table/lance_catalog$written$src/create?mode=create", content=encode_arrow_stream(_rows(7)), headers=ARROW)
     assert created.status_code == 200, created.text
-    for table, branch in (("lance_catalog$lh214$src", "feed"), (TABLE, BRANCH)):
+    for table, branch in (("lance_catalog$written$src", "feed"), (TABLE, BRANCH)):
         assert client.post(f"/v1/table/{table}/branches/create", json={"name": branch}).status_code == 200
     run = {
         "x-rask-run-id": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07",
         "x-rask-job-namespace": "pipelines",
         "x-rask-job": "nightly",
-        "x-rask-inputs": json.dumps([{"table": ["lance_catalog", "lh214", "src"], "version": 1, "branch": "feed"}]),
+        "x-rask-inputs": json.dumps([{"table": ["lance_catalog", "written", "src"], "version": 1, "branch": "feed"}]),
     }
     before = len(bus.events)
 
@@ -480,5 +467,5 @@ def test_an_edge_names_the_incarnation_of_each_branch_it_joins(real_ns_client: T
     identifiers = [(read["ref"], read.get("branchIdentifier"), wrote["ref"], wrote.get("branchIdentifier"))]
     source, target = _incarnations(str(created.json()["location"])), _incarnations(location)
     assert identifiers == [("feed", source["feed"], BRANCH, target[BRANCH])], identifiers
-    # The writer's run is the commit's parent, in the event a follower of the feed reads (ADR 0191).
+    # Each commit is a run of its own, with the writer's run as its parent.
     assert written["run"]["facets"]["parent"]["run"] == {"runId": run["x-rask-run-id"]}, written["run"]["facets"]

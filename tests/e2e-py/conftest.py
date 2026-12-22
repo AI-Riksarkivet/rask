@@ -1,13 +1,7 @@
-"""Force the `e2e` marker onto everything collected under tests/e2e-py.
+"""What the live suites share: the `e2e` marker, the options that ask for a drill, load or soak, and the scratch tenants.
 
-These are LIVE suites — they need a deployed stack (kind/k3s, port-forwards, seeded
-grants) and must never run in an offline `make test`. The root pyproject collects this
-directory (so the suites can't silently vanish from the gate — see
-tests/unit/test_e2e_collection_gate.py) and offline runs deselect with `-m "not e2e"`.
-
-Per-file `pytestmark = pytest.mark.e2e` is the convention, but one forgotten file
-(a suite carrying only its per-suite marker) would make an offline run hit a live
-endpoint. Location decides, so enforce by location.
+These suites write to a deployed estate, and an offline run leaves them out by the `e2e` marker. Everything collected
+here gets that marker, so a module that forgets it still never reaches a live endpoint from an offline run.
 """
 
 import sys
@@ -18,13 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 
-# This directory on `sys.path`, so a flat helper beside a suite is importable BY NAME.
-#
-# Needed because the repo runs `--import-mode=importlib`: a suite is imported from a path that is on
-# no default sys.path, and `tests/e2e-py` is not a legal package name (the hyphen), so a sibling
-# module cannot be reached as `from .helper import x` or `tests.e2e_py.helper`. The CAS suite needs
-# one — its ProcessPoolExecutor spawns, and a spawned child can only unpickle a worker whose module it
-# can import; see cas_append_worker.
+# Under `--import-mode=importlib` this directory is on no path, and its hyphen keeps it from being a package. On `sys.path`
+# its helper modules import by name.
 sys.path.insert(0, str(Path(__file__).parent))
 
 import pytest
@@ -41,13 +30,10 @@ _HERE = Path(__file__).parent
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Mark everything here `e2e`; deselect every `chaos` drill unless the run asks for them with `--chaos`, and the soak
-    unless the run names the drive it reads with `--soak`; and run the drills after every other test the run selected.
+    """Mark everything here `e2e`, and leave out the drills, the load legs and the soak unless the run asks for them.
 
-    A drill takes down a dependency of the release it runs against, so a drive of the deployed release runs one only when
-    its caller says so (XC-095), and runs it last, so no other test reads an estate a drill has just had down. The soak
-    reads a drive an earlier run kept (`kept_drive`), minutes on. Deselected rather than skipped: a skip would fail
-    `--require-live` on a drive that was never meant to run them.
+    They are deselected, since `--require-live` fails on a skip. A drill takes down a dependency of the release, so the
+    drills run last and no other test reads an estate that has just been down.
     """
     for item in items:
         if _HERE in item.path.parents:
@@ -64,8 +50,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     items.sort(key=lambda item: item.get_closest_marker("chaos") is not None)
 
 
-# `--require-live` lives in its own module so it can be exercised without this file's live-estate
-# cleanup fixture; its hooks are called from here because pytest collects hooks from the conftest it loads.
+# `--require-live` is a module of its own so that its test can load it without the cleanup fixtures below. pytest takes
+# hooks from a conftest, so they are named here.
 from require_live import pytest_addoption as _require_live_option  # noqa: E402 — after the sys.path insert above
 from require_live import pytest_sessionfinish  # noqa: E402
 
@@ -99,7 +85,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Refuse to keep a drive where one is already kept: its record is the only thing that names its tenant."""
+    """Refuse to keep a drive where one is already kept, since only that record names its tenant."""
     keep_at = config.getoption("--keep-drive")
     if keep_at is not None and Path(keep_at).exists():
         raise pytest.UsageError(f"a drive is already kept at {keep_at}: soak it with `--soak {keep_at}`, or remove its tenant and the record first")
@@ -110,8 +96,7 @@ __all__ = ["pytest_addoption", "pytest_sessionfinish"]
 
 @pytest.fixture(scope="session")
 def rustfs_store() -> ThrowawayStore:
-    """The throwaway RustFS `dagger call rustfs-provisioning` binds; a skip anywhere else, which the lane's
-    `--require-live` fails."""
+    """The throwaway RustFS that `dagger call rustfs-provisioning` binds; a skip anywhere else."""
     from throwaway_rustfs import bound_store
 
     store = bound_store()
@@ -122,8 +107,7 @@ def rustfs_store() -> ThrowawayStore:
 
 @pytest.fixture
 def maintenance_metrics(monkeypatch: pytest.MonkeyPatch) -> Iterator[Measured]:
-    """Maintenance's own instruments, counting into a reader of the test's own while it drives the worker
-    (`measured_metrics`)."""
+    """Maintenance's own instruments, counting into a reader of the test's own."""
     from measured_metrics import measured
 
     with measured(monkeypatch) as reader:
@@ -132,13 +116,11 @@ def maintenance_metrics(monkeypatch: pytest.MonkeyPatch) -> Iterator[Measured]:
 
 @pytest.fixture(scope="session")
 def byo_tenant(request: pytest.FixtureRequest) -> Iterator[Tenant]:
-    """The scratch tenant the bring-your-own scenario runs on (`byo_scenario`), made once and removed at session end,
-    unless the session keeps its drive for the soak (`byo_run`). A session that means to keep it names it `soak`, so a
-    later sweep tells a drive left for the soak from one a session failed to remove (`tenants.stale`).
+    """The scratch tenant the bring-your-own scenario runs on, removed at session end unless its drive is kept.
 
-    Imported here rather than at the top: an offline collection of this directory loads this file, and it must not
-    load a Lance client to collect suites it then deselects.
+    A session that means to keep it names it `soak`, which tells a later sweep to leave it for the soak.
     """
+    # Imported in the function so that an offline collection, which loads this file, loads no Lance client.
     from byo_scenario import Tenant
     from tenants import SOAK
 
@@ -154,9 +136,11 @@ def byo_tenant(request: pytest.FixtureRequest) -> Iterator[Tenant]:
 
 @pytest.fixture(scope="session")
 def byo_run(request: pytest.FixtureRequest, byo_tenant: Tenant) -> Iterator[ScenarioRun]:
-    """One drive of the scenario on the session's tenant, read by every module that asserts on it. With `--keep-drive`,
-    a session whose every test passed keeps the tenant and records the drive for the soak (`kept_drive`); torn down
-    before the tenant, so the tenant's own teardown sees it kept."""
+    """One drive of the scenario, read by every module that asserts on it.
+
+    With `--keep-drive`, a session whose every test passed keeps the tenant for the soak. This is torn down before
+    `byo_tenant`, whose teardown then sees the tenant kept.
+    """
     from byo_scenario import drive
     from kept_drive import keep, passed_whole
 
@@ -169,12 +153,9 @@ def byo_run(request: pytest.FixtureRequest, byo_tenant: Tenant) -> Iterator[Scen
 
 @pytest.fixture(scope="session", autouse=True)
 def _end_the_tenants_suites_make() -> Iterator[None]:
-    """Sweep the suites' tenants an earlier run left, then end every tenant this run recorded and did not end; a tenant
-    left after that fails the session (`tenants`).
+    """End the tenants earlier runs left, and at the end every tenant this run made.
 
-    The sweep ends only names a suite made, by their stamp, through the catalog's doors as the estate admin, and warns
-    of what it could not end: that is an earlier run's residue, not this run's failure. Against no deployed estate it
-    does nothing.
+    What an earlier run left and cannot be ended is a warning. What this run leaves fails the session.
     """
     import byo_scenario as scenario
     import tenants
@@ -193,15 +174,9 @@ def _end_the_tenants_suites_make() -> Iterator[None]:
 
 @pytest.fixture(scope="session", autouse=True)
 def _drop_what_this_run_created() -> Iterator[None]:
-    """Drop the namespaces this run CREATED, and say plainly what it could not.
+    """Drop the namespaces this run created through `topology.create_namespace`, and warn of those that stay.
 
-    These suites write into the estate's real catalog, and nothing else removes what they leave: the commit feed
-    converges by retention, a namespace does not. Autouse and session-scoped so a suite cannot forget it, and
-    `topology.create_namespace` is the one door they all create through.
-
-    WHAT IT WILL NOT DO is force. A namespace still holding tables answers 409 naming them, and that refusal is correct:
-    a cleanup that takes what a guard refused is worse than the residue. Those are reported as a warning rather than
-    swallowed or escalated, because residue nobody is told about grows unseen.
+    A namespace that still holds tables is refused with a 409, and the drop is not forced past it.
     """
     yield
     from topology import drop_created

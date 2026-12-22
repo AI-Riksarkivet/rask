@@ -1,15 +1,7 @@
-"""Skipping a warehouse's recovery window, or overriding a protection armed below, is its owner's ([[LH-633]]).
+"""Skipping a warehouse's recovery window, or overriding a protection set below, takes the warehouse's owner.
 
-The recovery window is the warehouse owner's policy (ADR 0146), and a protection on a table is its own owner's, so the
-rung that drops an object turns off neither: `purge=true` while the window is kept asks `can_skip_recovery_window`, on
-the table or the namespace dropped, and `force=true` in a cascade that meets a protected descendant asks
-`can_override_descendant_protection` on the namespace. A modifier is refused 403 with nothing changed; the warehouse's
-owner is admitted. `force` over the dropped object's own protection asks nothing more than the drop.
-
-Against the catalog as deployed, a real OpenFGA deciding on a store of the test's own, with the estate keeping a day's
-window: alice makes `lance_catalog$db`, its tables `t` and `kept`, `open` beneath it holding `u`, and `sub` holding the
-protected `p` (`kept` protected too); mona
-modifies `db`, and owen owns the estate's warehouse.
+The right to drop an object gives neither: the window is the warehouse owner's policy, and a table's protection is its
+own owner's. `force` over the dropped object's own protection asks nothing more than the drop.
 """
 
 from typing import Any
@@ -21,7 +13,7 @@ from catalog.core.config import get_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
 
-#: The Lance Namespace spec's code for a refused caller (`lance_docs/ns_catalog/spec.yaml`).
+#: The Lance Namespace spec's code for a refused caller.
 PERMISSION_DENIED = 15
 
 

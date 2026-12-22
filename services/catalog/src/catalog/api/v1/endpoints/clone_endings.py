@@ -1,15 +1,8 @@
-"""The doors maintenance finishes a registered clone's ending through (ADR 0198 §1), at ``/management/v1/clone-endings``.
+"""The endpoints maintenance finishes the ending of a registered clone through.
 
-A door that ends a clone files its ending before its row goes and removes it once the clone's tags on its sources and
-its location's claim are released (:mod:`catalog.services.clone_endings`). One it could not remove is listed here, and
-its finish is asked for by maintenance's hourly audit: maintenance's store policy writes no source's ``_refs/tags``, so
-the release is the catalog's, judged on its own reads. Both doors ask ``can_reclaim_trash`` on the estate root, the
-rung the trash doors ask (``trash_reclaim``), which only the ``reclaimer`` role opens, seeded for maintenance's
-ServiceAccount by the catalog's declaration: no new grant. Each finish is recorded on the audit trail, since it
-deletes tags and releases a claim on the catalog's own session.
-
-The router guard leaves these paths to their handlers (``rungs._RESOURCES`` names none of them), so the gate is this
-router's own dependency, as the trash doors' is.
+A request that ends a clone records its ending first and removes the record last, so a record still standing is an
+ending that stopped part-way. The router-wide authorization passes these paths, so the gate is this router's own
+dependency.
 """
 
 from functools import partial
@@ -31,15 +24,18 @@ from lakehouse.maintenance_doors import CloneEndingEntry, CloneEndingFinishRespo
 
 management_router = APIRouter(prefix="/management/v1/clone-endings", tags=["trash-reclaim"], dependencies=[Depends(require_can_reclaim_trash)])
 
-#: A digest names one location: the SHA-256 its tags, its claim and its endings are kept under.
+#: The SHA-256 of the clone's location.
 DigestPath = Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")]
-#: The filing request's token, which names one ending under the digest.
+#: The token of the request that recorded the ending, which names one ending under the digest.
 FilingPath = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
 
 
 @management_router.get("")
 async def list_clone_endings(database: DatabaseDep) -> CloneEndingsResponse:
-    """Every registered clone's ending its door did not remove, oldest first: each a finish to ask for."""
+    """List the endings of registered clones that were never completed, oldest first.
+
+    Requires `can_reclaim_trash`. Complete each with its `finish` operation.
+    """
     endings = await clone_endings.listing(database)
     return CloneEndingsResponse(
         endings=[CloneEndingEntry(digest=ending.digest, filing=ending.filing, door=ending.door, filed_at=ending.filed_at) for ending in endings]
@@ -50,13 +46,13 @@ async def list_clone_endings(database: DatabaseDep) -> CloneEndingsResponse:
 async def finish_clone_ending(
     *, digest: DigestPath, filing: FilingPath, settings: SettingsDep, database: DatabaseDep, token: CurrentToken
 ) -> CloneEndingFinishResponse:
-    """Release what the door that ended a registered clone named (its tag on each source, its base record where its bytes
-    went, its row where a destroying drop left it), and remove the ending last.
+    """Release what an ended clone still holds, chiefly its tags on its source tables, then remove its ending.
 
-    Refused 409 (code 19) while the ending is younger than a request's lease, while another finish acts on it, while
-    another table holds the location, and while the clone itself stands there, until a day after the filing, when the
-    ending is removed with nothing released; 409 (code 14) when the ending changed under the finish. No such ending
-    answers 404.
+    Requires `can_reclaim_trash`. Refused with 409 (code 19) while the request that ended the clone, or another finish,
+    may still be acting on it, and while another table or the clone itself stands at the location. A clone still standing
+    a day after its ending was recorded is kept: the ending is removed, nothing is released, and the answer says `kept`.
+    Refused with 409 (code 14) when another finish took the ending over first, and with 404 when there is no such ending.
+    After a 503 the ending stands and can be finished again.
     """
     subject = caller_subject(token)
     try:
@@ -64,7 +60,6 @@ async def finish_clone_ending(
     except LanceNamespaceError as refused:
         audit(AuditAction.CLONE_ENDING_FINISH, AuditOutcome.FAILURE, subject=subject, resource=f"clone_ending:{digest}/{filing}", reason=str(refused)[:300])
         raise
-    # Named as the trash doors name theirs: the clone's object, and each source whose tag the finish deleted.
     audit(
         AuditAction.CLONE_ENDING_FINISH,
         AuditOutcome.SUCCESS,

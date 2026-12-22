@@ -1,17 +1,7 @@
-"""A table's transaction is answered on the table: describe at its reader rung, alter declined past its writer rung ([[LH-221]]).
+"""A transaction's id is `<table id>$<transaction>`, and its doors authorize the table the id names.
 
-The `dir` backend names a transaction `<table id>$<transaction>`, the transaction being its uuid or the version it
-committed, and refuses an id that names no table (measured on pylance 13.0.0). So both doors authorize the table the id
-names, as the object its name resolves to: describing a transaction reads the table's metadata (`can_get_metadata`), and
-altering one would write it (`can_write_data`). An id of one segment names no table and is refused 400 before any grant
-is asked.
-
-AlterTransaction is all or nothing (`lance_docs/ns_catalog/spec.yaml`: "either succeed and apply all actions, or fail and
-apply no action"). On pylance 13.0.0 the `dir` backend answers SUCCEEDED to a status change and to a property and applies
-neither, so the catalog declines the door with the spec's Unsupported (406) rather than pass a 200 that applied nothing.
-
-Every decision is the real model's, on a store of this test's own: alice creates `lance_catalog$db1` and `lance_catalog$db1$t` through the doors,
-which seed her ownership, and grants bob `reader` on the table. Carol holds nothing.
+A writer who alters a transaction is answered 406: the `dir` backend (pylance 13.0.0) says SUCCEEDED to an alter and applies
+nothing, so passing its answer on would be a lie.
 """
 
 from typing import Any
@@ -22,7 +12,7 @@ import pytest
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
 
-#: The Lance Namespace spec's error codes a stock client reads (`lance_docs/ns_catalog/spec.yaml`).
+#: The Lance Namespace spec's error codes a stock client reads.
 UNSUPPORTED, INVALID_INPUT, PERMISSION_DENIED = 0, 13, 15
 
 #: The transaction the table's create committed, named by the version it made.

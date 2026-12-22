@@ -1,11 +1,7 @@
-"""The model write is idempotent by COMPARISON, and the comparison is the part worth testing.
+"""When an upgrade writes the authorization model to OpenFGA, and when it leaves the stored one alone.
 
-[[LH-174]]. An OpenFGA model is immutable and versioned: every write mints a new id. So a hook that
-writes unconditionally grows the store on every upgrade — measured 2026-09-18, it already held 50
-models — while a hook that compares too loosely never writes and leaves the store behind. Behind by a
-relation NAME is the drift this hook was built for (nine relations, 2026-09-18); behind by a rule BODY
-is the drift a name-keyed comparison cannot see at all, because a tightened `can_*` keeps its name.
-Every one of those failures is silent.
+Every write adds a model to the store, so an unchanged one is not written. A change that is missed leaves the old rules in
+force, and nothing reports it.
 """
 
 import copy
@@ -18,8 +14,7 @@ from lakehouse.governed.fga_provision import ModelHistory, canonical_model
 
 
 def needs_write(stored: dict[str, Any] | None, desired: dict[str, Any]) -> bool:
-    """What the hook decides for a store holding only ``stored``: write unless it carries ``desired``,
-    through the comparison the hook, the catalog's boot and every service's resolve share."""
+    """What the hook decides for a store that holds only `stored`."""
     return ModelHistory().read([] if stored is None else [stored], canonical_model(desired)).carrying is None
 
 
@@ -29,11 +24,9 @@ _READER_OR_PASS_GRANTS: dict[str, Any] = {"union": {"child": [_READER, _PASS_GRA
 
 
 def _model(**relations: list[str]) -> dict[str, Any]:
-    """Types whose relations are all `define <name>: [user]`, in the form `fga model transform` emits.
+    """Types whose relations are all `define <name>: [user]`, in the form `fga model transform` writes.
 
-    PRODUCTION-SHAPED ON PURPOSE. A direct relation compiles to a ``this`` body plus its type
-    restriction in ``metadata``; a bare ``{}`` body is not a relation OpenFGA accepts, and a fixture
-    built from them carries no rule to differ on, so it cannot tell a name comparison from a body one.
+    An empty relation body would hold no rule, and then two models could differ in their names alone.
     """
     return {
         "schema_version": "1.1",
@@ -49,7 +42,7 @@ def _model(**relations: list[str]) -> dict[str, Any]:
 
 
 def _warehouse(can_read_data: dict[str, Any], *, reader_types: list[dict[str, Any]] | None = None, condition: str = "") -> dict[str, Any]:
-    """`warehouse` with two direct rungs and one derived permission, every part of it a parameter."""
+    """A `warehouse` type with two direct relations and one permission derived from them."""
     model = _model(warehouse=["reader", "pass_grants"])
     warehouse = model["type_definitions"][0]
     warehouse["relations"]["can_read_data"] = can_read_data
@@ -61,12 +54,7 @@ def _warehouse(can_read_data: dict[str, Any], *, reader_types: list[dict[str, An
 
 
 def _as_openfga_serves_it(model: dict[str, Any]) -> dict[str, Any]:
-    """``model`` as `GET /stores/{id}/authorization-models` returns it.
-
-    A server-assigned ``id``, plus the default fills the store materialises on write — ``metadata:
-    null``, ``relations: {}``, ``module: ""``, ``condition: ""``, ``source_info: null`` — measured
-    against the live store 2026-09-13 and recorded on `lakehouse.governed.fga_provision._without_defaults`.
-    """
+    """`model` as OpenFGA returns it: with an id of the server's and a default in each field that was left out."""
     served = copy.deepcopy(model)
     for definition in served["type_definitions"]:
         definition.setdefault("relations", {})
@@ -82,14 +70,11 @@ def _as_openfga_serves_it(model: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_an_identical_model_is_not_rewritten() -> None:
-    """The property that keeps the store from growing a model per upgrade forever."""
     stored = _model(warehouse=["owner", "reader"])
     assert not needs_write(stored, _model(warehouse=["reader", "owner"])), "relation ORDER made two identical models look different"
 
 
 def test_a_missing_relation_on_an_existing_type_is_a_difference() -> None:
-    """The drift this hook was built for: all nine missing relations were on types that already
-    existed, so a comparison keyed on type NAMES alone would have reported no change forever."""
     stored = _model(warehouse=["owner", "reader"])
     assert needs_write(stored, _model(warehouse=["owner", "reader", "maintainer"]))
 
@@ -111,23 +96,18 @@ def test_a_missing_relation_on_an_existing_type_is_a_difference() -> None:
     ],
 )
 def test_a_changed_rule_under_an_unchanged_name_is_a_difference(stored: dict[str, Any], desired: dict[str, Any]) -> None:
-    """Same types, same relation names, one rule different — the edit a name comparison reports as
-    "already current". A tightened `can_read_data` left unwritten keeps granting through `pass_grants`
-    a path the repo has removed, and nothing downstream can tell: every check still answers."""
+    """A `can_read_data` that was tightened in git and not written goes on granting what git no longer allows."""
     assert shape(stored) == shape(desired), "the premise: no type or relation NAME differs, only a rule"
     assert needs_write(stored, desired), "a rule edit under an unchanged relation name was reported as already written"
 
 
 def test_the_shipped_model_as_the_store_serves_it_is_not_rewritten() -> None:
-    """THE NO-OP A BODY COMPARISON MUST KEEP. It is only sound if the store's default fills and its
-    `id` compare as nothing — otherwise every upgrade writes and the store grows a model per release."""
+    """The id and the defaults that OpenFGA adds are no difference, or each upgrade would write one more model."""
     assert not needs_write(_as_openfga_serves_it(model_document()), model_document())
 
 
 def test_the_shipped_model_with_one_rule_tightened_is_a_write() -> None:
-    """The body drift over the real model and the served shape together, not only a fixture: keep the
-    first branch of the shipped model's first union and compare it against the store's copy of the
-    original."""
+    """The tightened model keeps only the first branch of the first union in the shipped one."""
     shipped = model_document()
     tightened = copy.deepcopy(shipped)
     type_name, relation, union = next(

@@ -1,10 +1,7 @@
-"""A native library's panic is told from a request to stop by what it is not (`lakehouse.process.supervision.is_panic`).
+"""A native library's panic is told apart from a request to stop, so that a panic ends no loop and a stop is always obeyed.
 
-pyo3 raises a Rust panic as ``pyo3_runtime.PanicException``, a BaseException that is no Exception and that no module
-exports, so the panic catcher, the request deadline and maintenance's task handler each recognise one by elimination: it
-is neither an Exception nor a request to stop. Mistaking a cancellation or ``SystemExit`` for a panic would answer a
-request the server is stopping, or keep a process its owner told to exit; mistaking a panic for a stop would let it end
-the loop it escaped. A group is a panic when it holds no request to stop.
+pyo3 raises a Rust panic as `pyo3_runtime.PanicException`, a BaseException no module exports, so one is recognised by
+being neither an Exception nor a request to stop.
 """
 
 import asyncio
@@ -15,7 +12,7 @@ from lakehouse.process.supervision import is_panic
 
 
 class _Panic(BaseException):
-    """Where ``pyo3_runtime.PanicException`` sits: a BaseException that is no Exception and no request to stop."""
+    """Where `pyo3_runtime.PanicException` sits: a BaseException that is no Exception and no request to stop."""
 
 
 @pytest.mark.parametrize(

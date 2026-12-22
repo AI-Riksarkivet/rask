@@ -1,9 +1,6 @@
 """Every Dagger function CI calls has a make target that calls it: fail on a `dagger call` in ci.yml no target runs.
 
-Rows land on `main` and its gates run locally first, so a CI lane with no local way to run it goes red unnoticed
-(docs/agents/lessons.md, "A CI gate no local gate mirrors goes red unnoticed": `dagger call charts` failed on every push
-for days while no `make` target ran it). Each `dagger call <function>` a step of `.github/workflows/ci.yml` runs, with a
-job's matrix expanded, must be called by some recipe in the Makefile. Run by `make lint` and `dagger call lint`.
+Work lands on `main` after the local gates, so a lane nobody can run locally fails there unnoticed.
 """
 
 import argparse
@@ -26,7 +23,7 @@ RECIPE_CALL = re.compile(r"^\t.*(?:\$\(DAGGER\)|\bdagger)\s+call\s+([a-z][a-z0-9
 
 
 def step_functions(run: str, matrix: dict[str, object]) -> set[str]:
-    """The functions one step's `run` calls, a matrix variable read as each value its job's matrix lists."""
+    """The functions one step calls, a matrix variable expanded. Raises `ValueError` for a variable the matrix does not list."""
     called: set[str] = set()
     for found in STEP_CALL.finditer(run):
         if found["name"]:
@@ -40,7 +37,6 @@ def step_functions(run: str, matrix: dict[str, object]) -> set[str]:
 
 
 def ci_functions(workflow: str) -> set[str]:
-    """Every function a step of the workflow calls."""
     called: set[str] = set()
     for job in yaml.safe_load(workflow)["jobs"].values():
         matrix = (job.get("strategy") or {}).get("matrix") or {}
@@ -50,7 +46,6 @@ def ci_functions(workflow: str) -> set[str]:
 
 
 def make_functions(makefile: str) -> set[str]:
-    """Every function some recipe of the Makefile calls."""
     return set(RECIPE_CALL.findall(makefile))
 
 

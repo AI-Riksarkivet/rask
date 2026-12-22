@@ -1,32 +1,15 @@
 #!/usr/bin/env bash
-# Build ONE image with Dagger and hand it over where the caller needs it, through no docker daemon.
+# Build one image from .docker/<name>.dockerfile with Dagger and deliver it, to a file or to a registry.
 #
-# The one build seam: `k3s-build`, `console-image`, the e2e stack scripts and CI all build through it, and each builds
-# from the dockerfile in `.docker/`, which stays the single source of truth; Dagger is only the driver.
-#
-#   scripts/dagger-image.sh --name rest-catalog --out build/k3s-images/lance-rest-catalog.tar   (what k3s-build does)
+#   scripts/dagger-image.sh --name rest-catalog --out build/k3s-images/lance-rest-catalog.tar
 #   scripts/dagger-image.sh --name frontend --tag web-console:dev --out build/k3s-images/web-console.tar
 #   scripts/dagger-image.sh --name rest-catalog --push 172.17.0.1:5000/lance-rest-catalog:<tag>
 #
-# DELIVERY, exactly one of: --out writes the OCI tarball, which `make k3s-import` loads into k3s's containerd and
-# `kind load image-archive` into a kind node, named by --tag when one is given; --push publishes straight to a registry.
+# --out writes an OCI tarball for `make k3s-import` or `kind load image-archive`, named by --tag when one is given.
 #
-# THE ENGINE, AND WHAT EACH MODE ACTUALLY NEEDS OF IT. Dagger always speaks HTTPS to a registry and
-# `publish` has no --insecure flag, so pushing to the plain-HTTP dev registry needs the CONFIG that
-# `make dagger-engine` writes. --out touches no registry and needs none of that — what it needs is to
-# not split the BuildKit CACHE, because an engine owns its own: letting --out auto-provision a second
-# engine means a build warms one and the next reads the other cold, buying nothing. Measured
-# 2026-09-20 on this host — two engines up at once, the repo's holding 5.2 GB against an auto-provisioned
-# one on its own anonymous volume, invisible because a cold build looks exactly like a slow one.
-#
-# THOSE ARE TWO DIFFERENT REQUIREMENTS AND ONLY ONE IS UNIVERSAL. A cache can only be split where a
-# cache persists. CI is a fresh runner with no engine, no state volume and no `make dagger-engine`
-# step, so demanding the repo's engine there would refuse a build to protect a cache that does not exist
-# (`e2e-stack` died on "the engine is not running" the first time it reached a script that demanded it).
-# So the requirement is stated by its reason: --push always needs the engine's config; --out needs it only when the
-# NAMED state volume is there to be split, i.e. on a host where `make dagger-engine` has run and the engine is merely
-# stopped. `make dagger-engine` is idempotent and once per host; it reuses that volume, so running it costs
-# nothing and never discards the cache.
+# --push needs the engine `make dagger-engine` starts, whose config allows the plain-HTTP dev registry. --out needs it
+# only on a host that has its cache volume, where a second engine would build with an empty cache. A CI runner has none,
+# so there the CLI starts its own.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -52,7 +35,6 @@ if [[ -z "$MODE" ]]; then
   echo "!! need --out <file> or --push <address>" >&2; exit 2
 fi
 
-# Respect an operator's choice; otherwise prefer the repo's configured engine when it is up, and never split its cache.
 if [[ -z "${DAGGER_ENGINE:-}" ]]; then
   engine="${DAGGER_ENGINE_NAME:-rask-dagger-engine}"
   state="${DAGGER_ENGINE_STATE:-$engine-state}"
@@ -71,17 +53,14 @@ if [[ -z "${DAGGER_ENGINE:-}" ]]; then
   fi
 fi
 
-# OCI provenance. Supplied HERE rather than computed inside the Dagger Function: a module is sandboxed
-# and cannot read git, and stamping a timestamp inside it would change the build args on every single
-# invocation and defeat the layer cache.
+# The image's labels. They are read here because a Dagger module cannot read git.
 BUILD_DATE="${BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 VCS_REF="${VCS_REF:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
 VERSION="${VERSION:-${TAG##*:}}"
 
 fn=(call image --name="$NAME" --build-date="$BUILD_DATE" --vcs-ref="$VCS_REF" --version="$VERSION")
 [[ ${#EXTRA_ARGS[@]} -gt 0 ]] && fn+=("${EXTRA_ARGS[@]}")
-# --from <reference>: an image already published, fetched as it stands in place of a build of this checkout, so a lane
-# can load a release's own image under the name its render asks for.
+# --from <reference>: deliver that published image in place of a build.
 if [[ -n "$FROM" ]]; then fn=(core container from --address="$FROM"); fi
 
 if [[ "$MODE" == "push" ]]; then
@@ -89,16 +68,11 @@ if [[ "$MODE" == "push" ]]; then
   exec bash "$here/dagger.sh" "${fn[@]}" publish --address="$ADDRESS"
 fi
 
-# --out: the OCI tarball at the caller's path and nothing else ([[XC-152]]). `make k3s-import` loads it into k3s's
-# containerd under the name the chart expects.
 mkdir -p "$(dirname "$OUT")"
 echo ">> dagger: $NAME -> $OUT"
 bash "$here/dagger.sh" "${fn[@]}" export --path="$OUT"
-# NAMED WHEN A TAG IS GIVEN. Dagger's export carries no image name, and containerd names an image it imports from an
-# OCI layout by the `io.containerd.image.name` annotation on the index's manifest entry, a full reference; the layout's
-# `manifest.json` is not read at all (containerd v1.7 `images/archive/importer.go`, `import.go::imageName`). So the
-# annotation is written there, and `kind load image-archive` or a bare `ctr images import` lands the image under the
-# name the render asks for.
+# Dagger's export carries no image name. containerd takes one from the `io.containerd.image.name` annotation in
+# index.json, a full reference, and ignores manifest.json (v1.7), so the annotation is written here.
 if [[ -n "$TAG" ]]; then
   python3 - "$OUT" "$TAG" <<'PYEOF'
 import io, json, os, sys, tarfile

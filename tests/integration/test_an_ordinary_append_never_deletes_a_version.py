@@ -1,19 +1,7 @@
-"""[[LH-245]] A commit through a catalog door never deletes a version, armed table or not.
+"""A commit through a catalog door never deletes a version.
 
-Lance runs version cleanup inside any commit whose resulting manifest carries ``lance.auto_cleanup.*`` config
-(`lance_docs/lance/guide/read_and_write.md:1679-1740`), under whoever commits and past every legal hold and protected base.
-Measured live on helm rev 280 before this fix: three appends through the insert door on an armed table
-deleted versions 1 and 2, because the sweep that disarms a table had not reached it. So the door that
-commits disarms the ref first, and the append rebases onto that config-only commit and deletes nothing
-(measured on pylance 12.0.0).
-
-The table is armed out of band, straight through pylance, the way only a credential that can put a final manifest
-could: no catalog door writes those keys, the property doors refuse them, and no vend puts a final manifest
-([[LH-575]]). Driven through the real catalog app on a real pylance ``dir`` backend, through the append door ``/insert``
-(the catalog writes the rows), the erasure door, which disarms every ref so that the bring-your-own job's commits are
-admitted at ``version/create`` ([[LH-493]]) and commits nothing else, and maintenance's disarm door, the backstop for a
-table no door commits on, asked by maintenance's own client on main and on a branch, so the door it reaches, the query
-naming the ref and the answer it reads are the catalog's own.
+Lance deletes old versions inside any commit on a table whose config has `lance.auto_cleanup.*`, whatever hold is on
+them. The catalog's doors never write that config and remove it before they commit. The test writes it directly.
 """
 
 from typing import Literal
@@ -30,10 +18,9 @@ from tests.integration.maintenance_vend_doors import CATALOG_URL, maintain_tier_
 
 
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
-TABLE = "lance_catalog$lh245$t"
+TABLE = "lance_catalog$armed$t"
 _SCHEMA = pa.schema([("id", pa.int64())])
-#: What an armed table carries: ``interval`` arms the hook, and ``older_than=0s`` with ``retain_versions=1``
-#: lets one commit delete every older version (measured on 12.0.0).
+#: With this config one commit deletes every older version.
 _ARMED: dict[str, str | None] = {"lance.auto_cleanup.interval": "1", "lance.auto_cleanup.older_than": "0s", "lance.auto_cleanup.retain_versions": "1"}
 
 
@@ -50,7 +37,7 @@ def _append(client: TestClient, marker: int) -> None:
 def test_door_commits_on_an_armed_table_keep_every_version(
     real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch, door: Literal["insert", "erasure", "maintenance/disarm"]
 ) -> None:
-    assert real_ns_client.post("/v1/namespace/lance_catalog$lh245/create", json={}).status_code == 200
+    assert real_ns_client.post("/v1/namespace/lance_catalog$armed/create", json={}).status_code == 200
     created = real_ns_client.post(f"/v1/table/{TABLE}/create", content=encode_arrow_stream(_rows(1)), headers=ARROW)
     assert created.status_code == 200, created.text
     location = str(created.json()["location"])
@@ -58,7 +45,7 @@ def test_door_commits_on_an_armed_table_keep_every_version(
     lance.dataset(location).update_config(_ARMED)
     kept = {v["version"] for v in lance.dataset(location).versions()}
 
-    # The two doors that disarm every ref are given an armed branch as well.
+    # Two of the doors clear the config on every branch too, so they get a branch that has it.
     disarms_every_ref = door != "insert"
     if disarms_every_ref:
         lance.dataset(location).create_branch("work", lance.dataset(location).version)

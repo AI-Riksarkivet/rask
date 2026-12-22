@@ -1,14 +1,7 @@
-"""``scripts/seed_estate.py`` — the seed that cannot create a state the UI could not.
+"""`scripts/seed_estate.py` fills a new catalog with demo projects, tables and grants, through the catalog's doors.
 
-The defect this script replaces is not "the demo estate was thin", it is GHOST PROJECTS: an FGA-only
-seed wrote tuples for three tenants the catalog had no registry record for, and every surface built on
-the catalog then disagreed with every surface built on authz. A tuple write does not require its object
-to exist, so the ONLY thing standing between a seeder and another ghost is the order it calls in and
-what it does when a call is refused. Both are what these tests pin.
-
-No live catalog is involved: the HTTP layer is an ``httpx.MockTransport`` that records every request, so
-the ordering, the route CHOICE (a namespace is created inside its warehouse, through the spec's own door), the
-convergence rule and the refusal handling are all assertable offline.
+OpenFGA stores a grant on an object that does not exist. So the script makes each object before it grants anything on it,
+and skips the grants of an object it could not make. The catalog here is a fake that records the requests.
 """
 
 import json
@@ -31,13 +24,10 @@ def seed_estate(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     return script("seed_estate", monkeypatch)
 
 
-#: A refusal rule: given a request, either a ``(status, problem body)`` to answer with, or None to let
-#: the fake catalog succeed. A callable rather than a path→response map because some layers share one route
-#: (every warehouse create is the same POST) and only the body tells them apart.
+#: Gives the status and body to answer a request with, or None to let the fake catalog accept it.
 Refusal = Callable[[httpx.Request], "tuple[int, object] | None"]
 
-#: The layer each POST route belongs to, in hierarchy order. A seeded estate is only reachable if these
-#: happen in this sequence.
+#: The order in which things must be made.
 _ORDER: Final = frozendict({"project": 0, "warehouse": 1, "namespace": 2, "table": 3, "role": 4, "grant": 5})
 
 
@@ -63,47 +53,42 @@ def _layer(request: httpx.Request) -> str:
 
 
 def _problem(title: str, detail: str, code: int) -> dict[str, object]:
-    """The RFC 9457 body the catalog's ``install_problem_handlers`` actually returns."""
+    """An error body as the catalog sends it."""
     return {"type": f"https://lance.org/problems/{title.lower()}", "title": title, "detail": detail, "code": code, "error": detail}
 
 
-#: What the fake catalog's registry holds after a clean seed — the estate the read-back must find. Kept as
-#: DATA so a test can take something away from it and prove the read-back notices; a mock that answered the
-#: same listing regardless of what was written could not tell a seeded estate from an empty one.
+#: The projects the fake catalog lists, whatever was sent to it. The script reads them back at the end, and a test takes
+#: something away to see whether it notices.
 _REGISTRY = [
     {"project": "acme", "warehouses": [{"id": "acme", "bucket": "acme-bucket", "status": "active"}], "admins": ["user:alice"]},
     {"project": "beta", "warehouses": [{"id": "beta", "bucket": "beta-bucket", "status": "active"}], "admins": []},
     {"project": "research", "warehouses": [{"id": "research", "bucket": "research-bucket", "status": "active"}], "admins": []},
 ]
-#: Per-namespace, not one answer for all of them: `acme$served` holds `catalog`, not `features`, and a mock
-#: that ignored the namespace let a read-back "verify" a table the plan never declared there.
-#: `beta$locked` is the managed-access scope's stage — its table is what makes the C4 fixture a real
-#: object rather than a tuple about nothing.
+#: The tables it lists in each namespace.
 _TABLES: Final = frozendict({"acme$raw": [], "acme$cleaned": ["features", "undeclared"], "acme$served": ["catalog"], "beta$locked": ["records"]})
-#: The roles each project's role door lists after a clean seed, each with the uuid the fake minted for it.
+#: The roles it lists in each project.
 _ROLES: Final = frozendict({"acme": ["admins", "stewards"], "research": ["admins"], "beta": ["admins"]})
 
 
 def _projects_page(projects: Sequence[Mapping[str, object]], token: str | None, *, size: int = 2) -> dict[str, object]:
-    """The page of ``projects`` the project listing answers after the opaque ``token``, ``size`` at a time, as the door
-    pages: a seed that read only the first page would find the projects after it absent."""
+    """One page of the project list. There are more projects than fit on one, so the script must read them all."""
     start = int(token) if token else 0
     following = start + size
     return {"projects": list(projects[start:following]), "page_token": str(following) if following < len(projects) else None}
 
 
 def _uuid(kind: str, name: str) -> str:
-    """The uuid the fake catalog minted for the ``kind`` named ``name``, which its describe answers as ``rask.uuid``."""
+    """The uuid the fake catalog gives this object."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{kind}:{name}"))
 
 
 def _object(kind: str, name: str) -> str:
-    """The FGA object a grant on the ``kind`` named ``name`` is written on: its uuid, never its name (ADR 0173 §8)."""
+    """What a grant on this object names in OpenFGA. It is the uuid, because a name can be given to another object."""
     return f"{kind}:{_uuid(kind, name)}"
 
 
 def _describe(path: str) -> tuple[str, str] | None:
-    """The ``(kind, name)`` a DescribeTable or DescribeNamespace path names, else None."""
+    """The kind and name of what the path describes, or None for any other path."""
     for kind in ("table", "namespace"):
         prefix = f"/v1/{kind}/"
         if path.startswith(prefix) and path.endswith("/describe"):
@@ -112,7 +97,7 @@ def _describe(path: str) -> tuple[str, str] | None:
 
 
 def _fake_catalog(recorded: list[httpx.Request], refuse: Refusal | None = None) -> httpx.MockTransport:
-    """A catalog that records everything, succeeds by default, and refuses whatever ``refuse`` picks."""
+    """A catalog that records every request and accepts all that `refuse` does not answer."""
 
     def handle(request: httpx.Request) -> httpx.Response:
         recorded.append(request)
@@ -142,20 +127,14 @@ def _index(recorded: list[httpx.Request], predicate: Callable[[httpx.Request], b
     return next(i for i, request in enumerate(recorded) if predicate(request))
 
 
-# --------------------------------------------------------------------------- #
-# Order
-# --------------------------------------------------------------------------- #
-
-
 def test_a_project_is_created_before_its_warehouse_before_its_namespace_before_its_table(seed_estate: ModuleType) -> None:
     recorded: list[httpx.Request] = []
     assert _run(seed_estate, recorded) == 0
 
-    # A describe is a read sent as POST (the spec's route grammar), resolving a grant's object rather than writing one.
+    # The Lance Namespace spec sends a describe as a POST, and it writes nothing.
     writes = [request for request in recorded if request.method == "POST" and _describe(request.url.path) is None]
     ranks = [_ORDER[_layer(request)] for request in writes]
     assert ranks == sorted(ranks), [(_layer(r), r.url.path) for r in writes]
-    # …and the acme chain specifically, since a globally-sorted run could still mis-order one tenant.
     assert (
         _index(recorded, lambda r: r.url.path == "/management/v1/projects" and _body(r).get("id") == "acme")
         < _index(recorded, lambda r: r.url.path == "/management/v1/warehouses" and _body(r).get("id") == "acme")
@@ -164,16 +143,8 @@ def test_a_project_is_created_before_its_warehouse_before_its_namespace_before_i
     )
 
 
-# --------------------------------------------------------------------------- #
-# Route choice
-# --------------------------------------------------------------------------- #
-
-
 def test_a_grant_on_a_table_names_the_table_this_run_actually_created(seed_estate: ModuleType) -> None:
-    """The one grant whose object is a TABLE: written on the uuid DescribeTable answers for the table this run
-    declared (ADR 0173 §8), and after that declare. A grant written on a name, or before its table exists, names an
-    object nobody created: the ghost the whole script is built to stop making, re-entering through the grant layer.
-    """
+    """The grant names the uuid that describing the new table answers. A grant on the name would be on nothing."""
     recorded: list[httpx.Request] = []
     assert _run(seed_estate, recorded, argv=["--catalog", "http://catalog"]) == 0
 
@@ -185,7 +156,6 @@ def test_a_grant_on_a_table_names_the_table_this_run_actually_created(seed_estat
     assert described == [("table", "acme$served$catalog")], f"the table grant did not resolve the table this run declared: {described}"
     assert _object("table", "acme$served$catalog") in granted, f"the table grant is not on the uuid its table resolved to: {granted}"
     assert not [obj for obj in granted if "acme$served" in obj], f"a name reached the wire: {granted}"
-    # And it is ORDERED behind the declare: a grant resolved before its table is declared names nothing yet.
     assert _index(recorded, lambda r: r.url.path == "/v1/table/acme$served$catalog/declare") < _index(
         recorded, lambda r: _layer(r) == "grant" and _body(r)["object"] == _object("table", "acme$served$catalog")
     )
@@ -203,11 +173,6 @@ def test_the_bearer_token_file_rides_every_call_and_is_absent_when_there_is_none
     assert not [request for request in unauthenticated if "authorization" in request.headers]
 
 
-# --------------------------------------------------------------------------- #
-# Convergence
-# --------------------------------------------------------------------------- #
-
-
 def test_an_already_exists_refusal_is_convergence_and_the_run_still_succeeds(capsys: pytest.CaptureFixture[str], seed_estate: ModuleType) -> None:
     def refuse(request: httpx.Request) -> tuple[int, object] | None:
         if _layer(request) in {"namespace", "table"}:
@@ -219,15 +184,14 @@ def test_an_already_exists_refusal_is_convergence_and_the_run_still_succeeds(cap
 
     out = capsys.readouterr().out
     assert "already exists" in out
-    # Convergence is not silence: the run says which steps were already there, and it does not stop the
-    # tables (whose namespaces "failed") or the grants from being attempted.
+    # The namespaces were refused as existing, and the script still goes on to their tables and grants.
     assert [request.url.path for request in recorded if _layer(request) == "table"]
     assert [request.url.path for request in recorded if _layer(request) == "grant"]
 
 
 def test_a_warehouse_id_collision_is_a_failure_not_convergence(seed_estate: ModuleType) -> None:
-    # 409 on warehouse-create is the cross-tenant takeover guard, not "already there" — the create is
-    # idempotent server-side for the SAME project, so this 409 can only mean another project owns the id.
+    """A project may create its warehouse again and gets no 409, so a 409 means that another project has the id."""
+
     def refuse(request: httpx.Request) -> tuple[int, object] | None:
         if _layer(request) == "warehouse" and _body(request).get("id") == "acme":
             return 409, _problem("NamespaceAlreadyExistsError", "warehouse 'acme' is already registered to another project", 2)
@@ -248,15 +212,9 @@ def test_grants_are_skipped_not_failed_when_the_stack_runs_authorization_off(cap
     assert "authorization is off" in capsys.readouterr().out
 
 
-# --------------------------------------------------------------------------- #
-# Refusals
-# --------------------------------------------------------------------------- #
-
-
 def test_a_grant_is_never_written_against_an_object_whose_create_failed(seed_estate: ModuleType) -> None:
-    # THE ghost rule. OpenFGA stores a tuple whether or not its object exists, so writing the served
-    # namespace's classifier grant after that namespace failed to be created is exactly how the live
-    # estate got three tenants the catalog had never heard of.
+    """OpenFGA would accept the grant, and it would then be about something the catalog does not have."""
+
     def refuse(request: httpx.Request) -> tuple[int, object] | None:
         if request.url.path == "/v1/namespace/acme$served/create":
             return 403, _problem("PermissionDeniedError", "can_create_namespace required on warehouse:acme", 15)
@@ -267,7 +225,7 @@ def test_a_grant_is_never_written_against_an_object_whose_create_failed(seed_est
 
     grants = [_body(request) for request in recorded if request.url.path == "/management/v1/access/tuples"]
     assert not [grant for grant in grants if grant["object"] == _object("namespace", "acme$served")]
-    # Everything the failure does NOT block still lands: one broken branch must not empty the estate.
+    # The grants on other objects are still made.
     assert {"demo~dave", "demo~carol", "demo~gina"} <= {str(grant["user"]) for grant in grants}
 
 
@@ -303,20 +261,12 @@ def test_a_transport_failure_is_reported_against_the_step_that_hit_it(capsys: py
     assert seed_estate.main(["--catalog", "http://catalog"], transport=httpx.MockTransport(handle)) == 1
     err = capsys.readouterr().err
     assert "connection refused" in err
-    # Against the STEP, not as one anonymous stack trace: the first failing line names the object it was
-    # making, which is what tells an operator whether the run died at the door or three layers in.
     assert "project acme" in err
 
 
-# --------------------------------------------------------------------------- #
-# The read-back is the WITNESS — a 2xx per write is not the claim this script makes
-# --------------------------------------------------------------------------- #
-
-
 def test_an_estate_the_registry_does_not_hold_is_not_reported_as_seeded(capsys: pytest.CaptureFixture[str], seed_estate: ModuleType) -> None:
-    # THE ghost, stated as a test: every write is accepted and the registry holds nothing. This is not a
-    # hypothetical — it is the exact state the live estate was found in, and a seed whose summary just
-    # renders the listing prints an empty estate under the words "every object above exists in the catalog".
+    """Every create was accepted, and the catalog then lists no projects."""
+
     def refuse(request: httpx.Request) -> tuple[int, object] | None:
         return (200, _projects_page([], None)) if request.method == "GET" and request.url.path == "/management/v1/projects" else None
 
@@ -339,8 +289,6 @@ def test_a_warehouse_the_project_does_not_hold_is_not_reported_as_seeded(capsys:
 
 
 def test_a_declared_table_the_namespace_does_not_list_is_not_reported_as_seeded(capsys: pytest.CaptureFixture[str], seed_estate: ModuleType) -> None:
-    # `declare` returning 200 says the call was accepted. Only the namespace's own listing says the table
-    # is there — and the two disagreeing is the whole class of bug this script was written against.
     def refuse(request: httpx.Request) -> tuple[int, object] | None:
         return (200, {"tables": []}) if request.url.path == "/v1/namespace/acme$served/table/list" else None
 
@@ -350,8 +298,8 @@ def test_a_declared_table_the_namespace_does_not_list_is_not_reported_as_seeded(
 
 
 def test_a_read_back_that_is_not_json_is_a_failure_and_never_a_crash(capsys: pytest.CaptureFixture[str], seed_estate: ModuleType) -> None:
-    # A proxy answering 200 with HTML instead of the catalog. Letting the decode raise would lose the
-    # summary at the one moment it matters — right after the writes landed.
+    """A proxy answers the listing with a page of its own. A crash would lose the summary of what was made."""
+
     def handle(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
             return httpx.Response(200, text="<html>404 page not found</html>")
@@ -361,18 +309,14 @@ def test_a_read_back_that_is_not_json_is_a_failure_and_never_a_crash(capsys: pyt
     assert "not JSON" in capsys.readouterr().err
 
 
-# --------------------------------------------------------------------------- #
-# The description itself
-# --------------------------------------------------------------------------- #
-
-
 def test_a_demo_identity_is_seeded_as_its_principal_and_a_persona_under_the_demo_idp(seed_estate: ModuleType) -> None:
-    # A grant names a principal ([[LH-063]]), so the catalog refuses the literal `user:alice`. The development Dex's
-    # identities are their principals; a persona with no IdP account is a principal of the `demo` idp id, which still
-    # makes the graph worth reading and names an identity provider.
+    """The catalog refuses a grant to a bare name like `user:alice`.
+
+    Alice has an account in the development Dex, whose id for her is used. Carol has none, and gets one of a provider `demo`.
+    """
     principals = dict(seed_estate.DEX_PRINCIPALS)
     assert seed_estate.remap_subject("user:alice", principals) == principals["alice"] == "dex~08a8684b-db88-4b73-90a9-3cd1661f5466"
     assert seed_estate.remap_subject("user:carol", principals) == "demo~carol"
-    # Only the SUBJECT side: the wildcard, a userset or an object type is never a principal to remap.
+    # Everybody, and the members of a role, are not one person and stay as they are.
     assert seed_estate.remap_subject("user:*", principals) == "user:*"
     assert seed_estate.remap_subject("role:acme/stewards#assignee", principals) == "role:acme/stewards#assignee"

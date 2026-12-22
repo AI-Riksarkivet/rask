@@ -1,16 +1,8 @@
-"""A create holds its warehouse's own row while it touches the store, and a delete is refused while it does.
+"""A create of a warehouse that already has a row holds that row while it touches the store, and no delete starts meanwhile.
 
-A create of a warehouse that stands, or of one deleted with its bytes kept, marks its bucket for the warehouse whatever
-the bucket carries, because the warehouse's row holds the bucket. The row has to go on holding it until the mark is
-written: a delete with purge that ended the row meanwhile freed the bucket for another project's warehouse, whose mark
-the create then overwrote. So such a create holds the warehouse's row for its attempt (``held_by``) from ``held_since``,
-on the database's clock, for the lease a request is given, before it touches the store, and a delete's mark lands only
-on a row no create holds. A create of a warehouse no row holds files a claim instead, as revision 0030 laid it out.
-
-The hold has columns of its own, apart from a claim's: a row a release before this one reads stays what that release
-meant by it, and its timer, which withdraws a claim by deleting the row, never reads a hold on a warehouse's own row.
-Both columns are ``NULL`` on every row no create holds, on a claim among them, and a held row is never being deleted.
-The catalog's table-level grants on ``rask.warehouses`` cover them, and maintenance reads them with the rest.
+A delete in that time could free the bucket for another project's warehouse, whose mark on the bucket the create would
+then overwrite. The hold is kept apart from the claim of revision 0030, because a lapsed claim is withdrawn by deleting
+its row.
 
 Revision ID: 0031
 """

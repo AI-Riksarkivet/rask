@@ -1,9 +1,6 @@
-"""The `openfga-model` hook presents its Job's projected token, and a refused one fails the hook ([[XC-077]]).
+"""The chart's `openfga-model` hook signs in to OpenFGA with its Job's token, and fails when that cannot work.
 
-RUN: `write_model.main()`, the hook's whole entrypoint, against `openfga_stub`, which admits only the bearer its
-token file holds. Admitted, the hook reads the store and finds this checkout's model already held. Refused, it
-exits 1 at once rather than retrying for two minutes and exiting 0, which would record the hook as succeeded
-with the model unwritten. A token file the Job cannot read fails the hook the same way: no wait mends it either.
+Retried and then passed over, as an outage is, a refused token would leave the model unwritten in a release that succeeded.
 """
 
 from pathlib import Path

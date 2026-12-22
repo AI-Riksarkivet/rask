@@ -1,30 +1,13 @@
-"""[[LH-588]], [[LH-585]] A table's grants, and a namespace's, are written before it, so neither stands without them.
+"""However a create, declare or register ends, no table or namespace is left that nobody holds a grant on.
 
-Every ``table`` relation resolves through a direct tuple or ``from parent``, so a table holding no tuple denies every
-principal, its creator included. Create, declare and register therefore write the table's grants (its owner, and its
-``parent`` and ``child`` edges, keyed by the uuid the door mints) before the backend write that records the table, and a
-process killed between the two leaves either the table with its grants or the grants alone. The door owes its step on the
-table's row before either write, so a kill leaves it owed: once the step has outlived the lease a request runs for, the
-catalog's timer completes a table its name names at the row's location and otherwise revokes the grants and ends the row.
-
-ONE ESTATE ON MOTO, TWO SERVICES (`catalog_and_maintenance`): the real catalog app as alice, deciding on a real OpenFGA
-store of the test's own that holds what its doors write, and the real maintenance audit with drift repair armed, asking
-the catalog's own grant doors for the census and the revokes. A kill is a
-``BaseException`` raised where the process stops, so no ``except Exception`` compensation in the door runs after it, as none
-runs after a SIGKILL: at the door's grant (its OpenFGA write) or at its backend write (the ``register_table`` call that
-records the table's row). The app's middleware answers it 500, which no caller reads. A door that fails once the table
-stands, and whose undo of the table fails too, keeps the table's grants with it.
-
-A create sent again while its first try is still running (a client's retry after a read timeout) meets the table the first try declared and writes it; the first try's own write then finds the table written,
-and leaves it, with its grants, to stand.
-
-A namespace is granted the same way ([[LH-585]]): every ``namespace`` relation resolves through a direct tuple or ``from
-parent`` too, so one standing with no tuple is invisible to its creator and its project's admin alike, and its name
-refuses every retry.
+One with no grant is closed to everybody, its creator included, and its name refuses a retry. So the door writes the grants
+first, after recording on the object's row that it has work to finish, and the catalog's timer finishes or undoes what a
+killed door left. A kill is a `BaseException`, so that no `except Exception` runs after it, as after a SIGKILL.
 """
 
 import uuid
 from collections.abc import Callable, Iterator
+from types import ModuleType
 from typing import Any
 
 import lance
@@ -32,25 +15,27 @@ import psycopg
 import pyarrow as pa
 import pytest
 from fastapi.concurrency import run_in_threadpool
-from fastapi.testclient import TestClient
-from lance_namespace import ErrorCode, ServiceUnavailableError
+from lance_namespace import DropNamespaceResponse, ErrorCode, ServiceUnavailableError
 
 from catalog.api import events_relay, name_steps, owed_steps
+from catalog.api.authz import object_grants
 from catalog.api.ticks import Tick
-from catalog.core import native
+from catalog.api.v1.endpoints import tables
+from catalog.core import native, table_objects
 from catalog.core.config import get_settings
 from catalog.services import table_claims, table_rows
 from catalog.services.request_lease import LEASE
-from catalog.services.tables import creation, registering
+from catalog.services.tables import creation, registering, rename
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.governed import fga_writes
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records.table_rows import TableRow
 from tests import seeding
 from tests.app_state import app_of
-from tests.governed_catalog import StoreTuples
-from tests.integration.catalog_and_maintenance import audited, catalog_and_maintenance
+from tests.governed_catalog import GovernedCatalog, StoreTuples
+from tests.integration.catalog_and_maintenance import TwoServices, audited, catalog_and_maintenance
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
+from tests.integration.stock_commits import commit_first_version
 from tests.postgres_server import PostgresDatabase
 
 
@@ -59,39 +44,40 @@ _ROWS = pa.table({"id": pa.array([1, 2], pa.int64())})
 
 
 class Killed(BaseException):
-    """The process ends here: nothing after it runs, no handler of ``Exception`` included."""
+    """The process ends here. No handler of `Exception` runs after it."""
 
 
 class _Estate:
-    def __init__(self, catalog: TestClient, maintenance: TestClient, store: StoreTuples, namespace: str) -> None:
-        self.catalog = catalog
-        self.maintenance = maintenance
+    def __init__(self, both: TwoServices, store: StoreTuples, namespace: str) -> None:
+        self.catalog = both.catalog
+        self.maintenance = both.maintenance
+        self.s3 = both.s3
         self.store = store
         self.namespace = namespace
 
     def tables_granted(self) -> set[str]:
-        """Every ``table:`` object some tuple names, as its user or as its object."""
+        """Every `table:` object some grant names, on either side."""
         return {name for held in self.store.tuples for name in (held[0], held[2]) if name.startswith("table:")}
 
     def standing(self, table: str) -> str | None:
-        """The object ``table`` is governed as while it stands, else ``None``."""
+        """The OpenFGA object of `table`, or `None` when no such table stands."""
         answer = self.catalog.post(f"/v1/table/{table}/describe", json={})
         return f"table:{answer.json()['properties'][UUID_PROPERTY]}" if answer.status_code == 200 else None
 
 
 @pytest.fixture
 def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, dex_issuer: Any) -> Iterator[_Estate]:  # noqa: ANN401 — the root conftest's fixtures
-    """Namespace ``raw`` in project ``acme``'s warehouse, made by alice, and maintenance with drift repair armed."""
+    """Namespace `raw` in the warehouse of project `acme`, made by alice, and maintenance set to repair drift."""
     env = {"MAINTENANCE_DRIFT_REPAIR_ENABLED": "true", "MAINTENANCE_DRIFT_REPAIR_DRY_RUN": "false", "MAINTENANCE_CATALOG_URL": CATALOG_URL}
     with catalog_and_maintenance(moto_url, monkeypatch, env=env, openfga_store=openfga_store, dex_issuer=dex_issuer) as both:
-        warehouse = f"lh588-{uuid.uuid4().hex[:10]}-wh"
+        warehouse = f"granted-{uuid.uuid4().hex[:10]}-wh"
         for path, body in (("/management/v1/projects", {"id": PROJECT}), ("/management/v1/warehouses", {"id": warehouse, "project": PROJECT})):
             answer = both.catalog.post(path, json=body)
             assert answer.status_code == 200, f"{path}: {answer.text}"
         namespace = f"{warehouse}$raw"
         assert both.catalog.post(f"/v1/namespace/{namespace}/create", json={}).status_code == 200
         assert isinstance(both.store, StoreTuples), "the estate decides on a real OpenFGA store"
-        yield _Estate(both.catalog, both.maintenance, both.store, namespace)
+        yield _Estate(both, both.store, namespace)
 
 
 def _create(estate: _Estate, table: str) -> None:
@@ -102,12 +88,28 @@ def _created(estate: _Estate, table: str) -> int:
     return estate.catalog.post(f"/v1/table/{table}/create", content=encode_arrow_stream(_ROWS), headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE}).status_code
 
 
+def _create_kept(estate: _Estate, table: str) -> tuple[int, dict[str, object]]:
+    answer = estate.catalog.post(
+        f"/v1/table/{table}/create?mode=exist_ok", content=encode_arrow_stream(_ROWS), headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE}
+    )
+    return answer.status_code, answer.json()
+
+
+def _committed_by_a_stock_client(estate: _Estate, table: str) -> int:
+    return _stock_commit(estate, table)[0]
+
+
+def _stock_commit(estate: _Estate, table: str) -> tuple[int, dict[str, object]]:
+    answer = commit_first_version(estate.catalog, estate.s3, table, _ROWS)
+    return answer.status_code, answer.json()
+
+
 def _declare(estate: _Estate, table: str) -> None:
     estate.catalog.post(f"/v1/table/{table}/declare", json={})
 
 
 def _register(estate: _Estate, table: str) -> None:
-    """Register bytes a pipeline wrote outside the catalog's doors, beside the tables the catalog makes."""
+    """Write a dataset outside the catalog's doors, beside the tables the catalog makes, and register it."""
     warehouse = table.split("$", 1)[0]
     root = estate.catalog.get(f"/management/v1/warehouses/{warehouse}").json()["root_uri"]
     relative = f"outside-{uuid.uuid4().hex[:8]}"
@@ -137,10 +139,7 @@ def _at_the_backend_write(monkeypatch: pytest.MonkeyPatch, killed: list[str]) ->
 
 
 def _a_vend_and_its_undo_failing(monkeypatch: pytest.MonkeyPatch, killed: list[str]) -> None:
-    """Not a kill: the declaration's credential fails after the backend recorded it, and so does the drop that would undo
-    it, so the declared table stands and its door answers the vend's failure."""
-    from catalog.api.v1.endpoints import tables
-
+    """Not a kill: the table is declared, no credential can be made for it, and the drop that would undo it fails too."""
     call = native.call
 
     async def _no_credential(*_args: object, **_kwargs: object) -> None:
@@ -157,7 +156,7 @@ def _a_vend_and_its_undo_failing(monkeypatch: pytest.MonkeyPatch, killed: list[s
 
 
 def _its_answer_lost(monkeypatch: pytest.MonkeyPatch, killed: list[str]) -> None:
-    """Not a kill: the backend records the table and its answer never arrives, so the door cannot tell that it landed."""
+    """Not a kill: the backend records the table and its answer never arrives."""
     call = native.call
 
     def _lost(ns: Any, method: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the backend's own request and answer
@@ -171,8 +170,8 @@ def _its_answer_lost(monkeypatch: pytest.MonkeyPatch, killed: list[str]) -> None
 
 
 def _its_answer_lost_and_unread(monkeypatch: pytest.MonkeyPatch, killed: list[str]) -> None:
-    """Not a kill: the backend records the table, its answer is lost, and ``__manifest`` answers no describe until the
-    door has failed, so the door cannot tell whether the name landed."""
+    """Not a kill: the backend records the table and its answer never arrives, and no describe is answered until the door
+    has failed, so the door cannot find out whether the table stands."""
     call = native.call
     unread = False
 
@@ -220,7 +219,7 @@ def test_a_door_killed_between_its_two_writes_leaves_no_table_without_its_grants
     # Its owner, its parent edge and its namespace's child edge naming it.
     assert standing is None or len(estate.store.naming([standing]).get(standing, set())) == 3, f"{table} stands holding {estate.store.naming([standing])}"
 
-    # Every step the kill left owed has outlived its lease, and the catalog's timer settles it.
+    # The work the kill left has waited longer than a request may run, so the catalog's timer takes it over.
     for owed in seeding.owed_tables(catalog_database.url):
         seeding.age_table_step(catalog_database.url, owed, by=2 * LEASE)
     assert estate.catalog.portal is not None
@@ -230,7 +229,7 @@ def test_a_door_killed_between_its_two_writes_leaves_no_table_without_its_grants
 
     settled = estate.standing(table)
     assert estate.tables_granted() - before == ({settled} if settled else set())
-    # A table that does not stand leaves its name free: a name left in `__manifest` with no row refuses every create.
+    # A table that does not stand must leave its name free, or every later create is refused.
     assert settled is not None or _created(estate, table) == 200, f"{table} does not stand and its name is not free"
 
 
@@ -251,22 +250,74 @@ def _once_its_admission_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(registering, "record_the_admission", _killed)
 
 
+def _nothing_else(_estate: _Estate) -> None:
+    return None
+
+
+def _its_namespace_goes(estate: _Estate) -> None:
+    """Leave what a drop leaves that found the namespace empty just before the table was recorded in it."""
+    root = estate.catalog.get(f"/management/v1/warehouses/{estate.namespace.split('$', 1)[0]}").json()["root_uri"]
+    index = lance.dataset(f"{root.rstrip('/')}/__manifest", storage_options=get_settings().storage_options().in_clear())
+    index.delete(f"object_id = '{estate.namespace}'")
+
+
+def _its_namespace_is_replaced(estate: _Estate) -> None:
+    _its_namespace_goes(estate)
+    assert estate.catalog.post(f"/v1/namespace/{estate.namespace}/create", json={}).status_code == 200
+
+
+def _before_its_step_is_settled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A create's rows are committed by then, and a declare has written none."""
+
+    def _killed(*_args: object, **_kwargs: object) -> None:
+        raise Killed
+
+    monkeypatch.setattr(table_claims, "settle_the_create", _killed)
+
+
+def _its_parent_edge_goes(estate: _Estate) -> None:
+    edges = [held for held in estate.store.tuples if held[1] == "parent" and held[2].startswith("table:")]
+    assert len(edges) == 1, edges
+    estate.store.delete(*edges)
+
+
 @pytest.mark.parametrize(
-    ("kill", "kept"), [pytest.param(_before_its_admission, False, id="unadmitted"), pytest.param(_once_its_admission_is_recorded, True, id="admitted")]
+    ("door", "kill", "meanwhile", "kept"),
+    [
+        pytest.param(_register, _before_its_admission, _nothing_else, False, id="register-unadmitted"),
+        pytest.param(_register, _once_its_admission_is_recorded, _nothing_else, True, id="register-admitted"),
+        pytest.param(_register, _once_its_admission_is_recorded, _its_namespace_goes, False, id="register-admitted-and-its-namespace-dropped"),
+        pytest.param(_register, _once_its_admission_is_recorded, _its_namespace_is_replaced, False, id="register-admitted-and-its-namespace-replaced"),
+        pytest.param(_register, _once_its_admission_is_recorded, _its_parent_edge_goes, True, id="register-admitted-and-its-parent-edge-gone"),
+        pytest.param(_create, _before_its_step_is_settled, _its_namespace_goes, True, id="create-committed-and-its-namespace-dropped"),
+        pytest.param(_create, _before_its_step_is_settled, _its_namespace_is_replaced, True, id="create-committed-and-its-namespace-replaced"),
+        pytest.param(_declare, _before_its_step_is_settled, _its_namespace_goes, False, id="declare-and-its-namespace-dropped"),
+    ],
 )
-def test_a_register_killed_once_the_backend_recorded_it_is_completed_only_when_admitted(
-    estate: _Estate, kill: Callable[[pytest.MonkeyPatch], None], kept: bool, catalog_database: PostgresDatabase
+def test_a_table_the_backend_recorded_before_its_door_was_killed_is_kept_only_when_it_may_stand(
+    estate: _Estate,
+    door: Callable[[_Estate, str], None],
+    kill: Callable[[pytest.MonkeyPatch], None],
+    meanwhile: Callable[[_Estate], None],
+    kept: bool,
+    catalog_database: PostgresDatabase,
 ) -> None:
-    """A registration the backend recorded, whose process ended before its dataset was judged, is undone by the catalog's
-    timer: the name no longer resolves and nothing of it stays granted, so a dataset nobody admitted is never governed.
-    One that ended once its admission was recorded is completed: it stands with its owner and both parent edges."""
+    """A register killed before its dataset was checked is undone, so a dataset nobody checked never becomes a table.
+
+    One killed before it looked for a drop of its namespace is undone if the namespace is gone, and so is a declare. A
+    missing `parent` edge does not show that the table belongs elsewhere. A create that committed its rows is kept
+    whatever became of its namespace, since undoing it deletes them.
+    """
     table = f"{estate.namespace}$t"
     before = estate.tables_granted()
     with pytest.MonkeyPatch.context() as killing:
         kill(killing)
-        _register(estate, table)
+        door(estate, table)
     owed = seeding.owed_tables(catalog_database.url)
-    assert len(owed) == 1, "the kill left no registration owed on the table's row"
+    assert len(owed) == 1, "the kill left no step owed on the table's row"
+    meanwhile(estate)
+    obj = f"table:{owed[0]}"
+    held = estate.store.naming([obj])
 
     seeding.age_table_step(catalog_database.url, owed[0], by=2 * LEASE)
     assert estate.catalog.portal is not None
@@ -276,14 +327,102 @@ def test_a_register_killed_once_the_backend_recorded_it_is_completed_only_when_a
     assert (settled.settled, standing is not None, seeding.owed_tables(catalog_database.url)) == (1, kept, [])
     granted = estate.tables_granted() - before
     assert granted == ({standing} if standing else set()), granted
-    assert standing is None or len(estate.store.naming([standing]).get(standing, set())) == 3, estate.store.naming([standing])
+    if kept:
+        rows = estate.catalog.post(f"/v1/table/{table}/count_rows", json={})
+        assert (standing, estate.store.naming([obj]), rows.text) == (obj, held, str(_ROWS.num_rows)), rows.text
+
+
+def test_a_create_whose_rows_the_store_does_not_answer_for_is_left_for_the_next_tick(estate: _Estate, catalog_database: PostgresDatabase) -> None:
+    """Read as a create that committed nothing, it would be undone with its rows, since its namespace is gone."""
+    table = f"{estate.namespace}$t"
+    with pytest.MonkeyPatch.context() as killing:
+        _before_its_step_is_settled(killing)
+        _create(estate, table)
+    _its_namespace_goes(estate)
+
+    def _unanswered(*_args: object, **_kwargs: object) -> None:
+        raise OSError("the store did not answer the listing")
+
+    with pytest.MonkeyPatch.context() as failing:
+        failing.setattr(table_objects, "dataset_fs", _unanswered)
+        _settled_by_the_catalog(estate, catalog_database)
+
+    rows = estate.catalog.post(f"/v1/table/{table}/count_rows", json={})
+    assert (len(seeding.owed_tables(catalog_database.url)), rows.text) == (1, str(_ROWS.num_rows))
+
+
+def _drop_the_namespace(estate: _Estate) -> int:
+    return estate.catalog.post(f"/v1/namespace/{estate.namespace}/drop", json={}).status_code
+
+
+def _dropped_once_a_create_it_did_not_see_was_killed(estate: _Estate, table: str, creator: dict[str, str]) -> int:
+    """Lance's own look at the namespace is answered as it was before the table was recorded there."""
+    with pytest.MonkeyPatch.context() as killing:
+        _before_its_step_is_settled(killing)
+        estate.catalog.post(f"/v1/table/{table}/create", content=encode_arrow_stream(_ROWS), headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE, **creator})
+    call = native.call
+
+    def _found_empty(ns: Any, method: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the backend's own request and answer
+        if method != "drop_namespace":
+            return call(ns, method, *args, **kwargs)
+        _its_namespace_goes(estate)
+        return DropNamespaceResponse()
+
+    with pytest.MonkeyPatch.context() as dropping:
+        dropping.setattr(native, "call", _found_empty)
+        return _drop_the_namespace(estate)
+
+
+def _dropped_while_a_rename_has_neither_name(estate: _Estate, table: str, creator: dict[str, str]) -> int:
+    """The namespace is made again afterwards, or the table could be given neither name."""
+    origin = f"{estate.namespace}$before"
+    made = estate.catalog.post(f"/v1/table/{origin}/create", content=encode_arrow_stream(_ROWS), headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE, **creator})
+    assert made.status_code == 200, made.text
+    register = rename._register_destination
+    dropped: list[int] = []
+
+    def _once_it_is_dropped(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the register's own arguments
+        dropped.append(_drop_the_namespace(estate))
+        register(*args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as renaming:
+        renaming.setattr(rename, "_register_destination", _once_it_is_dropped)
+        estate.catalog.post(f"/v1/table/{origin}/rename", json={"new_table_name": table.rsplit("$", 1)[1]})
+    assert estate.catalog.post(f"/v1/namespace/{estate.namespace}/create", json={}).status_code == 200
+    return dropped[0]
+
+
+@pytest.mark.parametrize(
+    "dropped",
+    [
+        pytest.param(_dropped_once_a_create_it_did_not_see_was_killed, id="created"),
+        pytest.param(_dropped_while_a_rename_has_neither_name, id="renamed-within-it"),
+    ],
+)
+def test_a_table_a_drop_of_its_namespace_did_not_remove_stays_its_creators(
+    estate: _Estate,
+    dex_issuer: Any,  # noqa: ANN401 — the root conftest's DexIssuer
+    dropped: Callable[[_Estate, str, dict[str, str]], int],
+    catalog_database: PostgresDatabase,
+) -> None:
+    """The namespace's `child` edge still names the table, though the drop did not remove it."""
+    table = f"{estate.namespace}$t"
+    namespace = estate.catalog.post(f"/v1/namespace/{estate.namespace}/describe", json={}).json()["properties"][UUID_PROPERTY]
+    estate.store.write((f"user:{GovernedCatalog.IDP}~bob", "creator", f"namespace:{namespace}"))
+    creator = {"Authorization": f"Bearer {dex_issuer.mint('bob', connector=GovernedCatalog.CONNECTOR, audience='lance-catalog')}"}
+
+    answered = dropped(estate, table, creator)
+    _settled_by_the_catalog(estate, catalog_database)
+
+    rows = estate.catalog.post(f"/v1/table/{table}/count_rows", json={}, headers=creator)
+    ended = estate.catalog.post(f"/v1/table/{table}/drop", json={}, headers=creator)
+    assert (answered, rows.text, ended.status_code) == (200, str(_ROWS.num_rows), 200)
 
 
 def test_an_admitted_register_a_second_tick_meets_while_the_first_judges_it_is_completed(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
-    """Two replicas' ticks overlap on a registration its door left owed once its admission was recorded: the first took
-    the step for a lease of its own, so the second finds nothing to settle and the first completes it."""
+    """The timers of two replicas run at once. The first takes the work over, and the second finds none."""
     table = f"{estate.namespace}$t"
     with pytest.MonkeyPatch.context() as killing:
         _once_its_admission_is_recorded(killing)
@@ -307,7 +446,7 @@ def test_an_admitted_register_a_second_tick_meets_while_the_first_judges_it_is_c
 
 
 def _settled_by_the_catalog(estate: _Estate, database: PostgresDatabase) -> None:
-    """Every step left owed has outlived its lease, and the catalog's timer settles it."""
+    """Age the work doors left unfinished past the time a request may run, then run the catalog's timer once."""
     for owed in seeding.owed_tables(database.url):
         seeding.age_table_step(database.url, owed, by=2 * LEASE)
     assert estate.catalog.portal is not None
@@ -317,8 +456,7 @@ def _settled_by_the_catalog(estate: _Estate, database: PostgresDatabase) -> None
 def test_a_deregister_killed_once_the_backend_detached_it_leaves_nothing_granted_once_the_catalog_settles_it(
     estate: _Estate, catalog_database: PostgresDatabase
 ) -> None:
-    """The catalog's timer ends a deregister as its door would have: the table's grants revoked with its row, without
-    the audit's drift repair."""
+    """The catalog's timer finishes it alone, without maintenance's drift repair."""
     table = f"{estate.namespace}$t"
     before = estate.tables_granted()
     _create(estate, table)
@@ -362,9 +500,8 @@ def _killed_before_it_ends_the_row(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_create_whose_rollback_stopped_is_undone_whole_by_the_catalog(
     estate: _Estate, stopped: Callable[[pytest.MonkeyPatch], None], catalog_database: PostgresDatabase
 ) -> None:
-    """A first write that failed, whose rollback stopped before it dropped the name or before it ended the row, leaves a
-    withdrawn create: the catalog's timer undoes it whole, the name dropped where it still resolves, the base record the
-    write claimed forgotten and the grants taken back, never keeping the declared table."""
+    """The first write failed and undoing the create stopped halfway. The catalog's timer finishes undoing it and never
+    keeps the empty table."""
     table = f"{estate.namespace}$t"
     before = estate.tables_granted()
 
@@ -383,9 +520,11 @@ def test_a_create_whose_rollback_stopped_is_undone_whole_by_the_catalog(
     assert (*left, estate.tables_granted() - before) == (None, [], [], set())
 
 
-def test_a_create_retried_while_its_rollback_drops_the_name_is_refused(estate: _Estate, catalog_database: PostgresDatabase) -> None:
-    """The first try's write failed and its rollback is dropping the declared name when the retry arrives: the retry is
-    answered 409, never written into a table whose name is going, so no row stands that no name resolves to."""
+@pytest.mark.parametrize("retry", [pytest.param(_create_kept, id="by-a-create"), pytest.param(_stock_commit, id="by-a-stock-clients-commit")])
+def test_a_write_arriving_while_a_creates_rollback_drops_the_name_is_refused(
+    estate: _Estate, catalog_database: PostgresDatabase, retry: Callable[[_Estate, str], tuple[int, dict[str, object]]]
+) -> None:
+    """The table's name is about to be dropped. Rows accepted now would be reported as stored and then lost with it."""
     table = f"{estate.namespace}$t"
     call = native.call
     retried: list[tuple[int, object]] = []
@@ -397,7 +536,7 @@ def test_a_create_retried_while_its_rollback_drops_the_name_is_refused(estate: _
         if method == "drop_table" and not retried:
             with pytest.MonkeyPatch.context() as writing:
                 writing.setattr(creation, "_write_blob", write)
-                status, body = _create_kept(estate, table)
+                status, body = retry(estate, table)
                 retried.append((status, body.get("code")))
         return call(ns, method, *args, **kwargs)
 
@@ -414,15 +553,15 @@ def test_a_create_retried_while_its_rollback_drops_the_name_is_refused(estate: _
 def test_a_create_its_request_withdraws_while_the_catalog_settles_it_stays_the_catalogs(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
-    """A request still running past its lease withdraws its create while the catalog's timer is judging it: the timer
-    took the step over first, so the withdrawal does not land and the request drops no name the catalog keeps."""
+    """A slow request undoes its create after the catalog's timer took it over. The timer keeps the table, so the request
+    must not drop its name."""
     table = f"{estate.namespace}$t"
 
     def _killed(*_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401 — `settle_the_create`'s own arguments
         raise Killed
 
     with pytest.MonkeyPatch.context() as killing:
-        killing.setattr(creation, "settle_the_create", _killed)
+        killing.setattr(table_claims, "settle_the_create", _killed)
         _declare(estate, table)
     left_owed, resolves = table_rows.left_owed, name_steps._resolves_here
     read: list[TableRow] = []
@@ -445,13 +584,6 @@ def test_a_create_its_request_withdraws_while_the_catalog_settles_it_stays_the_c
     assert (landed, estate.standing(table) is not None, seeding.owed_tables(catalog_database.url)) == ([False], True, [])
 
 
-def _create_kept(estate: _Estate, table: str) -> tuple[int, dict[str, object]]:
-    answer = estate.catalog.post(
-        f"/v1/table/{table}/create?mode=exist_ok", content=encode_arrow_stream(_ROWS), headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE}
-    )
-    return answer.status_code, answer.json()
-
-
 def test_a_create_retried_while_its_first_try_is_running_leaves_a_table_its_namespace_reaches(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
     table = f"{estate.namespace}$retried"
     write = creation._write_blob
@@ -466,12 +598,86 @@ def test_a_create_retried_while_its_first_try_is_running_leaves_a_table_its_name
     first = _create_kept(estate, table)
 
     standing = estate.standing(table)
-    # Both answer the one table the retry wrote: the first try keeps it, as ExistOk asks.
+    # Both answer the table the retry wrote. The first try finds it written and keeps it, as ExistOk asks.
     assert [first, *retried] == [(200, retried[0][1])] * 2
     assert retried[0][1]["version"] == 1
     assert standing is not None, f"{table} does not stand after both creates answered it kept or made"
     assert {relation for _, relation, obj in estate.store.naming([standing])[standing] if obj == standing} == {"owner", "parent"}
     assert estate.catalog.post(f"/v1/table/{table}/count_rows", json={}).json() == _ROWS.num_rows
+
+
+@pytest.mark.parametrize(
+    ("module", "step", "write"),
+    [
+        pytest.param(tables, "_vend_on_spec_door", _created, id="its-vend"),
+        pytest.param(object_grants, "require_no_drop_above", _created, id="its-parents-check"),
+        pytest.param(tables, "_vend_on_spec_door", _committed_by_a_stock_client, id="its-vend-once-a-stock-client-committed"),
+    ],
+)
+def test_a_declaration_that_fails_once_another_request_wrote_the_table_leaves_its_rows(
+    estate: _Estate, monkeypatch: pytest.MonkeyPatch, module: ModuleType, step: str, write: Callable[[_Estate, str], int]
+) -> None:
+    """The other caller was told its rows are stored, so the failed declare must not take the table back."""
+    table = f"{estate.namespace}$t"
+    unbroken = getattr(module, step)
+    written: list[int] = []
+
+    async def _failing_once_it_is_written(*_args: object, **_kwargs: object) -> None:
+        monkeypatch.setattr(module, step, unbroken)
+        written.append(await run_in_threadpool(write, estate, table))
+        raise ServiceUnavailableError("the step did not answer")
+
+    monkeypatch.setattr(module, step, _failing_once_it_is_written)
+    failed = estate.catalog.post(f"/v1/table/{table}/declare", json={})
+
+    counted = estate.catalog.post(f"/v1/table/{table}/count_rows", json={})
+    assert (failed.status_code, written, counted.status_code, counted.text) == (503, [200], 200, str(_ROWS.num_rows))
+    standing = estate.standing(table)
+    assert standing is not None
+    # Its owner, its parent edge and its namespace's child edge naming it.
+    assert len(estate.store.naming([standing]).get(standing, set())) == 3
+
+
+def _as_its_write_runs(monkeypatch: pytest.MonkeyPatch, commit: Callable[[], None]) -> None:
+    def _refused(*_args: Any, **_kwargs: Any) -> Any:  # noqa: ANN401 — the write's own arguments and dataset
+        commit()
+        raise ServiceUnavailableError("the store did not answer the write")
+
+    monkeypatch.setattr(creation, "_write_blob", _refused)
+
+
+def _before_it_takes_the_step(monkeypatch: pytest.MonkeyPatch, commit: Callable[[], None]) -> None:
+    _as_its_write_runs(monkeypatch, lambda: None)
+    take = table_claims.take_declared
+
+    def _taken(*args: Any, **kwargs: Any) -> table_claims.Marked:  # noqa: ANN401 — the takeover's own arguments
+        commit()
+        return take(*args, **kwargs)
+
+    monkeypatch.setattr(creation.table_claims, "take_declared", _taken)
+
+
+@pytest.mark.parametrize(
+    ("declared", "meets"),
+    [
+        pytest.param(False, _as_its_write_runs, id="on-the-table-it-declared"),
+        pytest.param(True, _before_it_takes_the_step, id="on-a-table-declared-before-it"),
+    ],
+)
+def test_a_create_that_fails_once_a_stock_client_committed_leaves_its_rows(
+    estate: _Estate, monkeypatch: pytest.MonkeyPatch, declared: bool, meets: Callable[[pytest.MonkeyPatch, Callable[[], None]], None]
+) -> None:
+    """A failed first write drops the table only while no other request has committed to it."""
+    table = f"{estate.namespace}$t"
+    if declared:
+        _declare(estate, table)
+    committed: list[int] = []
+
+    meets(monkeypatch, lambda: committed.append(_committed_by_a_stock_client(estate, table)))
+    failed = _created(estate, table)
+
+    counted = estate.catalog.post(f"/v1/table/{table}/count_rows", json={})
+    assert (failed, committed, counted.status_code, counted.text) == (503, [200], 200, str(_ROWS.num_rows))
 
 
 def _at_the_namespace_grant(monkeypatch: pytest.MonkeyPatch, killed: list[str]) -> None:
@@ -498,9 +704,8 @@ def _at_the_namespace_write(monkeypatch: pytest.MonkeyPatch, killed: list[str]) 
 def test_a_namespace_create_killed_between_its_two_writes_leaves_no_namespace_without_its_grants(
     estate: _Estate, kill: Callable[[pytest.MonkeyPatch, list[str]], None]
 ) -> None:
-    """Killed at its grant, the door has written nothing. Killed at its backend write, it leaves the owner and the
-    ``parent`` edge of a uuid no namespace holds, and no ``child`` edge: nothing that names another object's side, so
-    nothing anyone holds a relation through."""
+    """Killed at its backend write, the door leaves grants on a uuid no namespace has, through which nobody reaches
+    anything. The parent's `child` edge comes last, so none is left."""
     namespace = f"{estate.namespace}$cleaned"
     before = set(estate.store.tuples)
     killed: list[str] = []
@@ -521,11 +726,8 @@ def test_a_namespace_create_killed_between_its_two_writes_leaves_no_namespace_wi
 
 
 def test_a_namespace_whose_create_answer_was_lost_is_ended_by_the_catalog(estate: _Estate, catalog_database: PostgresDatabase) -> None:
-    """The backend records the namespace and its answer never arrives: the door fails, and the namespace it cannot
-    disown keeps its owner and its ``parent`` edge, so its creator and its project's admin reach it. Once the request's
-    lease has passed, the catalog's relay of events owed finds the namespace standing under the uuid the door minted and
-    names it its parent's child, the edge the door never reached. This estate announces no control event, so the filing
-    the relay judges is one the lane's switch does not decide, and it is deleted once judged, published by nobody."""
+    """The namespace stands though its door failed, so its creator and the project's admin must still reach it. The
+    catalog's relay later adds the `child` edge the door never wrote. Control events are off here, so it announces nothing."""
     namespace = f"{estate.namespace}$cleaned"
     call = native.call
 

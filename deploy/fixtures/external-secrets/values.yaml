@@ -1,3 +1,2 @@
-# The operator's CRDs come with its release: ExternalSecret and the Password generator are the APIs the rask chart
-# refuses to render without.
+# The rask chart does not render without these resource definitions.
 installCRDs: true

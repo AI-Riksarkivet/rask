@@ -1,29 +1,20 @@
-"""Stand-ins for the `bao`, `nk` and `nsc` CLIs, for the tests that run the scripts the chart renders and the operator's own.
+"""Stand-ins for the `bao`, `nk` and `nsc` CLIs, for the tests that run the seed scripts.
 
-A shared plain module, as `chart_render.py` is, so two tests that run a script against the same CLI contract exercise one
-stand-in instead of two that drift. Both keep every call they receive and fail loudly on one the scripts have no business
-making, so a script that starts calling a tool nobody measured goes red instead of passing against a double that shrugs.
+A call a stand-in does not know fails, so measure the real CLI's answer before adding one.
 """
 
 from pathlib import Path
 
 
-#: Answers by BAO_ADDR from two directories of `key=value` files, `$STORES/local` for 127.0.0.1:8200 and `$STORES/served` only
-#: at $SERVICE_ADDR. A store holding `<name>.refused` refuses the connection, `<name>.forbidden` answers 403, and
-#: `local.readonly` fails every write; the messages are OpenBao 2.2.0's, measured on the estate 2026-10-02. A `key=@file` argument
-#: stores the file's content, as the CLI does, and a subcommand the scripts have no business calling fails loudly. A list prints
-#: a JSON array of names, or `{}` with exit 2 when it names none, and a delete of an absent name succeeds (openbao 2.2.0's
-#: `kv list`, `kv metadata delete`, `list auth/<path>/role`, `delete auth/<path>/role/<name>`, `policy list`, `policy delete`,
-#: measured 2026-11-07); the policy list always holds the built-in `default` and `root`. The database secrets engine is
-#: kept as `<name>.database` once enabled at `database`: a connection written to `database/config/<name>` is stored like a
-#: kv secret (`key=@file` read), and a role written from `@file` to `database/roles/<name>` is listed and deleted as an
-#: auth role is.
+#: Answers as OpenBao 2.2.0's CLI does, from two directories of `key=value` files chosen by BAO_ADDR: `$STORES/local` for
+#: 127.0.0.1:8200 and `$STORES/served` at $SERVICE_ADDR.
 #:
-#: The pod's own server starts uninitialized, as `server` with an in-memory store does (measured on openbao 2.2.0 2026-10-18:
-#: `bao status` exits 2 and prints `"initialized": false`): `$STORES/local.state` holds `sealed` or `unsealed` once the seed
-#: initializes it with STANDIN_UNSEAL_KEY and STANDIN_INIT_TOKEN, and its absence is a new server. The served store is always
-#: unsealed. A store answers only a token in `<name>.tokens`, the one in BAO_TOKEN or else in $HOME/.vault-token, as the CLI
-#: picks it; the init token is admitted once the store is initialized and leaves it when revoked.
+#: A test stages a fault with a file beside them: `<name>.refused` refuses the connection, `<name>.forbidden` answers 403, and
+#: `local.readonly` fails every write. The local store starts uninitialized, and `local.state` holds `sealed` or `unsealed`
+#: after that. The served store is always unsealed. A store answers only the tokens in `<name>.tokens`.
+#:
+#: A list that names nothing prints `{}` and exits 2, a delete of an absent name succeeds, and the policy list always holds
+#: the built-in `default` and `root`.
 BAO = """\
 #!/bin/sh
 case "$BAO_ADDR" in
@@ -126,9 +117,8 @@ case "$1" in auth|write|policy) exit 0 ;; esac
 echo "bao stand-in: unhandled call: $*" >&2; exit 99
 """
 
-#: `nk -gen user -pubout` hands out the next generated pair from $NK_PAIRS (two lines: the seed, then the public key), fails on the
-#: call numbers in NK_FAIL and prints one line of garbage on those in NK_GARBAGE. Any other call is a script calling a tool the
-#: measurement did not cover.
+#: `nk -gen user -pubout` hands out the next pair from $NK_PAIRS (two lines: the seed, then the public key), fails on the call
+#: numbers in NK_FAIL and prints one line of garbage on those in NK_GARBAGE.
 NK = """\
 #!/bin/sh
 n=$(cat "$NK_STATE" 2>/dev/null || echo 0)
@@ -141,17 +131,12 @@ sed -n "$((2 * n - 1)),$((2 * n))p" "$NK_PAIRS"
 """
 
 
-#: nsc 2.15's calls the dev seed makes ([[XC-078]]), measured as uid 65532 in natsio/nats-box:0.19.7 on 2026-10-04 and on nsc
-#: 2.15.0 on 2026-11-15, against state kept under the `-H` directory so a carried root is just that directory again. A JWT
-#: is `eyJ.<base64 of a JSON claim>`. An account's names its key (`account`), the user keys revoked in it (`revocations`,
-#: key -> the time credentials issued up to are refused, now unless `--at` names one, `*` for every key; a later
-#: revocation of a key replaces its time), its signing keys (`signing_keys`: in APP each a scope object, `kind`, `key`,
-#: `role` and `template` in that order, as nsc writes them; in AUTH each a key) and AUTH's callout (`authorization`), and a
-#: `jti` that each edit moves, as nsc signs the account again for each. `generate nkey --account --store` prints the new
-#: public key and keeps its seed as keys/A/<two characters>/<key>.nk, where nsc keeps it. A user's carries its issue time,
-#: issuer, key and the grants it was given, sorted, with `>` written `\u003e`, as nsc 2.15.0 writes them (measured
-#: 2026-11-07); the tests decode them. Keys are base32, as nkeys are. Every call is appended to $NSC_CALLS, a non-empty
-#: $NSC_FAIL fails them all, and anything else the seed has no business calling fails loudly.
+#: Answers the nsc 2.15.0 calls the seed makes, from state kept under the `-H` directory, so copying that directory carries a
+#: trust root. Every call is appended to $NSC_CALLS, and a non-empty $NSC_FAIL fails them all.
+#:
+#: A JWT is `eyJ.<base64 of a JSON claim>`, unsigned. What the seed parses is written as nsc writes it: a scoped signing key's
+#: fields in the order `kind`, `key`, `role`, `template`, a grant's subjects sorted with `>` as `\u003e`, and a new `jti` for
+#: each edit of an account. A revocation holds the time up to which credentials are refused, `*` standing for every key.
 NSC = """\
 #!/bin/sh
 [ "$1" = -H ] || { echo "nsc stand-in: -H <dir> must come first: $*" >&2; exit 99; }

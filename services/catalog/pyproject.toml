@@ -22,11 +22,14 @@ dependencies = [
     # Declared for the `botocore.exceptions` imports (`ClientError` handling in the credentials door
     # and the warehouse registry). Every CLIENT — S3 and STS alike — is built by `lakehouse.storage`.
     "boto3>=1.35",
-    # Declared for `catalog.services.row_digests`, which builds its digest arrays with it. pylance 15.0.0 installs numpy
-    # only under its `numpy` extra (its METADATA), so nothing else brings it into the image.
+    # Declared for the judges of a commit's rows (`catalog.services.managed_versions`, `catalog.services.row_digests`,
+    # `catalog.core.primary_keys`), which hold them as arrays. pylance 15.0.0 installs numpy only under its `numpy` extra
+    # (its METADATA), so nothing else brings it into the image.
     "numpy>=2.5",
     "tenacity>=9.1.4",
     "cachetools>=6",
+    # Seals a listing's page tokens (`catalog.api.pagination`).
+    "cryptography>=49",
 ]
 
 [build-system]
@@ -52,7 +55,7 @@ lakehouse = { workspace = true }
 # caller's SQL through the refusal that answers it, and no refusal asks a bound. The table operations
 # (`services.tables`) import one way: the doors' operations (writes, schema changes, a rename, a table's retirement, a registration) over the commit path,
 # a table's creation, its destruction, its reads and its refs, which share nothing, over what a committed version says.
-# The authorization modules (`api.authz`) import one way: the router's guard over the doors it judges (the write judge,
+# The authorization modules (`api.authz`) import one way: the router's guard and what the tuple editor refuses over the doors it judges (the write judge,
 # grant authority, a handler's own gates, a listing's visible page, an object's and a warehouse's grants), over the
 # decision asked and audited and the hierarchy's guards, over what a name resolves to and what a request carries, over
 # the rung each door asks.
@@ -75,12 +78,13 @@ layers = ["catalog.core.query_bounds", "catalog.core.lance_refusals"]
 
 [[tool.importlinter.contracts]]
 id = "catalog-table-operations-import-one-way"
-name = "ADR 0224: the catalog's table operations import one way, the doors' operations over the commit path and creation over what a version says"
+name = "ADR 0224: the catalog's table operations import one way, the doors' operations over creation over the commit path over what a version says"
 type = "layers"
 containers = ["catalog.services.tables"]
 layers = [
     "writes | schema | rename | retirement | registering",
-    "commits | creation | destroy | reads | refs",
+    "creation",
+    "commits | destroy | reads | refs",
     "hidden_branches",
     "versions",
 ]
@@ -92,7 +96,7 @@ name = "ADR 0224: the catalog's authorization modules import one way, the router
 type = "layers"
 containers = ["catalog.api.authz"]
 layers = [
-    "route_guard",
+    "route_guard | raw_tuples",
     "write_doors | grant_authority | door_gates | visible_pages | object_grants | warehouse_grants",
     "decisions | hierarchy",
     "objects | request_reads",

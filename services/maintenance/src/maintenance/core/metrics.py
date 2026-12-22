@@ -1,8 +1,9 @@
-"""OpenTelemetry domain metrics for the maintenance service (exported OTLP-direct to GreptimeDB).
+"""The maintenance service's metrics, and the functions that record them.
 
-A table's pass counts its own work: the datasets it reached, the versions it reclaimed, the datasets it refused or
-failed. The worker counts its tasks under ``maintenance.tasks.*``, the store events and fired schedules it settles, and
-samples its streams and durable consumers under ``maintenance.queue.*`` (ADR 0198 §2)."""
+An alert reads `rate()` or `increase()`, which see nothing when a series first appears at 1. So each `create_*_series`
+adds 0 to every series an alert reads when the worker starts, and a `record_*` that takes a count is called with 0 too.
+No label is a table's name or an error's text, which would grow a series per value.
+"""
 
 from typing import Literal, get_args
 
@@ -11,8 +12,7 @@ from opentelemetry import metrics
 from lakehouse.events.signing import RefusalReason
 
 
-#: What parks a TABLE ID, and the closed `lance.maintenance.refused_by` set of `maintenance.tables.parked`: the vend door's 403, and its 404
-#: naming the table or namespace absent.
+#: Why the catalog refused a table's id: its vend door answered 403, or 404 naming the table or namespace absent.
 type CatalogRefusal = Literal["vend_denied", "table_not_governed"]
 
 _meter = metrics.get_meter("lance.maintenance")
@@ -20,65 +20,45 @@ _meter = metrics.get_meter("lance.maintenance")
 _versions_removed = _meter.create_counter(
     "maintenance.versions.removed",
     unit="{version}",
-    description="Superseded Lance manifest versions GC'd.",
+    description="Superseded Lance versions a table's pass deleted.",
 )
-#: THE NUMBER MAINTENANCE EXISTS TO PRODUCE, kept as a series and not only a log line ([[LH-099]]) — measured on the
-#: deployed estate 2026-09-19 under the names of that day, `compaction_bytes_reclaimed_total`
-#: returned ZERO series from GreptimeDB while `compaction_runs_total` returned one. Distinct from
-#: `maintenance.trash.bytes_reclaimed`, which the PURGE feeds: the two answer different questions (what
-#: superseded versions cost versus what dropped tables cost) and summing them would answer neither.
+#: Counts superseded versions only; `maintenance.trash.bytes_reclaimed` counts what dropped tables held.
 _bytes_reclaimed = _meter.create_counter(
     "maintenance.bytes.reclaimed",
     unit="By",
-    description="Bytes freed by GC'ing superseded Lance versions in a table's pass.",
+    description="Bytes freed by deleting superseded Lance versions in a table's pass.",
 )
-#: #64 — datasets the pass REFUSED, labelled by the gate that refused them (`record_refused` names each).
-#: Its own series, not a sub-case of an error counter: nothing failed, and the number that matters is the
-#: TREND. The supported-flag set is a whitelist, so a pylance upgrade that adds a legitimate flag shows up
-#: here as a step change in `manifest_flags` — and nowhere else — while maintenance still reports a clean run.
 _refused = _meter.create_counter(
     "maintenance.datasets.refused",
     unit="{dataset}",
-    description="Datasets refused by the maintenance pass, by refused_by gate.",
+    description="Datasets the maintenance pass refused to touch, by the gate that refused (`refused_by`).",
 )
 
-#: ITS OWN SERIES, apart from `_refused`: a parked table is one row in a refusal share measured at 45.3-46.5% of every
-#: sweep (2026-09-24), so no rule over that share can page on it. Labelled by `lance.maintenance.refused_by` alone (`CatalogRefusal`, a
-#: closed set): which table is the pass's log line's to say, and a series per table would grow with the estate.
+#: Its own series because the refused count is high on a healthy estate, so an alert on it cannot see one table.
 _tables_parked = _meter.create_counter(
     "maintenance.tables.parked",
     unit="{dataset}",
-    description="Datasets left untouched for the tick because the catalog refused their table id, by refused_by.",
+    description="Datasets a pass left untouched because the catalog refused their table id, by `refused_by`.",
 )
 
-#: Datasets whose manifest carries reader flag 256 (mixed data file versions). Its own series because
-#: `_refused` cannot page on one table: measured 2026-09-24, 45.3-46.5% of every sweep is already refused.
-#: The flag is sticky and the table is unopenable by pylance 11 and lancedb 0.34, so one is an incident.
-#: [[LH-279]] Declared bases the pre-pass judged sanctioned by NOTHING — not the referrer's own root,
-#: not configured, not in the catalog's record. Each protects nothing; the count is how an operator
-#: learns a writer planted one. Its own series because nothing was refused: the finding is the table
-#: that declares the base, while the table it names is maintained as usual.
 _unrecorded_bases = _meter.create_counter(
     "maintenance.bases.unrecorded",
     unit="{base}",
-    description="Declared base paths the maintenance pre-pass found sanctioned by nothing, counted each tick they are seen.",
+    description="Base paths a table declares that neither the configuration nor the catalog's record allows, counted on each pass that sees them.",
 )
+#: The flag never clears, and pylance 11 and lancedb 0.34 cannot open a table that carries it.
 _mixed_file_versions = _meter.create_counter(
     "maintenance.datasets.mixed_file_versions",
     unit="{dataset}",
     description="Datasets whose data files are at more than one Lance file version (reader flag 256), counted each time maintenance opens one.",
 )
-#: [[LH-419]] Files a commit added that the store no longer holds as the catalog recorded them: overwritten in place,
-#: which a writer's vend can do and no session policy refuses. Its own series because nothing was refused: the table is
-#: maintained as usual while it serves bytes no commit wrote.
+#: A writer's vended credential can overwrite a committed file in place, and no session policy refuses that.
 _overwritten_files = _meter.create_counter(
     "maintenance.files.overwritten",
     unit="{file}",
-    description="Committed files maintenance found changed from what the catalog recorded at their commit, counted each tick they are seen.",
+    description="Committed files that differ from what the catalog recorded at their commit, counted on each pass that sees them.",
 )
-#: [[LH-286]] Fragments whose data file sits in their table's own data directory under a deletion vector: the deleted
-#: rows' bytes stay there until a compaction rewrites the fragment, which the compaction gate refuses for such a table.
-#: Reported rather than reclaimed (owner, 2026-10-24), so the count is how an operator sees what they cost.
+#: Only a compaction frees these bytes, and the compaction gate refuses such a table.
 _base_fragments_holding_deleted_rows = _meter.create_counter(
     "maintenance.base_fragments.holding_deleted_rows",
     unit="{fragment}",
@@ -86,26 +66,13 @@ _base_fragments_holding_deleted_rows = _meter.create_counter(
 )
 
 
-#: THE FAILURE SERIES, and its absence was the gap. Seven instruments here counted what maintenance
-#: ACHIEVED and not one counted what it could not do, so a dataset failing every tick forever was
-#: indistinguishable from a healthy estate on every surface that can raise an alarm. The error reached
-#: OTel as a span status and one aggregate `maintenance_sweep` log line — and vmalert evaluates PromQL,
-#: so neither can ever page. A real sweep on 2026-08-16 failed on 11 datasets and nothing anywhere said so.
-#:
-#: `error_type` is the STABLE class name (the same value the span carries), never the message: messages
-#: carry URIs and object ids, which would make the series cardinality unbounded. The dataset itself is
-#: deliberately NOT a label for the same reason — "which dataset" is a trace/log question, "is anything
-#: failing, and is it getting worse" is the metric question, and only the second one can page.
 _failed = _meter.create_counter(
     "maintenance.datasets.failed",
     unit="{dataset}",
-    description="Datasets the maintenance pass could not complete, by stable error class. A refusal is NOT a failure — see maintenance.datasets.refused.",
+    description="Datasets the maintenance pass could not complete, by error class. A refusal is not a failure: see maintenance.datasets.refused.",
 )
 
 
-#: #79 reclamation. Separate series from the pass counters above because they answer a different
-#: question: those say how much history was folded away, these say how many DROPPED objects had their
-#: bytes destroyed — the only irreversible thing this service does.
 _trash_purged = _meter.create_counter(
     "maintenance.trash.purged",
     unit="{record}",
@@ -114,40 +81,30 @@ _trash_purged = _meter.create_counter(
 _trash_refused = _meter.create_counter(
     "maintenance.trash.purge_refused",
     unit="{record}",
-    description="Expired trash records the purge REFUSED (still registered, outside the maintained estate, "
-    "a control prefix, or a failed revoke) — a rising refusal rate is drift, not noise.",
+    description="Expired trash records the purge refused: still registered, outside the maintained estate, at a control prefix, or a failed revoke.",
 )
 _trash_bytes = _meter.create_counter(
     "maintenance.trash.bytes_reclaimed",
     unit="By",
-    description="Bytes reclaimed by the expired-trash purge.",
+    description="Bytes freed by the expired-trash purge.",
 )
 
-#: THE DRIFT REPORT, which until now reached a log line and nothing else. It decides whether the purge
-#: may run at all, and it is the estate's own answer to "is the storage state understood" — so a count
-#: only a reader of pod logs can see is a gate nobody can alert on. A GAUGE rather than a counter:
-#: drift is a level that rises and falls, and `delta()` over a counter would read a repaired estate as
-#: no change at all.
 _drift_items = _meter.create_gauge(
     "maintenance.drift.items",
     unit="{item}",
-    description="Items the reconcile found per drift category (`lance.maintenance.category` label) on the last tick.",
+    description="Items the last drift report found, by category (`lance.maintenance.category`).",
 )
 _trash_planned = _meter.create_counter(
     "maintenance.trash.purge_planned",
     unit="{record}",
-    description="Expired trash records a DRY RUN would have reclaimed — an upper bound, since the catalog's judgement, "
-    "a non-dataset location and a failing delete can each still refuse one and none can be evaluated without "
-    "asking for or performing the act it guards. Non-zero here with `dry_run=false` nowhere is a preview nobody turned off.",
+    description="Expired trash records a dry run would have purged. An upper bound: the catalog, a location that is no dataset and a "
+    "failing delete can each still refuse one, and a dry run asks none of them.",
 )
 
-#: The record kinds a purge can see (#96 — a recoverable cascade trashes namespaces too). Both series are
-#: created on EVERY run so a dashboard has data from the first tick rather than reading "no data" until
-#: the first namespace record happens to expire.
 _KINDS = ("table", "namespace")
 
 
-#: Every dataset a table's pass reached, policy-skips included: the denominator `MaintenanceRefusalsRising` divides by.
+#: The denominator the alert `MaintenanceRefusalsRising` divides by.
 _datasets_swept = _meter.create_counter(
     "maintenance.datasets.swept",
     unit="{dataset}",
@@ -155,21 +112,14 @@ _datasets_swept = _meter.create_counter(
 )
 
 
-#: The doors that check an event's signature ([[XC-078]]), as the closed `door` label of the two series below: the commit
-#: lane (:mod:`maintenance.services.arrival`).
 type SignatureDoor = Literal["maintenance-arrival"]
 
-#: Events a door refused because no listed signer's published key verifies them. A refusal is acknowledged and acts on
-#: nothing, so this count and one log line are all it leaves. `reason` is `lakehouse.events.signing`'s closed `RefusalReason`, never the
-#: event's own text, so the series stays a handful.
 _signature_refused = _meter.create_counter(
     "maintenance.signature.refused",
     unit="{event}",
-    description="Events a door refused because no listed signer's published key verifies their signature, by door and reason. A refusal is acked and acts on nothing.",
+    description="Events refused because no listed signer's published key verifies their signature, by door and reason. "
+    "A refused event is acknowledged and nothing acts on it.",
 )
-#: What a door in observe mode acted on and enforcing would have refused, or could not decide because the keys were
-#: unreadable (`keys_unavailable`). Its own series, so the soak that decides whether enforcing is safe is never read as
-#: refusals that happened.
 _signature_would_refuse = _meter.create_counter(
     "maintenance.signature.would_refuse",
     unit="{event}",
@@ -178,12 +128,10 @@ _signature_would_refuse = _meter.create_counter(
 
 
 def create_signature_refused_series() -> None:
-    """Create every door and reason series of `maintenance.signature.refused` at 0.
+    """Create every door and reason series of the refused count at 0.
 
-    The alert over this counter is `rate(...) > 0`, and a cumulative counter exports nothing for a series before its first
-    add: a series born at 1 has no 0 before it, so `rate()` sees no increase and the first refusal never pages. Called
-    when the worker starts its commit lane, after `opentelemetry-instrument` installed the MeterProvider at interpreter
-    start: an add through the proxy meter before then is dropped. Both measured on opentelemetry-sdk 1.44.0.
+    Call it after `opentelemetry-instrument` has installed the MeterProvider: an add made before then is dropped
+    (opentelemetry-sdk 1.44.0).
     """
     for door in get_args(SignatureDoor.__value__):
         for reason in get_args(RefusalReason.__value__):
@@ -191,16 +139,17 @@ def create_signature_refused_series() -> None:
 
 
 def record_signature_refused(*, door: SignatureDoor, reason: str) -> None:
-    """Count one event ``door`` refused. Keyword-only: both are strings, and a swapped pair would put a reason in the door label."""
+    """Count one event `door` refused."""
     _signature_refused.add(1, {"lance.maintenance.door": door, "lance.maintenance.reason": reason})
 
 
 def record_signature_would_refuse(*, door: SignatureDoor, reason: str) -> None:
-    """Count one event ``door`` acted on in observe mode that enforcing would have refused for ``reason``."""
+    """Count one event `door` acted on that enforcing would have refused."""
     _signature_would_refuse.add(1, {"lance.maintenance.door": door, "lance.maintenance.reason": reason})
 
 
 def record_dataset_swept() -> None:
+    """Count one dataset a pass reached."""
     _datasets_swept.add(1)
 
 
@@ -212,19 +161,11 @@ def record_trash_purge(
     planned_by_kind: dict[str, int] | None = None,
     dry_run: bool = False,
 ) -> None:
-    """Record one tick's reclamation. Always emits — adding 0 is a valid no-op that still CREATES the
-    series (the :func:`record_reclaimed` rule), and for a reclaimer the zero is the interesting number:
-    "nothing was purged this tick" and "the purge never ran" must not look identical on a dashboard.
+    """Record one run of the purge, zeros included, so a run that purged nothing differs from no run.
 
-    EVERY POINT CARRIES ``dry_run``, and that dimension is load-bearing in two directions. A preview
-    still counts its refusals, so without it a preview's refusals read as a real pass's and the tick
-    appears to be reclaiming while it reclaims nothing. And a `trashPurge: true` deployment that left
-    `trashPurgeDryRun` on gets a PERMANENT preview — the dry run wins by design — which nothing else in
-    the estate would ever reveal.
+    Every point carries `dry_run`, since a preview counts its refusals as a real run does.
     """
-    # A string, since the store behind the Collector keeps no boolean attribute as a label: measured on GreptimeDB
-    # v1.1.1 through the e2e-stack lane, 2026-11-16, the boolean form reached it as a series with no such label, so a
-    # preview's points and a real pass's were one series.
+    # A string: GreptimeDB v1.1.1 drops a boolean attribute, which would merge the two series.
     attributes = {"lance.maintenance.dry_run": "true" if dry_run else "false"}
     planned_by_kind = planned_by_kind or {}
     for kind in _KINDS:
@@ -236,42 +177,15 @@ def record_trash_purge(
 
 
 def record_reclaimed(*, versions_removed: int, bytes_removed: int = 0) -> None:
-    """Record what expiry reclaimed. Always emit — adding 0 is a valid no-op that still CREATES the counter series, so a
-    dashboard/alert on the counter's rate has data from the first sweep instead of reading "no data"
-    until the first non-zero reclaim (obs audit 2026-07-13).
-
-    ``bytes_removed`` is the one an operator asks for: a version count says how much WORK happened, never how much
-    disk came back. A reclaimer whose byte series is flat at zero is either idle or broken, and those must be
-    distinguishable from a series that does not exist.
-    """
+    """Record what one pass expired, zeros included."""
     _versions_removed.add(versions_removed)
     _bytes_reclaimed.add(bytes_removed)
 
 
 def record_refused(datasets: int, refused_by: str | None = None) -> None:
-    """Record how many datasets this tick REFUSED, by WHICH GATE refused them.
+    """Record how many datasets a pass refused, by the gate that refused them (`DatasetResult.refused_by`).
 
-    Always emits, for the :func:`record_reclaimed` reason and one sharper one: a gate that
-    silently starts refusing the whole estate must be visible from the FIRST pass after the upgrade
-    that caused it, not from whenever someone reads a pass's log line.
-
-    THE GATE IS A LABEL BECAUSE THE MERGED NUMBER IS NOT ACTIONABLE, and the estate proved it:
-    measured 2026-09-24, **45.3-46.5% of every sweep is refused**, steady across fourteen hours and
-    ~600 datasets a tick. A number that large and that flat is a standing condition, and an
-    unlabelled series cannot say whether it is a manifest feature a pylance upgrade would support
-    (`manifest_flags`), an unparseable branch directory (`invalid_ref`), a denied credential
-    (`vend_denied`), an id the catalog governs no table by (`table_not_governed`), an id the catalog
-    governs at another location (`governed_elsewhere`) or maintenance's own service credential rejected
-    with a 401 (`unauthenticated`). The value is `DatasetResult.refused_by`.
-
-    CARDINALITY IS BOUNDED BY CONSTRUCTION: the gates are a closed set (`maintenance.services.expiry.Gate` and
-    :data:`CatalogRefusal`), not a message and never the dataset — the same rule `record_failed` states for
-    `error_type`.
-
-    The ZERO stays UNLABELLED. Emitting it against a gate would require knowing which gates exist this
-    tick, which the caller cannot know (`record_failed` documents the same limit), and inventing a
-    `lance.maintenance.refused_by="none"` would put a value in the label set that names no gate. `sum(rate(...))` is
-    unaffected; `sum by (lance_maintenance_refused_by)` reads the breakdown with the zeros in the empty-label series.
+    A zero carries no label, since no gate refused anything.
     """
     if datasets and refused_by:
         _refused.add(datasets, {"lance.maintenance.refused_by": refused_by})
@@ -279,22 +193,17 @@ def record_refused(datasets: int, refused_by: str | None = None) -> None:
     _refused.add(datasets)
 
 
-#: A task its worker ran to the end and acknowledged, by kind: what tells that the hourly audit and the daily scan run,
-#: and that a worker runs at all (`MaintenanceAuditNotCompleting`, `MaintenanceTaskMetricsMissing`).
 _tasks_completed = _meter.create_counter(
     "maintenance.tasks.completed",
     unit="{task}",
     description="Maintenance tasks their worker ran to the end and acknowledged, by kind.",
 )
-#: A task its worker ended on its last delivery (ADR 0198 §2), by kind: a pass, a release or an audit that failed every
-#: time it was tried, or a message no task parses (``unreadable``). Its table waits for its next commit or the audit.
 _tasks_ended = _meter.create_counter(
     "maintenance.tasks.ended",
     unit="{task}",
-    description="Maintenance tasks ended on their last delivery, by kind.",
+    description="Maintenance tasks ended on their last delivery, by kind, or `unreadable` for a message no task parses.",
 )
-#: A task still running past ``MAINTENANCE_MAX_PASS_SECONDS``, by kind: until its replica ends itself at twice that, the
-#: count is the only sign.
+#: A replica ends itself only at twice the bound (`MAINTENANCE_MAX_PASS_SECONDS`); until then this count is the only sign.
 _passes_overran = _meter.create_counter(
     "maintenance.passes.overran",
     unit="{task}",
@@ -302,16 +211,12 @@ _passes_overran = _meter.create_counter(
 )
 
 
-#: A task its worker handed back for another delivery after its run failed, by kind: a store or a catalog refusing a
-#: table's pass every time shows here long before its last delivery ends it.
 _tasks_retried = _meter.create_counter(
     "maintenance.tasks.retried",
     unit="{task}",
     description="Maintenance tasks handed back for another delivery after their run failed, by kind.",
 )
-#: One task's run, from the claim on its table to its acknowledgement, by kind: a task that completed. Second-scale
-#: boundaries up to the pass bound's order (`maintenance.queue.maxPassSeconds`, 1800 s by default), since the SDK's
-#: default boundaries are millisecond-tuned and would put every pass above 10 s in one bucket.
+#: The SDK's default boundaries have none between 0 and 5, and would put every pass under 5 s in one bucket.
 _task_duration = _meter.create_histogram(
     "maintenance.tasks.duration",
     unit="s",
@@ -319,29 +224,22 @@ _task_duration = _meter.create_histogram(
     explicit_bucket_boundaries_advisory=[0.1, 0.5, 1.0, 5.0, 15.0, 60.0, 300.0, 900.0, 1800.0, 3600.0],
 )
 
-#: One task's wait, from its queuing to its first delivery, by kind: what a backlog costs each table, where
-#: `maintenance.queue.oldest` reads only the one message waiting longest. Boundaries up to the day a task is kept
-#: (MAINTENANCE_TASKS' max age, `chart/templates/nats-stream-job.yaml`).
+#: The boundaries run up to the day a task is kept (the stream's max age in `chart/templates/nats-stream-job.yaml`).
 _task_wait = _meter.create_histogram(
     "maintenance.tasks.wait",
     unit="s",
     description="Seconds from a task's queuing to its first delivery to a worker, by kind.",
     explicit_bucket_boundaries_advisory=[0.1, 0.5, 1.0, 5.0, 15.0, 60.0, 300.0, 900.0, 3600.0, 21600.0, 86400.0],
 )
-#: A delivery of a task past its first, by kind, whatever brought it back: a failed run handed back
-#: (`maintenance.tasks.retried` counts those alone), a table another pass held, or a worker that died holding it, which
-#: nothing else counts.
+#: The only count that shows a worker dying with a task in hand.
 _tasks_redelivered = _meter.create_counter(
     "maintenance.tasks.redelivered",
     unit="{delivery}",
-    description="Deliveries of a maintenance task past its first, by kind.",
+    description="Deliveries of a maintenance task past its first, by kind, whatever brought it back.",
 )
 
-#: How the worker settled one store event it pulled (:meth:`maintenance.services.queue_worker.Worker.run_store_events`), the
-#: closed `lance.maintenance.outcome` set of `maintenance.store_events.settled`: acknowledged with a table's pass held (``held``),
-#: acknowledged holding nothing (``ignored``: a key under no table, a delete, or a table whose follow-up was held
-#: already), handed back for another delivery (``retried``), ended at once as no store event (``unreadable``), and ended
-#: on its last delivery, or on the one past it after its worker died every time (``ended``).
+#: How the worker settled a store event: `held` a pass for its table; `ignored`, since it asks for none or one is held
+#: already; `retried`; `unreadable`, as no store event; or `ended` on its last delivery.
 type StoreEventOutcome = Literal["held", "ignored", "retried", "unreadable", "ended"]
 
 _store_events_settled = _meter.create_counter(
@@ -349,13 +247,9 @@ _store_events_settled = _meter.create_counter(
     unit="{event}",
     description="Store events the worker settled, by outcome: held, ignored, retried, unreadable, ended.",
 )
-#: How the worker settled one commit announcement it pulled (:meth:`maintenance.services.queue_worker.Worker.run_arrivals`), the
-#: closed `lance.maintenance.outcome` set of `maintenance.arrivals.settled`: acknowledged with the task it asks for held or queued
-#: (``held``), acknowledged because a task already held covers it (``covered``), acknowledged untouched (``ignored``: an
-#: event the lane asks nothing for, or a write no table's claim holds), acknowledged and acted on by nothing because no
-#: listed signer's key verifies it (``refused``), handed back for another delivery (``retried``), ended at once as no
-#: event envelope (``unreadable``), and ended on its last delivery, or on the one past it after its worker died every
-#: time (``ended``).
+#: How the worker settled a commit announcement: `held` or queued its task; `covered` by a task held already; `ignored`,
+#: since it asks for none; `refused`, since no listed signer's key verifies it; `retried`; `unreadable`, as no event
+#: envelope; or `ended` on its last delivery.
 type ArrivalOutcome = Literal["held", "covered", "ignored", "refused", "retried", "unreadable", "ended"]
 
 _arrivals_settled = _meter.create_counter(
@@ -363,26 +257,21 @@ _arrivals_settled = _meter.create_counter(
     unit="{event}",
     description="Commit announcements the worker settled, by outcome: held, covered, ignored, refused, retried, unreadable, ended.",
 )
-#: A fired schedule the queue did not take (:meth:`maintenance.services.queue_worker.Worker._move`): it is delivered again
-#: after a delay, and a refusal that stands is a table whose time never comes.
+#: A schedule refused every time is a table whose pass never comes.
 _schedules_not_queued = _meter.create_counter(
     "maintenance.schedules.not_queued",
     unit="{schedule}",
     description="Fired schedules the work queue refused or did not answer, each given back to be moved again.",
 )
 
-#: What the worker's sampler reads off the bus every 15 s (:func:`maintenance.services.queue_sampler.sample_queue`). Synchronous
-#: gauges: one exports nothing until it is first set, so a process that imports this module and runs no sampler
-#: exports no constant 0 beside the worker's truth, and once set it exports its last value at every collection
-#: (measured on opentelemetry-sdk 1.45.2, cumulative temporality). A sample the bus does not answer leaves a gauge at
-#: its last value, logged (`maintenance_queue_unsampled`).
+#: These gauges export nothing until first set, and then their last value at every collection. So a process that runs no
+#: sampler exports no false 0, and a read the bus did not answer leaves the last value standing.
 _queue_messages = _meter.create_gauge(
     "maintenance.queue.messages",
     unit="{message}",
     description="Messages a maintenance stream holds, by stream, as the worker last sampled it.",
 )
-#: Named without its unit: the exporter appends the unit, so the series is `maintenance_queue_oldest_seconds`
-#: (deploy/alerting/rules.yml).
+#: The exporter appends the unit, so the alert rules read `maintenance_queue_oldest_seconds`.
 _queue_oldest = _meter.create_gauge(
     "maintenance.queue.oldest",
     unit="s",
@@ -403,9 +292,7 @@ _queue_redelivered = _meter.create_gauge(
     unit="{message}",
     description="Messages a maintenance durable consumer has delivered more than once and not yet settled, by consumer, as the worker last sampled it.",
 )
-#: A sampler's read the bus did not answer, by the stream or the consumer asked about. The worker's streams and durable
-#: consumers are the chart's stream Job's to declare, so one the Job did not converge shows here on every sample, while
-#: its gauges say nothing.
+#: A stream or consumer the chart's stream Job never made shows here on every sample.
 _queue_unsampled = _meter.create_counter(
     "maintenance.queue.unsampled",
     unit="{read}",
@@ -413,30 +300,27 @@ _queue_unsampled = _meter.create_counter(
 )
 
 
-#: How the hourly audit found each governed bucket's store events (:mod:`maintenance.services.bucket_events`): configured
-#: for every object write, without a rule for them, or unknown, the store refusing or failing the read. A counter, added
-#: once per bucket per audit: whichever replica runs an audit, the replicas' series sum to what the audits found, and a
-#: fix stops the increase, so an alert on it clears within its window; seeded at 0 by outcome when a worker starts.
 type BucketEventsOutcome = Literal["configured", "without", "unknown"]
 
+#: A counter, since any replica may run an audit and only their sum is what the audits found.
 _store_event_buckets_checked = _meter.create_counter(
     "maintenance.store_event_buckets.checked",
     unit="{bucket}",
-    description="Governed buckets the hourly audit asked the store about, by outcome: configured, without, unknown.",
+    description="Governed buckets the hourly audit asked the store about, by whether each sends its object writes as events: configured, without, unknown.",
 )
 
 
 def record_store_event_bucket_checked(*, outcome: BucketEventsOutcome) -> None:
-    """Record how the audit found one governed bucket's store events."""
+    """Count one governed bucket the audit asked about."""
     _store_event_buckets_checked.add(1, {"lance.maintenance.outcome": outcome})
 
 
 def create_task_series(kinds: tuple[str, ...]) -> None:
-    """Create each kind's series of the worker's task counters at 0 when it starts, the `unreadable` one of the ended
-    count, every outcome of the store-event count, of the commit-announcement count and of the bucket-events count, the
-    not-queued count, each refusal of the parked-table count and each kind of the purge's refused count: a series born at 1 has no 0 before it, so
-    `increase()` sees no increase and the first task ended or overrun never pages, and a worker that has completed
-    nothing yet would read "no data"."""
+    """Create at 0, when the worker starts, every series its alerts read.
+
+    Args:
+        kinds: The task kinds, each a series of every task counter.
+    """
     for kind in kinds:
         for counter in (_tasks_completed, _tasks_ended, _passes_overran, _tasks_retried, _tasks_redelivered):
             counter.add(0, {"lance.maintenance.kind": kind})
@@ -455,12 +339,12 @@ def create_task_series(kinds: tuple[str, ...]) -> None:
 
 
 def record_task_retried(*, kind: str) -> None:
-    """Record a task handed back for another delivery after its run failed."""
+    """Count a task handed back for another delivery after its run failed."""
     _tasks_retried.add(1, {"lance.maintenance.kind": kind})
 
 
 def record_task_redelivered(*, kind: str) -> None:
-    """Record a delivery of a task past its first."""
+    """Count a delivery of a task past its first."""
     _tasks_redelivered.add(1, {"lance.maintenance.kind": kind})
 
 
@@ -475,34 +359,32 @@ def record_task_duration(*, kind: str, seconds: float) -> None:
 
 
 def record_store_event_settled(*, outcome: StoreEventOutcome) -> None:
-    """Record how the worker settled one store event."""
+    """Count one store event the worker settled."""
     _store_events_settled.add(1, {"lance.maintenance.outcome": outcome})
 
 
 def record_arrival_settled(*, outcome: ArrivalOutcome) -> None:
-    """Record how the worker settled one commit announcement."""
+    """Count one commit announcement the worker settled."""
     _arrivals_settled.add(1, {"lance.maintenance.outcome": outcome})
 
 
 def record_schedule_not_queued() -> None:
-    """Record a fired schedule the queue did not take."""
+    """Count one fired schedule the queue did not take."""
     _schedules_not_queued.add(1)
 
 
 def record_stream_unsampled(*, stream: str, reads: int) -> None:
-    """Count the reads of ``stream``'s state the bus did not answer on one sample. Always emits, including zero, so the
-    series exists from the first sample and a read not answered is an increase."""
+    """Record how many reads of a stream's state went unanswered on one sample, zero included."""
     _queue_unsampled.add(reads, {"lance.maintenance.stream": stream})
 
 
 def record_consumer_unsampled(*, consumer: str, reads: int) -> None:
-    """Count the reads of ``consumer``'s state the bus did not answer on one sample; zero included, as for a stream."""
+    """Record how many reads of a consumer's state went unanswered on one sample, zero included."""
     _queue_unsampled.add(reads, {"lance.maintenance.consumer": consumer})
 
 
 def record_stream_depth(*, stream: str, messages: int, oldest_seconds: float | None) -> None:
-    """Set a stream's sampled depth; ``oldest_seconds`` only for a stream whose age is read (a work queue a backlog ages
-    on), None for one that holds messages for their time (the schedules)."""
+    """Set a stream's sampled depth, and its oldest message's age unless that is `None` (a stream whose age is not read)."""
     _queue_messages.set(messages, {"lance.maintenance.stream": stream})
     if oldest_seconds is not None:
         _queue_oldest.set(oldest_seconds, {"lance.maintenance.stream": stream})
@@ -516,89 +398,60 @@ def record_consumer_backlog(*, consumer: str, waiting: int, ack_pending: int, re
 
 
 def record_task_completed(*, kind: str) -> None:
-    """Record a task its worker ran to the end and acknowledged."""
+    """Count a task its worker ran to the end and acknowledged."""
     _tasks_completed.add(1, {"lance.maintenance.kind": kind})
 
 
 def record_task_ended(*, kind: str) -> None:
-    """Record a task its worker ended on its last delivery, or one whose message no task parses."""
+    """Count a task its worker ended on its last delivery, or a message no task parses."""
     _tasks_ended.add(1, {"lance.maintenance.kind": kind})
 
 
 def record_pass_overran(*, kind: str) -> None:
-    """Record a task still running past its bound."""
+    """Count a task still running past its bound."""
     _passes_overran.add(1, {"lance.maintenance.kind": kind})
 
 
 def record_table_parked(*, refused_by: CatalogRefusal) -> None:
-    """Record that a table is parked this tick: the catalog refused its id at one door."""
+    """Count a table a pass left untouched because the catalog refused its id."""
     _tables_parked.add(1, {"lance.maintenance.refused_by": refused_by})
 
 
 def record_mixed_file_versions(datasets: int) -> None:
-    """Record how many datasets carry mixed data file versions (reader flag 256).
-
-    Always emits, including zero, so the series exists before the first mix and the alert's
-    `increase()` sees that mix as a step from 0 rather than as a series appearing.
-    """
+    """Record how many datasets hold data files at more than one file version, zero included."""
     _mixed_file_versions.add(datasets)
 
 
 def record_overwritten_files(files: int) -> None:
-    """Record how many committed files maintenance found overwritten in place ([[LH-419]]).
-
-    Always emits, including zero, for `record_mixed_file_versions`' reason.
-    """
+    """Record how many committed files were found overwritten in place, zero included."""
     _overwritten_files.add(files)
 
 
 def record_base_fragments_holding_deleted_rows(fragments: int) -> None:
-    """Record how many fragments keep deleted rows' bytes in their table's data directory ([[LH-286]]).
-
-    Always emits, including zero, for `record_mixed_file_versions`' reason.
-    """
+    """Record how many fragments keep deleted rows' bytes in their table's data directory, zero included."""
     _base_fragments_holding_deleted_rows.add(fragments)
 
 
 def record_unrecorded_bases(bases: int) -> None:
-    """Record how many declared bases the pre-pass found sanctioned by nothing.
-
-    Always emits, including zero, for `record_mixed_file_versions`' reason: a plant must read as a step
-    from 0, not as a series appearing.
-    """
+    """Record how many declared bases nothing allows, zero included."""
     _unrecorded_bases.add(bases)
 
 
 def record_failed(errors_by_type: dict[str, int]) -> None:
-    """Record this tick's per-dataset FAILURES, keyed by stable error class.
-
-    Emits one point per class rather than a total so "eleven datasets failed" and "one dataset failed
-    eleven ways" are distinguishable, and so a NEW class appearing is visible as a new series rather
-    than as a bump in an existing one.
-
-    Always emits — including zero-valued classes it has seen before is not possible here (the caller
-    only knows this tick's classes), which is exactly why the alert rule keys on `increase()` over a
-    window rather than on the instantaneous value: a series that stops being written must read as
-    "stopped failing", and only a windowed function gives that.
-    """
+    """Record the datasets a pass failed on, by error class name, never by message."""
     for error_type, count in errors_by_type.items():
         _failed.add(count, {"error.type": error_type})
 
 
 def record_drift(counts: dict[str, int]) -> None:
-    """Record the last tick's drift, one series per CHECKED category.
+    """Record one report's drift by category.
 
-    ONLY WHAT WAS CHECKED, which is the report's own discipline carried onto the wire: `counts` omits a
-    category that was unavailable or skipped rather than zeroing it, precisely so a 0 can never read as
-    "clean". Emitting 0 for an absent category here would undo that where it matters most — on the
-    series an alert fires from.
+    Leave a category that was not checked out of `counts`: a 0 reads as clean.
     """
     for category, value in counts.items():
         _drift_items.set(value, {"lance.maintenance.category": category})
 
 
-#: What a table's orphan check found, the closed `lance.maintenance.outcome` set of `maintenance.orphans.checks`
-#: (:mod:`maintenance.services.orphan_check`); a check whose read failed is counted ``incomplete`` before it raises.
 type OrphanCheckOutcome = Literal[
     "clean",
     "reclaimable",
@@ -613,21 +466,17 @@ type OrphanCheckOutcome = Literal[
     "incomplete",
 ]
 
-#: Each table's orphan check, by what it found. No table label: which table is the check's log line's question, and a
-#: series per table would grow with the estate.
 _orphan_checks = _meter.create_counter(
     "maintenance.orphans.checks",
     unit="{check}",
     description="Table orphan checks, by outcome.",
 )
-#: Files above a table's listing floor, which Lance's cleanup cannot list, past their grace and still standing because the
-#: catalog withheld the table's vend; a file within its grace is no finding, since the next check deletes it once aged.
+#: Lance's own cleanup cannot list a file above the table's listing floor, so only an orphan check deletes it.
 _stranded_files = _meter.create_counter(
     "maintenance.orphans.stranded",
     unit="{file}",
     description="Unreferenced files past their grace above a table's listing floor that its orphan check could not delete.",
 )
-#: Unreferenced transaction and deletion files a check deleted once past their grace.
 _removed_files = _meter.create_counter(
     "maintenance.orphans.removed",
     unit="{file}",
@@ -636,8 +485,7 @@ _removed_files = _meter.create_counter(
 
 
 def create_orphan_check_series() -> None:
-    """Create every outcome's series of the check counter, and the two file counters, at 0 when the worker starts, for
-    `create_task_series`' reason: a series born at 1 has no 0 before it."""
+    """Create at 0, when the worker starts, every outcome of the check count and the two file counts."""
     for outcome in get_args(OrphanCheckOutcome.__value__):
         _orphan_checks.add(0, {"lance.maintenance.outcome": outcome})
     _stranded_files.add(0)
@@ -645,12 +493,11 @@ def create_orphan_check_series() -> None:
 
 
 def record_orphan_check(*, outcome: OrphanCheckOutcome, withheld: int) -> None:
-    """Record one table's orphan check and the aged files it could not delete."""
+    """Count one table's orphan check and the aged files it could not delete."""
     _orphan_checks.add(1, {"lance.maintenance.outcome": outcome})
     _stranded_files.add(withheld)
 
 
 def record_orphans_removed(files: int) -> None:
-    """Record ``files`` unreferenced files a check deleted, as each delete request lands, so a check that stops after
-    one still counts what that one removed."""
+    """Count the files one delete request removed, so a check that stops part-way still counts them."""
     _removed_files.add(files)

@@ -1,11 +1,7 @@
-"""A restore commits the restored version's manifest config again, so the restore door refuses a version carrying config
-no writer may set ([[LH-245]], [[LH-538]]).
+"""A restore commits the old version's config again, so a version with config no writer may set cannot be restored.
 
-`lance.auto_cleanup.*` deletes versions inside the commit that carries it, and `lance.compaction.*` plans a compaction
-in place of the table's maintenance policy (`lance_docs/lance/format/table/table_config.md`). `version/create` and every
-property door refuse both, so a version carrying them is one written before that refusal or attached by a writer at the
-store; restoring it would commit them again. Driven through the real catalog app on a real `dir` namespace, with the
-keyed version written by pylance at the table's own location.
+`lance.auto_cleanup.*` deletes versions inside a commit, and `lance.compaction.*` overrides the maintenance policy. The
+doors refuse both, so the test writes such a version with pylance directly.
 """
 
 import lance
@@ -17,7 +13,7 @@ from tests.governed_catalog import ROWS
 
 
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
-TABLE = "lance_catalog$lh538$t"
+TABLE = "lance_catalog$configured$t"
 
 
 @pytest.mark.parametrize(
@@ -28,7 +24,7 @@ TABLE = "lance_catalog$lh538$t"
     ],
 )
 def test_a_restore_of_a_version_carrying_refused_config_is_refused_and_moves_nothing(real_ns_client: TestClient, config: dict[str, str | None]) -> None:
-    assert real_ns_client.post("/v1/namespace/lance_catalog$lh538/create", json={}).status_code == 200
+    assert real_ns_client.post("/v1/namespace/lance_catalog$configured/create", json={}).status_code == 200
     created = real_ns_client.post(f"/v1/table/{TABLE}/create", content=ROWS, headers=ARROW)
     assert created.status_code == 200, created.text
     location = str(created.json()["location"])

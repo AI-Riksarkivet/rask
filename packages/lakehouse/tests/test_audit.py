@@ -1,4 +1,4 @@
-"""Unit tests for the compliance audit trail (``lakehouse.governed.audit``)."""
+"""The compliance audit trail: the record of a decision, the count of records, and the switch that turns the trail off."""
 
 import contextvars
 import logging
@@ -30,10 +30,8 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> Callable[[], list[tuple[dict[str
     return read
 
 
-#: The golden record of format 2.1: every field a compliance query may name, as one authorization verdict made under a
-#: request to a door carries it. A renamed, retyped or dropped field changes this dict, and so is a new major
-#: ``audit.format`` (2.0 named the request's trace, ``audit.trace_id``, where 1.0 named a request id the caller chose,
-#: ADR 0209); a field every record gains is a new minor one (2.1 names the route its request came through, ``audit.route``).
+#: Every field a compliance query may name. A field renamed, retyped or dropped here needs a new major `audit.format`, and
+#: a field added to every record a new minor one.
 _GOLDEN_2_1 = {
     "audit.format": "2.1",
     "audit.action": "authz",
@@ -47,17 +45,20 @@ _GOLDEN_2_1 = {
 
 
 def test_audit_emits_the_golden_record_of_its_format(caplog: pytest.LogCaptureFixture, counted: Callable[[], list[tuple[dict[str, object], int]]]) -> None:
-    """The record, and the trail's own count of it: the records ride the log path, which can lose one, so each is also
-    counted on the metric path, and a store holding fewer than were counted has lost some ([[LH-585]])."""
+    """The log path can lose a record, so each is also counted on the metric path: a store holding fewer has lost some.
+
+    A field a caller names like one of the envelope's does not replace it.
+    """
 
     def a_request_to_the_drop_door() -> None:
         serving_route("POST /v1/table/{id}/drop")
         with continuing("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"):
-            audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, subject="alice", resource="table:db$t", relation="can_write_data")
+            taken = {"format": "9", "trace_id": "another", "route": "drop"}
+            audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, subject="alice", resource="table:db$t", relation="can_write_data", **taken)
 
     with caplog.at_level(logging.INFO, logger=AUDIT_LOGGER):
         configure_audit(enabled=True)
-        # A request's own context, as each request's task runs in: the door it names leaves with it.
+        # Run in a context of its own, as each request is, so the route it names does not leak into the next test.
         contextvars.copy_context().run(a_request_to_the_drop_door)
         audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, subject="alice", resource="table:db$t", relation="can_write_data")
 
@@ -70,8 +71,6 @@ def test_audit_emits_the_golden_record_of_its_format(caplog: pytest.LogCaptureFi
 
 
 def test_configure_audit_disabled_drops_every_event(caplog: pytest.LogCaptureFixture, counted: Callable[[], list[tuple[dict[str, object], int]]]) -> None:
-    # The whole trail is gated by one flag: disabled → nothing is emitted at all (dropped at the logger), and nothing is
-    # counted as emitted.
     with caplog.at_level(logging.INFO, logger=AUDIT_LOGGER):
         configure_audit(enabled=False)
         audit(AuditAction.AUTHZ, AuditOutcome.DENY, subject="bob", resource="table:x", relation="can_read_data")

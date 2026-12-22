@@ -1,32 +1,17 @@
 #!/usr/bin/env bash
-# The e2e stack + suite runner — the SINGLE definition used by BOTH `make e2e-ci` and the CI job,
-# so "it passed in CI" and "it passed on my machine" cannot diverge (the repo's dagger/auth-e2e pattern).
+# Install the governed stack and its platform fixtures on a kind cluster, then run the e2e suites against it. `make e2e-ci`
+# and the CI job both run this.
 #
-# WHY THIS EXISTS (docs/adr/0001-p0-1-why-e2e-stack-sh-exists-live-verify-honesty.md P0.1): every "live-verified" claim in this repo rested on a
-# MANUAL terminal run while `ci.yml` ran `pytest -m "not e2e"`. Nothing guarded them, so a regression
-# tomorrow would be silent. This script makes the live proof an artifact that runs on every push.
-#
-# It brings up the GOVERNED stack (Dex OIDC + OpenFGA + NATS + RustFS + OpenBao) on kind with the feature
-# flags the suites need, seeds the exact grants/buckets they assume, then runs every tests/e2e-py module the lane can
-# serve, Phase 1's acceptance (`-m phase1`, XC-090) and its soak, each in a session of its own (ADR 0167), on the
-# lakehouse and its platform fixtures alone, with no client installed (XC-183).
-#
-# The telemetry chain is on (ADR 0214): each service exports to the observability fixture's Collector and store, where the
-# `observability` suite reads each service's signals. Maintenance is on, because a commit's pass on the deployed queue
-# is a lakehouse claim (`tests/e2e-py/test_maintenance_e2e.py`).
-#
-# Idempotent: safe to re-run against an existing cluster. Env overrides: CLUSTER, RELEASE, KEEP_STACK=1.
+# Safe to run again on an existing cluster. Env overrides: CLUSTER, RELEASE, KEEP_STACK=1.
 set -euo pipefail
 
 CLUSTER="${CLUSTER:-rask}"
 RELEASE="${RELEASE:-rask}"
 CATALOG_IMG="${CATALOG_IMG:-lance-rest-catalog:dev}"
 TAG="${CATALOG_IMG##*:}"
-# A PUBLISHED RELEASE IN PLACE OF THIS TREE'S BUILD ([[XC-241]]): with PUBLISHED_VERSION (`0.6.0`) and PUBLISHED_CHARTS
-# (`oci://<registry>/charts`) the lane installs that release's three charts and builds nothing: each image the render
-# schedules is fetched from the release's registry by the digest its chart pins and side-loaded under the name the
-# render asks for. The node cannot pull them itself here, because the chart refuses a registry's images beside the
-# development stand-ins this lane installs (`rask.isRealDeployment`).
+# With PUBLISHED_VERSION (`0.6.0`) and PUBLISHED_CHARTS (`oci://<registry>/charts`) the lane installs that release and
+# builds nothing. Its images are still side-loaded, because the chart refuses a registry's images beside the development
+# fixtures (`rask.isRealDeployment`).
 PUBLISHED_VERSION="${PUBLISHED_VERSION:-}"
 CHART=./chart
 OPERATOR_CRDS_CHART=./operator/charts/rask-operator-crds
@@ -41,7 +26,7 @@ if [ -n "$PUBLISHED_VERSION" ]; then
   OPERATOR_IMAGE+=(--set-string image.digest=)
   CHART_VERSION=(--version "$PUBLISHED_VERSION")
 fi
-# The reference a release published the image `<name>:<tag>` at, read off the values of the chart that pins it.
+# published_reference <name>:<tag>: where the release published that image, by the digest its chart pins.
 published_reference() {
   local name="${1%%:*}" chart="$CHART" reference='i["repository"] + "/" + sys.argv[1] + "@" + i["digests"][sys.argv[1]]'
   if [ "$name" = lance-operator ]; then
@@ -64,9 +49,6 @@ cleanup() {
   if [ $rc -ne 0 ]; then
     echo "::group::stack diagnostics (failure)"
     kubectl get pods -o wide || true
-    # Dump EVERY not-ready pod, not a hardcoded list. A hardcoded dump of the app pods is why two 12-minute
-    # CI round-trips told us nothing: the pod actually blocking the stack was OpenFGA, and we never looked at
-    # it. A diagnostic that only reports the components you already suspected cannot find a surprise.
     for p in $(kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{"\n"}{end}' \
                  | awk '$2!="Running" && $2!="Succeeded" {print $1}'); do
       echo "--- NOT READY: $p"
@@ -79,32 +61,26 @@ cleanup() {
         kubectl logs "$p" --all-containers --tail=40 2>/dev/null | head -40 || true ;;
       esac
     done
-    # A test can fail against a stack whose every pod is ready: a door answered 503 because something it called did
-    # not answer in time. The reason is the record the service wrote at that moment, so every running pod's warnings
-    # and errors are printed as well, from every container, whichever component wrote them.
+    # A test can fail while every pod is ready, and the reason is then in a running pod's warnings and errors.
     for p in $(kubectl get pods --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'); do
       records=$(kubectl logs "$p" --all-containers --prefix 2>/dev/null \
         | grep -E ' (WARNING|ERROR|CRITICAL) |"level":"(warn|warning|error|fatal)"|level=(warn|warning|error|fatal)|Traceback|panic:' \
         | tail -40 || true)
       [ -n "$records" ] && { echo "--- WARNINGS AND ERRORS (last 40): $p"; echo "$records"; }
     done
-    kubectl get jobs -o wide || true   # the OpenFGA migration is a post-install HOOK job — surface its state
-    # A failed hook Job's pod is gone by now, so the not-ready loop above never prints its log, and that log is the only
-    # account of why it failed: the install recorded it.
+    kubectl get jobs -o wide || true
+    # A failed Job's pod is gone by now, so its log comes from what was recorded during the install.
     for f in "${JOB_LOGS:-/nonexistent}".*; do
       [ -f "$f" ] && { echo "--- LOGS (job pod, recorded during the install): ${f##*.}"; cat "$f"; }
     done
-    # Every credential a pod mounts arrives through an ExternalSecret from the dev store: a Secret that never appeared is
-    # a condition here, and the store's seed log says what it wrote.
+    # A Secret that never appeared shows as a condition here.
     kubectl get externalsecrets -o custom-columns='NAME:.metadata.name,READY:.status.conditions[0].status,REASON:.status.conditions[0].reason,MESSAGE:.status.conditions[0].message' 2>/dev/null || true
     kubectl get secretstores -o wide 2>/dev/null || true
     echo "--- LOGS: the dev store's seed"
     kubectl logs "deploy/${RELEASE}-openbao" -c seed --tail=60 2>/dev/null || true
     echo "::endgroup::"
   fi
-  # WHERE THE STACK'S TIME WENT, on every run: the lane's budget is set by its slowest bring-up, and a pull, a restart
-  # and a dependency wait all read as one long `helm upgrade` unless each is printed. kubelet's `Pulled` event names the
-  # pull's own duration; a pod's restarts and its created-to-Ready span name the waits.
+  # Printed on every run: image pulls, restarts and waits otherwise all read as one long `helm upgrade`.
   echo "::group::stack timeline (image pulls, restarts, created-to-Ready)"
   kubectl get events -A --field-selector reason=Pulled -o jsonpath='{range .items[*]}{.metadata.namespace}/{.involvedObject.name}: {.message}{"\n"}{end}' 2>/dev/null \
     | grep -v 'already present' || true
@@ -121,7 +97,6 @@ for p in json.load(sys.stdin)["items"]:
     last = ["%s=%s/%s" % (c["name"], t.get("reason"), t.get("exitCode")) for c in status.get("containerStatuses", []) if (t := c.get("lastState", {}).get("terminated"))]
     print("%s/%s: created %s, %s, restarts=%d %s" % (meta["namespace"], meta["name"], created, took, restarts, " ".join(last)))
 ' || true
-  # What a restarted container said before it died: the reason a bring-up waited.
   for p in $(kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.containerStatuses[*].restartCount}{"\n"}{end}' 2>/dev/null \
                | awk '{for (i = 2; i <= NF; i++) if ($i > 0) {print $1; break}}'); do
     echo "--- previous run of $p"
@@ -137,14 +112,9 @@ trap cleanup EXIT
 
 step() { echo; echo "==> $*"; }
 
-# --------------------------------------------------------------------------------------------------
 step "1/8 chart deps + the images the render schedules (built while the cluster comes up)"
-# EVERY https REPOSITORY `chart/Chart.yaml` DECLARES, derived rather than listed. `helm dependency
-# build` needs each one even when the component is disabled, and a hand-written list is a second copy
-# of the chart's own dependency set: measured 2026-09-24, it named five of the nine, so the lane died
-# on `no repository definition for https://nvidia.github.io/k8s-device-plugin,
-# https://ray-project.github.io/kuberay-helm/` the first time it ran in five days. A tenth subchart
-# cannot break this now. `oci://` repositories are skipped — helm resolves those without a repo add.
+# `helm dependency build` needs every https repository Chart.yaml declares, a disabled component's too. helm resolves an
+# `oci://` one without a repo add.
 while read -r url; do
   [ -n "$url" ] || continue
   name="$(printf '%s' "$url" | sed -E 's#^https?://([^./]+).*#\1#')"
@@ -154,50 +124,31 @@ $(grep -oE '^\s+repository:\s+https?://\S+' chart/Chart.yaml | awk '{print $2}' 
 EOF
 helm repo update >/dev/null && helm dependency build ./chart >/dev/null
 
-# The governed stack's values, shared with scripts/install_from_empty.sh so the two lanes install one shape.
 # shellcheck source=scripts/stack_values.sh
 . "$(dirname "$0")/stack_values.sh"
-# THE TELEMETRY CHAIN IS ON IN THIS LANE (ADR 0214): each service exports, as itself, to the observability fixture's
-# Collector, the stand-in for a platform's OTLP gateway, as the dev estate's do (deploy/values-local.yaml names the same
-# endpoint), so the `observability` suite reads each service's metric, trace and logs where the gateway delivered them.
-# Set after stack_values.sh, whose `observability.enabled=false` the empty-cluster install keeps: a later --set wins.
+# The `observability` suite reads each service's signals, so telemetry is on here. This overrides stack_values.sh, since a
+# later --set wins.
 HELM_SET+=(
   --set observability.enabled=true
   --set-string observability.export.endpoint=http://otel-collector.observability:4318
 )
-# A STORE LOGIN OF TWO MINUTES IN THIS LANE, where the chart's default is fifteen. Criterion 5's sealed-store drill waits
-# for the catalog to stop signing, which it does only once the login the store last admitted it under has run out and
-# its key is read again (ADR 0203; `tests/e2e-py/chaos.py::signer_drop_seconds` reads the lease off the release). At
-# the default that wait is up to 21 minutes of every push; at two minutes it is up to 8, with the same code path.
+# The sealed-store drill waits for the catalog's login at the secret store to run out: up to 21 minutes at the chart's
+# default of 15m, up to 8 at 2m.
 HELM_SET+=(--set-string openbao.identity.tokenTtl=2m)
+# Each test that waits for the pass after a table's commits waits this hold out, five minutes at the chart's default.
+HELM_SET+=(--set maintenance.queue.commitPassDelaySeconds=20)
 
-# EVERY SIDE-LOADED IMAGE THE CHART SCHEDULES, derived from the render rather than a list kept here.
-# `image.localImages=true` means a bare `<component>:dev` resolves on the NODE, so an image this
-# script does not build cannot be pulled from anywhere: containerd asks Docker Hub for
-# `docker.io/library/web-console:dev`, is told `pull access denied, repository does not exist`, and
-# the pod sits in ImagePullBackOff forever. Measured 2026-09-24 on `e2e-stack`: the overlay schedules
-# seven rask images and this script built one. A hand-kept list is exactly what drifted, so the list
-# is the render's and a new service joins it by existing. `$HELM_SET` is the SAME array the upgrade
-# below uses, so the set built and the set deployed cannot disagree.
-# EXTRACTED BY PARSING THE RENDER, not by matching its text: every chart call site passes
-# `rask.image` through `quote`, so a reference arrives here as `image: "lance-rest-catalog:dev"` and a filter
-# anchored on the unquoted scalar matches none of them. `scripts/side_loaded_images.py` is that
-# parse, shared with the gate that pins it, and it emits the dockerfile stem beside each image so
-# this loop needs to know neither rule. `--tag` comes from $CATALOG_IMG so one variable decides the
-# tag this script builds and the tag it looks for.
+# Every image the render names must be loaded onto the node: `image.localImages=true` renders a bare `<component>:dev`,
+# which no registry holds. Each line is the image and its dockerfile stem.
 SIDE_LOADED="$("$(dirname "$0")/helm.sh" template "$RELEASE" "$CHART" "${CHART_VERSION[@]}" "${HELM_SET[@]}" \
   --api-versions external-secrets.io/v1/ExternalSecret --api-versions generators.external-secrets.io/v1alpha1/Password \
   --api-versions generators.external-secrets.io/v1alpha1/VaultDynamicSecret \
   | uv run python "$(dirname "$0")/side_loaded_images.py" --tag "$TAG")"
-# AN EXPLICIT CHECK, because an empty set is not an empty amount of work — it means this script is
-# about to deploy images it never built, and every pod that needs one sits in ImagePullBackOff.
 if [ -z "$SIDE_LOADED" ]; then
   echo "!! the render named no side-loaded <component>:$TAG image — image.localImages or image.tag has moved" >&2
   exit 1
 fi
 
-# BUILT AS TARBALLS, IN THE BACKGROUND. No build needs the cluster, so they run while kind and the fixtures come up, and
-# `--out` hands each one over as an OCI archive the node imports directly: no image passes through a docker daemon.
 IMAGE_DIR="$(mktemp -d)"
 build_image() {
   local img="$1" stem="$2" published=""
@@ -207,13 +158,10 @@ build_image() {
     bash scripts/dagger-image.sh --name "$stem" --tag "$img" --from "$published" --out "$IMAGE_DIR/$stem.tar" || return 1
     return 0
   fi
-  # A failed build fails the function: it is called on the left of `||`, where errexit does not act, so without the
-  # return the test below would answer for it and the lane would go on to load an archive that was never written.
+  # errexit does not act on a function called on the left of `||`, so each failure returns by itself.
   bash scripts/dagger-image.sh --name "$stem" --tag "$img" --out "$IMAGE_DIR/$stem.tar" || return 1
 }
-# THE RASK OPERATOR (ADR 0235) is a release of its own (operator/charts/rask-operator), so the lakehouse's render names
-# no image of it: the lane adds its image here, built and loaded like the rest. It reconciles the tenants
-# deploy/tenants/e2e-suites.yaml declares, which the live suites read back.
+# The operator is a release of its own, so the lakehouse's render does not name its image.
 SIDE_LOADED="$SIDE_LOADED
 lance-operator:$TAG operator"
 ( while read -r img stem; do
@@ -224,34 +172,20 @@ PF_PIDS+=("$BUILD_PID")
 
 step "2/8 cluster + platform fixtures"
 kind get clusters 2>/dev/null | grep -qx "$CLUSTER" || kind create cluster --config deploy/kind/kind-config.yaml --wait 180s
-# THE CLUSTER THIS SCRIPT MEANS ([[XC-057]]). Without it every helm and kubectl call below inherits
-# whatever the environment has, and `scripts/helm.sh` defaults that to the LIVE k3s estate — so this
-# script created a kind cluster and then upgraded the live release instead, measured 2026-09-23.
-# `kind export kubeconfig` writes the context; RASK_EXPECT_CONTEXT is what makes helm.sh refuse if
-# anything later repoints it.
+# Without this, helm and kubectl act on whatever cluster the environment names, the live estate included.
+# RASK_EXPECT_CONTEXT makes scripts/helm.sh refuse any other context.
 kind export kubeconfig --name "$CLUSTER"
 export RASK_EXPECT_CONTEXT="kind-$CLUSTER"
-# THE EXTERNAL SECRETS OPERATOR AND THE NATS BUS, platform prerequisites the chart refuses to render without
-# ([[XC-004]], [[XC-129]]). This throwaway cluster stands in for the platform, so the lane installs them
-# from the same fixtures `make k3s-up` uses (deploy/fixtures/external-secrets, nats), each on its own release,
-# before rask. fixtures.sh waits for each, so the bus is Ready before any rask pod exists. The bus runs with
-# operator mode off (the fixture's default), so it takes the credentials rask's clients present without checking them.
-# Dex, the dev OIDC issuer the lane mints its tokens from, the dev object store and the dev secret store are fixtures too
-# ([[XC-131]]), and so is the Postgres holding the catalog's database and OpenFGA's store. The stores and that Postgres
-# start once rask is installed (the object store's root credential, the secret store's seed scripts and the Postgres
-# passwords are rask's), so fixtures.sh does not wait for them; the Postgres's provisioning Job creates the catalog's
-# database and roles then, which the catalog's migration Job and its pods' init step wait for.
-# The observability fixture is the gateway every rask service exports to and its store (ADR 0214, ADR 0215), Ready before
-# any rask pod exports to it.
+# The object store, the secret store and Postgres start only once rask is installed, because it renders their credentials
+# and seed scripts, so fixtures.sh does not wait for them. This bus runs with operator mode off, so it does not check the
+# credentials clients present.
 "$(dirname "$0")/fixtures.sh" external-secrets nats dex openbao postgres observability
 
 step "3/8 side-load the images"
 wait "$BUILD_PID" || { cat "$IMAGE_DIR/build.log"; echo "!! an image build failed (log above)" >&2; exit 1; }
 grep '^>> ' "$IMAGE_DIR/build.log" || true
-# EXPLICIT import + digest record: the same-":dev"-tag gotcha (a rebuilt tag does NOT update a running pod under
-# IfNotPresent) has bitten this repo repeatedly. Each archive is named by `dagger-image.sh --tag`, so kind imports it
-# under the name the render asks for; its config and manifest digests are recorded here and every running container
-# is held to them after the rollout, so a silent no-op import cannot serve old code under the new tag.
+# A rebuilt `:dev` image does not reach a running pod, so each archive's config and manifest digests are recorded here and
+# check_fresh holds every running container to them.
 FRESH="$(mktemp)"
 while read -r img stem; do
   [ -n "$img" ] || continue
@@ -266,42 +200,17 @@ print(config, manifest)' "$IMAGE_DIR/$stem.tar")"
   echo "   loaded $img (image id ${digests:0:12}…)"
 done <<<"$SIDE_LOADED"
 rm -rf "$IMAGE_DIR"
-# The object store runs the upstream RustFS image its fixture pins by digest, which the node pulls itself.
 "$(dirname "$0")/fixtures.sh" rustfs
-# A VENDED CREDENTIAL NAMES AN ADDRESS BOTH SIDES REACH THE STORE AT: the node's own address and the store's NodePort, as
-# on the estate. The scenario's stock client writes from this runner, and an in-cluster client of the catalog reads from
-# its pod, where a port-forward on the runner answers nothing. The catalog's own
-# `rask-rustfs:9000` resolves only in the cluster (`vending.endpoint`, LH-489). Every other suite here brings its own
-# storage options, through the port-forward below.
+# A vended credential must name an address that both this runner and a pod can reach: the node's address and the store's
+# NodePort.
 NODE_IP="$(kubectl get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
 STORE_PORT="$(kubectl get svc "$RELEASE-rustfs" -o jsonpath='{.spec.ports[?(@.name=="s3")].nodePort}')"
 [ -n "$NODE_IP" ] && [ -n "$STORE_PORT" ] || { echo "!! no node address ($NODE_IP) or store NodePort ($STORE_PORT) to vend" >&2; exit 2; }
 HELM_SET+=(--set-string vending.endpoint="http://$NODE_IP:$STORE_PORT")
 
-step "4/8 deploy the governed stack (auth ON, #3-A/#3-B/#4 flags ON, maintenance ON, telemetry ON, no client)"
-# HISTORY: `--wait` used to DEADLOCK on a fresh cluster, which is why this job never once passed in CI.
-# helm's order is: apply manifests → (--wait) block until every resource is Ready → run post-install hooks.
-# The OpenFGA schema migration WAS a post-install hook, and the OpenFGA server cannot become Ready until its
-# schema exists. So --wait blocked on OpenFGA, OpenFGA blocked on the migration, and the migration blocked on
-# --wait. It "worked" on a long-lived local cluster only because a PREVIOUS install had already migrated the
-# database, so the server came up Ready immediately and the deadlock never armed. Textbook works-on-my-machine.
-# FIXED IN THE CHART (2026-07-28): the four bootstrap Jobs are ordinary release resources now, applied in the
-# same wave as the servers they unblock — see "BOOTSTRAP JOBS" in chart/templates/_helpers.tpl. `helm install
-# --wait` is safe with no wrapper. This script still omits it, for a DIFFERENT and still-real reason: the app pods
-# that come up in the first wave are deleted below so a same-tag image is pulled again, so
-# waiting on them here would only buy a wait we then throw away. The explicit rollout waits are the ones that
-# matter. Do not re-read this as "the deadlock is still there".
-# SIDE-LOADED, SO THE CHART HAS TO BE TOLD. The images above are built by Dagger and imported into the
-# kind node's containerd at `:dev`, which is exactly what `image.localImages` means:
-# a bare `<component>:<tag>` reference that resolves on the NODE rather than at a registry. Without it
-# `rask.image` refuses the render outright — `image.repository must be set to a registry ... or set
-# image.localImages=true` — and the lane dies at `helm upgrade` having already built and loaded every
-# image it needs. Measured 2026-09-24 on a kind lane, the first run that got past the kubeconfig guard
-# far enough to reach a deploy.
-# A COMMENT CANNOT GO INSIDE THE INVOCATION: a `#` line inside a backslash continuation ends
-# the command and turns every following line into its own, which `bash -n` accepts.
-# A Job that exhausts its backoff has its pod deleted, and that pod's log with it: record every Job pod's log (the attempt
-# before a restart too) while the install runs, for the failure diagnostics to print.
+step "4/8 deploy the governed stack (auth, maintenance and telemetry on, no client)"
+# A Job that exhausts its backoff has its pod deleted, and that pod's log with it, so every Job pod's log is recorded while
+# the install runs.
 JOB_LOGS="$(mktemp)"
 ( while sleep 5; do
     for p in $(kubectl get pods -l batch.kubernetes.io/job-name -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
@@ -311,14 +220,9 @@ JOB_LOGS="$(mktemp)"
         kubectl logs "$p" --all-containers --tail=40 2>/dev/null; } > "$JOB_LOGS.$p" 2>&1 || true
     done
   done ) & PF_PIDS+=($!)
-# THE DEV STORE COMES UP AFTER THE SECRETS THAT READ IT. The dev OpenBao is seeded by scripts this release renders, so
-# every ExternalSecret and the SecretStore exist before the store can answer, and each first sync fails. ESO retries a
-# failure on a doubling backoff (1 s base, 7 min cap, `pkg/controllers/common.BuildRateLimiter`), an ExternalSecret
-# syncs only once its store reads Ready (`secretstore.assertStoreIsUsable`), and nothing wakes either when the store
-# becomes usable — ESO v2.10.0 does not watch the store from the ExternalSecret controller. So a Secret appeared at the
-# next doubling step after the store was ready: measured 2026-10-16, AGE waited 74 s on one run and 267 s on the next for
-# the same store. A platform's store exists before rask installs, so this is the dev bring-up's alone. Once the store's
-# own readiness says it is seeded, the lane wakes both controllers through ESO's update watch and its `force-sync`.
+# The dev secret store is seeded by scripts this release renders, so the first sync of every ExternalSecret fails. ESO
+# retries on a backoff of up to 7 minutes and does not notice the store becoming ready (v2.10.0), so wake it once the
+# store is seeded.
 ( kubectl wait "deploy/$RELEASE-openbao" --for=condition=Available --timeout=600s >/dev/null 2>&1 || exit 0
   kubectl annotate secretstore --all "rask.dev/store-seeded=$(date +%s)" --overwrite >/dev/null 2>&1
   kubectl wait secretstore --all --for=condition=Ready --timeout=120s >/dev/null 2>&1
@@ -326,38 +230,28 @@ JOB_LOGS="$(mktemp)"
   echo "   dev store seeded at $(date -u +%T): its SecretStore revalidated and every ExternalSecret re-synced" ) & PF_PIDS+=($!)
 "$(dirname "$0")/helm.sh" upgrade --install "$RELEASE" "$CHART" "${CHART_VERSION[@]}" --timeout 600s "${HELM_SET[@]}"
 
-# Recreate the app pods. Pod DELETE, not `rollout restart`: on a re-run against an existing cluster a rebuilt
-# same-tag image only lands on a freshly-scheduled pod, and delete forces that reschedule to pull the just-loaded
-# digest from the node cache (IfNotPresent) — the kind same-tag staleness fix (memory: kind-same-tag-image-gotcha).
+# On a second run against the same cluster only a new pod picks up the image just loaded under the same tag.
 for d in catalog maintenance-worker console; do
   kubectl delete pods -l "app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=$d" \
     --ignore-not-found >/dev/null 2>&1 || true
 done
 
-# Explicit readiness, in dependency order. OpenFGA FIRST: its post-install migration must land before the
-# server can serve, and every governed app fails closed without it — so if it is not up, everything
-# downstream crash-loops and the real cause is buried under a pile of secondary failures.
+# OpenFGA first: the other services refuse every request without it, so its failure would show up as theirs.
 kubectl rollout status deploy/"$RELEASE"-openfga --timeout=300s
 kubectl rollout status deploy/"$RELEASE"-catalog --timeout=300s
 kubectl rollout status deploy/"$RELEASE"-maintenance-worker --timeout=300s
 
-# THE TENANTS ARE RESOURCES, NOT CHART VALUES (ADR 0235): the operator's CRD release and its own release, then the
-# tenant files, each waited Ready, so the suites read the estate the operator converged. Its ServiceAccount is the one
-# deploy/values-e2e-suites.yaml grants the estate role `operator`.
 "$(dirname "$0")/helm.sh" upgrade --install rask-operator-crds "$OPERATOR_CRDS_CHART" "${CHART_VERSION[@]}" --reset-values --wait
 "$(dirname "$0")/helm.sh" upgrade --install rask-operator "$OPERATOR_CHART" "${CHART_VERSION[@]}" --reset-values --wait --timeout 300s \
   "${OPERATOR_IMAGE[@]}" \
   --set-string catalog.url="http://$RELEASE-catalog.default.svc:2333"
-# Its pods are recreated as the app pods are above: an unchanged release rolls nothing, and a rebuilt same-tag image
-# reaches only a freshly scheduled pod.
 kubectl delete pods -l "app.kubernetes.io/instance=rask-operator" --ignore-not-found >/dev/null 2>&1 || true
 kubectl rollout status deploy/rask-operator --timeout=300s
 kubectl apply -f deploy/tenants/local.yaml -f deploy/tenants/e2e-suites.yaml
 kubectl wait --for=condition=Ready --timeout=300s -f deploy/tenants/local.yaml -f deploy/tenants/e2e-suites.yaml
 
-# Every running container of a side-loaded image must serve the archive this run built — the definitive proof the whole
-# suite tests fresh code, not a stale same-tag image (the failure mode this guard exists for). A container's `imageID`
-# names either digest depending on how containerd recorded the import, so both recorded above are accepted.
+# check_fresh: fail unless every running container of a side-loaded image serves the archive this run built. `imageID`
+# names the config or the manifest digest, depending on how containerd recorded the import.
 check_fresh() {
 kubectl get pods -o json >"$FRESH.pods" || return 1
 python3 -c '
@@ -380,11 +274,9 @@ print(f"   {checked} running containers serve the images this run built")
 check_fresh
 
 step "5/8 port-forward the services the suites talk to"
-# A FORWARD FOLLOWS ITS SERVICE'S READY POD. `kubectl port-forward` binds to one pod for its life, and when that pod goes
-# the forward can stay up and drop every connection it accepts (measured on this lane: `RemoteDisconnected` on every call
-# through a service's forward once a drill had scaled it down and back). Criterion 5's drills restart the pods behind
-# each of these, so each forward names the pod it binds, and is restarted once that pod is no longer a ready endpoint of
-# its Service. The loop kills its forward when the lane's cleanup stops it.
+# forward <service> <ports> <log>: a port-forward that is restarted when its pod is no longer a ready endpoint of the
+# Service. `kubectl port-forward` binds to one pod and can stay up after it is gone, dropping every connection, and the
+# drills restart these pods.
 ready_pods() {
   kubectl get endpointslices -l "kubernetes.io/service-name=$1" -o json 2>/dev/null | python3 -c '
 import json, sys
@@ -405,14 +297,11 @@ forward() {
     done ) & PF_PIDS+=($!)
 }
 forward "$RELEASE-catalog" 2333:2333 /tmp/pf-cat.log
-# The object store fixture's StatefulSet and Service, `rask-rustfs` (deploy/fixtures/rustfs).
 forward "$RELEASE-rustfs" 9900:9000 /tmp/pf-rfs.log
 forward "$RELEASE-dex" 5556:5556 /tmp/pf-dex.log
 forward "$RELEASE-openfga" 8081:8080 /tmp/pf-fga.log
-# The bus `nats.url` names (stack_values.sh): criterion 4's module reads its streams and publishes on it.
 forward rask-nats 4222:4222 /tmp/pf-nats.log
-# The store behind the Collector, in the fixture's own namespace, which no drill restarts: the `observability` suite
-# reads rask's signals there.
+# No drill restarts the telemetry store, so a plain forward does.
 kubectl -n observability port-forward svc/greptimedb 24000:4000 >>/tmp/pf-greptime.log 2>&1 & PF_PIDS+=($!)
 for i in $(seq 1 40); do
   c=$(curl -s -o /dev/null -w '%{http_code}' -m2 http://localhost:2333/livez 2>/dev/null || true)
@@ -424,9 +313,6 @@ echo "   catalog=$c dex=$d"
 [ "$c" = "200" ] && [ "$d" = "200" ] || { echo "!! services never became ready"; exit 1; }
 
 step "6/8 mint the suites' own store identity"
-# NO ROOT PAIR LEAVES THE STORE ([[XC-081]]). The #3-B data buckets are the provisioning hook's (`catalog.multibase.dataBases`,
-# which scripts/stack_values.sh declares), and a suite reaches the store as `rask-e2e-suites` through a token it exchanges
-# at the store's STS.
 . "$(dirname "$0")/suites_store_token.sh"
 STORE_TOKEN="$(suites_store_token "$RELEASE")" || { echo "!! could not mint a store token for rask-e2e-suites"; exit 1; }
 keep store-token "$STORE_TOKEN"
@@ -437,20 +323,18 @@ ALICE="$(mint alice@example.com)"
 [ -n "$ALICE" ] || { echo "!! Dex issued no token"; exit 1; }
 keep token "$ALICE"
 
-# The FGA subject is the principal the token proves (`<idp-id>~<user id>`, LH-063), NOT the email — granting the
-# email authorizes nobody. The catalog names it: `/management/v1/me` answers the principal its connector map derives.
+# principal_of TOKEN: the principal the token proves (`<idp-id>~<user id>`), which is what grants name, not the email.
 principal_of() {
   authorized "$1" -s -m 30 http://localhost:2333/management/v1/me \
   | uv run python -c "import sys,json;print(json.load(sys.stdin).get('sub',''))"
 }
 PRINCIPAL="$(principal_of "$ALICE")"
-# The install named the estate admin from the Dex fixture before Dex existed (stack_values.sh); the catalog says who
-# Dex's token proves. A mismatch is an estate whose admin is nobody the suites can log in as.
+# stack_values.sh derives the estate admin from the Dex fixture's files. If it differs from what alice's token proves, the
+# suites cannot log in as the admin.
 [ "$PRINCIPAL" = "$ADMIN_PRINCIPAL" ] || { echo "!! auth.bootstrapAdmin=$ADMIN_PRINCIPAL but alice's token proves $PRINCIPAL"; exit 1; }
-# The OpenFGA user a principal is, through the one seam every tuple writer uses.
 ALICE_USER="$(uv run python -c "import sys; from lakehouse.governed.fga_ids import user_object; print(user_object(sys.argv[1]))" "$PRINCIPAL")"
 
-# One call on a catalog door; success is any of the codes named, anything else prints the answer and fails.
+# door TOKEN METHOD PATH BODY CODE...: one call on the catalog, which fails and prints the answer on any other code.
 door() {
   local token="$1" method="$2" path="$3" body="$4" out code; shift 4
   out="$(mktemp)"
@@ -462,29 +346,21 @@ door() {
   return 1
 }
 
-# THE TENANT, BUILT THE WAY A USER BUILDS ONE: project, then warehouse, then namespaces, each through its door, so every
-# grant the suites write with is the one the catalog writes, and no tuple is written by hand. Fixed ids rather than one
-# per run: a re-run against this cluster converges, and 409 is that convergence.
+# The tenant is made through the catalog's doors, so the catalog writes every grant. The ids are fixed, and a second run
+# answers 409.
 PROJECT=acme
 WAREHOUSE=e2e-acme
 door "$ALICE" POST /management/v1/projects "{\"id\":\"$PROJECT\"}" 200 201 409 || exit 1
-# NEWEST store of that name — the same selector lakehouse.governed.fga_provision.provision uses (max created_at), so a boot-race
-# double-create (two catalog pods provisioning against a freshly-rolled OpenFGA) can never make the seeder
-# and the serving catalog disagree about which store the grants live in (CI flake 2026-07-15: the CLI
-# verified can_create_warehouse=allowed on stores[0] while the catalog checked its own newer store → 403).
-# OpenFGA admits only a projected `rask-openfga` token ([[XC-077]]): the seeder speaks as the model hook's
-# ServiceAccount, through a TokenRequest the suites re-read from the run's `fga-token` credential.
+# OpenFGA admits only a `rask-openfga` token of two ServiceAccounts, of which this is one.
 FGA_TOKEN="$(kubectl create token "$RELEASE-sa-hooks" --audience rask-openfga --duration 2h)" || { echo "!! could not mint a rask-openfga token"; exit 1; }
 keep fga-token "$FGA_TOKEN"
-# The CLI reads the token from a config file of the run's own (`--config`, measured on fga v0.6.4: sent as the bearer),
-# so it reaches no argv.
+# The CLI reads the token from a config file, so it reaches no argv.
 keep fga.yaml "api-token: $FGA_TOKEN"
+# The newest store of that name is the one the catalog uses. Two catalog pods starting together can create two.
 SID="$(fga store list --api-url http://localhost:8081 --config "$CREDENTIALS/fga.yaml" 2>/dev/null \
   | uv run python -c "import sys,json;s=[x for x in json.load(sys.stdin)['stores'] if x['name']=='lance-catalog'];print(max(s,key=lambda x:x['created_at'])['id'])")"
-# The project's creator holds `admin` on it, written by the create. bob gets NOTHING on it — he is the 403 leg.
-# WAIT until that grant is READABLE before using it. OpenFGA on Postgres is eventually consistent: a write returns
-# BEFORE a subsequent `check` is guaranteed to see it, so the warehouse create below can 403 on a fresh stack — a race
-# that makes the job "green once, flaky forever". Poll the permission the next door checks.
+# OpenFGA can answer a check before it sees a tuple just written, so wait until alice's admin on the project is readable:
+# the warehouse create below would otherwise sometimes answer 403.
 for i in $(seq 1 30); do
   allowed="$(fga query check --api-url http://localhost:8081 --config "$CREDENTIALS/fga.yaml" --store-id "$SID" \
     "$ALICE_USER" can_create_warehouse "project:$PROJECT" 2>/dev/null \
@@ -494,20 +370,13 @@ for i in $(seq 1 30); do
   sleep 1
 done
 door "$ALICE" POST /management/v1/warehouses "{\"id\":\"$WAREHOUSE\",\"project\":\"$PROJECT\"}" 200 201 409 || exit 1
-# The parent namespace the multibase suite creates under, through the spec's own door. Its name's first segment is
-# the warehouse, so it lands in the warehouse's root and its creator owns it, so alice's child creates and table
-# creates under it are authorized. ExistOk keeps it on a re-run.
+# The parent namespace the multibase suite creates under.
 door "$ALICE" POST "/v1/namespace/$WAREHOUSE\$mbns/create" '{"mode":"exist_ok"}' 200 || exit 1
 echo "   project $PROJECT > warehouse $WAREHOUSE > namespace $WAREHOUSE\$mbns"
 
 step "8/8 run the guarded e2e suites against the live stack"
 export LANCE_E2E_S3=http://localhost:9900
-# The CAS suite reads LANCE_E2E_S3_ENDPOINT (a DIFFERENT name). It was never exported, so all 3 CAS tests
-# skipped on every run — the suite named in the goal has, until now, never actually executed.
-# The maintenance-on-real-S3 suite (#80) gates on the same variable. It is safe to run against the live
-# store precisely because it never READS one: it creates four uuid-suffixed buckets of its own, sweeps
-# only those, and deletes them — its passes expire every table it registers there, so pointing it at
-# `lance-catalog` would rewrite the estate this job just seeded.
+# The same store under the name the CAS and maintenance suites read.
 export LANCE_E2E_S3_ENDPOINT=http://localhost:9900
 export LANCE_E2E_CREDENTIALS="$CREDENTIALS"
 export LANCE_E2E_CATALOG_URL=http://localhost:2333
@@ -515,43 +384,32 @@ export LANCE_E2E_CATALOG_URL=http://localhost:2333
 export LANCE_REST_E2E_URL=http://localhost:2333
 export LANCE_E2E_AUTH_SERVER=http://localhost:2333
 export LANCE_E2E_GREPTIME_URL=http://localhost:24000
-# WITH the /dex path prefix — that is what every suite defaults to, and what Dex actually serves the OIDC
-# discovery document under. Exporting the bare host OVERRODE the correct default with a broken one, so the
-# client-direct suite's reachability probe 404'd and it SKIPPED — silently, on every run.
+# Dex serves its discovery document under /dex.
 export LANCE_E2E_DEX=http://localhost:5556/dex
 export LANCE_E2E_FGA=http://localhost:8081
-# The store the tenant above was seeded in, so every suite that reads OpenFGA reads that one.
 export LANCE_E2E_FGA_STORE_ID="$SID"
 export LANCE_E2E_PROJECT="$PROJECT"
 # The warehouse the suites create their namespaces in: the first segment of each name (`topology.create_top_level`).
 export LANCE_E2E_WAREHOUSE="$WAREHOUSE"
 export LANCE_E2E_BASE_A="$BASE_A"
 export LANCE_E2E_BASE_B="$BASE_B"
-# Phase 1's criteria: the bus they read and publish on, and the release whose ServiceAccounts sign.
 export LANCE_E2E_NATS_URL=nats://localhost:4222
 export LANCE_E2E_RELEASE="$RELEASE"
-# Criterion 2's service identity: the console's account, which no tuple names, for the audience the catalog's own door
-# checks.
 SA_AUDIENCE="$(kubectl get deploy "$RELEASE-catalog" -o jsonpath='{.spec.template.spec.containers[?(@.name=="catalog")].env[?(@.name=="RASK_SA_AUDIENCE")].value}')"
-# Minted for an hour, the longest lifetime a door admits (`auth.serviceAccountMaxTokenSeconds`), and minted again before
-# the session that presents it, so the token is young whatever the first session took.
+# mint_service_token: a token of the console's ServiceAccount, which holds no grant. The catalog refuses one minted for
+# longer than an hour (`auth.serviceAccountMaxTokenSeconds`), so each session that needs one mints its own.
 mint_service_token() {
   SERVICE_TOKEN="$(kubectl create token "$RELEASE-sa-console" --audience "$SA_AUDIENCE" --duration 1h)" || { echo "!! could not mint a $SA_AUDIENCE token for $RELEASE-sa-console"; exit 1; }
   keep service-token "$SERVICE_TOKEN"
 }
 mint_service_token
 
-# NO SILENT SKIPS. Every suite skips when the address or token it needs is missing, which is right on a laptop with
-# nothing running and a lie here: the stack is up, so a skip means a misnamed variable and a suite that never ran.
-# `--require-live` fails each session below on any skip, naming what skipped.
-PYTEST=(env PYTHONPATH=services uv run pytest -v -rs -p no:cacheprovider --require-live)
+# `--require-live` fails a session on a skip: the stack is up, so a skip means a missing variable. `--durations` names the
+# slowest tests, so one that waits a timer out is seen.
+PYTEST=(env PYTHONPATH=services uv run pytest -v -rs --durations=10 -p no:cacheprovider --require-live)
 failed=()
 
-# WHICH SESSIONS RUN. `all` (the default, what `make e2e-ci` runs on a developer box) is every session on this one stack.
-# CI starts the lane twice, side by side, each on a stack of its own: `lane` for every module the lane can serve and
-# `phase1` for the acceptance with its drills and its soak. One stack apiece costs a second bring-up (about 10 minutes
-# of runner time) and takes the two sessions' 20 minutes each off the wall clock (measured 2026-11-24, run 45401316507:
-# 20m55s and 19m26s in sequence).
+# E2E_SESSIONS: `all` runs every session on this stack. CI runs `lane` and `phase1` side by side, each on its own stack.
 SESSIONS="${E2E_SESSIONS:-all}"
 case "$SESSIONS" in
   all|lane|phase1) ;;
@@ -559,32 +417,26 @@ case "$SESSIONS" in
 esac
 runs() { [ "$SESSIONS" = all ] || [ "$SESSIONS" = "$1" ]; }
 
-# EVERY MODULE THE LANE CAN SERVE, a session of their own (ADR 0167). Chosen by the markers a module does NOT carry, so
-# a new module runs on push the day it lands, and one that needs what this stack does not stand up fails the session
-# under `--require-live` rather than running nowhere. Each marker left out runs elsewhere or is outside the lakehouse:
-#   phase1         Phase 1's acceptance, the next session, which reads one drive of the scenario
-#   nats_auth      its own lane (`dagger call nats-auth`): a broker in operator mode, which this stack's bus is not
-#   rustfs_provisioning  its own lane (`dagger call rustfs-provisioning`): it provisions IAM on a throwaway store
-#   edge           the Gateway's routes, which this stack does not render (stack_values.sh)
+# Every module without one of these markers runs here, so a new module needs no edit:
+#   phase1               the next session
+#   nats_auth            `dagger call nats-auth`, which runs a bus in operator mode
+#   rustfs_provisioning  `dagger call rustfs-provisioning`, on a throwaway store
+#   edge                 the Gateway's routes, which this stack does not render
 if runs lane; then
   "${PYTEST[@]}" tests/e2e-py -m "not phase1 and not nats_auth and not rustfs_provisioning and not edge" \
     || failed+=("the lane's suites")
 fi
 
-# PHASE 1'S ACCEPTANCE (XC-090), BY ITS MARKER, so a module joins the lane by carrying `phase1`: one drive of the
-# bring-your-own scenario, its own claims, and every criterion read off it. Criterion 5's drills each take a dependency
-# of this release down (XC-095), so the session runs them after every other test it selected (`conftest.py`), and each
-# restores what it took down in a `finally`. `E2E_CHAOS=0` leaves them out while iterating. The session keeps its drive
-# for the soak.
+# Phase 1's acceptance: one run of a client's pipeline and every criterion read off it. The drills (`--chaos`) each take a
+# dependency of the release down and run last; `E2E_CHAOS=0` leaves them out.
 if runs phase1; then
   CHAOS=(--chaos)
   [ "${E2E_CHAOS:-1}" = "1" ] || CHAOS=()
   KEPT="$(mktemp -d)/kept-drive.json"
   mint_service_token
   if "${PYTEST[@]}" tests/e2e-py -m phase1 "${CHAOS[@]}" --keep-drive "$KEPT"; then
-    # THE SOAK, AT ONCE. The deployed estate reads its kept drive again five minutes later (`make e2e-soak`); here the same
-    # reading runs straight after the acceptance, so keeping and resuming a drive is exercised on every push. It removes
-    # the kept tenant once it passes.
+    # `make e2e-soak` waits five minutes before it reads the kept run again; here it reads at once. It then removes the
+    # kept tenant.
     LANCE_E2E_SOAK_SECONDS=0 "${PYTEST[@]}" tests/e2e-py -m soak --soak "$KEPT" || failed+=("the soak")
   else
     failed+=("Phase 1's acceptance")

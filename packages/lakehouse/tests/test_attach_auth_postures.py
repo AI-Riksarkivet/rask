@@ -1,19 +1,13 @@
 """The three postures the estate's governed doors actually have, as PARAMETERS of one helper.
 
-`attach_auth` was extracted with exactly one posture — provision-if-unpinned, log-and-continue — and
-that is why ten hand-rolled copies survived it: the copies are not stylistic variants, they encode
-decisions the single-posture helper cannot express.
+A posture the helper cannot express is one a service writes by hand, so each is a parameter of it:
 
   * **Provisioning.** `maintenance` must NEVER author an authorization model. A data
     writer that mints a store becomes the source of truth for everyone else's permissions. It
     resolves read-only (`fga_provision.resolve`) and fail closed when the estate is not bootstrapped.
-  * **Fatality.** `catalog` and `lineage` build with no `try` at all, so a failed
-    build CRASHES the pod. That is deliberate and visible. Collapsing them onto a swallowing helper
-    would silently convert CrashLoopBackOff into a fleet of pods serving 503 — the same estate, minus
-    the only signal anybody watches.
-
-So these are asserted on the helper rather than remembered per call site, because "the copies differ"
-is the finding and "the helper cannot express the difference" is the reason the copies exist.
+  * **Fatality.** The `catalog` asks for `BootFailure.CRASH`, so a failed build CRASHES the pod. That is
+    deliberate and visible: swallowing it would silently convert CrashLoopBackOff into a fleet of pods
+    serving 503: the same estate, minus the only signal anybody watches.
 """
 
 import asyncio
@@ -46,7 +40,6 @@ _GOVERNED: Final[frozendict[str, Any]] = frozendict(
         "oidc_issuer": "https://issuer.test",
         "oidc_audience": "rask",
         "oidc_discovery_url": "http://dex.internal/dex",
-        "oidc_leeway": 30,
         "oidc_idp_id": "dex",
         "oidc_connectors": {"local": "dex"},
         "fga_enabled": True,
@@ -178,7 +171,7 @@ async def test_a_crashing_boot_refuses_to_run_without_the_model_its_image_carrie
 
 @pytest.mark.asyncio
 async def test_a_crashing_boot_reraises_a_failed_fga_build(monkeypatch: pytest.MonkeyPatch, fga_calls: _Recorder) -> None:
-    """`catalog` and `lineage` crash on boot. A refactor that turns that
+    """The `catalog` crashes on boot. A refactor that turns that
     into a logged line converts a CrashLoopBackOff an operator watches into a 503 nobody does."""
 
     async def boom(api_url: str, **_: object) -> tuple[str, str]:

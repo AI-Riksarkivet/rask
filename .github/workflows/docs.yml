@@ -1,20 +1,8 @@
 name: Documentation
 
-# PUBLISH ONLY — never on a push, never on a pull request.
-#
-# This ran on every push to main, and every run FAILED: `bun install` at the repo root died with
-# "Bun could not find a package.json file to install from", because the JS/TS plane moved under
-# `frontend/` and this workflow kept the pre-split paths. Four consecutive red runs of ~30 s each were
-# sitting on main when this was fixed (2026-08-07) — pure noise on every commit, and noise that had
-# been red long enough to stop being read.
-#
-# Docs deployment is a RELEASE act, not a per-commit one: it force-pushes a built site to `gh-pages`,
-# so tying it to every push means the public site tracks whatever landed last rather than what was
-# published. `workflow_dispatch` for an on-demand rebuild, `release: published` for the real thing.
+# Replaces the public site on `gh-pages`, so it is started by hand.
 on:
   workflow_dispatch:
-  release:
-    types: [published]
 permissions: {}
 
 concurrency:
@@ -28,14 +16,13 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      # Build Zensical docs (with mkdocstrings for auto-generated API reference)
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
         with:
           python-version: "3.15"
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           version: "0.13.10"
-      # Every package by version and hash (.github/docs-requirements.txt): this job publishes with a write token.
+      # By hash, because this job holds a write token.
       - run: uv pip install --system --require-hashes -r .github/docs-requirements.txt
       - run: zensical build --clean
 

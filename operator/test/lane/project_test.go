@@ -43,7 +43,7 @@ const (
 	byDoors = "self"
 )
 
-// project is the catalog's read of a project, as the lane's estate admin reads it.
+// project is the catalog's record of a project.
 type project struct {
 	Project   string   `json:"project"`
 	ManagedBy string   `json:"managed_by"`
@@ -51,7 +51,6 @@ type project struct {
 	Admins    []string `json:"admins"`
 }
 
-// apply creates a LakehouseProject of spec and returns its key.
 func apply(t *testing.T, ns, name string, spec raskv1alpha1.LakehouseProjectSpec) client.ObjectKey {
 	t.Helper()
 
@@ -63,7 +62,6 @@ func apply(t *testing.T, ns, name string, spec raskv1alpha1.LakehouseProjectSpec
 	return client.ObjectKeyFromObject(resource)
 }
 
-// edit changes a resource's spec as a team's next commit does.
 func edit(t *testing.T, key client.ObjectKey, change func(*raskv1alpha1.LakehouseProjectSpec)) {
 	t.Helper()
 
@@ -133,7 +131,6 @@ func gone[T any, P declaring[T]](t *testing.T, key client.ObjectKey) {
 	t.Fatalf("%s was never let go", key)
 }
 
-// remove deletes a resource.
 func remove[T any, P declaring[T]](t *testing.T, key client.ObjectKey) {
 	t.Helper()
 
@@ -174,7 +171,7 @@ func call(t *testing.T, token, method, path string, body any) int {
 	return answer.StatusCode
 }
 
-// projectOf is the catalog's record of project id as the estate admin reads it, or nil where it holds none.
+// projectOf is the catalog's record of project id, or nil where it holds none.
 func projectOf(t *testing.T, id string) *project {
 	t.Helper()
 
@@ -308,6 +305,22 @@ func TestAChangeBehindTheDeclarationIsReportedThenCorrected(t *testing.T) {
 	t.Fatalf("the operator never reported and corrected %s's revoke of %s on lane-drifting", bob, alice)
 }
 
+// driftRecorded waits for the Drifted event on the resource and returns its note: the recorder sends an event in a
+// goroutine of its own, so the condition can be read before the event exists.
+func driftRecorded(t *testing.T, key client.ObjectKey) string {
+	t.Helper()
+
+	for deadline := time.Now().Add(settle); time.Now().Before(deadline); time.Sleep(time.Second) {
+		if note, found := driftNoted(t, key); found {
+			return note
+		}
+	}
+
+	t.Fatalf("the operator recorded no Drifted event on %s within %s", key, settle)
+
+	return ""
+}
+
 // driftNoted is the note of the Drifted event the operator recorded on the resource, if any.
 func driftNoted(t *testing.T, key client.ObjectKey) (string, bool) {
 	t.Helper()
@@ -425,8 +438,7 @@ func TestAResourceWaitsWhileTheCatalogIsUnreachableAndKeepsItsFinalizer(t *testi
 	remove[raskv1alpha1.LakehouseProject](t, key)
 	t.Cleanup(func() { letGoOf(t, key) })
 
-	// Three of the operator's retries, the resource held through each. Counted, not timed: the backoff grows with every
-	// failure since the resource was applied, so how many fall in a fixed window depends on the host's load.
+	// Count retries, not seconds: the backoff grows with every failure, so how many fall in a fixed window varies.
 	deadline := time.Now().Add(settle)
 	before := logged.count(reconcilerError)
 
@@ -464,7 +476,7 @@ func letGoOf(t *testing.T, key client.ObjectKey) {
 	}
 }
 
-// operatorLog keeps what a second operator process writes, for the test to count, and passes it on to the lane's log.
+// operatorLog keeps what a second operator process writes and passes it on to the lane's log.
 type operatorLog struct {
 	mu      sync.Mutex
 	written strings.Builder
@@ -487,8 +499,8 @@ func (l *operatorLog) count(message string) int {
 	return strings.Count(l.written.String(), message)
 }
 
-// startOperatorAgainstNoCatalog runs the operator's own binary, as its own account with its chart's rules in a
-// namespace of its own, against a catalog address nothing listens on, until the test ends; what it logs is returned.
+// startOperatorAgainstNoCatalog runs the operator's binary in a namespace of its own, against a catalog address nothing
+// listens on, until the test ends, and returns its log.
 func startOperatorAgainstNoCatalog(t *testing.T) *operatorLog {
 	t.Helper()
 
@@ -555,7 +567,7 @@ current-context: lane
 	}
 
 	t.Cleanup(func() {
-		// Stopped by the test's end with SIGTERM, or killed once WaitDelay passes; how it stopped is the lane log's.
+		// The test's end stops the process, so an error here is expected.
 		if err := operator.Wait(); err != nil {
 			t.Logf("the operator against no catalog stopped: %v", err)
 		}

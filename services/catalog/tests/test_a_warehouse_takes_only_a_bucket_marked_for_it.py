@@ -1,11 +1,7 @@
-"""A warehouse takes only a bucket marked for it ([[LH-633]]).
+"""A warehouse takes a standing bucket only on that warehouse's mark, the bucket tag `rask.warehouse`.
 
-A bucket the catalog makes for a warehouse carries the warehouse's mark, the bucket tag ``rask.warehouse``, and a
-create naming a bucket that already stands is admitted only on that mark: a create over a bucket nobody marked, or one
-marked for another warehouse, is refused 409 code 2 with no row written and no mark put. An unmarked bucket is taken
-over only by a create that says so (``adopt_bucket``) from a caller holding the estate's ``can_adopt_bucket``, which
-writes the mark; a project's own admin does not hold it. A bucket marked for another warehouse is refused even then.
-Run on a real OpenFGA and a moto server, the store a governed catalog's warehouses are served from.
+An unmarked bucket is taken over only by a create naming `adopt_bucket` from a holder of the estate's `can_adopt_bucket`.
+A bucket marked for another warehouse is refused even then.
 """
 
 from secrets import token_hex

@@ -1,18 +1,8 @@
-"""Who a verified caller is: `<idp-id>~<subject>`, the one key every grant, inbox and attribution names ([[LH-063]]).
+"""Who a verified caller is: `<idp-id>~<subject>`, the key every grant and attribution names (ADR 0159).
 
-ADR 0159 D5 and ADR 0156 C5. The idp id names the identity provider that vouched for the caller, so two providers'
-subjects never share a namespace, and renaming a provider in its own configuration re-keys nobody. `kubernetes` is the
-cluster's service-account issuer, whose subject is the account's username (`system:serviceaccount:<ns>:<sa>`);
-`<idp id>-client` is an OpenID client of the issuer named `<idp id>` signed in for itself with the client-credentials
-grant, whose subject is its client id (ADR 0181, ADR 0208), so two issuers' clients never share a namespace; every other
-idp id is one the deployment names for an issuer (`RASK_OIDC_IDP_ID`, `RASK_OIDC_PROVIDERS`), whose subject is the one
-the issuer names a person by, or for a Dex connector (`RASK_OIDC_CONNECTORS`), whose subject is the upstream user id Dex
-reports for it (`lakehouse.governed.idp_identity`). The first two are machines, so no person's idp id is `kubernetes` or
-ends in `-client`. The idp id's grammar excludes `~`, so the first `~` ends it and the subject may carry any other
-character.
-
-A string that names no identity provider is no principal. Every place that requires one parses it here: a grant, a
-seed, an admin list, an inbox address. A bare name is refused there, because no token can ever prove it.
+The idp id names what vouched for the caller, so two providers' subjects never collide. It is `kubernetes` for a cluster
+ServiceAccount (`system:serviceaccount:<ns>:<sa>`), `<idp id>-client` for a client signed in for itself at the issuer
+`<idp id>`, and otherwise the name the deployment gives an issuer or a Dex connector. The first two are machines.
 """
 
 import re
@@ -24,25 +14,25 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, model_validator
 
 
 SEPARATOR: Final = "~"
-#: The idp id of the cluster's service-account issuer. No issuer or Dex connector may be given it.
+#: The idp id of the cluster's ServiceAccount issuer. No other issuer or connector may be given it.
 SERVICE_ACCOUNT_IDP: Final = "kubernetes"
-#: What ends the idp id of an issuer's clients signed in with the client-credentials grant: `<issuer's idp id>-client`.
-#: No person's idp id ends with it, so a client id and a person's subject never name one principal.
+#: What ends the idp id of an issuer's clients. No person's idp id may end with it, or a client id and a person's subject
+#: could name one principal.
 CLIENT_IDP_SUFFIX: Final = "-client"
-#: The idp-id grammar: it holds no `~`, so the first `~` ends it.
+#: Holds no `~`, so the first `~` of a key ends its idp id and the subject may carry any other character.
 _IDP_ID: Final = re.compile(r"[a-z0-9-]+")
-#: OpenFGA's ceiling on a tuple's `user` (`TupleKey.user`, `max_bytes: 512` in openfga.proto, v1.18.3). A principal
-#: whose `user` would not fit is refused when it forms, so it is never authenticated and then refused at its first check.
+#: OpenFGA's limit on a tuple's `user` (openfga.proto, v1.18.3). A longer principal is refused when it forms, so nobody is
+#: authenticated and then refused at their first check.
 FGA_USER_MAX_BYTES: Final = 512
 
 
 def is_machine_idp(idp_id: str) -> bool:
-    """Whether `idp_id`'s principals are machines: the cluster's service accounts, or an issuer's signed-in clients."""
+    """Whether `idp_id`'s principals are machines: the cluster's ServiceAccounts, or an issuer's signed-in clients."""
     return idp_id == SERVICE_ACCOUNT_IDP or idp_id.endswith(CLIENT_IDP_SUFFIX)
 
 
 def require_idp_id(idp_id: str) -> str:
-    """`idp_id`, when a principal can carry it. `ValueError` for one outside lower-case letters, digits and `-`."""
+    """`idp_id` as given. `ValueError` for one outside lower-case letters, digits and `-`."""
     if not _IDP_ID.fullmatch(idp_id):
         raise ValueError(f"the idp id {idp_id!r} is not lower-case letters, digits and '-'")
     return idp_id
@@ -76,33 +66,31 @@ class Principal(BaseModel):
 
     @property
     def key(self) -> str:
-        """`<idp-id>~<subject>`: the subject id the estate keys grants, inboxes and attribution on."""
+        """`<idp-id>~<subject>`."""
         return f"{self.idp_id}{SEPARATOR}{self.subject}"
 
     @property
     def fga_user(self) -> str:
-        """The OpenFGA user this principal is: `user:` and the key, percent-encoded.
+        """The OpenFGA user this principal is: `user:` and the percent-encoded key.
 
-        Everything outside `A-Za-z0-9_.-~`, the RFC 3986 unreserved set `quote` never encodes, is encoded. OpenFGA takes
-        a user id with one `:` and no `#` as one user (a second `:` is malformed, measured on the live store 2026-10-14;
-        a `#` makes it a userset), and refuses whitespace, so a subject carrying any of them is stored as the one user it
-        is.
+        OpenFGA refuses a user id with whitespace or a second `:`, and reads one with a `#` as a userset, which would name
+        a group of others. Encoded, any subject is stored as the one user it is.
         """
         return f"user:{quote(self.key, safe='')}"
 
     @property
     def is_service(self) -> bool:
-        """Whether the cluster's service-account issuer vouched for it: a service account, whose signing key it names."""
+        """Whether it is a cluster ServiceAccount."""
         return self.idp_id == SERVICE_ACCOUNT_IDP
 
     @property
     def is_machine(self) -> bool:
-        """Whether a machine identity vouched for it, a service account or a client: the estate's one test of a machine."""
+        """Whether it is a ServiceAccount or an identity provider's client."""
         return is_machine_idp(self.idp_id)
 
 
 def is_principal(value: str) -> bool:
-    """Whether `value` is a principal key: a well-formed `<idp-id>~<subject>`."""
+    """Whether `value` is a well-formed principal key."""
     try:
         Principal.parse(value)
     except ValueError:
@@ -114,7 +102,7 @@ def _principal_key(key: str) -> str:
     return Principal.parse(key).key
 
 
-#: A setting or a field that must name a principal: a bare name is refused when it is read.
+#: A field that must name a principal. A bare name is refused when it is read, since no token can prove it.
 type PrincipalKey = Annotated[str, AfterValidator(_principal_key)]
 
 

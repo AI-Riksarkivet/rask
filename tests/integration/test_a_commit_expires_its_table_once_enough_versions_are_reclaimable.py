@@ -1,22 +1,6 @@
-"""A commit's pass expires its table's versions once enough are reclaimable, and not before.
+"""The maintenance pass that follows a commit reclaims a table's old versions once there are enough of them.
 
-Driven through `run_table_pass` for the task the commit lane queues for a write (`maintenance.services.arrival`: the
-table's uuid and the location the event names), over a moto store, for a table registered in a real `dir` namespace's
-`__manifest`, under a policy keeping one version. The threshold is set through the environment, and each side of it is
-one case: one reclaimable version short reclaims nothing; at the threshold every reclaimable version goes. A pass also
-removes what a commit that lost its version left behind, the manifest it staged ([[LH-529]]), whether or not versions are
-due, and then schedules the table's next pass for its recheck, never a minute out; under a policy that keeps the whole
-history it removes nothing. A pass that cannot read what governs the table, which may be a legal hold, reclaims nothing,
-whatever the policy of its namespace allows: a claim on the table's bucket it cannot read parks the table, and a read the
-store or the database does not answer is retried. The time a pass schedules for the table's next is
-pinned branch by branch, its clock injected.
-
-The table's location is one the catalog percent-encodes ([[LH-319]]): the event names the URL the catalog opened,
-``…$r%C3%A4ksm%C3%B6rg%C3%A5s`` as ``describe_table`` answers it, while the store holds ``…$räksmörgås``. Its name holds
-a ``%``, which the ``__manifest`` row keys as ``%25`` (``lakehouse.lancekit.manifest_ids``, measured on pylance 15.0.0), so
-the pass finds the table, and the policy that governs it, only by the backend's spelling. The policy is a row of the catalog's database keyed by the uuid the catalog's register door recorded in
-the location's claim, read through maintenance's own pool, and the namespace carries its own uuid in its ``__manifest``
-row (ADR 0173 §8, ADR 0230).
+It also deletes the manifests of commits that never landed, and says when the table's next pass is due.
 """
 
 import uuid
@@ -51,8 +35,9 @@ from tests.integration.store_requests import counted
 from tests.postgres_server import PostgresDatabase
 
 
-#: The estate's own warehouse, the first segment of every name in its root.
 WAREHOUSE = "lance_catalog"
+#: `describe_table` percent-encodes the location, and the namespace index spells the name's `%` as `%25`. A pass finds the
+#: table, and its policy, only when it reads both spellings right.
 TABLE = f"{WAREHOUSE}$db$räksmörgås%"
 LOCATION = f"c0ffee00_{WAREHOUSE}$db$räksmörgås"
 THRESHOLD = 3
@@ -60,7 +45,7 @@ THRESHOLD = 3
 
 @pytest.fixture
 def bucket(moto_url: str) -> str:
-    """A bucket of this test's own: moto's in-process backend is shared by every server in the process."""
+    """A bucket of the test's own, since all moto servers in a process share one backend."""
     name = f"lake-{uuid.uuid4().hex[:8]}"
     boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1").create_bucket(Bucket=name)
     return name
@@ -71,7 +56,7 @@ def store(moto_url: str) -> StorageOptions:
     return lance_storage_options(moto_url, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
 
 
-#: The policy every table here is kept under, but where a case names its own.
+#: The policy of each table here, unless a case names another.
 KEEP_ONE: dict[str, Any] = {"retain_versions": 1}
 
 
@@ -84,9 +69,10 @@ def _table_with(  # noqa: PLR0913 — the table's shape and where its policy is 
     policy: dict[str, Any] | None = KEEP_ONE,
     namespace_uuid: str | None = None,
 ) -> TableTask:
-    """The table at ``versions`` versions, registered under a namespace holding ``namespace_uuid`` (a fresh one by default),
-    under ``policy`` (keeping one version by default; ``None`` for a table with no record of its own); the task the lane
-    queues for its write: its uuid, and the location the catalog describes it at."""
+    """Makes a registered table of `versions` versions, and returns the task that a commit to it would queue.
+
+    With `policy=None` the table has no policy of its own. `namespace_uuid` is for a test that gives the namespace one.
+    """
     root = f"s3://{bucket}"
     for i in range(versions):
         rows = pa.table({"id": pa.array([i], pa.int64())})
@@ -112,7 +98,7 @@ def _table_with(  # noqa: PLR0913 — the table's shape and where its policy is 
 
 @pytest.fixture
 def settings(moto_url: str, bucket: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], MaintenanceSettings]]:
-    """``settings()``: the service's settings as the environment gives them, read again after a test sets more of it."""
+    """`settings()` reads maintenance's settings from the environment as it is when called."""
     for key, value in {
         "MAINTENANCE_S3_ENDPOINT": moto_url,
         "MAINTENANCE_S3_ACCESS_KEY_ID": "test",
@@ -133,10 +119,18 @@ def settings(moto_url: str, bucket: str, monkeypatch: pytest.MonkeyPatch) -> Ite
 
 
 @pytest.mark.parametrize(
-    ("versions", "kept"),
+    ("versions", "vended_for", "passed_at", "kept"),
     [
-        pytest.param(THRESHOLD, THRESHOLD, id="one-short-reclaims-nothing"),
-        pytest.param(THRESHOLD + 1, 1, id="at-the-threshold-reclaims"),
+        pytest.param(THRESHOLD, "0", lambda _: datetime.now(UTC), THRESHOLD, id="one-short-reclaims-nothing"),
+        pytest.param(THRESHOLD + 1, "0", lambda _: datetime.now(UTC), 1, id="at-the-threshold-reclaims"),
+        # A client whose credential was issued while a version was current may still be reading that version.
+        pytest.param(THRESHOLD + 1, "900", lambda _: datetime.now(UTC), THRESHOLD + 1, id="versions-a-live-credential-may-read-stay"),
+        pytest.param(THRESHOLD + 1, "900", lambda _: datetime.now(UTC) + timedelta(hours=1), 1, id="versions-no-live-credential-may-read-go"),
+        # The pass runs as the credentials issued for the first versions, a threshold of them, have ended and those for
+        # the two after have not.
+        pytest.param(
+            THRESHOLD + 3, "900", lambda committed: committed[THRESHOLD] + timedelta(seconds=900), 3, id="a-reclaim-keeps-those-a-live-credential-may-read"
+        ),
     ],
 )
 def test_a_commits_pass_expires_its_table_only_at_the_threshold(
@@ -146,13 +140,18 @@ def test_a_commits_pass_expires_its_table_only_at_the_threshold(
     maintenance_database: Database,
     store: StorageOptions,
     settings: Callable[[], MaintenanceSettings],
+    monkeypatch: pytest.MonkeyPatch,
     versions: int,
+    vended_for: str,
+    passed_at: Callable[[list[datetime]], datetime],
     kept: int,
 ) -> None:
+    monkeypatch.setenv("MAINTENANCE_VENDED_CREDENTIAL_SECONDS", vended_for)
     task = _table_with(versions, bucket=bucket, options=store, database=postgres_database)
+    committed = [committed_at(entry) for entry in lance.dataset(task.location, storage_options=store.in_clear()).versions()]
 
     with maintain_tier_door(lambda _table: task.location):
-        outcome = run_table_pass(task, settings(), database=maintenance_database)
+        outcome = run_table_pass(task, settings(), database=maintenance_database, now=passed_at(committed))
 
     assert (outcome.ended, len(lance.dataset(task.location, storage_options=store.in_clear()).versions())) == (None, kept)
 
@@ -160,8 +159,7 @@ def test_a_commits_pass_expires_its_table_only_at_the_threshold(
 def test_a_pass_expiring_a_table_and_its_branch_asks_the_catalog_for_one_vend(
     *, bucket: str, postgres_database: PostgresDatabase, maintenance_database: Database, store: StorageOptions, settings: Callable[[], MaintenanceSettings]
 ) -> None:
-    """The maintain tier is vended for the table, and its session reaches every ref under the table's prefix: maintenance
-    asks no branch-scoped vend. So a pass that expires the table and a branch asks the catalog once, not once a ref."""
+    """The table's credential covers its branches too, which lie under the same prefix."""
     task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database)
     dataset = lance.dataset(task.location, storage_options=store.in_clear())
     dataset.create_branch("work")
@@ -178,14 +176,15 @@ def test_a_pass_expiring_a_table_and_its_branch_asks_the_catalog_for_one_vend(
 
 
 def _staged(bucket: str, moto_url: str, location: str, version: int) -> str:
-    """A manifest staged for ``version`` as a stock writer stages one (`<inverted version>.manifest-<uuid>`); its name."""
+    """Leaves a manifest staged for `version`, named as Lance names one, and returns its name."""
     return _left_in_versions(bucket, moto_url, location, f"{(1 << 64) - 1 - version:020d}.manifest-{uuid.uuid4()}")
 
 
 def _detached(bucket: str, moto_url: str, store: StorageOptions) -> str:
-    """A detached manifest as the catalog's commit writes one to judge it, committed by Lance itself (`d<id>.manifest`,
-    the id's top bit set); its name. pylance 15.0.0's cleanup reads every detached manifest, refusing an empty one as
-    corrupt and reclaiming one whose body is an old version's (measured 2026-12-03), so only a real one stands in."""
+    """Leaves the manifest of a detached commit, and returns its name.
+
+    Lance makes the commit here: pylance 15.0.0's cleanup reads each such manifest, and fails on an empty one.
+    """
     uri = f"s3://{bucket}/{LOCATION}"
     held = lance.dataset(uri, storage_options=store.in_clear())
     fragments = lance.fragment.write_fragments(pa.table({"id": pa.array([-1], pa.int64())}), uri, storage_options=store.in_clear())
@@ -203,15 +202,14 @@ def _left_in_versions(bucket: str, moto_url: str, location: str, name: str) -> s
 
 
 @pytest.mark.parametrize(
-    ("grace_seconds", "detached_grace", "policy", "pod_ahead", "kept", "next_pass"),
+    ("staged_grace", "detached_grace", "policy", "pod_ahead", "kept", "next_pass"),
     [
-        pytest.param("0", timedelta(0), KEEP_ONE, timedelta(0), set(), timedelta(hours=24), id="a-manifest-no-commit-can-land-goes"),
-        # A detached manifest may belong to a commit still at work, so it is kept an hour at least whatever the grace.
-        pytest.param("0", None, KEEP_ONE, timedelta(0), {"detached"}, timedelta(hours=1), id="a-detached-one-stays-inside-its-own-grace"),
-        # The grace is the store's clock against the store's own stamp: a pod's clock running ahead removes nothing early,
-        # and the next pass still comes when the grace ends.
+        pytest.param(timedelta(0), timedelta(0), KEEP_ONE, timedelta(0), set(), timedelta(hours=24), id="a-manifest-no-commit-can-land-goes"),
+        # A commit still at work may need its detached manifest, so one is kept for an hour whatever a staged one's grace.
+        pytest.param(timedelta(0), None, KEEP_ONE, timedelta(0), {"detached"}, timedelta(hours=1), id="a-detached-one-stays-inside-its-own-grace"),
+        # The store stamped the manifest, so its age is judged by the store's clock. The pod's runs two hours ahead here.
         pytest.param(
-            "3600",
+            timedelta(hours=1),
             None,
             KEEP_ONE,
             timedelta(hours=2),
@@ -220,7 +218,7 @@ def _left_in_versions(bucket: str, moto_url: str, location: str, name: str) -> s
             id="one-inside-its-grace-by-the-stores-clock-stays-until-it-ends",
         ),
         pytest.param(
-            "0",
+            timedelta(0),
             timedelta(0),
             {"cleanup_enabled": False},
             timedelta(0),
@@ -239,23 +237,20 @@ def test_a_commits_pass_removes_the_staged_manifests_no_version_will_take(
     store: StorageOptions,
     settings: Callable[[], MaintenanceSettings],
     monkeypatch: pytest.MonkeyPatch,
-    grace_seconds: str,
+    staged_grace: timedelta,
     detached_grace: timedelta | None,
     policy: dict[str, Any],
     pod_ahead: timedelta,
     kept: set[str],
     next_pass: timedelta,
 ) -> None:
-    """A commit that lost its version to another leaves the manifest it staged, which Lance's listing skips and so
-    ``cleanup_old_versions`` never reclaims ([[LH-529]]); a pass removes it once past its grace, on a table no version of
-    which is due yet, and next passes the table at its recheck. So does the detached manifest a catalog commit wrote to
-    judge and died before deleting, which Lance's cleanup leaves as well ([[LH-401]]; measured on pylance 13.0.0,
-    2026-11-17: `cleanup_old_versions(older_than=0, delete_unverified=True)` kept both a `d5.manifest` and one with the
-    top bit set). A detached one is kept an hour at least, since a commit at work still reads its own. One staged for the
-    version after the latest is a commit still in flight and stays. The table's next pass comes when what it holds next comes due: the grace's end, or its
-    recheck (a day, `MAINTENANCE_RECHECK_HOURS`). The grace is judged on the store's clock, which stamped the manifest,
-    never on the pod's ([[LH-575]], ADR 0179)."""
-    monkeypatch.setenv("MAINTENANCE_STAGED_MANIFEST_GRACE_SECONDS", grace_seconds)
+    """A commit that lost its version to another leaves a staged manifest behind, and a catalog commit that stopped half-way
+    a detached one. Lance's own cleanup removes neither.
+
+    One staged for the version after the latest may be a commit still under way, and stays. The next pass comes when the
+    first manifest that was kept may go, or a day later.
+    """
+    monkeypatch.setattr(expiry, "STAGED_MANIFEST_GRACE", staged_grace)
     if detached_grace is not None:
         monkeypatch.setattr(expiry, "DETACHED_MANIFEST_GRACE", detached_grace)
     task = _table_with(THRESHOLD, bucket=bucket, options=store, database=postgres_database, policy=policy)
@@ -272,15 +267,17 @@ def test_a_commits_pass_removes_the_staged_manifests_no_version_will_take(
     assert in_flight in held
     due = outcome.next_due
     assert due is not None, "the pass scheduled no next pass"
-    # A grace runs from when the store stamped the manifest, which is before the pass began by however long the test took
-    # to reach it (seconds on a loaded host) and is stamped to the second; a recheck runs from the pass's own clock.
+    # A grace runs from the store's stamp, which holds whole seconds and lies before `now` by as long as the test took to get
+    # here. On a loaded host that is seconds.
     assert timedelta(seconds=-60) < due - now - next_pass < timedelta(seconds=2), f"the table's next pass is {due - now} out"
     assert lance.dataset(task.location, storage_options=store.in_clear()).version == THRESHOLD
 
 
 def _outcome(kind: str, uri: str) -> DatasetResult:
-    """A dataset's result as the pass leaves it: failed, fenced off by a ref write, parked by the catalog's answer about
-    the name it asked under, refused, dropped mid-pass, or run."""
+    """What a pass reports of a dataset.
+
+    `fenced` means that a tag or a branch was being written, and `parked` that the catalog knew no table of that name.
+    """
     match kind:
         case "failed":
             return DatasetResult(uri=uri).fail(FailedAt.MAINTAIN, RuntimeError("the store refused the cleanup"))
@@ -298,10 +295,11 @@ def _outcome(kind: str, uri: str) -> DatasetResult:
             return DatasetResult(uri=uri)
 
 
-#: Each case's next pass, from the pass's clock and the commit times of the table's superseded versions, oldest first.
+#: Gives the time of the next pass from the pass's own time and the commit times of the table's versions, oldest first.
 type _Expected = Callable[[datetime, list[datetime]], datetime]
 _RETRY = timedelta(seconds=900)
 _RECHECK = timedelta(hours=72)
+_VENDED = timedelta(hours=2)
 
 
 @pytest.mark.parametrize(
@@ -309,17 +307,19 @@ _RECHECK = timedelta(hours=72)
     [
         pytest.param(KEEP_ONE, None, "failed", lambda now, _: now + _RETRY, id="a-failed-pass-is-retried"),
         pytest.param(KEEP_ONE, None, "fenced", lambda now, _: now + _RETRY, id="a-history-fenced-pass-is-retried"),
-        # A rename or a drop landing during the pass changes the catalog's answer about the name it asked under.
+        # The table may have been renamed or dropped during the pass.
         pytest.param(KEEP_ONE, None, "parked", lambda now, _: now + _RETRY, id="a-table-the-catalog-parked-is-asked-again"),
         pytest.param({"retention_days": 1}, None, "refused", lambda now, _: now + _RECHECK, id="a-refused-dataset-waits-for-the-recheck"),
         pytest.param({"retention_days": 1}, None, "trashed", lambda now, _: now + _RECHECK, id="one-dropped-mid-pass-waits-for-the-recheck"),
         pytest.param(
-            {"retention_days": 1}, None, "ran", lambda _, superseded: superseded[THRESHOLD - 1] + timedelta(days=1), id="enough-versions-come-due-as-they-age"
+            {"retention_days": 1}, None, "ran", lambda _, committed: committed[THRESHOLD - 1] + timedelta(days=1), id="enough-versions-come-due-as-they-age"
         ),
+        # The third version stopped being current at the fourth commit. A credential issued just before that still reads it.
+        pytest.param(KEEP_ONE, None, "ran", lambda _, committed: committed[THRESHOLD] + _VENDED, id="kept-versions-come-due-as-credentials-end"),
         pytest.param(
             {"retention_days": 1, "compact_interval_hours": 30}, None, "ran", lambda now, _: now + timedelta(hours=30), id="the-policy-cadence-holds-it-later"
         ),
-        pytest.param(KEEP_ONE, "30", "ran", lambda now, _: now + timedelta(seconds=60), id="never-sooner-than-a-minute"),
+        pytest.param(KEEP_ONE, timedelta(seconds=30), "ran", lambda now, _: now + timedelta(seconds=60), id="never-sooner-than-a-minute"),
     ],
 )
 def test_a_tables_next_pass_comes_when_its_first_dataset_needs_one(
@@ -332,18 +332,16 @@ def test_a_tables_next_pass_comes_when_its_first_dataset_needs_one(
     settings: Callable[[], MaintenanceSettings],
     monkeypatch: pytest.MonkeyPatch,
     policy: dict[str, Any],
-    staged_grace: str | None,
+    staged_grace: timedelta | None,
     kind: str,
     expected: _Expected,
 ) -> None:
-    """The time a pass schedules for the table (`table_pass.next_due`), read afresh after the pass: a dataset the pass
-    failed on, found fenced, or that the catalog parked, is tried again after the retry ([[LH-575]]); a refused one, and
-    one dropped mid-pass, waits for the recheck; the versions the
-    policy keeps come due as they age, held to the policy's cadence once it has stamped one; and none comes sooner than a
-    minute, however soon a staged manifest's grace ends."""
+    """What may pass by itself is tried again after 15 minutes. What a later pass would only find again waits for the
+    recheck, here 72 hours."""
     monkeypatch.setenv("MAINTENANCE_RECHECK_HOURS", str(int(_RECHECK.total_seconds() // 3600)))
+    monkeypatch.setenv("MAINTENANCE_VENDED_CREDENTIAL_SECONDS", str(int(_VENDED.total_seconds())))
     if staged_grace is not None:
-        monkeypatch.setenv("MAINTENANCE_STAGED_MANIFEST_GRACE_SECONDS", staged_grace)
+        monkeypatch.setattr(expiry, "STAGED_MANIFEST_GRACE", staged_grace)
     task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database, policy=policy)
     if staged_grace is not None:
         _staged(bucket, moto_url, LOCATION, 2)
@@ -356,20 +354,16 @@ def test_a_tables_next_pass_comes_when_its_first_dataset_needs_one(
     assert held is not None
     readings = table_pass.read_for(task.location, held, configured, database=maintenance_database, now=now)
     assert readings is not None
-    versions = lance.dataset(task.location, storage_options=store.in_clear()).versions()
-    superseded = sorted(committed_at(entry) for entry in versions[:-1])
+    committed = sorted(committed_at(entry) for entry in lance.dataset(task.location, storage_options=store.in_clear()).versions())
 
     due = table_pass.next_due([_outcome(kind, held_location(task.location))], readings=readings, settings=configured)
 
-    assert due == expected(now, superseded)
-
-
-_RECHECK_DEFAULT = timedelta(hours=24)
+    assert due == expected(now, committed)
 
 
 @contextmanager
 def _taken_away(database: PostgresDatabase) -> Generator[None]:
-    """The test's database refusing every new connection while the block runs, as a database taken away does."""
+    """The database refuses every new connection while the block runs."""
     seeding.take_away(database.url)
     try:
         yield
@@ -387,9 +381,8 @@ def test_a_pass_that_cannot_read_what_governs_its_table_reclaims_nothing(  # noq
     postgres_database: PostgresDatabase,
     maintenance_database: Database,
 ) -> None:
-    """What governs the table may be a legal hold, so a pass that cannot read it never plans on the defaults in its place,
-    whatever the policy of its namespace allows. A read the database does not answer decides nothing: the table is not
-    parked, and its pass is retried."""
+    """The policy may be a legal hold, so a pass that cannot read it must not go by the defaults. The database is away here,
+    which says nothing about the table, so the pass is only tried again later."""
     namespace_uuid = str(uuid.uuid4())
     task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database, namespace_uuid=namespace_uuid)
     seeding.put_policy(postgres_database.url, {"kind": "namespace", "id": f"{WAREHOUSE}$db", "uuid": namespace_uuid, "retain_versions": 1})
@@ -415,9 +408,8 @@ def test_a_pass_whose_tables_uuid_is_read_once_and_fails_runs_under_no_policy_at
     settings: Callable[[], MaintenanceSettings],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The uuids a table's policy is kept under are read once a pass: a read of its row the database does not answer
-    leaves the table refused for that pass, and no later read of the same row lets it run under the defaults its own
-    record replaces."""
+    """A policy is found by its table's uuid. Without it the pass refuses the table, even if a second read of the same row
+    would succeed."""
     task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database)
     read = naming.row_at
     failed: list[str] = []
@@ -445,8 +437,7 @@ def test_a_projects_hold_governs_its_buckets_table_that_has_no_policy_of_its_own
     postgres_database: PostgresDatabase,
     maintenance_database: Database,
 ) -> None:
-    """The bucket's owner is the project whose warehouse holds the bucket, read with the project's policy in one query of the
-    catalog's database: a project's hold governs a table of its bucket that has no policy of its own."""
+    """A bucket belongs to the project whose warehouse holds it."""
     task = _table_with(THRESHOLD + 1, bucket=bucket, options=store, database=postgres_database, policy=None)
     seeding.put_warehouse(postgres_database.url, {"id": "acme-wh", "bucket": bucket, "project": "acme"})
     seeding.put_policy(postgres_database.url, {"kind": "project", "id": "acme", "buckets": [bucket], "cleanup_enabled": False})
@@ -455,4 +446,5 @@ def test_a_projects_hold_governs_its_buckets_table_that_has_no_policy_of_its_own
 
     readings = table_pass.read_for(task.location, held, settings(), database=maintenance_database, now=datetime.now(UTC))
 
-    assert readings is not None and [policy.settings.cleanup_enabled for policy in readings.context.policies] == [False]
+    assert readings is not None and readings.context.policy is not None
+    assert readings.context.policy.settings.cleanup_enabled is False

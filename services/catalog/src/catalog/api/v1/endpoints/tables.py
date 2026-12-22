@@ -1,16 +1,15 @@
-"""Table metadata + lifecycle endpoints (no data plane)."""
+"""The endpoints that list, declare, describe, move, drop, restore and protect tables."""
 
-import asyncio
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
-from typing import Any, NoReturn
+from typing import Final, NoReturn, cast
 from uuid import uuid4
 
 import anyio
 import lance
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Response
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
     ConcurrentModificationError,
@@ -20,7 +19,6 @@ from lance_namespace import (
     DeregisterTableResponse,
     DescribeTableRequest,
     DescribeTableResponse,
-    DropTableRequest,
     DropTableResponse,
     GetTableStatsRequest,
     GetTableStatsResponse,
@@ -28,10 +26,7 @@ from lance_namespace import (
     InvalidInputError,
     LanceNamespace,
     LanceNamespaceError,
-    ListNamespacesRequest,
-    ListTablesRequest,
     ListTablesResponse,
-    NamespaceNotFoundError,
     PermissionDeniedError,
     RegisterTableRequest,
     RegisterTableResponse,
@@ -39,7 +34,6 @@ from lance_namespace import (
     RenameTableResponse,
     RestoreTableRequest,
     RestoreTableResponse,
-    ServiceUnavailableError,
     TableAlreadyExistsError,
     TableExistsRequest,
     TableNotFoundError,
@@ -47,9 +41,9 @@ from lance_namespace import (
 from pydantic import BaseModel, ConfigDict
 
 from catalog.api import idempotency as idem
-from catalog.api import lineage_deps, listings
+from catalog.api import lineage_deps, table_pages
 from catalog.api.announcing import Announcer, AnnouncerDep, Filing
-from catalog.api.authz import decisions, door_gates, hierarchy, object_grants, visible_pages, write_doors
+from catalog.api.authz import decisions, door_gates, hierarchy, object_grants, write_doors
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.authz.rungs import SKIP_RECOVERY_WINDOW_RELATION
 from catalog.api.dependencies import (
@@ -70,16 +64,15 @@ from catalog.api.dependencies import (
     VendorDep,
     declared_base_judge,
     governed_storage,
-    namespace_for_warehouse,
 )
-from catalog.api.pagination import ListLimit
+from catalog.api.pagination import ListingTokensDep, ListLimit
 from catalog.api.rask_params import RaskFlag
 from catalog.api.security import Caller, CurrentToken, actor_of, record_actor_of
 from catalog.core import json_arrow, native, provenance_guard, table_objects
 from catalog.core.base_judge import BaseJudge
 from catalog.core.config import Settings
 from catalog.core.formats import refuse_properties_kept_nowhere, reject_unsupported_properties
-from catalog.core.identifiers import MAX_NAMESPACE_DEPTH, UUID_PROPERTY, parse_identifier, reconcile_body_id, rename_destination
+from catalog.core.identifiers import UUID_PROPERTY, parse_identifier, reconcile_body_id, rename_destination
 from catalog.core.lineage_emit import (
     DECLARE_TABLE,
     DEREGISTER_TABLE,
@@ -101,7 +94,7 @@ from catalog.core.vending import (
     vend_or_refuse,
 )
 from catalog.schemas import LastMaintenancePass, ProtectionResponse, SetProtectionRequest, TableTasks
-from catalog.services import object_endings, object_uuids, protections, table_bases, table_claims, trash_doors, trashing, warehouses
+from catalog.services import object_endings, object_uuids, protections, request_lease, table_bases, table_claims, trash_doors, trashing
 from catalog.services.announcement_intents import (
     Announcement,
     ControlMessage,
@@ -113,6 +106,7 @@ from catalog.services.announcement_intents import (
 )
 from catalog.services.registries import ProtectionChange
 from catalog.services.table_claims import DoorTable, ResolvedTable
+from catalog.services.table_search import SearchKey, TableSearch
 from catalog.services.tables import creation, hidden_branches, reads, refs, registering, rename, retirement, schema, writes
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent, ControlAction
@@ -125,6 +119,8 @@ from lakehouse.naming import uuid_of
 from lakehouse.problems.ns_errors import PartiallyAppliedError
 from lakehouse.records import maintenance_outcomes, trash
 from lakehouse.records import table_rows as lakehouse_table_rows
+from lakehouse.records.table_rows import TableRow
+from lakehouse.records.trash import TrashRecord
 from lakehouse.storage.options import StorageOptions
 
 
@@ -132,113 +128,49 @@ log = logging.getLogger(__name__)
 
 spec_router = APIRouter(prefix="/v1/table", tags=["table"])
 
-#: THE MANAGEMENT SURFACE ([[LH-021]]). rask-only governance mounts here, not on the spec prefix: a
-#: spec client meeting `undrop` or `protection` on `/v1/table` has no way to tell a rask verb from a
-#: Lance one. Deletion protection and the trash are the clearest case — the spec has `drop` and no
-#: notion of a drop that can be taken back. It inherits the same three rungs as the
-#: spec router (`api/v1/router.py`), so moving a route does not move it out of its gate.
+#: The operations the Lance Namespace specification does not define.
 management_router = APIRouter(prefix="/management/v1/table", tags=["table-management"])
 
-
-def _collect_tables(ns: LanceNamespace, warehouse_id: str) -> list[str]:
-    """Every table in warehouse ``warehouse_id``, fully qualified, declared ones included: each namespace's, depth-first.
-
-    Synchronous and run in a threadpool by the caller: the native namespace client is blocking, and
-    a walk of N namespaces is N blocking calls. ``ns`` is the warehouse's own directory catalog. A namespace dropped
-    between its parent's listing and its own holds no table, so it is logged and left out. Any other failure is raised:
-    an outage or a refusal proves nothing about the tables it hides, and a listing without them would read as their absence.
-    """
-    found: list[str] = []
-    stack: list[list[str]] = [[warehouse_id]]
-    seen: set[tuple[str, ...]] = set()
-    while stack:
-        parent = stack.pop()
-        if len(parent) >= MAX_NAMESPACE_DEPTH or tuple(parent) in seen:
-            continue
-        seen.add(tuple(parent))
-        try:
-            tables = native.call(ns, "list_tables", ListTablesRequest(id=parent, include_declared=True)).tables or []
-            found.extend(fga_ids.canonical_object_id([*parent, name]) for name in tables)
-            children = native.call(ns, "list_namespaces", ListNamespacesRequest(id=parent)).namespaces or []
-        except NamespaceNotFoundError:
-            log.info("namespace %s dropped during the walk", parent, exc_info=True)
-            continue
-        stack.extend([*parent, child] for child in children)
-    return found
-
-
-async def _tables_of_every_warehouse(request: Request, settings: Settings, *, database: Database) -> list[str]:
-    """Every table of every warehouse the catalog serves, fully qualified (`acme$bronze$pages`), unordered.
-
-    ONE WALK PER WAREHOUSE, each through that warehouse's own directory catalog ([[LH-593]]): a collection route has no
-    `{id}` to route by, and a table's name begins with its warehouse. Concurrent, since each warehouse is an independent
-    round trip. A warehouse whose walk fails, whatever failed (the store not answering or refusing, a catalog that cannot
-    be reached, a namespace that cannot be read), fails the listing: answered without that warehouse's tables, it would
-    read as their absence.
-
-    Raises:
-        ServiceUnavailableError: A warehouse's walk failed; the failure is logged with the exception.
-    """
-    async with database.reading() as session:
-        warehouse_ids = await warehouses.served_ids(session, estate=settings.estate_warehouse)
-
-    async def _tables_in(warehouse_id: str) -> list[str]:
-        return await run_in_threadpool(_collect_tables, await namespace_for_warehouse(request, settings, warehouse_id), warehouse_id)
-
-    names: list[str] = []
-    for warehouse_id, listed in zip(warehouse_ids, await asyncio.gather(*(_tables_in(w) for w in warehouse_ids), return_exceptions=True), strict=True):
-        if isinstance(listed, Exception):
-            log.warning("could not list warehouse %s", warehouse_id, exc_info=listed)
-            raise ServiceUnavailableError(f"the tables of warehouse {warehouse_id} could not be listed, so the listing is not answered") from listed
-        if isinstance(listed, BaseException):
-            raise listed
-        names.extend(listed)
-    return names
+#: What the page tokens of the listing of every table are sealed for.
+_LISTING: Final = "tables"
 
 
 @spec_router.get("", response_model_exclude_none=True)
 async def list_all_tables(
     *,
-    request: Request,
     context: AuthzContextDep,
     database: DatabaseDep,
     so: StorageOptionsDep,
     resolver: ResolverDep,
+    tokens: ListingTokensDep,
     limit: ListLimit,
     page_token: str | None = None,
     include_declared: bool = True,
 ) -> ListTablesResponse:
-    """List every table of every warehouse; when FGA is on, only those the caller may see (``can_get_metadata``).
+    """List the tables of every warehouse.
 
-    ``include_declared=false`` lists only the tables that hold a committed version, each judged by its own storage
-    (:func:`catalog.api.listings.holding_a_version`, [[LH-528]]).
+    Only the tables the caller holds `can_get_metadata` on are answered, by full name and in name order.
+    `include_declared=false` leaves out the tables that were declared and never written to; one whose bucket is gone or
+    refuses the catalog stays in. A page may be short, or empty, while more tables follow: read on while the answer has a
+    `page_token`. The tables of a deactivated warehouse are listed too, though every operation on them except revoking
+    access is refused.
 
-    Pagination is applied to the merged, sorted result, never to a native call, whose ``limit`` would truncate one
-    warehouse's walk and drop tables from every page. The cursor is keyset-style: ``page_token`` is the last name of
-    the page, stateless and stable across pages. The walk costs the full estate server-side per call, acceptable at
-    admin frequency.
+    Refused with 503 when a warehouse's storage has to be read and does not answer.
     """
-    response = ListTablesResponse(tables=[])
-    candidates = [(name, parse_identifier(name)) for name in sorted(await _tables_of_every_warehouse(request, context.settings, database=database))]
-    if not include_declared:
-        candidates = await listings.holding_a_version(resolver, so, candidates)
-    response.tables, response.page_token = await visible_pages.authorized_page(
-        decisions.authorization(context), resolver, kind="table", candidates=candidates, page_token=page_token, limit=limit
-    )
-    return response
+    after = tokens.read(_LISTING, page_token, SearchKey)
+    written_in = None if include_declared else so
+    page, last = await table_pages.visible_tables(context, database, resolver, wanted=TableSearch(), after=after, limit=limit, written_in=written_in)
+    return ListTablesResponse(tables=[table.name for table in page], page_token=tokens.seal(_LISTING, last))
 
 
 def _vendable_bases(location: str, settings: Settings, so: StorageOptions, *, judge: BaseJudge) -> VendableBases | None:
-    """The bases a credential for the table at ``location`` grants, or ``None`` where only the catalog may read it.
+    """The storage locations a credential for the table grants, or `None` where only the catalog may read it.
 
-    ``None`` is the management vend door's ``server_mediated``, off the same read ([[LH-057]]):
-
-    * a classified column cannot be excluded from an object-store grant, because Lance's field-to-file mapping
-      is write-order dependent ([[LH-058]], `credentials.py`);
-    * a sanctioned base the session policy cannot address is reachable only with the catalog's own credential.
+    That is so for a table with a classified column, which no storage grant can leave out since any file may hold it, and
+    for one with an approved location that a storage policy cannot name.
 
     Raises:
-        InvalidTableStateError: A base the catalog did not sanction, refused rather than read through ([[LH-279]]).
+        InvalidTableStateError: The table names a location the catalog did not approve.
     """
     facts = dataset_facts(location, so)
     bases = require_vendable_bases(location, facts, judge)
@@ -248,17 +180,11 @@ def _vendable_bases(location: str, settings: Settings, so: StorageOptions, *, ju
 
 
 def _mint(location: str, *, tier: Tier, bases: VendableBases, vendor: CredentialVendor, session_name: str) -> dict[str, str] | None:
-    """The ``storage_options`` the vendor mints for ``location`` at ``tier``, with the expiry the spec reads.
-
-    THE EXPIRY GOES INSIDE ``storage_options``, where the spec puts it and the only place a stock client looks
-    (``lance_docs/ns_catalog/spec.yaml`` § DescribeTableResponse: "If the vended credentials are temporary, the
-    ``expires_at_millis`` key ..."). Without it a temporary credential looks permanent, and the client discovers
-    the TTL by failing at the 900-second mark instead of refreshing.
-    """
+    """The storage options of a new credential, with `expires_at_millis` among them, where Lance clients look for it."""
     vended = vend_or_refuse(vendor, table_location=location, tier=tier, session_name=session_name, bases=bases.bases, data_directories=bases.data_directories)
     if vended is None:
         return None
-    # The secret and the session token leave the catalog in the door's answer and nowhere else ([[LH-072]]).
+    # The secrets leave the catalog in this answer and nowhere else.
     return {**vended.as_storage_options().in_clear(), "expires_at_millis": str(vended.expires_at_millis)}
 
 
@@ -276,27 +202,15 @@ async def _vend_on_spec_door(
     judge: BaseJudge,
     asked: bool,
 ) -> dict[str, str] | None:
-    """Vend the highest tier FGA grants the caller on ``segments`` (ADR 0156 C3), and record the issuance (#41).
+    """Issue the strongest storage credential the caller's permissions on the table allow, and audit it.
 
-    ``table_uuid`` and ``location`` are the table's as the door read them together, so the tier is decided on the
-    table the credential reaches.
-
-    A stock client opening a table through the namespace signs with what the spec door returns, and one that
-    gets nothing signs with whatever its environment holds; vending here is what keeps it off an ambient key.
-
-    The order is the cost and the record: whether the table is directly readable at all is settled first (a base
-    nothing sanctioned is refused there, whatever the vendor), so a server-mediated table, or a deployment that
-    vends nothing, asks FGA nothing. The tier is
-    :func:`write_doors.spec_vend_tier`'s. Only then is a credential minted, and only a mint writes the
-    ``vend_credentials`` issuance record.
-
-    ``asked`` is ``vend_credentials`` set true. Left unset, the credential is the server's offer: a refusal or a
-    failed exchange leaves the answer without one and is logged, because a metadata read, the catalog's most
-    called door, must not fail on the object store's STS. Asked for, the refusal is the answer.
+    A Lance client given none signs with whatever its environment holds, so one is offered unasked. When it was not asked
+    for (`asked` is false), a refusal or a failure is logged and answered as no credential, so that a metadata read does
+    not fail with the object store.
 
     Raises:
-        PermissionDeniedError: The caller asked and FGA grants it no rung that opens a tier.
-        LanceNamespaceError: The caller asked and the vend was refused or failed (409, 401, 503).
+        PermissionDeniedError: The caller asked, and may not read the table's data.
+        LanceNamespaceError: The caller asked, and the credential was refused or could not be issued.
     """
     try:
         bases = await run_in_threadpool(_vendable_bases, location, context.settings, so, judge=judge)
@@ -327,8 +241,6 @@ async def _vend_on_spec_door(
     return options
 
 
-# `paginate` lives in `catalog.core.pagination`, shared by every catalog listing: two keyset implementations in one
-# service is two things to keep in step.
 @spec_router.post("/{id}/declare", response_model_exclude_none=True)
 async def declare_table(
     *,
@@ -345,32 +257,34 @@ async def declare_table(
     database: DatabaseDep,
     body: DeclareTableRequest | None = None,
 ) -> DeclareTableResponse:
-    """Declare a new (empty) table at ``id``, at the namespace root under the uuid the catalog mints for it
-    (``tables.creation.declare_table``, [[LH-520]]), then seed the caller's FGA ownership and emit a versionless
-    DECLARE_TABLE marker (the table's first provenance — who reserved it + where).
+    """Reserve a name and a storage location for a table that has no data yet.
 
-    The catalog chooses a declared table's location, which the spec leaves to the implementation
-    (`lance_docs/ns_catalog/spec.yaml:3831-3835`), so a request naming one is refused. The declaration keeps no
-    ``properties``: it is recorded through RegisterTable, which keeps none (`spec.yaml:2719-2724`).
+    Requires `can_create_table` on the namespace; the caller becomes the table's owner. The catalog chooses the location and
+    answers it, with storage credentials to write the table there unless `vend_credentials` is false. The table exists once
+    its first version is committed.
 
-    The response carries the credential the declarer writes the table with, the highest tier FGA grants
-    (:func:`_vend_on_spec_door`), unless the request sets ``vend_credentials`` false.
+    Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+    the first response, without its credentials. The key is refused with 400 for any other request.
+
+    Refused with 400 when the request names a `location` or asks for a format other than Lance, 403 when the namespace
+    does not exist, as without the permission, 406 when it sends other `properties`, which a declaration cannot keep,
+    and 409 when the name is taken. When credentials were asked for and cannot be issued, the declaration is undone.
     """
     _refuse_an_unservable_declaration(body)
     segments = parse_identifier(id)
-    # As the table doors (`catalog.api.idempotency`): a replay under the caller's key answers the first attempt and re-enters nothing.
-    converge = await keyed.begin(target=fga_ids.canonical_object_id(segments), takeover="rerun")
+    converge = await keyed.begin(target=fga_ids.canonical_object_id(segments), takeover=announcer.landed)
     if converge.replay is not None:
         return DeclareTableResponse.model_validate(converge.replay.body)
-    await hierarchy.require_parent_exists(ns, "table", segments)
+    await hierarchy.require_parent_exists(ns, segments)
     req = body or DeclareTableRequest()
     req.id = reconcile_body_id(segments, req.id)
     canonical = fga_ids.canonical_object_id(segments)
     claims = table_claims.claims_of(context.settings, database)
-    # The table's uuid is minted with its row, before anything grants or announces it (ADR 0173 §2, §5), and its grants
-    # are written once the row records it, before the backend records the table ([[LH-588]]). The create stays owed on
-    # the row until the door is done, so a door that stops is settled by the catalog.
+    # The database row comes first, then the grants, then the table itself, so no table stands without an owner. The row
+    # owes the create until this request is done, and the catalog settles one that stopped.
     table_uuid = str(uuid4())
+    named = NameResolves(segments=segments, uuid=table_uuid)
+    await converge.intend([named], DeclareTableResponse(location=f"{root.rstrip('/')}/{table_uuid}", managed_versioning=True))
     grants = object_grants.GrantsBeforeWrite(context, resolver=resolver, segments=segments)
     declare = partial(
         creation.declare_table,
@@ -387,19 +301,11 @@ async def declare_table(
     declaration = await _declare_or_take_back_the_grants(ns, declare=declare, grants=grants)
 
     async def _undo_declare() -> None:
-        await run_in_threadpool(native.call, ns, "drop_table", DropTableRequest(id=segments))
-        if declaration.owed is not None:
-            await run_in_threadpool(table_claims.end, database, declaration.owed)
+        await run_in_threadpool(partial(creation.take_back_the_declaration, ns, so, segments, claims=claims, declared=declaration))
 
     async def _take_back_declare() -> None:
         await object_grants.undo_then_take_back(context, segments=segments, uuid=table_uuid, undo=_undo_declare, reason="not_announced")
 
-    # What the declaration announces is filed once the location the backend describes it at is known, before its
-    # ownership is seeded, so a door failing after that still announces it, and a store refusing the filing takes the
-    # declaration back ([[LH-576]]). It landed while the name resolves to the table.
-    named = NameResolves(segments=segments, uuid=table_uuid)
-    # Versionless (no data yet): records who declared it + the reserved location, and keys the CREATED edge
-    # (declare_table ∈ lineage _CREATE_OPS). Reconcile fills the real version once data lands at the URI.
     declared = _marker(
         announcer,
         context.token,
@@ -430,18 +336,14 @@ async def declare_table(
         )
         await filing.send(declared)
         await filing.send(declared_event)
-    # Remembered without the credential the declaration vended: a record on the control root holds no secret, and a
-    # replay's caller asks DescribeTable for a credential of its own, as any reader of the table does.
-    await run_in_threadpool(creation.settle_the_create, database, declaration.owed)
+    # The answer kept for a retry holds no credential, since that would store a secret.
+    await run_in_threadpool(table_claims.settle_the_create, database, declaration.owed)
     await converge.remember(200, response.model_copy(update={"storage_options": None}))
     return response
 
 
 def _refuse_an_unservable_declaration(body: DeclareTableRequest | None) -> None:
-    """Refuse a declaration this door does not serve, from the request alone."""
-    # LANCE-ONLY (2026-08-15 ruling): a format-selecting property answers the format's own refusal first, a platform key
-    # (the table's uuid is the catalog's to mint, [[LH-519]]) the provenance refusal, and every other property is refused
-    # as one this door keeps nowhere, before anything is reserved.
+    """Refuse a declaration that names a location or any property, from the request alone."""
     reject_unsupported_properties(body.properties if body else None)
     provenance_guard.refuse_reserved_keys((body.properties if body else None) or {}, door="declare properties")
     refuse_properties_kept_nowhere(body.properties if body else None, door="declare")
@@ -454,7 +356,7 @@ def _refuse_an_unservable_declaration(body: DeclareTableRequest | None) -> None:
 async def _declare_or_take_back_the_grants(
     ns: LanceNamespace, *, declare: Callable[[], creation.Declared], grants: object_grants.GrantsBeforeWrite
 ) -> creation.Declared:
-    """Run ``declare``, which writes ``grants`` first, taking them back when the declaration fails."""
+    """Declare the table, taking its grants back when that fails."""
     try:
         return await run_in_threadpool(declare)
     except Exception:
@@ -476,13 +378,11 @@ async def _vended_declaration(
     vendor: CredentialVendor,
     judge: BaseJudge,
 ) -> DeclareTableResponse:
-    """The declaration of ``segments`` at ``location`` as its declarer is answered, owned by them since before it was
-    recorded ([[LH-588]]), with the credential they write it with, ``undo`` taking the declaration and its grants back
-    when the vend fails (:func:`object_grants.undo_then_take_back`: the table first, its grants once it is gone)."""
+    """The answer to a declaration, with a credential to write the table.
+
+    When the credential cannot be issued the declaration is undone, since a retry would otherwise find the name taken.
+    """
     response = DeclareTableResponse(location=location)
-    # The credential is part of the answer, so a vend that fails takes the declaration back with it, before
-    # anything announces the table: a declared, owned table whose declarer was told it failed is one a retry
-    # can only meet as AlreadyExists.
     if req.vend_credentials is not False and response.location:
         try:
             response.storage_options = await _vend_on_spec_door(
@@ -516,7 +416,7 @@ def _marker(
     source_uri: str | None = None,
     renamed_from: list[str] | None = None,
 ) -> Announcement:
-    """A table's lifecycle marker as its door files it: authored as the verified caller, landed when ``evidence`` shows."""
+    """The lineage event of a table's create, move or end, sent once `evidence` shows that it happened."""
     author = token.subject if token is not None else None
     marker = announcer.marker(segments, author=author, operation=operation, uuids=uuids, source_uri=source_uri, renamed_from=renamed_from)
     return Announcement(evidence=evidence, message=marker)
@@ -529,12 +429,13 @@ def _table_event(
     action: ControlAction,
     table_uuid: str,
     name: str,
-    extra: dict[str, Any],
+    extra: dict[str, object],
     named_by: DatasetUuids | None = None,
 ) -> Announcement:
-    """A table's control event as its door files it: by the verified caller, naming the table by its uuid object and its
-    name, and by the uuids ``named_by`` holds where the door read them before its act ended or moved the table (ADR 0173
-    §10)."""
+    """A table's control event, sent once `evidence` shows that the change happened.
+
+    `named_by` holds the uuids read before the change, when it ends or moves the table.
+    """
     event = CatalogControlEvent(
         action=action,
         object_type="table",
@@ -552,9 +453,10 @@ def _table_event(
 async def _filed_or_undone(
     announcer: Announcer, *, door: str, target: str, announcements: list[Announcement], undo: Callable[[], Awaitable[None]]
 ) -> AsyncGenerator[Filing]:
-    """File ``announcements`` for a door whose backend call already landed; a store refusing the filing takes that call
-    back with ``undo`` before the refusal is answered. An undo that fails is logged, and the refusal is answered as it
-    was."""
+    """File the events of a change that already landed, undoing the change when they cannot be filed.
+
+    An undo that fails is logged, and the caller gets the first failure.
+    """
     async with AsyncExitStack() as stack:
         try:
             filing = await stack.enter_async_context(announcer.announcing(door=door, target=target, announcements=announcements))
@@ -568,28 +470,12 @@ async def _filed_or_undone(
 
 
 def _refuse_a_branch_describe_cannot_honour(branch: str | None, *, named_by: str | None = None) -> None:
-    """Refuse a branch this door cannot describe — with the code its fifteen siblings use.
+    """Refuse a branch other than main, named by itself or by a tag on it (`named_by`).
 
-    THIS DOOR DESCRIBES MAIN. `describe_table` answers off the namespace manifest, which has no branch
-    selector, and the branch-aware read lives in the dataplane (`DoorTable.open(branch=...)`). Refusing is
-    the point: SILENTLY describing main for a caller who pinned a branch is the same class of
-    wrong-but-plausible answer as the ignored `version` this door used to give.
+    Lance describes main only, and the answer has no field to say so, so the caller would take main's version for theirs.
 
-    IT DELEGATES RATHER THAN RAISING ITS OWN, and that is the substance rather than tidiness. Refusing
-    inline here answered `InvalidInputError` (spec code 13) while the fifteen doors on
-    `refuse_a_branch_this_door_cannot_honour` answered `UnsupportedOperationError` (code 0) for the
-    identical condition — and the spec settles which is right: 13 is "Malformed request or invalid
-    parameters" (`lance_docs/ns_catalog/spec.yaml:2425`), 0 is "Operation not supported by this backend"
-    (`:2412`). A well-formed branch name this backend does not serve is the second. Clients dispatch on
-    those codes, so two answers for one condition is a contract defect, not a wording one.
-
-    ONE FUNCTION FOR EVERY CHANNEL. `branch` reaches this door through the body AND the query string,
-    and the query channel was added later precisely because a refusal covering one of two is why this
-    door read as settled while `?branch=work` still answered 200 for main (measured 2026-08-31). A `tag`
-    names a branch too, the one its version lives on, and ``named_by`` says so: the response has no field
-    to name a branch, so a branch tag described at its number reads as main's version to its caller.
-
-    `main` is read as no branch by `refuse_a_branch_this_door_cannot_honour` itself, as at every door it guards.
+    Raises:
+        UnsupportedOperationError: The branch is not main.
     """
     remedy = f"Use the branch operations under /v1/table/{{id}}/branches, or read the branch through `count_rows`. (got {branch!r})"
     reads.refuse_a_branch_this_door_cannot_honour(branch, door="describe", remedy=f"{named_by}. {remedy}" if named_by else remedy)
@@ -609,43 +495,29 @@ async def describe_table(
     load_detailed_metadata: bool | None = None,
     check_declared: bool | None = None,
 ) -> DescribeTableResponse:
-    """Describe the table at ``id`` (schema / uri / detailed metadata) via ``describe_table``, optionally
-    pinned to a ``version`` or a ``tag`` (spec 0.9: mutually exclusive).
+    """Describe a table: its location, its properties and, when asked for, its schema and statistics.
 
-    The spec puts ``with_table_uri`` / ``load_detailed_metadata`` / ``check_declared`` in the query and ``version`` /
-    ``tag`` / ``vend_credentials`` in a ``DescribeTableRequest`` body (``lance_docs/ns_catalog/spec.yaml``; the generated
-    client's ``_describe_table_serialize`` sends that split), and each is read where the spec puts it: the router refuses
-    a query parameter this door does not define (ADR 0232). A body field also named in the query wins, by the JSON keys
-    actually sent, not the model's defaults. The body is optional here (the spec marks it required), so a caller
-    wanting the defaults sends none.
+    Requires `can_get_metadata` on the table. `version` or `tag` describes an earlier version. `load_detailed_metadata`
+    adds the version, schema, statistics and metadata, and `check_declared` says whether the table was only declared
+    and never written to. `version` and `tag` are sent in the body. The other two may be sent in the body or the query,
+    and the body wins.
 
-    ``tag`` is resolved to its version HERE via the dataplane's tag store: the native
-    backend at pylance 8.0.0 silently IGNORES a describe-request ``tag`` (probed 2026-07-10 — a nonexistent
-    tag described the LATEST version with no error), so forwarding it would lie; the catalog resolves
-    (404 on an unknown tag, like ``/tags/version``) and describes at the resolved version instead. A tag
-    on a branch is refused as ``branch`` is: its version lives in that branch's history.
+    Temporary storage credentials are answered too, unless `vend_credentials` is false: the strongest the caller's
+    permissions allow. When `vend_credentials` is true a caller who may not read the data is refused with 403, and
+    credentials that cannot be issued fail the request; when it is not set the answer then has none. A table with a
+    classified column is always answered without credentials.
 
-    ``branch`` is REFUSED unless it names main — see the site below. ``identity`` and ``context``
-    are ignored: the caller is the verified bearer token, not a field of the request body.
-
-    CREDENTIALS COME WITH THE ANSWER unless the caller sets ``vend_credentials`` false: unset, the spec lets
-    the server decide (``lance_docs/ns_catalog/spec.yaml`` § DescribeTableRequest), and a stock client opening
-    through the namespace that gets none signs with whatever its environment holds. The tier is the highest FGA
-    grants the caller (:func:`_vend_on_spec_door`, ADR 0156 C3): the router admitted a metadata reader, and a
-    write credential is decided by the write judge like every write.
+    Refused with 400 when both `version` and `tag` are sent, 404 when the table, version or tag does not exist, and 406 for
+    a branch other than main, or a tag on one.
     """
     segments = parse_identifier(id)
     version = tag = vend_credentials = None
     if body is not None:
-        # PRESENCE, not value, decides. `DescribeTableRequest` defaults `with_table_uri`/`check_declared`
-        # to False, so merging on the parsed model would let a body carrying only `{"version": 1}` reset a
-        # caller's `?with_table_uri=true` to False. `model_fields_set` is exactly the set of keys the JSON
-        # actually carried, which is the only thing that can tell "sent false" from "not sent".
+        # A field the body leaves out has the default False, which must not override the query.
         sent = body.model_fields_set
         segments = reconcile_body_id(segments, body.id)
         _refuse_a_branch_describe_cannot_honour(body.branch)
-        # `identity` and `context` are deliberately NOT honoured: the caller is the bearer token the router
-        # already verified, and letting a request body name a principal would be an impersonation door.
+        # The body's `identity` is ignored: honouring it would let a caller act as somebody else.
         if "with_table_uri" in sent:
             with_table_uri = body.with_table_uri
         if "load_detailed_metadata" in sent:
@@ -665,7 +537,7 @@ async def describe_table(
         version=version,
         tag=tag,
     )
-    # ADR 0157: every commit comes back through CreateTableVersion, where the catalog judges it.
+    # Makes a Lance client commit through the catalog, which judges every commit (ADR 0157).
     response.managed_versioning = True
     if vend_credentials is not False and response.location:
         table_uuid = uuid_of(response.properties)
@@ -697,23 +569,10 @@ def _describe(
     version: int | None,
     tag: str | None,
 ) -> DescribeTableResponse:
-    """The blocking half of :func:`describe_table`: resolve the pin, describe, judge and load the table, and answer its uuid.
+    """Describe the table the request was authorized on, refusing if its name now leads to another. Blocks.
 
-    The uuid is the one the table's location's claim records ([[LH-519]], ADR 0173 §6, §11), answered under the
-    ``rask.uuid`` property, which no door lets a caller set. It is read, never minted here, so every describe of
-    the table answers the same one.
-
-    THE DESCRIBE IS THE ACT, so it answers for the name's resolution ([[LH-530]]): every open it makes is at the door's
-    location. The plain describe is the one the resolution made ([[LH-611]]), and it stands while the location still holds
-    the table the resolution read (``DoorTable.require_held``); a describe pinned to a version or asking for the table's
-    uri is the door's own, and stands only when it found the name there, under the claim the resolution read
-    (``DoorTable.require_described_at``). A failure is told the change first, as every door's open is.
-
-    WHETHER THE TABLE IS ONLY DECLARED IS THE CATALOG'S JUDGMENT ([[LH-528]]), and so is the detailed metadata that rides
-    on it. The backend is asked only for the plain describe: its own verdict misjudges a table registered at a nested
-    location, and with ``load_detailed_metadata`` it then answers no version and no schema
-    (``table_objects.holds_a_version``). ``is_only_declared`` is answered when ``check_declared`` or ``load_detailed_metadata``
-    asks for it, as the spec says (`lance_docs/ns_catalog/spec.yaml:2926-2934`).
+    Lance is asked only for the plain description. It misjudges whether a table registered at a nested location was ever
+    written to, and then leaves out its version and schema, so the catalog reads those itself.
     """
     segments = table.segments
     try:
@@ -721,23 +580,15 @@ def _describe(
             ref = refs.tag_reference(table.open_unchecked(so), tag)
             _refuse_a_branch_describe_cannot_honour(ref.branch, named_by=str(ref))
             version = ref.version
-        # A VERSION THAT DOES NOT EXIST MUST NOT DESCRIBE THE ONE THAT DOES. `describe_table` answers off
-        # the namespace manifest and does not resolve the pin, so `?version=9999` on a two-version table
-        # returned 200 with byte-identical metadata (verified live 2026-08-31) — a caller probing whether
-        # a version exists is told yes about every number they try. Opening the pinned dataset is what
-        # mints the spec's own error 11 `TableVersionNotFound`; the open runs ONLY when a version was
-        # named, so the unpinned describe every client makes is untouched.
+        # Lance describes the table whatever version is named, so opening the version is what refuses a missing one.
         pinned = open_resolved_dataset_unchecked(table.location, so, segments, version=version) if version is not None else None
-        # A plain describe is the one the request's resolution already made, which asks only for the table by its id. One
-        # asking `with_table_uri` is described again: the spec makes the uri something a caller asks for ("Whether to include
-        # the table URI in the response", `lance_docs/ns_catalog/spec.yaml:2814-2817`), so a backend may answer it only then,
-        # though the `dir` backend answers it unset, false and true alike (measured 2026-11-27 on pylance 14.0.3).
+        # Resolving the name already described the table, without asking for its uri.
         described = table.resolved.described if version is None and not with_table_uri else None
-        response: DescribeTableResponse = (
-            described.model_copy(deep=True)
-            if described is not None
-            else native.call(table.namespace, "describe_table", DescribeTableRequest(id=segments, with_table_uri=with_table_uri, version=version))
-        )
+        if described is not None:
+            response = described.model_copy(deep=True)
+        else:
+            request = DescribeTableRequest(id=segments, with_table_uri=with_table_uri, version=version)
+            response = cast("DescribeTableResponse", native.call(table.namespace, "describe_table", request))  # typed by the method's name
         if response.location and load_detailed_metadata:
             _load_or_judge_declared(response, table, so, pinned=pinned)
         elif response.location and check_declared:
@@ -746,7 +597,6 @@ def _describe(
         table.require_named()
         raise
     if described is not None:
-        # The answer is the resolution's, so it stands while the location still holds that table, as every open's does.
         table.require_held()
     else:
         table.require_described_at(response.location)
@@ -756,12 +606,7 @@ def _describe(
 
 
 def _load_or_judge_declared(response: DescribeTableResponse, table: DoorTable, so: StorageOptions, *, pinned: lance.LanceDataset | None) -> None:
-    """Load the table's detailed metadata onto ``response`` from one open, and judge whether it is only declared by it.
-
-    Lance finds a table's latest version by listing its ``_versions/`` on every open, and the store answers that listing
-    with every manifest key, so the judgment rides the open the metadata needs rather than a listing of its own
-    ([[LH-529]]). Only an open that finds no dataset asks the storage itself (``table_objects.holds_a_version``), which tells
-    a table holding no committed version, only declared, from one whose committed version could not be opened.
+    """Add the detailed metadata to the answer, and whether the table was only declared.
 
     Raises:
         TableNotFoundError: The table holds a committed version that does not open.
@@ -775,7 +620,7 @@ def _load_or_judge_declared(response: DescribeTableResponse, table: DoorTable, s
             if table_objects.holds_a_version(str(response.location), so):
                 raise
             response.is_only_declared = True
-            # The only thing a declared table's detail holds: the format its first `version/create` must carry.
+            # The file format the table's first version must be written in.
             response.metadata = CREATE_FORMAT.as_metadata()
             return
     response.is_only_declared = False
@@ -783,16 +628,7 @@ def _load_or_judge_declared(response: DescribeTableResponse, table: DoorTable, s
 
 
 def _load_detailed_metadata(response: DescribeTableResponse, dataset: lance.LanceDataset) -> None:
-    """Answer ``dataset``'s version, schema and stats, and its own schema metadata.
-
-    ``load_detailed_metadata`` "must include all detailed metadata such as `version`, `schema`, and `stats`"
-    (`lance_docs/ns_catalog/spec.yaml` DescribeTableRequest); the stats are ``TableBasicStats``, which Lance's
-    ``dataset_stats`` reads off the manifest the handle already holds. ``metadata`` is the table's user metadata, read
-    from the same handle, so a table property a caller writes through ``schema_metadata/update`` is read back here, and
-    the table's file format (`lakehouse.lancekit.features.DATA_STORAGE_VERSION_KEY`, `STABLE_ROW_IDS_KEY`): ``metadata`` is the
-    spec's map for "the information of the table [that] requires loading the table", where ``properties`` is what the
-    namespace manages.
-    """
+    """Add the dataset's version, schema, statistics, user metadata and file format to the answer."""
     stats = dataset.stats.dataset_stats()
     loaded = DescribeTableResponse.model_validate(
         {
@@ -804,27 +640,23 @@ def _load_detailed_metadata(response: DescribeTableResponse, dataset: lance.Lanc
     response.version = loaded.version
     response.var_schema = loaded.var_schema
     response.stats = loaded.stats
-    # The table's own schema metadata, then its file format under the platform's reserved keys, which no caller writes
-    # ([[LH-260]]): a client staging files for `version/create` must write them at this version.
+    # A client that commits its own files must write them in this format.
     response.metadata = {**schema.user_schema_metadata(dataset.schema), **table_file_format(dataset).as_metadata()}
 
 
-#: The spec gives `exists` a 200 with NO `content:` block — *"Success, no content"* — so a conforming
-#: server sends an empty body. A handler annotated `-> None` sends `application/json` with the four
-#: bytes `null`, which a strict client reads as a JSON document where the contract promised none.
-#: `response_class=Response` is what makes FastAPI emit nothing; `status_code=200` alone does not.
+# The specification promises an empty body, and without `response_class` FastAPI sends `null`.
 @spec_router.post("/{id}/exists", status_code=200, response_class=Response)
 def table_exists(*, id: str, table: DoorTableDep, so: StorageOptionsDep, body: TableExistsRequest | None = None) -> Response:
-    """Check the table at ``id`` exists via ``table_exists`` — 200 if present (spec 0.9), else error.
+    """Check that a table, or one version of it, exists.
 
-    The answer is about the table the request resolved, so it stands only while the name still resolves there ([[LH-530]]).
-    A ``version`` asks whether the table holds that version (`lance_docs/ns_catalog/spec.yaml` TableExistsRequest), which
-    the backend's own answer ignores, so the version is opened: one the table lacks answers 404 code 11, as describe does.
+    Requires `can_get_metadata` on the table. Answered with 200 and an empty body when it exists, and with 404 when the
+    table or the `version` asked for does not.
     """
     segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
     version = body.version if body else None
     table.read_natively("table_exists", TableExistsRequest(id=segments, version=version))
     if version is not None:
+        # Lance ignores the version it is asked about.
         table.open_unchecked(so, version=version)
     return Response(status_code=200)
 
@@ -839,21 +671,26 @@ async def drop_table(
     context: AuthzContextDep,
     database: DatabaseDep,
     uuids: ObjectUuidsDep,
+    resolver: ResolverDep,
     announcer: AnnouncerDep,
     so: StorageOptionsDep,
     force: RaskFlag = False,
     purge: RaskFlag = False,
 ) -> DropTableResponse:
-    """Drop the table at ``id`` and emit its ``drop_table`` lineage event; its FGA tuples go here where the drop leaves
-    nothing behind, and at its release where the trash keeps it or its bytes wait for the purge.
+    """Drop a table.
 
-    Deletion protection (#73, the warehouse door's Decision-5 contract extended to the rung where a
-    drop deletes BYTES): a protection armed on the table's row refuses 409 unless ``force=true``, and
-    ``force`` turns the protection lock ONLY — the FGA gate ran before this handler, identically
-    with or without it. ``purge=true`` while the warehouse keeps a recovery window asks the warehouse owner's
-    ``can_skip_recovery_window`` on the table before anything changes ([[LH-633]])."""
-    # SAME AMPLIFIER AS create (see `catalog.api.idempotency`): a replay re-enters a door that
-    # DELETES BYTES or files a trash record. OPTIONAL, because the spec defines no such header and a stock client must keep working.
+    Requires `can_drop` on the table. Where its warehouse keeps a recovery window, the table goes to the trash with its data
+    and its grants, and can be restored until the window ends. Otherwise the drop is final, and its data is deleted.
+    `purge=true` skips the window, and asks `can_skip_recovery_window` on the table too. The name is free at once. When data
+    is left to be deleted later, `transaction_id` in the answer names a transaction to follow.
+
+    Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+    the first response. The key is refused with 400 for any other request.
+
+    Refused with 403 when the table does not exist, as without the permission, and 409 while it is protected, unless
+    `force=true`, or when another request changed it meanwhile. A drop that keeps a recovery window is also refused with
+    409 while another request drops a namespace above the table. After a 5xx error the drop may still complete by itself.
+    """
     segments = parse_identifier(id)
     canonical = fga_ids.canonical_object_id(segments)
     converge = await keyed.begin(target=canonical, captured=idem.capture(canonical, _resolved_object(table)), takeover=announcer.landed)
@@ -861,30 +698,16 @@ async def drop_table(
         return DropTableResponse.model_validate(converge.replay.body)
 
     table_uuid = table.require_uuid()
-    # #75 the drop→undrop path. With a grace period configured, a drop DEREGISTERS (detaches the
-    # pointer; the bytes stay exactly where they are) and files a trash record naming the location and
-    # the deadline. This is what makes a fat-fingered drop survivable: time-travel cannot help here,
-    # because `restore_table` rewinds a LIVE table and a real drop leaves no version to rewind to.
-    # `purge=true` is the explicit opt-out — a caller who means "destroy the bytes, no undrop" says so. The grace period is the
-    # table's warehouse's delete profile, else the estate's (ADR 0146), and skipping it is that policy's owner's call, asked
-    # before anything changes.
     window = await trash_doors.drop_grace_days(database, context.settings, segments)
     if purge and window > 0:
         await door_gates.require_relation(context, relation=SKIP_RECOVERY_WINDOW_RELATION, obj=fga_ids.table_object(table_uuid), label=canonical)
     await hierarchy.require_table_unprotected(database, table, force=force)
-    # What the drop's announcements name the table by, read while it still stands (ADR 0173 §10).
     known = await uuids.table(segments, uuid=table.uuid)
     grace = 0.0 if purge else window
     trashed = grace > 0
-    # What the drop announces is filed before anything changes, so a door failing after the drop still announces it
-    # ([[LH-576]]). Every drop mints its own id, which its fence and the table's row carry. A recoverable drop landed when
-    # the table's row is marked dropped under that id (`TrashedUnder`), which the mark's own transaction decides, and its
-    # keyed resend is answered from the same proof. A destroying drop landed when the table is registered under no name
-    # and no recoverable drop keeps it (`Unregistered`): a rename since a drop that never reached it keeps it
-    # registered. It leaves nothing of the attempt and intends nothing, so its takeover runs again: the name holds nothing
-    # and the run refuses 404, or it still names this table, which the first never dropped. Its limit:
-    # the store cannot tell which actor retired a table, so another's deregister or destroying drop after this door died
-    # satisfies it too, and this door's event goes out as well, under its own ids.
+    above = await object_grants.namespaces_above(resolver, segments) if trashed else []
+    # A recoverable drop is known to have landed by its own id on the table's row. A final one leaves no trace of who made
+    # it, so when this request stops and another ends the table, both are announced, and a retry under the key runs again.
     drop = uuid4().hex
     landed: Evidence = (
         TrashedUnder(uuid=table_uuid, attempt=drop) if trashed else Unregistered(segments=segments, uuid=table_uuid, location=table.location or "")
@@ -896,27 +719,28 @@ async def drop_table(
     if trashed:
         await converge.intend([landed], DropTableResponse(transaction_id=fga_ids.canonical_object_id([*segments, table_uuid])))
     async with announcer.announcing(door="drop_table", target=fga_ids.table_object(table_uuid), announcements=[dropped, dropped_event]) as filing:
-        # The drop's event is owed in the transaction that marks the table dropped, so the two commit together (ADR 0230 §7).
         response, owed = await retirement.drop_resolved(
             ns,
             context.settings,
             table,
             dropping=retirement.Dropping(
-                segments=segments, table_uuid=table_uuid, known=known, dropped_by=record_actor_of(context.token), drop=drop, grace=grace, force=force
+                segments=segments,
+                table_uuid=table_uuid,
+                known=known,
+                dropped_by=record_actor_of(context.token),
+                drop=drop,
+                grace=grace,
+                above=above,
+                force=force,
             ),
             owe=partial(filing.owe, announcement=dropped_event),
             so=so,
             database=database,
         )
-        # Record the drop as lineage — provenance of the deletion (the dataset node persists in the graph, named a
-        # `drop_table` run). Sent BEFORE the revoke, so a revoke that fails ends the request with the marker already
-        # published. Lineage admits a drop this catalog signed on that signature, never on the grants the revoke takes.
+        # Sent before the revoke, so that a revoke that fails leaves the drop announced.
         await filing.send(dropped)
-        # The table's grants go here only where the drop left nothing behind. A RECOVERABLE drop (#75) leaves an
-        # object whose owner is the one person who needs to undrop it; revoking here made undrop unreachable for
-        # exactly that caller (found by driving the deployed catalog, not by a unit test — the unit tests run FGA
-        # off). A destroying drop whose bytes wait for the purge answers a transaction its caller describes on the
-        # table's own grants. Both lose them at the release, which tells each person who loses access.
+        # A table in the trash keeps its grants, or its owner could not restore it. One whose data is still to be deleted
+        # keeps them so that its caller can follow the transaction.
         if not trashed and response.transaction_id is None:
             await object_grants.revoke_ownership(context, obj=fga_ids.table_object(table_uuid), origin="lifecycle_delete")
         await filing.sent(owed)
@@ -925,7 +749,7 @@ async def drop_table(
 
 
 def _resolved_object(table: ResolvedTable) -> str | None:
-    """The authorization object ``table``'s name resolved to, ``table:<uuid>``; ``None`` when it names no identified table."""
+    """The authorization object of the table, `table:<uuid>`, or `None` when its name leads to no table with a uuid."""
     return fga_ids.table_object(table.uuid) if table.location is not None and table.uuid is not None else None
 
 
@@ -944,28 +768,20 @@ async def deregister_table(
     body: DeregisterTableRequest | None = None,
     force: RaskFlag = False,
 ) -> DeregisterTableResponse:
-    """Deregister the table at ``id`` (detach it without deleting data) via lance_namespace
-    ``deregister_table``, then revoke its FGA ownership and send the ``deregister_table`` marker it filed before the detach.
+    """Take a table out of the catalog and leave its data where it is.
 
-    Protection-gated like drop (#73): deregister keeps bytes but REMOVES the object from governance —
-    the flag's whole jurisdiction — so leaving it ungated would make "deregister, then delete the
-    files by hand" the unprotected path around the protected drop.
+    Requires `can_deregister` on the table; only the estate administrator may deregister a table the catalog holds no
+    identity for. The table's grants, labels, contract and other records end with it, and registering its location again
+    makes a new table. Deleted branches that could still be restored are removed for good first, even when the request then
+    fails. The answer names the location.
 
-    A table no uuid identifies is the estate admin's to deregister (the router asks that rung for it, [[LH-534]]): it
-    holds no grant, no record and no protection, since each is kept under a uuid, so its row is detached and its
-    location's claim released, and the detach is announced on the control plane alone. Lineage refuses an event naming
-    a table by no uuid ([[LH-166]]), so the feed is not told. Every deregister's announcements are filed before the
-    detach, that one's judged by its name and location, so a door failing after it still announces it ([[LH-576]]).
+    Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+    the first response. The key is refused with 400 for any other request.
 
-    A table's hidden branches are deleted for good before the detach, under the table's history fence, so a deregister
-    while maintenance reclaims the table or a branch step holds its history answers 409 and detaches nothing."""
-    # SAME AMPLIFIER AS create (see `catalog.api.idempotency`): a replay re-enters a door that
-    # retires the id while the bytes stay. OPTIONAL, because the spec defines no such header and a stock client must keep working.
-    # A takeover is judged on what the detach leaves (`Unregistered`), recorded with the answer before the detach. A
-    # caller whose grants the detach revoked is refused by the router first, as on any missing name.
+    Refused with 403 when the table does not exist, as without the permission, and 409 while it is protected, unless
+    `force=true`, or while maintenance or a branch operation holds its history.
+    """
     named = fga_ids.canonical_object_id(parse_identifier(id))
-    # A table no uuid identifies is captured by its name, the address its resend is then authorized by as its first
-    # attempt was: the estate admin's verb (`decisions.require_rung`).
     unidentified = table.location is not None and table.uuid is None
     captured = fga_ids.addressed_object("table", named) if unidentified else _resolved_object(table)
     converge = await keyed.begin(target=named, captured=idem.capture(named, captured), takeover=announcer.landed)
@@ -982,21 +798,13 @@ async def deregister_table(
     table_uuid = table.require_uuid()
     table = await retirement.settle_a_restored_table(ns, database, table=table, canonical=canonical)
     known = await uuids.table(segments, uuid=table.uuid)
-    # It landed once the table is registered under no name and no record filed since keeps it (`Unregistered`). Its limit:
-    # the store cannot tell which actor retired a table, so another's deregister or destroying drop after this door died
-    # satisfies it too, and this door's event goes out as well, under its own ids: a dead deregister followed by another's
-    # destroying drop is told as a deregister.
+    # Nothing tells who ended a table, so when this request stops and another drops the table, both are announced.
     gone = Unregistered(segments=segments, uuid=table_uuid, location=table.location or "")
     detached = _marker(announcer, context.token, gone, segments=segments, operation=DEREGISTER_TABLE, uuids=known)
     detached_event = _table_event(context.token, gone, action="table_deregistered", table_uuid=table_uuid, name=canonical, extra={}, named_by=known)
     await converge.intend([gone], DeregisterTableResponse(id=segments, location=table.location))
-    # The detach leaves the table's bytes, and the records end next, so a branch a recoverable delete hid is deleted for
-    # good first ([[LH-429]]): left behind, its directory and the catalog's tag would stand with nothing to end them. The
-    # purge runs before the detach, so a purge that fails refuses the deregister while the table is still registered and
-    # the caller can ask again; a row it leaves owing the purge is finished by the branch-trash timer. The other order
-    # would leave a hidden branch whose purge failed after the detach with nothing to end it. Its cost: a detach refused
-    # after the purge (a rename landing) leaves the table registered with its hidden branches deleted for good, which the
-    # deregister asked for and the audit records branch by branch.
+    # Deleted branches are purged while the table is still registered. After the detach nothing would be left to end one
+    # whose purge failed.
     telling = await hidden_branches.telling(control, table_uuid=table_uuid, table_name=canonical, actor=actor_of(context.token))
     async with (
         hidden_branches.ending(context.settings.storage_options(plane="data"), database, table_uuid=table_uuid, telling=telling) as purged,
@@ -1010,14 +818,9 @@ async def deregister_table(
                 resource=fga_ids.table_object(table_uuid),
                 branch=branch,
             )
-        response = await retirement.detach(ns, context.settings, database, table=table, segments=segments)
-        # The table leaves governance, so what was kept for it under its uuid goes.
+        response = await retirement.detach(ns, context.settings, database, table=table, segments=segments, force=force)
         await object_endings.end_what_it_keeps(database, "table", uuid=table_uuid)
-        # Record the detach as lineage — asymmetric with drop (which deletes data), deregister only detaches, so
-        # without this marker the feed reads it as a still-live, never-touched table. Versionless (no data was
-        # written), sent BEFORE the revoke, so a revoke that fails ends the request with the marker already
-        # published. Lineage admits a detach this catalog signed on that signature, never on the grants the revoke
-        # takes.
+        # Sent before the revoke, so that a revoke that fails leaves the detach announced.
         await filing.send(detached)
         await object_grants.revoke_ownership(context, obj=fga_ids.table_object(table_uuid), origin="lifecycle_delete")
         await filing.send(detached_event)
@@ -1025,7 +828,7 @@ async def deregister_table(
     return response
 
 
-async def _deregister_unidentified(  # noqa: PLR0913 — the door's collaborators
+async def _deregister_unidentified(
     ns: LanceNamespace,
     database: Database,
     *,
@@ -1035,12 +838,9 @@ async def _deregister_unidentified(  # noqa: PLR0913 — the door's collaborator
     token: Caller | None,
     segments: list[str],
 ) -> DeregisterTableResponse:
-    """Detach a table whose location no table's row holds, and announce it ([[LH-534]]).
+    """Detach a table that has no uuid, and announce it by name.
 
-    Its control event names it by name (``table:<name>``), because no uuid object exists to name it by. FILED BEFORE THE
-    DETACH (ADR 0205), landed once the name leads to its location no more and no row holds the location
-    (``Unregistered`` with no uuid), so a door that stops after its detach is announced by the catalog's relay, and a
-    keyed resend is answered from the same evidence, recorded with the answer before the detach.
+    It sends no lineage event, which must name its table by uuid.
     """
     canonical = fga_ids.canonical_object_id(segments)
     location = table.location or ""
@@ -1068,57 +868,52 @@ async def register_table(
     uuids: ObjectUuidsDep,
     announcer: AnnouncerDep,
     resolver: ResolverDep,
+    vendor: VendorDep,
 ) -> RegisterTableResponse:
-    """Register an existing table location at ``id`` via ``register_table``, refuse it when the location
-    overlaps the control root, a configured base or another table, when the dataset there carries reader
-    flag 256, or when it declares a base nothing sanctions; record the bases it is admitted with, and emit a
-    REGISTER_TABLE marker (who attached it + where).
+    """Register a table that already exists in storage under a name.
 
-    The table's row claims the location the backend will hold it at before its first ``__manifest`` call, owing the
-    registration (ADR 0230 §2), and its grants are written under the uuid this request mints once the row records it and
-    before the backend records the name ([[LH-588]]); every refusal takes both back. A registration killed anywhere
-    after its claim leaves the step owed, which the catalog completes where the dataset was admitted and the name
-    resolves to the location, and otherwise undoes (:mod:`catalog.api.name_steps`).
+    Requires `can_register_table` on the namespace; the caller becomes the table's owner. `location` is a path relative to
+    the storage root of the namespace. The data stays where it is, and from then on belongs to this table alone. A shallow
+    clone may be registered by a caller who may read and tag each table it was cloned from.
 
-    What the registration announces is filed before its dataset is admitted, so a door failing after that still
-    announces it once the catalog has settled the step, and a store refusing the filing detaches the registration
-    ([[LH-576]])."""
-    # BEFORE `idem.begin`, deliberately: these are SHAPE refusals, and minting an idempotency record for a request the
-    # door was never going to attempt would make the replay of a malformed call converge on nothing.
+    Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+    the first response. The key is refused with 400 for any other request.
+
+    Refused with 400 when the location is outside the storage root, inside storage the catalog reserves or part of
+    another table, one in the trash included; when it is too long for a write credential to name, in which case the error
+    says how many characters fit; or when the table there mixes data file versions, was created without stable row ids, or
+    reads files from a location the catalog has not approved. It is refused with 403 when the table is a clone of one the
+    caller may not read or tag, or when the namespace does not exist, 406 when the table uses a Lance feature the catalog
+    does not support or the request sends `properties` or the mode `Overwrite`, and 409 when the name is taken, or (code
+    14) while another request is changing the table or the namespace; retry that one. A refused registration leaves
+    nothing behind. When undoing it fails, the error says so and the catalog finishes later.
+    """
     registering.refuse_an_unservable_registration(body)
-    # LOCATION-EXCLUSIVITY, THE SHAPE HALF ([[LH-279]]) — a shape refusal like the mode's, so before
-    # `idem.begin` for the same reason. What the path alone decides is refused before anything is
-    # attached: the namespace root, a control prefix, the control root and every configured base.
     registration_context = table_bases.RegistrationContext(
         root=root,
         control=table_claims.control_root(context.settings),
-        # What a declared base may be admitted inside: the entries approved for this table's warehouse ([[LH-410]]).
         configured=context.settings.external_blob_bases_for(parse_identifier(id)[0]),
         data_allowlist=context.settings.multibase_data_base_list,
         governed=governed_storage(context.settings, database),
         holder=fga_ids.canonical_object_id(parse_identifier(id)),
         database=database,
+        vendor=vendor,
     )
     body.location = table_bases.require_registrable_location(
         body.location,
         root=root,
         control_root=context.settings.registry_root,
-        # Every approved entry, whichever warehouse it is approved for: a table registered inside one would be vended
-        # the bytes that base's pointers name.
+        # Of every warehouse: a credential for a table registered inside an approved location would open the files other
+        # tables keep there.
         configured=[*context.settings.external_blob_base_list, *registration_context.data_allowlist],
     )
-    # SAME AMPLIFIER AS create (see `catalog.api.idempotency`): a replay re-enters a door that
-    # MINTS an id and seeds its ownership. OPTIONAL, because the spec defines no such header and a stock client must keep working.
     converge = await keyed.begin(target=fga_ids.canonical_object_id(parse_identifier(id)), takeover=announcer.landed)
     if converge.replay is not None:
         return RegisterTableResponse.model_validate(converge.replay.body)
 
     segments = parse_identifier(id)
-    await hierarchy.require_parent_exists(ns, "table", segments)
+    await hierarchy.require_parent_exists(ns, segments)
     body.id = reconcile_body_id(segments, body.id)
-    # A new uuid for this table ([[LH-519]]), even where an earlier table's claim was released, and its grants under it,
-    # written before the backend records the table so it never stands without them ([[LH-588]]). A request that
-    # registers nothing takes them back: a refused registration changes nobody's access ([[LH-586]]).
     registration = registering.Registration(
         id=id,
         segments=segments,
@@ -1132,11 +927,11 @@ async def register_table(
         claims=table_claims.claims_of(context.settings, database),
         context=registration_context,
     )
-    asked = await _clone_sources_asked(registration, context)
-    if asked is None:
-        # A registration made again: the backend answers it the spec's 409, and nothing is claimed or granted for it.
-        return await _register_again(registration, body)
-    # The registration landed once its name resolves to the uuid minted for it.
+    async with database.reading() as session:
+        held = await lakehouse_table_rows.at_path(session, location=registration.location)
+    if held is not None:
+        await _refuse_a_held_location(registration, held)
+    asked = await _require_clone_sources(context, location=registration.location, so=so, registration_context=registration_context)
     await converge.intend([NameResolves(segments=segments, uuid=registration.table_uuid)], RegisterTableResponse(location=body.location))
     owed = await registering.claim_the_location(registration)
     response = await _register_or_take_back(registration, body, owed, context=context, resolver=resolver)
@@ -1152,7 +947,6 @@ async def register_table(
         undo=partial(_take_back_the_registration, registration, admission, context=context, reason="not_announced"),
     ) as filing:
         await _record_or_take_back(registration, admission, context=context)
-        # Admitted: a clone's ending filed for the registration goes, its own end filing one from its record.
         await run_in_threadpool(partial(table_bases.settle_admitted, admission.admitted, context=registration.context))
         for announcement in announcements:
             await filing.send(announcement)
@@ -1161,53 +955,36 @@ async def register_table(
     return response
 
 
-async def _clone_sources_asked(registration: registering.Registration, context: AuthzContext) -> set[str] | None:
-    """The uuids of the clone sources the caller was asked for; ``None`` where a standing table of this name holds the
-    location, a registration made again."""
-    # A shallow clone reads its source's files, and registering it tags the source (ADR 0198 §1), so its caller must be
-    # one who may tag each source, asked BEFORE anything is attached: a refused caller leaves no row, mark or claim behind.
-    async with registration.database.reading() as session:
-        held = await lakehouse_table_rows.at_path(session, location=registration.location)
-    # A location another table's row holds (live, trashed, or waiting for the purge) is refused first, so the dataset
-    # there is never read for a caller it is not theirs.
-    if held is not None and held.name != fga_ids.canonical_object_id(registration.segments):
-        log.warning("register_refused_held_location", extra={"table": registration.id, "location": held.path, "holder": held.name})
-        raise table_bases.occupied_location_refusal(registration.relative)
-    # One this table's own name holds, with the table standing, is a registration made again: the backend answers it
-    # TableAlreadyExists (the spec's 409), and the dataset is not read for what it clones on the way there.
-    if held is not None:
-        return None
-    return await _require_clone_sources(context, location=registration.location, so=registration.so, registration_context=registration.context)
+async def _refuse_a_held_location(registration: registering.Registration, held: TableRow) -> NoReturn:
+    """Refuse a registration at a location that the row `held` has, before the dataset there is read.
 
-
-async def _register_again(registration: registering.Registration, body: RegisterTableRequest) -> NoReturn:
-    """Answer a registration of the table this name already holds at the location, converging its base record.
+    Where the name already leads to that table, its record of approved locations is brought up to date first. Nothing is
+    registered with Lance: a name that is free for the moment may be the one an undrop or a rename is about to put back.
+    No grant is written either. A rename may have moved the table, and a link to this namespace would give its readers
+    back the access the move took.
 
     Raises:
-        TableAlreadyExistsError: The backend's answer, the spec's 409.
-        InvalidInputError: The backend registered the name, which the table's row holds the location for under it: the
-            name was being detached, and this registration is detached again and refused as another table's location.
+        InvalidInputError: Another table, or a dropped one, holds the location.
+        TableAlreadyExistsError: The name holds the table.
+        ConcurrentModificationError: Another request is changing the table's name.
     """
-    # A REFUSED REGISTRATION WRITES NO TUPLE ([[LH-586]], owner 2026-11-11). The spec gives this door two modes —
-    # `Create` (409) and `Overwrite` — and no ExistOk, so the 409 is the answer, and a request that is refused changes
-    # nobody's access: not an owner for its caller, and not the table's link to this namespace either. A table a rename
-    # is moving, or left half-moved, is named here and inherits from the namespace it entered, and an edge written here
-    # put every reader the move shut out back on it (measured 2026-11-11).
-    try:
-        await run_in_threadpool(native.call, registration.ns, "register_table", body)
-    except TableAlreadyExistsError:
-        await registering.converge_a_registration_made_again(registration)
-        raise
-    await registering.deregister(registration)
-    raise table_bases.occupied_location_refusal(registration.relative)
+    if held.dropped or held.name != registration.canonical:
+        log.warning("register_refused_held_location", extra={"table": registration.id, "location": held.path, "holder": held.name})
+        raise table_bases.occupied_location_refusal(registration.relative)
+    resolved = await run_in_threadpool(table_claims.resolve, registration.ns, registration.database, registration.segments)
+    if held.owed_step is not None or resolved.location is None or resolved.claim != held:
+        raise ConcurrentModificationError(f"cannot register {registration.canonical}: another request is changing the table; describe it and retry")
+    await registering.converge_a_registration_made_again(registration, resolved.location, table_uuid=held.uuid)
+    raise TableAlreadyExistsError(f"table already exists: {registration.canonical}")
 
 
 async def _register_or_take_back(
     registration: registering.Registration, body: RegisterTableRequest, owed: table_claims.Marked, *, context: AuthzContext, resolver: Resolver
 ) -> RegisterTableResponse:
-    """Seed the table's grants and register ``body`` with the backend; a registration that records nothing takes the seed
-    back and ends the row it claimed. One that raised and may have recorded keeps both, its step handed to the catalog,
-    which settles it on what ``__manifest`` shows."""
+    """Write the table's grants and register it with Lance, taking both back when nothing was registered.
+
+    When a failure leaves that unknown, both stay and the catalog settles them later.
+    """
     take_back = partial(
         object_grants.undo_then_take_back,
         context,
@@ -1222,19 +999,18 @@ async def _register_or_take_back(
         await take_back()
         raise
     try:
-        response: RegisterTableResponse = await run_in_threadpool(native.call, registration.ns, "register_table", body)
+        response = await run_in_threadpool(native.call, registration.ns, "register_table", body)
     except Exception:
         if await run_in_threadpool(table_claims.resolves_at, registration.ns, registration.segments, owed.path) is False:
             await take_back()
         else:
             await run_in_threadpool(table_claims.leave_to_the_catalog, registration.database, owed)
         raise
-    return response
+    return cast("RegisterTableResponse", response)  # typed by the method's name
 
 
 async def _registered_or_detached(registration: registering.Registration, owed: table_claims.Marked, *, context: AuthzContext) -> str:
-    """The location the backend describes the registered table at; one it describes elsewhere than the row claims, or not
-    at all, is detached and its grants taken back before it is answered."""
+    """The location Lance describes the table at, undoing the registration when it is not the one claimed."""
     try:
         return await registering.require_registered_where_claimed(registration, owed)
     except Exception:
@@ -1243,7 +1019,7 @@ async def _registered_or_detached(registration: registering.Registration, owed: 
 
 
 async def _detach_and_take_back(registration: registering.Registration, owed: table_claims.Marked, *, context: AuthzContext, reason: str) -> None:
-    """Detach the registration and end its row, then take its grants back once it is gone."""
+    """Undo the registration, then take its grants back once it is gone."""
     await object_grants.undo_then_take_back(
         context,
         segments=registration.segments,
@@ -1256,16 +1032,12 @@ async def _detach_and_take_back(registration: registering.Registration, owed: ta
 async def _require_parent_or_deregister(
     registration: registering.Registration, owed: table_claims.Marked, context: AuthzContext, *, resolver: Resolver
 ) -> None:
-    """Refuse a registration whose namespace is not the one its request was authorized under, or which a cascade above
-    it is dropping, detaching it first."""
-    # The row is recorded by name, so the namespace it landed in is read now that it stands there ([[LH-585]]): one
-    # dropped and created again since the router authorized this request is another namespace, and the registration
-    # is detached before anything is admitted or announced for it.
+    """Undo and refuse a registration whose namespace was replaced since it was authorized, or is being dropped.
+
+    Asked once the table is registered, because a registration names its namespace and does not hold it.
+    """
     try:
-        await object_grants.require_parent_as_authorized(
-            registration.ns, context.settings, context.client, resolver=resolver, resource="table", segments=registration.segments
-        )
-        await object_grants.require_no_cascade_above(resolver, resource="table", segments=registration.segments)
+        await object_grants.require_parent_as_authorized(registration.ns, resolver=resolver, resource="table", segments=registration.segments)
     except Exception:
         await object_grants.undo_a_create_whose_parent_is_unread(
             context,
@@ -1273,7 +1045,6 @@ async def _require_parent_or_deregister(
             segments=registration.segments,
             uuid=registration.table_uuid,
             undo=partial(registering.detach_the_registration, registration, owed),
-            # Its row owes the registration, which the catalog undoes while the name stands at another namespace.
             remedy="the catalog detaches it once the registration's lease has passed",
         )
         raise
@@ -1282,10 +1053,11 @@ async def _require_parent_or_deregister(
 async def _admit_or_detach(
     registration: registering.Registration, owed: table_claims.Marked, asked: set[str], *, context: AuthzContext
 ) -> registering.Admission:
-    """Admit the registered dataset its row holds the location for; a refusal detaches the registration and takes its
-    grants back before it is answered."""
-    # BEFORE ANY RECORD, so a refused dataset gains no record entry, lineage node or event, and the grants written for it
-    # are taken back.
+    """Judge the dataset the table was registered at, undoing the registration when it is refused.
+
+    Raises:
+        PartiallyAppliedError: It was refused and could not be undone.
+    """
     table_id = registration.id
     try:
         return await registering.admit_the_registration(registration, owed, asked)
@@ -1313,12 +1085,12 @@ async def _admit_or_detach(
 
 
 async def _record_or_take_back(registration: registering.Registration, admission: registering.Admission, *, context: AuthzContext) -> None:
-    """Record the registration admitted on its row; a record that fails detaches it and takes its grants back."""
+    """Record what the registration was admitted with, undoing the registration when that fails."""
     try:
         await registering.record_the_admission(registration, admission)
     except registering.AdmissionKeptError as kept:
-        # Its row keeps the location while a tag it took stands: only the name is detached here, and the catalog's undo
-        # of the step releases the rest, then the grants and the row.
+        # A tag it put on a table it was cloned from still stands. Only the name is detached here, and the catalog releases
+        # the tag, the grants and the row later.
         try:
             await registering.deregister(registration)
         except Exception as undo_exc:  # noqa: BLE001 — the catalog's undo detaches a name that still resolves
@@ -1343,12 +1115,8 @@ async def _take_back_the_registration(registration: registering.Registration, ad
 async def _registration_announcements(
     registration: registering.Registration, location: str, *, announcer: Announcer, token: Caller | None, uuids: ObjectUuids
 ) -> list[Announcement]:
-    """The marker and the control event the registration files, of the table the backend describes at ``location``."""
+    """The events of a registration. `location` is the full address, since a reader cannot open the relative one."""
     named = NameResolves(segments=registration.segments, uuid=registration.table_uuid)
-    # RESOLVED, not echoed — `response.location` is the caller's own relative path, which names nothing a
-    # reader of the feed can open; the flag judgement above already resolved it.
-    # Versionless + source_uri=the attached location (register_table ∈ _CREATE_OPS, so the feed records it as a
-    # create). The registered table already holds data at some version, which this marker does not name.
     registered = _marker(
         announcer,
         token,
@@ -1367,21 +1135,19 @@ async def _registration_announcements(
 async def _require_clone_sources(
     context: AuthzContext, *, location: str, so: StorageOptions, registration_context: table_bases.RegistrationContext
 ) -> set[str]:
-    """Refuse registering the dataset at ``location`` unless its caller may read and tag every source it reads through as
-    a shallow clone (:data:`table_bases.CLONE_RELATIONS`); the uuids of the sources asked for, empty for a dataset that
-    is no clone.
+    """Refuse a shallow clone unless the caller may read and tag every table it reads files of, and answer their uuids.
 
-    The sources are asked in the order the clone reads through them. A caller holding nothing on a source is refused the
-    same whether a governed table is at its root or not, by a sentence naming only that root, which the caller's own
-    manifest holds ([[LH-436]]); which table it was is logged for the operator.
+    The refusal is the same whether or not the catalog knows a table there, and names only the path the clone itself holds,
+    so that nobody learns of a table this way. Which table it was is logged.
 
     Raises:
-        PermissionDeniedError: The caller may not read or may not tag a source, or no table the catalog governs is there
-            (403).
-        ServiceUnavailableError: The store did not answer a read of the dataset, a source's claim or a record (503).
-        InternalError: The dataset is there and could not be read (500).
+        InvalidInputError: The location is too long for a write credential.
+        PermissionDeniedError: The caller may not read or tag a source, or the catalog governs no table there.
+        ServiceUnavailableError: The store or the database did not answer.
+        UnsupportedOperationError: The dataset uses a Lance feature that is not supported.
+        InternalError: The dataset is there and cannot be read.
     """
-    clone = await run_in_threadpool(table_bases.clone_read, location, so, registration_context)
+    clone = await run_in_threadpool(table_bases.judge_before_registering, location, so, registration_context)
     if clone is None:
         return set()
     for source in clone.sources:
@@ -1398,11 +1164,15 @@ async def _require_clone_sources(
 
 
 @management_router.get("/{id}/protection", response_model_exclude_none=True)
-async def get_table_protection(id: str, table: ResolvedTableDep, database: DatabaseDep) -> ProtectionResponse:
-    """Read the deletion-protection flag (#123). The SET door shipped a year of writes with NO read:
-    an operator could not arm, disarm-check, or audit protection — they discovered it by eating a
-    409. Owner-gated like the set door (the observer of a safety is whoever might trip it), and who
-    armed it comes back as `set_by`, so a refused drop can name them."""
+async def get_table_protection(
+    id: str,  # noqa: ARG001
+    table: ResolvedTableDep,
+    database: DatabaseDep,
+) -> ProtectionResponse:
+    """Read whether a table is protected from being dropped.
+
+    Requires `can_get_protection` on the table. `set_by` names who protected it.
+    """
     canonical = fga_ids.canonical_object_id(table.segments)
     table_uuid = table.require_uuid()
     armer = await protections.armer(database, table_uuid)
@@ -1418,18 +1188,12 @@ async def table_tasks(
     database: DatabaseDep,
     uuid: TrashedUuidQuery = None,
 ) -> TableTasks:
-    """What is pending or last ran for THIS table (#75 brings §2.4): each pending trash expiry under its name, and the
-    last maintenance pass of the table the name holds now. An undrop deadline the owner cannot see is not a safety
-    feature, and a table whose maintenance keeps failing must say so to whoever reads it, since the estate's other task
-    surfaces are estate-global. Reader-gated by the router alongside describe.
+    """Read what is pending for a table and how its last maintenance went.
 
-    `expires_at` is when recovery ends (ADR 0146): past it the undrop is refused, maintenance's reconcile tick revokes
-    the table's grants, and the bytes wait for the purge. `expired` says which side of it the drop is on.
-
-    One trash entry per dropped table that held the name and that the caller may see, each with its uuid, which an
-    undrop names when there are several ([[LH-525]]). ``maintenance`` is the row maintenance keeps of its last pass
-    (`lakehouse.records.maintenance_outcomes`), its failure told by step, class and a fixed summary, never by the
-    failure's own message; a request naming a dropped table by ``?uuid=`` is about that one, and is answered none.
+    Requires `can_get_metadata` on the table. `trash` holds one entry for each dropped table of this name that the caller
+    may see, with the `uuid` an undrop takes. After its `expires_at` it cannot be restored, its grants are revoked and its
+    data is deleted. `maintenance` is the last maintenance pass of the table that holds the name now, and is left out when
+    there was none, or when `uuid` names a dropped table.
     """
     segments = parse_identifier(id)
     trashed = [trash_doors.entry(record) for record in await resolver.admitted_trash("table", segments)]
@@ -1438,11 +1202,9 @@ async def table_tasks(
 
 
 async def _last_maintenance_pass(context: AuthzContext, resolver: Resolver, database: Database, *, segments: list[str]) -> LastMaintenancePass | None:
-    """The last pass of the table ``segments`` names now, to a caller who may describe it; ``None`` otherwise.
+    """The last maintenance pass of the table that holds the name now, or `None` for a caller who may not describe it.
 
-    The router asks the door's rung on the trash a name holds when it holds any, so a table standing under the name is
-    judged here then, on its own uuid, and left out for a caller who may not describe it. A table no uuid identifies
-    holds no row maintenance keeps a pass under, so it has none.
+    When the name also has dropped tables, the request was authorized on those, so the live one is checked here.
     """
     try:
         live = await resolver.object("table", segments)
@@ -1468,86 +1230,63 @@ async def undrop_table(
     ns: NamespaceDep,
     root: NamespaceRootDep,
     settings: SettingsDep,
-    token: CurrentToken,
+    context: AuthzContextDep,
     announcer: AnnouncerDep,
     uuids: ObjectUuidsDep,
     resolver: ResolverDep,
     database: DatabaseDep,
-    uuid: TrashedUuidQuery = None,
+    uuid: TrashedUuidQuery = None,  # noqa: ARG001
 ) -> RegisterTableResponse:
-    """Recover a dropped table from the trash (#75) — re-register its still-present bytes at its old
-    id and clear the record. Owner-gated (``undrop`` maps to the drop rung: restoring an object into
-    the namespace is the same authority as removing it).
+    """Restore a dropped table under the name it had.
 
-    404 when there is no trash record — a never-trashed or already-PURGED drop is genuinely
-    unrecoverable, and saying so plainly beats a 200 that recovers nothing. 409 past the record's
-    `expires_at`: the drop is then DropTable's, its data deleted asynchronously, even while its bytes
-    stand (ADR 0146).
+    Requires `can_drop` on the dropped table. Its data, versions, grants and records come back as they were; the caller is
+    granted nothing. When several tables were dropped under the name, `uuid` says which one.
 
-    THE NAME IS FREE ONCE ITS TABLE IS DROPPED ([[LH-525]], ADR 0173 §9), so the door restores exactly the trashed table
-    its caller names: the one dropped under the name, or, when several were, the one ``?uuid=`` names (409 listing each
-    one's uuid and deadline otherwise). It restores that table's uuid, and so its grants and records. While another
-    table holds the name the undrop answers 409: two tables cannot share it, and so it does (code 14) under a namespace a
-    cascade is dropping, the name detached again. What it announces is filed before it takes the location back, so a
-    door failing after the re-registration still announces it ([[LH-576]]).
+    Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+    the first response. The key is refused with 400 for any other request.
+
+    Refused with 403, as without the permission, when neither a dropped table nor an existing one has the name, and
+    with 404 when only an existing one has it. It is refused with 409 after the recovery window ended, when several
+    tables were dropped under the name and `uuid` is not sent (the error lists them), when another table holds the
+    name, and when the namespace was replaced or is being dropped. A refused restore leaves the table in the trash.
     """
     segments = parse_identifier(id)
     canonical = fga_ids.canonical_object_id(segments)
-    # As the table doors (`catalog.api.idempotency`): a replay under the caller's key answers the first attempt and re-enters nothing.
     converge = await keyed.begin(target=canonical, takeover=announcer.landed)
     if converge.replay is not None:
         return RegisterTableResponse.model_validate(converge.replay.body)
     so = settings.storage_options()
     restoring = await _the_drop_to_restore(ns, resolver, segments=segments, canonical=canonical)
-    # `register_table` REFUSES an absolute URI ("Location must be a relative path within the root directory"), and keeps
-    # a relative one as the literal key it is given. The record keeps the URL `describe_table` answered, which
-    # percent-encodes a registered table's name, so the table re-attaches at the key that URL decodes to, under the
-    # connection's root, where its bytes are ([[LH-517]]). The absolute URL stays on the record for an operator.
+    # The record holds a percent-encoded URL, and Lance registers only a relative path, which it takes as it stands.
     location = restoring.record.location
     body = RegisterTableRequest(id=segments, location=table_objects.relative_location(location, root=root))
     named = NameResolves(segments=segments, uuid=restoring.uuid)
     restored = _marker(
         announcer,
-        token,
+        context.token,
         named,
         segments=segments,
         operation=REGISTER_TABLE,
         uuids=await uuids.table(segments, location=location, uuid=restoring.uuid),
         source_uri=location,
     )
-    restored_event = _table_event(token, named, action="table_undropped", table_uuid=restoring.uuid, name=canonical, extra={})
+    restored_event = _table_event(context.token, named, action="table_undropped", table_uuid=restoring.uuid, name=canonical, extra={})
     await converge.intend([named], RegisterTableResponse(location=body.location))
     undrop = uuid4().hex
     async with announcer.announcing(door="undrop_table", target=fga_ids.table_object(restoring.uuid), announcements=[restored, restored_event]) as filing:
-        # THE CLAIM IS THE UNDROP'S JUDGEMENT (ADR 0230 §1): one statement claims the table's row where it is still
-        # restorable, on the database's clock, so of an undrop and a release racing at the deadline exactly one finds its
-        # condition true. A claim that finds none answers what the row says now.
+        # One statement both judges and claims the row, so an undrop and the end of its window cannot both win.
         async with database.writing() as session:
             claimed = await trashing.claim_undrop(session, [restoring.uuid], by=undrop)
         if not claimed:
-            return await _answer_an_unclaimed_undrop(database, restoring, name=canonical, standing=restoring.standing)
+            return await _answer_an_unclaimed_undrop(ns, database, restoring, resolver=resolver)
         claim = _ClaimedUndrop(table=restoring.uuid, canonical=canonical, location=location, by=undrop)
-        response = await _reattach_claimed(ns, settings, database, claimed=claim, body=body)
-        await _require_no_cascade_above_the_undrop(ns, resolver, database, claimed=claim, segments=segments)
+        response = await _reattach_claimed(ns, database, claimed=claim, body=body)
+        await _require_the_undrop_admitted(ns, database, restoring.record, resolver=resolver, claimed=claim)
         await run_in_threadpool(warn_if_mixed_file_versions, location, so, table=canonical)
 
-        # NO SEED — undrop is a PURE RESTORE (owner ruling, diff2 F10 item 4b). The recoverable drop keeps the
-        # table's tuples (#75 — the owner is the one person who needs to undrop it), so the original owner's grants
-        # are live when the undrop runs; seeding the caller would only ADD whoever pressed the button as a second
-        # owner with no grant ever having been made.
-        #
-        # The deliberate trade: a table that was ALREADY ownerless before the drop stays ownerless after the
-        # undrop, rather than being papered over by granting the rescuer, a privilege escalation hiding the
-        # stranding. Surfacing stranded objects is the reconciler's job (diff2 F3.3), not this door's.
-        #
-        # THE TABLE EXISTS AGAIN, and lineage has to hear it: the drop stamped the dataset DROP, and without a
-        # CREATE fact the reconcile would skip a live governed table for good ([[LH-144]]). The same
-        # versionless marker the register door sends, at the absolute location the row kept.
+        # The grants are the ones the drop kept. Granting the caller here would make an owner nobody chose.
         await filing.send(restored)
-        # The row goes with the claim, the table being live again, and the undrop's event is owed in that transaction.
         async with database.writing() as session:
-            # A claim the catalog withdrew as lapsed left the row in the trash beside a live table: it goes all the same,
-            # unless a release took its grants meanwhile.
             if await trashing.finish_undrop(session, [restoring.uuid], by=undrop):
                 raise InternalError(
                     f"the undrop of {canonical} registered it after its claim lapsed and its grants were released; deregister it and ask its owner"
@@ -1559,7 +1298,7 @@ async def undrop_table(
 
 
 class _ClaimedUndrop(BaseModel):
-    """An undrop's claim on its table's row: the table, the name and location it is restored at, and the undrop's id."""
+    """An undrop's claim on a dropped table: its uuid, the name and location it returns to, and the undrop's own id."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -1569,69 +1308,85 @@ class _ClaimedUndrop(BaseModel):
     by: str
 
 
-async def _reattach_claimed(
-    ns: LanceNamespace, settings: Settings, database: Database, *, claimed: _ClaimedUndrop, body: RegisterTableRequest
-) -> RegisterTableResponse:
-    """Confirm the table an undrop ``claimed`` still holds its location, and register it again as ``body`` says."""
+async def _reattach_claimed(ns: LanceNamespace, database: Database, *, claimed: _ClaimedUndrop, body: RegisterTableRequest) -> RegisterTableResponse:
+    """Register a claimed table again, giving up the claim when nothing was registered.
+
+    A failure that leaves that unknown keeps the claim, which the catalog settles later.
+
+    Raises:
+        TableAlreadyExistsError: Another object took the name.
+    """
     try:
         await registering.take_the_location_back(database, location=claimed.location, canonical=claimed.canonical, record_uuid=claimed.table)
     except Exception:
-        # Nothing registered: the table stays in the trash as it was, and the claim is given up. A failure of the
-        # withdrawal leaves the claim for the catalog to settle.
         async with database.writing() as session:
             await trashing.withdraw_step(session, [claimed.table], step="undrop", by=claimed.by)
         raise
-    # A registration that fails may have landed, so its claim is left for the catalog to settle by what the name
-    # resolves to (`catalog.api.owed_steps`).
     try:
-        return await run_in_threadpool(native.call, ns, "register_table", body)
-    except TableAlreadyExistsError:
-        # The catalog settles an undrop that stopped after its registration, so a table registered here is this one.
+        registered = await run_in_threadpool(native.call, ns, "register_table", body)
+        return cast("RegisterTableResponse", registered)  # typed by the method's name
+    except TableAlreadyExistsError as taken:
+        if (await run_in_threadpool(table_claims.resolve, ns, database, parse_identifier(claimed.canonical))).uuid != claimed.table:
+            async with database.writing() as session:
+                await trashing.withdraw_step(session, [claimed.table], step="undrop", by=claimed.by)
+            raise TableAlreadyExistsError(f"cannot undrop {claimed.canonical}: another object took the name; rename or drop it first") from taken
         log.info("undrop_table_already_registered", extra={"table": claimed.canonical})
         return RegisterTableResponse(location=claimed.location)
 
 
-async def _require_no_cascade_above_the_undrop(
-    ns: LanceNamespace, resolver: Resolver, database: Database, *, claimed: _ClaimedUndrop, segments: list[str]
-) -> None:
-    """Refuse an undrop that registered its table under a namespace a cascade is dropping, as a create is refused there
-    (:func:`object_grants.require_no_cascade_above`): the name detached again and the claim given up, the table staying
-    in the trash as it was. A detach that fails leaves the claim for the catalog to settle by what the name resolves to:
-    a table it then restores stands in that namespace, whose drop its backend refuses while it does.
+async def _require_the_undrop_admitted(ns: LanceNamespace, database: Database, record: TrashRecord, *, resolver: Resolver, claimed: _ClaimedUndrop) -> None:
+    """Return a restored table to the trash when its namespace was replaced or is being dropped, or that is not known.
 
     Raises:
-        ConcurrentModificationError: A namespace above the table is being dropped.
+        ConcurrentModificationError: The namespace changed, and the table is back in the trash.
+        LeftToTheCatalogError: The namespace changed, and the table stands until the catalog settles it.
+        ServiceUnavailableError: The store or the database did not answer.
     """
     try:
-        await object_grants.require_no_cascade_above(resolver, resource="table", segments=segments)
-    except ConcurrentModificationError as fenced:
-        above = f"a namespace above table {claimed.canonical} is being dropped by a cascade; the undrop was refused"
-        try:
-            await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=segments))
-            async with database.writing() as session:
-                await trashing.withdraw_step(session, [claimed.table], step="undrop", by=claimed.by)
-        except Exception as exc:  # noqa: BLE001 — the refusal is what the caller hears; the claim left standing is the catalog's to settle
-            log.error("undrop_refused_not_undone", extra={"table": claimed.canonical, "error": f"{type(exc).__name__}: {exc}"[:300]})
-            raise ConcurrentModificationError(f"{above}, and the table stands restored until the catalog settles its claim") from fenced
-        raise ConcurrentModificationError(f"{above} and the table is back in the trash") from fenced
+        await object_grants.require_undrop_admitted(ns, resolver, record)
+    except Exception as unadmitted:
+        undone = await _undrop_undone(ns, database, claimed=claimed)
+        if not isinstance(unadmitted, ConcurrentModificationError):
+            raise
+        why = f"the undrop of table {claimed.canonical} was refused"
+        if undone:
+            raise ConcurrentModificationError(f"{why} and the table is back in the trash: {unadmitted}") from unadmitted
+        raise request_lease.LeftToTheCatalogError(f"{why}, and the table stands until the catalog settles its claim: {unadmitted}") from unadmitted
 
 
-async def _answer_an_unclaimed_undrop(database: Database, restoring: registering.DropToRestore, *, name: str, standing: str | None) -> RegisterTableResponse:
-    """What an undrop answers when its claim found the table's row not restorable, read again now.
+async def _undrop_undone(ns: LanceNamespace, database: Database, *, claimed: _ClaimedUndrop) -> bool:
+    """Return a restored table to the trash. Answers whether that worked, and never raises."""
+    try:
+        await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=parse_identifier(claimed.canonical)))
+        async with database.writing() as session:
+            await trashing.withdraw_step(session, [claimed.table], step="undrop", by=claimed.by)
+    except Exception as exc:  # noqa: BLE001 — what stopped the undrop is what the caller hears; the claim left standing is the catalog's to settle
+        log.error("undrop_refused_not_undone", extra={"table": claimed.canonical, "error": f"{type(exc).__name__}: {exc}"[:300]})
+        return False
+    return True
 
-    An undrop that stopped after it registered the table left its claim on the row, and a retry finds the table live
-    under the same uuid: it finishes that undrop and answers as it would have.
+
+async def _answer_an_unclaimed_undrop(
+    ns: LanceNamespace, database: Database, restoring: registering.DropToRestore, *, resolver: Resolver
+) -> RegisterTableResponse:
+    """Finish an undrop that an earlier request left half done, or say why the table could not be claimed.
+
+    An earlier undrop is finished only once its lease has passed, since until then its own request may still undo it.
 
     Raises:
-        TableNotFoundError: No drop keeps the table any more.
-        ConcurrentModificationError: Another request's step on the table is still owed.
-        InvalidTableStateError: Its grace period ended, or its bytes are a destroying drop's.
+        TableNotFoundError: The table is no longer in the trash.
+        ConcurrentModificationError: Another request is still working on the table, or its namespace changed.
+        InvalidTableStateError: The recovery window ended, or the drop was final.
     """
-    async with database.writing() as session:
+    name = restoring.record.id
+    async with database.reading() as session:
         record = await trash.get(session, restoring.uuid, kind="table")
-        if record is not None and record.owed_step == "undrop" and standing == restoring.uuid:
-            await trashing.settle(session, record, restored=True)
-            return RegisterTableResponse(location=record.location)
+        topmost = await trashing.topmost_of_undrop(session, record) if record is not None and record.owed_step == "undrop" else None
+    if record is not None and topmost is not None and restoring.standing == restoring.uuid:
+        await object_grants.require_undrop_admitted(ns, resolver, topmost)
+        async with database.writing() as session:
+            if await trashing.settle(session, record, restored=True):
+                return RegisterTableResponse(location=record.location)
     if record is None:
         raise TableNotFoundError(f"no recoverable drop for table: {name}. An undrop restored it, or the purge has already reclaimed its bytes.")
     if record.owed_step is not None:
@@ -1641,14 +1396,19 @@ async def _answer_an_unclaimed_undrop(database: Database, restoring: registering
 
 
 async def _the_drop_to_restore(ns: LanceNamespace, resolver: Resolver, *, segments: list[str], canonical: str) -> registering.DropToRestore:
-    """The trash record an undrop of ``segments`` restores, and the uuid it keeps, once nothing refuses restoring it."""
+    """The dropped table an undrop restores.
+
+    Raises:
+        TableNotFoundError: The trash holds no table of this name.
+        TableAlreadyExistsError: Another table holds the name.
+    """
     trashed = await resolver.admitted_trash("table", segments)
     if not trashed:
         raise TableNotFoundError(
             f"no recoverable drop for table: {canonical}. Either it was never dropped recoverably "
             "(the grace period was off), or the purge has already reclaimed its bytes."
         )
-    record = trash_doors.the_one_to_restore(trashed, kind="table", name=canonical)
+    record = trash_doors.the_one_named(trashed, kind="table", name=canonical, act="undrop")
     if record.owed_step != "undrop":
         trash_doors.require_restorable(record, name=canonical)
     standing = await resolver.table(segments, ns=ns)
@@ -1661,27 +1421,22 @@ async def _the_drop_to_restore(ns: LanceNamespace, resolver: Resolver, *, segmen
 @management_router.post("/{id}/protection", response_model_exclude_none=True)
 async def set_table_protection(
     *,
-    id: str,
+    id: str,  # noqa: ARG001
     body: SetProtectionRequest,
     table: ResolvedTableDep,
     database: DatabaseDep,
     token: CurrentToken,
     control: ControlEmitterDep,
 ) -> ProtectionResponse:
-    """Set or clear deletion protection on the table at ``id`` (#73 — the warehouse contract on the
-    rung where a drop deletes bytes). Owner-gated by the router (``protection`` maps to
-    ``can_set_protection``, a computed userset over ``owner``: whoever may destroy the table decides
-    whether destroying it needs a second thought). Its OWN relation at the drop's tier rather than
-    ``can_drop`` itself, because `#41` audits by the relation and the route suffix is not in the
-    record — sharing the name made arming the safety and destroying the table one audit line. The flag is
-    a column of the table's own row in the catalog's database (ADR 0230 §1), deliberately not schema
-    metadata — control-plane state that never creates a table version, readable even when the dataset is
-    corrupted, and unreachable from the future properties write door (#78). It is armed or cleared in one
-    transaction with its announcement, and each arm names its caller as the armer the read answers."""
+    """Protect a table from being dropped, or stop protecting it.
+
+    Requires `can_set_protection` on the table. While it is protected, dropping, deregistering or renaming it is refused
+    with 409 unless the request sends `force=true`. It can still be written to. The table gets no new version. Protecting
+    it is refused with 409 while it is being dropped or deregistered.
+    """
     canonical = fga_ids.canonical_object_id(table.segments)
     table_uuid = table.require_uuid()
-    # Named before the transaction opens, since naming reads the store; owed in the arming's transaction, so the
-    # protection and its announcement commit together or not at all (ADR 0230 §7).
+    # Built before the transaction opens, since it reads the store.
     event = await control.named(
         CatalogControlEvent(
             action="table_protected" if body.protected else "table_unprotected",
@@ -1715,38 +1470,23 @@ async def rename_table(
     root: NamespaceRootDep,
     force: RaskFlag = False,
 ) -> RenameTableResponse:
-    """Rename the table at ``id`` by moving its POINTER, and emit lineage; its grants stay on its uuid.
+    """Rename a table, or move it to another namespace of its warehouse.
 
-    Lance has no format-level rename (table rename is a namespace-layer remap, not a data-plane commit) and
-    the ``dir`` backend's ``rename_table`` answers only Unsupported, which is also off-spec — the Namespace REST spec
-    makes rename a first-class Metadata op. It is served here as what the spec describes: the destination id
-    is registered at the SOURCE's existing location and the source id is deregistered. **No data byte is
-    read, written or deleted**, so the cost is O(1) rather than the dataset's size — see
-    ``tables.rename.rename_table`` for the lance-ns V2 naming rule that makes this correct and for the one
-    shape (a V1 root-namespace table) it refuses.
+    No data is copied, so it takes the same time for any size. The table keeps its versions, its own grants and its records,
+    and after a move it inherits access from its new namespace. Within its namespace this requires `can_drop` on the table
+    and `can_create_table` on the namespace. A move requires `can_move` on the table and `can_accept_moved_table` on the
+    destination, which in a namespace with managed access take the right to grant.
 
-    Within its namespace the caller must hold ``can_drop`` on the source (the modifier's rung, gated by the router
-    ``authorize``) AND ``can_create_table`` on that namespace. The table keeps its uuid, so every record and every grant
-    kept for it stays where it is ([[LH-523]], [[LH-524]]), and a rename into ANOTHER namespace therefore takes its grants
-    along: it asks ``can_move`` on the source and ``can_accept_moved_table`` on the destination's namespace instead,
-    which under managed access need grant authority on the table and on the destination ([[LH-568]]), else a writer
-    could bring grants into a managed namespace and an owner inside one take a table, and the authority to grant on it,
-    out. Into another namespace only where it inherits from moves (``object_grants.parent_edge_mover``): its ``parent`` edge
-    in one write before the name, its ``child`` edge taken from the source with it and written on the destination once
-    the name is there, and both go back if the rename is undone. Its data directories' claims stay as they are: each
-    records the table's uuid and location, which a rename changes neither of ([[LH-575]]). One versionless ``rename_table`` DatasetEvent announces it on the new id, its standard
-    lifecycle state ``RENAME`` naming the old id as ``previousIdentifier``: one table under a new name, never a table dropped
-    and another created ([[LH-554]]), filed before the rename so a door failing after it still announces it ([[LH-576]]).
-    Source missing → 404 ``TableNotFound``; destination name taken → 409 ``TableAlreadyExists``; the location held by a
-    concurrent rename or registration → 409 ``ConcurrentModification`` (code 14, [[LH-204]])."""
-    # SAME AMPLIFIER AS create (see `catalog.api.idempotency`): a replay re-enters a door that
-    # retires the source id and re-registers the destination. OPTIONAL, because the spec defines no such header and a stock client must keep working.
+    Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+    the first response. The key is refused with 400 for any other request, another destination included.
+
+    Refused with 400 when the destination is in another warehouse, 403 when the table or the destination namespace does
+    not exist, as without the permission, and 409 when the new name is taken, while the table is protected, unless
+    `force=true`, or when another request is moving the table or dropping the destination.
+    """
     segments = parse_identifier(id)
-    body.id = reconcile_body_id(segments, body.id)  # a contradictory body id is a 400, like every {id} route
-    # Rename mints a new table identifier: ``new_namespace_id`` (else the source's own namespace) + ``new_table_name``.
+    body.id = reconcile_body_id(segments, body.id)
     new_segments = rename_destination(segments, body.new_namespace_id, body.new_table_name)
-    # The key binds the destination too: under it, a rename to another name is another operation ([[LH-576]]). A takeover
-    # is judged on the destination's name resolving to the table, recorded before the rename.
     source = fga_ids.canonical_object_id(segments)
     converge = await keyed.begin(
         target=f"{source} -> {fga_ids.canonical_object_id(new_segments)}", captured=idem.capture(source, _resolved_object(table)), takeover=announcer.landed
@@ -1754,30 +1494,13 @@ async def rename_table(
     if converge.replay is not None:
         return RenameTableResponse.model_validate(converge.replay.body)
 
-    # #73: a rename RETIRES the source id, so the source's protection gates it exactly like drop even
-    # though no byte moves: every reader and pipeline addressing the table by its id loses it. `force` rides
-    # the query string as on the sibling doors, and the protection travels with the table to its new name.
-    # Checked FIRST — before the parent/create gates — so a protected source refuses identically regardless
-    # of destination.
+    # Whoever addresses the table by its old name loses it, so protection stops a rename too.
     await hierarchy.require_table_unprotected(database, table, force=force)
-    # A rename can MINT an orphan as surely as a create, so its destination's namespace must exist. Same rule, same
-    # door — checked before the native call, so a refused rename leaves the source exactly where it was.
-    hierarchy.require_rename_within_its_warehouse(segments, new_segments)
-    await hierarchy.require_parent_exists(ns, "table", new_segments)
-    # A rename mints a name in the destination's namespace, so the caller must be one who may put a table there, asked
-    # BEFORE the (destructive, relocating) rename. (authorize already asked the source's rung.)
-    await door_gates.require_rename_destination(context, resolver=resolver, source=segments, destination=new_segments)
+    await hierarchy.require_parent_exists(ns, new_segments)
     renamed = fga_ids.table_object(table.require_uuid())
-    # A rename moves no grant ([[LH-524]]): every grant is held by the table's uuid, which the rename keeps. Into
-    # another namespace its parent and child edges move with it, and those are all it writes in OpenFGA.
     reparent = await object_grants.parent_edge_mover(context, resolver=resolver, obj=renamed, source=segments, destination=new_segments)
-    # A rename keeps the table's uuid (ADR 0173 §2): the event and the control event name the one the door resolved, and
-    # its location, which a rename keeps (`tables.rename.rename_table`). Both are filed before the rename, which landed once
-    # the destination's name resolves to the table ([[LH-576]]).
     destination_ids = await uuids.table(new_segments, uuid=table.uuid)
     named = NameResolves(segments=new_segments, uuid=table.require_uuid())
-    # Versionless: the version history moved with the pointer, and the event names none of it. The location rides it so
-    # the table's symlink is the one its earlier events named.
     moved = _marker(
         announcer, context.token, named, segments=new_segments, operation=RENAME_TABLE, uuids=destination_ids, source_uri=table.location, renamed_from=segments
     )
@@ -1802,10 +1525,9 @@ async def rename_table(
                 so=so,
                 database=database,
                 root=root,
+                force=force,
                 reparent=reparent,
-                # A cascade dropping the destination's namespace fenced it before it listed, so a name registered beneath
-                # it now is one it never drops: the rename is refused there and undone, as a create is.
-                admitted=partial(anyio.from_thread.run, partial(object_grants.require_no_cascade_above, resolver, resource="table", segments=new_segments)),
+                admitted=partial(anyio.from_thread.run, partial(_require_destination_admits, ns, resolver=resolver, segments=new_segments)),
             )
         )
         await filing.send(moved)
@@ -1815,6 +1537,17 @@ async def rename_table(
     return response
 
 
+async def _require_destination_admits(ns: LanceNamespace, *, resolver: Resolver, segments: list[str]) -> None:
+    """Refuse a rename into a namespace that was replaced since it was authorized, or is being dropped.
+
+    Asked once the new name is registered, since a drop that looked at the namespace before then would miss this one.
+
+    Raises:
+        ConcurrentModificationError: The namespace changed, or it is being dropped.
+    """
+    await object_grants.require_parent_as_authorized(ns, resolver=resolver, resource="table", segments=segments)
+
+
 @spec_router.post("/{id}/restore", response_model_exclude_none=True)
 async def restore_table(
     *,
@@ -1822,28 +1555,29 @@ async def restore_table(
     keyed: idem.KeyedDoorDep,
     body: RestoreTableRequest,
     table: DoorTableDep,
-    settings: SettingsDep,
     so: StorageOptionsDep,
     token: CurrentToken,
     emitter: LineageEmitterDep,
     uuids: ObjectUuidsDep,
 ) -> RestoreTableResponse:
-    """Restore the table at ``id`` to a prior version via ``restore_table``; emits a RESTORE_TABLE event at
-    the NEW current version (restore mints a fresh version pointing at the restored data)."""
-    # SAME AMPLIFIER AS create (see `catalog.api.idempotency`): a replay re-enters a door that
-    # REWINDS the table to an older version. OPTIONAL, because the spec defines no such header and a stock client must keep working.
+    """Return a table to an earlier version.
+
+    Requires `can_restore` on the table. This commits a new version that holds the data of the earlier one, and keeps the
+    versions between them. `branch` restores a branch, and main is left as it is.
+
+    Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+    the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
+    first attempt finished: look at the table's versions, then use a new key.
+
+    Refused with 404 when the branch or the version does not exist, and with 403 when the table does not, as without
+    the permission.
+    """
     converge = await keyed.begin(target=fga_ids.canonical_object_id(parse_identifier(id)), takeover="unknown")
     if converge.replay is not None:
         return RestoreTableResponse.model_validate(converge.replay.body)
 
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
-    # THE BRANCH IS SERVED: `tables.writes.restore` opens the ref named at the door's location, where a missing branch
-    # answers 22 and a version the branch lacks answers 11, the codes `_open_ref` mints for every other door, and
-    # restores through that handle, which commits on the ref it is on (measured on pylance 13.0.0: a branch restored
-    # to an earlier version took a new version of its own, and main kept its version).
-    # The event names the version THAT restore committed on the ref it restored, and the shared trailer reads
-    # its schema off one pinned open (best-effort: a readback failure never fails the committed restore).
     response, committed = await run_in_threadpool(
         partial(writes.restore, table, so, body, transaction_properties=lineage_deps.door_stamp(token, RESTORE_TABLE))
     )
@@ -1870,27 +1604,16 @@ def get_table_stats(
     so: StorageOptionsDep,
     body: GetTableStatsRequest | None = None,
 ) -> GetTableStatsResponse:
-    """Return storage/row statistics for the table at ``id`` via ``get_table_stats``.
+    """Read a table's row count, size, fragments and indexes.
 
-    A ``branch`` in the body is refused, and the numbers are why. Verified live
-    2026-08-31 on a table whose branch held 1 row while main held 4: this door reported
-    ``num_rows: 4`` when asked for the branch, and again for a branch that had never been created. A row count is the most quoted number a catalog
-    produces; returning main's under a branch's name is the defect class at its most quotable.
-
-    Refused rather than served because the response cannot be assembled honestly from a branch handle:
-    ``FragmentStats.lengths`` and the per-index ``status``/``size_bytes`` are not what
-    ``dataset_stats()`` reports, and inventing them to fill a required field is the same failure in
-    miniature. Serving it properly is named in the lakehouse register, row O1 (drained 2026-09-10; in git history).
+    Requires `can_get_metadata` on the table. The numbers are of main's latest version. A branch other than main is refused
+    with 406.
     """
     segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
     branch = body.branch if body else None
     req = GetTableStatsRequest(id=segments, branch=branch)
     reads.refuse_a_branch_this_door_cannot_honour(branch, door="get_table_stats")
-    # The request carries no version to pin, so the native read opens the table again after this judgement. No door
-    # changes a table's base list between the two: every commit is judged at `version/create` or `commit_stamped`,
-    # which refuse a base added, removed or repointed, and a writer's credential puts no final manifest, which every
-    # warehouse's store is probed for ([[LH-511]]). A base the second open would read unjudged is therefore one written
-    # past the store's own policy ([[LH-323]]).
+    # Refuses a table that names a location the catalog did not approve. Lance opens the table again to read it, which is
+    # safe because no commit can add such a location in between.
     table.open(so)
-    stats = table.read_natively("get_table_stats", req)
-    return stats
+    return cast("GetTableStatsResponse", table.read_natively("get_table_stats", req))  # typed by the method's name

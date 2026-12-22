@@ -1,8 +1,6 @@
-"""End-to-end catalog round-trip against a moto-mocked S3 (no object-store server needed).
+"""Tables on S3 through the catalog: create, write, read, describe, drop, undrop and register.
 
-Runs the real app + native backend + pylance data plane against an in-process
-moto S3 server, exercising the full create → insert → count → query path on fake
-Lance data. This is the deterministic, infra-free counterpart to the Docker e2e.
+S3 is a moto server. pylance reads and writes it itself, so what a drop leaves behind can be listed from the bucket.
 """
 
 import uuid
@@ -16,15 +14,17 @@ import pyarrow as pa
 import pyarrow.ipc as ipc
 import pytest
 from fastapi.testclient import TestClient
-from lance_namespace import ServiceUnavailableError
+from lance_namespace import InvalidInputError, ServiceUnavailableError
 from pydantic import SecretStr
 
+from catalog.services.tables import creation
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_path, normalise
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
+from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.integration import residue_task
 from tests.postgres_server import PostgresDatabase
@@ -42,7 +42,7 @@ def moto_endpoint(moto_url: str) -> str:
 
 
 def _client(moto_endpoint: str, monkeypatch: pytest.MonkeyPatch, **extra: str) -> Iterator[TestClient]:
-    """The catalog app against moto, with `extra` overriding/adding env before settings are read."""
+    """The catalog on moto. `extra` adds or replaces environment variables before the settings are read."""
     for key, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": f"s3://{BUCKET}",
@@ -53,7 +53,7 @@ def _client(moto_endpoint: str, monkeypatch: pytest.MonkeyPatch, **extra: str) -
         "RASK_FGA_ENABLED": "false",
         **extra,
     }.items():
-        monkeypatch.setenv(key, value)  # auto-restored on teardown -> order-independent
+        monkeypatch.setenv(key, value)
 
     from catalog.core.config import get_settings
 
@@ -72,13 +72,7 @@ def moto_client(moto_endpoint: str, monkeypatch: pytest.MonkeyPatch) -> Iterator
 
 @pytest.fixture
 def moto_client_recoverable(moto_endpoint: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    """`moto_client` with a GRACE PERIOD, so `drop` files a trash record instead of destroying.
-
-    A separate fixture rather than a flag on the shared one: `trash_grace_days` defaults to 0 in code
-    (`core/config.py`) and a grace period changes what `drop_table` MEANS for every caller, so the
-    tests asserting destructive drops must keep the default. Turning it on per-test is also how a real
-    deployment turns the feature on — the chart ships 7.
-    """
+    """`moto_client` with a trash: a dropped table can be undropped for seven days. `moto_client` destroys at once."""
     yield from _client(moto_endpoint, monkeypatch, LANCE_TRASH_GRACE_DAYS="7")
 
 
@@ -106,12 +100,7 @@ def test_catalog_roundtrip_on_moto_s3(moto_client: TestClient) -> None:
 
 
 def _create(client: TestClient, ident: str, rows: pa.Table, query: str = "") -> Any:
-    """Create a table THROUGH its parent — a table whose namespace does not exist is refused (#118).
-
-    Every test below used to post straight at the Arrow create door and get a 200, because that door
-    was the one create path with no parent guard on it. Creating the namespace first is what a real
-    caller has to do, so the tests do it too.
-    """
+    """Create a table, and its namespace first when it is missing."""
     namespace = ident.rsplit("$", 1)[0]
     made = client.post(f"/v1/namespace/{namespace}/create", json={})
     assert made.status_code in {200, 409}, made.text
@@ -119,7 +108,7 @@ def _create(client: TestClient, ident: str, rows: pa.Table, query: str = "") -> 
 
 
 def _uuid(client: TestClient, ident: str) -> str:
-    """The uuid the catalog minted for the table ([[LH-519]]), as DescribeTable answers it."""
+    """The uuid the catalog gave the table."""
     described = client.post(f"/v1/table/{ident}/describe", json={})
     assert described.status_code == 200, described.text
     properties = described.json().get("properties") or {}
@@ -127,55 +116,32 @@ def _uuid(client: TestClient, ident: str) -> str:
     return str(properties[UUID_PROPERTY])
 
 
-# --------------------------------------------------------------------------- #
-# §4: a failed owner grant must not strand the table
-# --------------------------------------------------------------------------- #
-
-
 def test_create_compensates_when_the_owner_grant_fails(moto_client: TestClient) -> None:
-    """The grant fails before the backend records the table ([[LH-588]]) → the create 5xxs AND no table stands, so the
-    client's retry starts clean instead of hitting 'already exists' on a forever-ownerless table."""
+    """No table may be left. One without an owner would refuse the retry as already existing, and nobody could drop it."""
     from lance_namespace import ServiceUnavailableError
 
     from catalog.api.authz import object_grants
 
     async def failing_seed(*_a: object, **_kw: object) -> None:
-        raise ServiceUnavailableError("fga down mid-create")  # what a real FGA outage surfaces as
+        raise ServiceUnavailableError("fga down mid-create")  # what an OpenFGA outage is raised as
 
     rows = pa.table({"id": pa.array([1], pa.int64())})
-    # The parent lands BEFORE the outage: namespace create seeds ownership too, so creating it under
-    # the patch would fail the setup rather than the behaviour under test.
+    # The namespace is made before the outage, because its create grants an owner too.
     assert moto_client.post("/v1/namespace/lance_catalog$comp/create", json={}).status_code == 200
-    with pytest.MonkeyPatch.context() as mp:  # dedicated context — never the fixture's instance
+    with pytest.MonkeyPatch.context() as mp:
         mp.setattr(object_grants, "seed_ownership", failing_seed)
         failed = moto_client.post("/v1/table/lance_catalog$comp$t/create", content=encode_arrow_stream(rows), headers=ARROW)
-    assert failed.status_code == 503, failed.text  # the grant failure surfaces (compensation ran)
-    # the compensation deleted the half-created table…
+    assert failed.status_code == 503, failed.text
     assert moto_client.post("/v1/table/lance_catalog$comp$t/describe", json={}).status_code == 404
-    # …so, with FGA "recovered", the plain retry succeeds
     retried = _create(moto_client, "lance_catalog$comp$t", rows)
     assert retried.status_code == 200, retried.text
 
 
-# --------------------------------------------------------------------------- #
-# diff2 F3: RETRY CONVERGENCE — every create door, not just the Arrow one
-#
-# The rule each test below asserts is the same one, and it is deliberately loose about WHICH way a
-# door converges: after a failed grant, attempt 2 must leave the object USABLE or leave it GONE.
-# Half-states are the defect. An object that exists natively but holds no tuples is invisible to
-# every list (per-item FGA filtering), undroppable by everyone (`can_drop: owner`, and `owner from
-# parent` cannot help because the seed writes the owner grant and the parent edge in ONE batch — so
-# with neither written there is no inheritance path for any admin either), and permanently blocks
-# its own id against the retry that would repair it.
-#
-# `seed_ownership` is patched, NOT the door's seam around it (`seed_before_write`): the
-# compensating seam is the code under test, so stubbing it would assert nothing. The patch lands on the object_grants module global,
-# which is exactly what the seam's internal call resolves.
-# --------------------------------------------------------------------------- #
-
-
 def _failing_seed_ctx(mp: pytest.MonkeyPatch) -> None:
-    """Patch the grant to fail the way a real OpenFGA outage does (503 → ServiceUnavailableError)."""
+    """Fail every grant as an OpenFGA outage does.
+
+    `seed_ownership` is patched and not `seed_before_write` around it, which cleans up after the failure and is under test.
+    """
     from lance_namespace import ServiceUnavailableError
 
     async def failing_seed(*_a: object, **_kw: object) -> None:
@@ -187,35 +153,20 @@ def _failing_seed_ctx(mp: pytest.MonkeyPatch) -> None:
 
 
 def test_declare_converges_after_a_failed_grant(moto_client: TestClient) -> None:
-    """A declared-only table holding no grant is one its declarer cannot see, drop or declare again (native
-    `TableAlreadyExists`), reserving the id against everyone. The grant goes before the declaration's row
-    ([[LH-588]]), so a failed grant leaves no row, and the retry converges."""
+    """A declared table without an owner would block its name: nobody could see it, drop it or declare it again."""
     assert moto_client.post("/v1/namespace/lance_catalog$f3d/create", json={}).status_code == 200
     with pytest.MonkeyPatch.context() as mp:
         _failing_seed_ctx(mp)
         failed = moto_client.post("/v1/table/lance_catalog$f3d$t/declare", json={})
     assert failed.status_code == 503, failed.text
-    # GONE, not stranded — so the id is free…
     assert moto_client.post("/v1/table/lance_catalog$f3d$t/describe", json={}).status_code == 404
-    # …and the plain retry converges with FGA recovered.
     assert moto_client.post("/v1/table/lance_catalog$f3d$t/declare", json={}).status_code == 200
 
 
 def test_undrop_restores_the_table_under_its_uuid_and_grants_the_undropper_nothing(moto_client_recoverable: TestClient) -> None:
-    """UNDROP IS A PURE RESTORE (owner ruling, diff2 F10 item 4b).
+    """Anna drops a table and Bob undrops it. Anna's grants were kept, and Bob must not become an owner.
 
-    A door that seeded ownership here would make whoever pressed the button an owner. A
-    recoverable drop deliberately KEEPS the table's tuples (#75 — the owner is the one person who
-    needs to undrop it), so the original owner's grants are already live by the time undrop runs: the
-    seed restored nothing and only ADDED the caller. Anna drops a table, Bob undrops it, and the
-    estate silently gained a second owner with no grant ever having been made.
-
-    The table comes back as itself, under the uuid the catalog minted for it ([[LH-519]]): the drop kept
-    its location's claim for the undrop.
-
-    Asserted at the seam rather than by reading tuples, because this suite runs with FGA off — the
-    question is whether the door REACHES for a grant at all, and a tuple assertion would be vacuous
-    here for the wrong reason.
+    OpenFGA is off here and would hold no grant either way, so the test looks for the attempt to write one.
     """
     from catalog.api.authz import object_grants
 
@@ -236,16 +187,20 @@ def test_undrop_restores_the_table_under_its_uuid_and_grants_the_undropper_nothi
     assert _uuid(moto_client_recoverable, "lance_catalog$f3u$t") == minted, "the undropped table answers another uuid"
 
 
-def test_an_undrop_that_ended_before_its_row_was_deleted_is_finished_by_its_retry(moto_client_recoverable: TestClient) -> None:
-    """An undrop that ends between its registration and its row's return to a live table's leaves the name in
-    ``__manifest`` on a row still dropped: a read through the doors is refused as of a table that changed, and maintenance
-    leaves it alone as a table the trash keeps. The retry answers 200 and returns the row, where the name it restores is
-    already taken by the table itself."""
+def test_an_undrop_that_ended_before_its_row_was_deleted_is_finished_by_its_retry(
+    moto_client_recoverable: TestClient, catalog_database: PostgresDatabase
+) -> None:
+    """The undrop stops after it gave the table its name back and before its row says so.
+
+    Reads are refused until somebody retries, once the first undrop's lease has passed. The retry must not take the
+    table's own name for one that somebody else holds.
+    """
     from catalog.services import trashing
 
     rows = pa.table({"id": pa.array([1], pa.int64())})
     assert moto_client_recoverable.post("/v1/namespace/lance_catalog$f3c/create", json={}).status_code == 200
     assert _create(moto_client_recoverable, "lance_catalog$f3c$t", rows).status_code == 200
+    table = moto_client_recoverable.post("/v1/table/lance_catalog$f3c$t/describe", json={}).json()["properties"][UUID_PROPERTY]
     assert moto_client_recoverable.post("/v1/table/lance_catalog$f3c$t/drop", json={}).status_code == 200
 
     with pytest.MonkeyPatch.context() as mp:
@@ -260,6 +215,7 @@ def test_an_undrop_that_ended_before_its_row_was_deleted_is_finished_by_its_retr
     unfinished = moto_client_recoverable.post("/v1/table/lance_catalog$f3c$t/count_rows", json={})
     assert (unfinished.status_code, unfinished.json()["title"]) == (409, "TableChangedError"), unfinished.text
 
+    seeding.age_trash(catalog_database.url, table, by=timedelta(hours=1))
     retried = moto_client_recoverable.post("/management/v1/table/lance_catalog$f3c$t/undrop", json={})
     assert retried.status_code == 200, retried.text
     assert moto_client_recoverable.get("/management/v1/table/lance_catalog$f3c$t/tasks").json() == {"trash": []}, "the row still says dropped"
@@ -267,13 +223,7 @@ def test_an_undrop_that_ended_before_its_row_was_deleted_is_finished_by_its_retr
 
 
 def test_register_undo_deregisters_and_never_deletes_the_bytes(moto_client: TestClient, moto_endpoint: str) -> None:
-    """REGISTER attaches bytes that already existed and are not ours to destroy, so its undo is
-    `deregister`, never `drop`. This is the test that would catch someone "simplifying" the four
-    undo callbacks into one shared drop: the retry must converge AND the data must survive.
-
-    The bytes are a pipeline's, written outside the catalog's doors and outside its layout: a table the catalog made
-    lives in a uuid directory, which no registration may name ([[LH-520]]). The table registered over them is a new
-    one, under a new uuid ([[LH-519]], ADR 0173 §2)."""
+    """A register that fails is undone with a deregister. A drop would delete data that was there before the call."""
     rows = pa.table({"id": pa.array([1, 2, 3], pa.int64())})
     assert moto_client.post("/v1/namespace/lance_catalog$f3r/create", json={}).status_code == 200
     relative = f"f3r-outside/{uuid.uuid4().hex[:8]}"
@@ -284,25 +234,16 @@ def test_register_undo_deregisters_and_never_deletes_the_bytes(moto_client: Test
         _failing_seed_ctx(mp)
         failed = moto_client.post("/v1/table/lance_catalog$f3r$copy/register", json={"location": relative})
     assert failed.status_code == 503, failed.text
-    # The catalog object this request made is gone…
     assert moto_client.post("/v1/table/lance_catalog$f3r$copy/describe", json={}).status_code == 404
-    # …and the retry converges…
     assert moto_client.post("/v1/table/lance_catalog$f3r$copy/register", json={"location": relative}).status_code == 200
-    # …onto bytes the undo did NOT delete: the three rows are still there.
     assert int(moto_client.post("/v1/table/lance_catalog$f3r$copy/count_rows", json={}).text) == 3
 
 
-# --------------------------------------------------------------------------- #
-# spec 0.9: describe-at-tag — resolved by the CATALOG (the native backend silently ignores `tag`)
-# --------------------------------------------------------------------------- #
-
-
 def test_describe_at_tag_resolves_via_the_catalog(moto_client: TestClient) -> None:
-    """The native dir backend at pylance 8.0.0 IGNORES a describe `tag` (probed: a nonexistent tag
-    described the LATEST version, no error) — so the catalog must resolve tag→version itself. Pins:
-    tag describes the TAGGED version, a tag naming a branch's version is refused with the code a `branch`
-    gets rather than described as main at that number, unknown tag 404s (never silently the latest),
-    tag+version 400s (spec: mutually exclusive)."""
+    """Lance's directory backend ignores the tag in a describe and answers the latest version (pylance 8).
+
+    The catalog therefore looks the tag up itself. The spec allows a tag or a version, and not both.
+    """
     rows = pa.table({"id": pa.array([1], pa.int64())})
     assert _create(moto_client, "lance_catalog$dtag$t", rows).status_code == 200
     assert (
@@ -312,10 +253,9 @@ def test_describe_at_tag_resolves_via_the_catalog(moto_client: TestClient) -> No
             headers=ARROW,
         ).status_code
         == 200
-    )  # → v2 on disk; v1 is history
+    )
     assert moto_client.post("/v1/table/lance_catalog$dtag$t/tags/create", json={"tag": "stable", "version": 1}).status_code == 200
-    # work@2 holds [1, 3] where main@2 holds [1, 2]: branch histories are numbered independently
-    # (`lance_docs/lance/guide/tags_and_branches.md` § Branches), so `keep`'s number alone names main's snapshot.
+    # Each branch counts its own versions. Version 2 of `work` holds [1, 3], and version 2 of main holds [1, 2].
     assert moto_client.post("/v1/table/lance_catalog$dtag$t/branches/create", json={"name": "work", "from_version": 1}).status_code == 200
     on_work = encode_arrow_stream(pa.table({"id": pa.array([3], pa.int64())}))
     assert moto_client.post("/v1/table/lance_catalog$dtag$t/insert?branch=work", content=on_work, headers=ARROW).status_code == 200
@@ -323,27 +263,24 @@ def test_describe_at_tag_resolves_via_the_catalog(moto_client: TestClient) -> No
 
     tagged = moto_client.post("/v1/table/lance_catalog$dtag$t/describe?load_detailed_metadata=true", json={"tag": "stable"})
     assert tagged.status_code == 200, tagged.text
-    assert tagged.json()["version"] == 1  # the TAGGED version, not the latest
+    assert tagged.json()["version"] == 1
     latest = moto_client.post("/v1/table/lance_catalog$dtag$t/describe?load_detailed_metadata=true", json={})
-    assert latest.json()["version"] == 2  # untagged describe unchanged
+    assert latest.json()["version"] == 2
 
-    # The response has no field to name a branch, so a described work@2 would read as main@2 to its caller.
+    # The answer has no field for a branch, so a caller would take version 2 of `work` for version 2 of main.
     on_branch = moto_client.post("/v1/table/lance_catalog$dtag$t/describe?load_detailed_metadata=true", json={"tag": "keep"})
     assert on_branch.status_code == 406, on_branch.text
     assert on_branch.json()["code"] == 0
     assert "tag 'keep' names version 2 of branch 'work'" in on_branch.json()["detail"]
 
     missing = moto_client.post("/v1/table/lance_catalog$dtag$t/describe", json={"tag": "nope"})
-    assert missing.status_code == 404, missing.text  # unknown tag is an ERROR, never silently latest
+    assert missing.status_code == 404, missing.text
     both = moto_client.post("/v1/table/lance_catalog$dtag$t/describe", json={"tag": "stable", "version": 2})
-    assert both.status_code == 400, both.text  # spec 0.9: tag and version are mutually exclusive
+    assert both.status_code == 400, both.text
 
 
 def test_describe_honours_a_version_pin_sent_in_the_spec_body(moto_client: TestClient) -> None:
-    """Against REAL bytes: the spec puts `version`/`tag`/`vend_credentials` in the request BODY, and this
-    route once bound them as query params only — so a generic client's pin was read, ignored, and answered
-    with the latest version. The mock-namespace tests assert what we hand the backend; this one asserts the
-    version that actually comes back off disk."""
+    """Stock clients send the version or tag in the body. Ignoring it would answer the latest version without an error."""
     rows = pa.table({"id": pa.array([1], pa.int64())})
     assert _create(moto_client, "lance_catalog$dbody$t", rows).status_code == 200
     assert (
@@ -353,24 +290,18 @@ def test_describe_honours_a_version_pin_sent_in_the_spec_body(moto_client: TestC
             headers=ARROW,
         ).status_code
         == 200
-    )  # → v2 on disk; v1 is history
+    )
     assert moto_client.post("/v1/table/lance_catalog$dbody$t/tags/create", json={"tag": "stable", "version": 1}).status_code == 200
 
     pinned = moto_client.post("/v1/table/lance_catalog$dbody$t/describe", json={"version": 1, "load_detailed_metadata": True})
     assert pinned.status_code == 200, pinned.text
-    assert pinned.json()["version"] == 1  # the PINNED version, not the latest
+    assert pinned.json()["version"] == 1
 
     tagged = moto_client.post("/v1/table/lance_catalog$dbody$t/describe", json={"tag": "stable", "load_detailed_metadata": True})
     assert tagged.status_code == 200, tagged.text
-    assert tagged.json()["version"] == 1  # a body tag resolves exactly like the query tag
-
+    assert tagged.json()["version"] == 1
     latest = moto_client.post("/v1/table/lance_catalog$dbody$t/describe", json={"load_detailed_metadata": True})
-    assert latest.json()["version"] == 2  # an unpinned body still answers latest
-
-
-# --------------------------------------------------------------------------- #
-# §4: every create door refuses a table whose namespace does not exist (#118)
-# --------------------------------------------------------------------------- #
+    assert latest.json()["version"] == 2
 
 
 @pytest.mark.parametrize(
@@ -382,21 +313,14 @@ def test_describe_honours_a_version_pin_sent_in_the_spec_body(moto_client: TestC
     ],
 )
 def test_no_create_door_admits_a_table_whose_namespace_does_not_exist(moto_client: TestClient, door: str, post: Any) -> None:
-    """Parametrized over the doors ON PURPOSE. The guard existed for three of four and the Arrow one
-    wrote real datasets into namespaces that were never created (#118) — a hole that survived because
-    the guard's tests drove the helper directly and never a door. These drive the HTTP surface, so
-    deleting the call from any single endpoint reds exactly one case.
-    """
+    """Each door checks for the namespace on its own, so each has a case."""
     refused = post(moto_client)
     assert refused.status_code == 404, f"{door} admitted a parentless table: {refused.text}"
     assert "ghostns" in refused.text, f"{door}'s refusal does not name the missing namespace"
-    # …and nothing was written: the table is not there to describe, nor listed under the ghost.
     assert moto_client.post("/v1/table/lance_catalog$ghostns$t9/describe", json={}).status_code == 404
 
 
 def test_the_rename_destination_must_have_a_real_namespace_too(moto_client: TestClient) -> None:
-    """Rename is a create at the destination — moving a table into a namespace that does not exist
-    orphans it exactly as creating it there would."""
     rows = pa.table({"id": pa.array([1], pa.int64())})
     assert _create(moto_client, "lance_catalog$rn$t", rows).status_code == 200
 
@@ -406,15 +330,8 @@ def test_the_rename_destination_must_have_a_real_namespace_too(moto_client: Test
     assert moto_client.post("/v1/table/lance_catalog$rn$t/describe", json={}).status_code == 200, "the source was lost"
 
 
-# --------------------------------------------------------------------------- #
-# A dropped table's name is free again (ADR 0173 §8)
-# --------------------------------------------------------------------------- #
-
-
 def test_a_destructive_drop_frees_the_id_for_a_new_table_under_a_new_uuid(moto_client: TestClient) -> None:
-    """A DESTRUCTIVE drop (the code default, grace=0) revokes the tuples with the table, and a create at
-    its name succeeds. The table created there is a new one, so the catalog mints it a new uuid
-    ([[LH-519]], ADR 0173 §2)."""
+    """Grants are held on the uuid, so a new table of the same name must not take over the dropped one's."""
     rows = pa.table({"id": pa.array([1], pa.int64())})
     assert _create(moto_client, "lance_catalog$nobleed$t", rows).status_code == 200
     dropped = _uuid(moto_client, "lance_catalog$nobleed$t")
@@ -424,7 +341,7 @@ def test_a_destructive_drop_frees_the_id_for_a_new_table_under_a_new_uuid(moto_c
 
 
 def _objects_under(moto_endpoint: str, key: str) -> list[str]:
-    """Every object the bucket holds under ``key/``, directory markers included."""
+    """Every object in the bucket under `key/`, directory markers included."""
     s3 = boto3.client("s3", endpoint_url=moto_endpoint, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
     pages = s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=f"{key}/")
     return [entry["Key"] for page in pages for entry in page.get("Contents", [])]
@@ -438,10 +355,20 @@ def _destroy_by_namespace_cascade(client: TestClient, namespace: str, _table: st
     return client.post(f"/v1/namespace/{namespace}/drop?purge=true", json={"behavior": "Cascade"})
 
 
+def _a_write_that_fails_before_its_manifest(table: pa.Table, uri: str, so: StorageOptions, **_writing: object) -> lance.LanceDataset:
+    """A create that fails after its data files are written.
+
+    It fails as the caller's mistake, a 400. After a server fault the catalog would hold the table until a lease has
+    passed, and the trash task would wait for that.
+    """
+    lance.fragment.write_fragments(table, uri, storage_options=so.in_clear(), data_storage_version="2.2")
+    raise InvalidInputError("a later batch does not encode")
+
+
 @pytest.mark.parametrize(
     "destroy", [pytest.param(_destroy_by_table_door, id="table-drop"), pytest.param(_destroy_by_namespace_cascade, id="namespace-cascade")]
 )
-@pytest.mark.parametrize("shape", ["nested", "non-ascii", "declared"])
+@pytest.mark.parametrize("shape", ["nested", "non-ascii", "declared", "half-written"])
 def test_a_destructive_drop_deletes_no_dataset_in_the_request_and_its_trash_task_leaves_no_byte(  # noqa: PLR0913 — the case and what it reads
     moto_client: TestClient,
     moto_endpoint: str,
@@ -449,21 +376,23 @@ def test_a_destructive_drop_deletes_no_dataset_in_the_request_and_its_trash_task
     shape: str,
     maintenance_database: Database,
     catalog_database: PostgresDatabase,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """[[LH-532]] DropTable deletes the table's data (``lance_docs/ns_catalog/spec.yaml:498``), at the key its location
-    decodes to, which is where Lance keeps it. A table registered at a nested location or under a non-ASCII name keeps
-    its bytes where the ``dir`` backend's own drop does not look (``Path::join`` percent-encodes the location); a
-    declared table holds only its reservation marker.
+    """The drop answers at once and leaves the files to a task of maintenance, which must then leave nothing behind.
 
-    No request deletes a table's bytes ([[LH-618]]): the drop answers 200 with every object of a dataset still in place
-    and, at the table's own door, the id its deletion is tracked by (``spec.yaml`` DropTableRequest), and the table's
-    trash task then leaves nothing under the location, as stored or as spelled, and no row of the table. A declared
-    table holds no data, so its marker goes with the drop."""
+    Lance's own drop would miss files at a nested location or under a name with letters outside ASCII. A declared table
+    has only a marker file, which goes with the drop. A half-written one has data files and no version.
+    """
     prefix = uuid.uuid4().hex[:8]
-    namespace = f"lance_catalog$lh532{prefix}"
+    namespace = f"lance_catalog$destroyed{prefix}"
     assert moto_client.post(f"/v1/namespace/{namespace}/create", json={}).status_code == 200
-    if shape == "declared":
+    if shape in {"declared", "half-written"}:
         made = moto_client.post(f"/v1/table/{namespace}$t/declare", json={})
+        if shape == "half-written":
+            with monkeypatch.context() as failing:
+                failing.setattr(creation, "_write_blob", _a_write_that_fails_before_its_manifest)
+                written = _create(moto_client, f"{namespace}$t", pa.table({"id": pa.array([1, 2], pa.int64())}))
+            assert written.status_code == 400, written.text
     else:
         relative = f"{prefix}-outside/held" if shape == "nested" else f"{prefix}-räksmörgås"
         options = lance_storage_options(moto_endpoint, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
@@ -482,7 +411,7 @@ def test_a_destructive_drop_deletes_no_dataset_in_the_request_and_its_trash_task
     dropped = destroy(moto_client, namespace, "t")
 
     assert dropped.status_code == 200, dropped.text
-    # The table's own door answers the id its deletion is tracked by; a declared table's marker went with the request.
+    # Only the table's own drop answers an id to follow the deletion by.
     tracked = f"{namespace}$t${table_uuid}" if shape != "declared" and destroy is _destroy_by_table_door else None
     assert (_objects_under(moto_endpoint, stored), dropped.json().get("transaction_id")) == ([] if shape == "declared" else held, tracked)
     if shape != "declared":
@@ -492,11 +421,9 @@ def test_a_destructive_drop_deletes_no_dataset_in_the_request_and_its_trash_task
 
 
 def test_a_destructive_drop_keeps_the_bytes_held_until_the_purge(moto_client: TestClient, moto_endpoint: str, catalog_database: PostgresDatabase) -> None:
-    """[[LH-532]] A destructive drop files a residue trash record before the row goes and leaves the bytes to the purge.
-    Until the purge ends it the record stands and its row keeps the location: no register adopts the bytes, and no
-    undrop restores them."""
+    """Until the files are deleted, nobody may register them as a table of their own and nobody may undrop the table."""
     prefix = uuid.uuid4().hex[:8]
-    namespace = f"lance_catalog$lh532r{prefix}"
+    namespace = f"lance_catalog$residue{prefix}"
     assert moto_client.post(f"/v1/namespace/{namespace}/create", json={}).status_code == 200
     relative = f"{prefix}-residue/held"
     options = lance_storage_options(moto_endpoint, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
@@ -522,13 +449,36 @@ def test_a_destructive_drop_keeps_the_bytes_held_until_the_purge(moto_client: Te
     assert "a destructive drop left its bytes for the purge" in undropped.json()["detail"], undropped.text
 
 
+def test_a_destructive_drop_of_a_registered_place_holding_no_dataset_is_refused_and_deletes_nothing(moto_client: TestClient, moto_endpoint: str) -> None:
+    """The caller chose the location. With no Lance versions there, the files in it may be somebody else's."""
+    prefix = uuid.uuid4().hex[:8]
+    table, relative = f"lance_catalog$foreign{prefix}$t", f"{prefix}-foreign/held"
+    assert moto_client.post(f"/v1/namespace/lance_catalog$foreign{prefix}/create", json={}).status_code == 200
+    options = lance_storage_options(moto_endpoint, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
+    rows = pa.table({"id": pa.array([1, 2], pa.int64())})
+    lance.write_dataset(rows, f"s3://{BUCKET}/{relative}", storage_options=options.in_clear(), data_storage_version="2.2", enable_stable_row_ids=True)
+    assert moto_client.post(f"/v1/table/{table}/register", json={"location": relative}).status_code == 200
+    s3 = boto3.client("s3", endpoint_url=moto_endpoint, region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+    for manifest in _objects_under(moto_endpoint, f"{relative}/_versions"):
+        s3.delete_object(Bucket=BUCKET, Key=manifest)
+    held = _objects_under(moto_endpoint, relative)
+
+    dropped = moto_client.post(f"/v1/table/{table}/drop?purge=true", json={})
+
+    assert held, "nothing was left at the location, so the drop would prove nothing"
+    assert (dropped.status_code, dropped.json().get("code")) == (409, 19), dropped.text
+    assert _objects_under(moto_endpoint, relative) == held
+    assert _uuid(moto_client, table), "the refused drop took the name"
+
+
 def test_a_trash_task_the_purge_refuses_holds_itself_for_a_wait_that_doubles(
     moto_client: TestClient, moto_endpoint: str, maintenance_database: Database, catalog_database: PostgresDatabase
 ) -> None:
-    """What a destroying drop left is deleted only by its task, so a task the purge refuses must come back: it holds
-    itself for the retry wait, doubled for each refusal counted on the row, and the bytes and the row stay. Refused
-    here by maintenance reading another bucket than the table's, a location outside what it maintains."""
-    namespace = f"lance_catalog$lh618w{uuid.uuid4().hex[:8]}"
+    """Nothing else deletes what a drop left, so a refused task must come back.
+
+    It is refused here because maintenance is set up for another bucket than the table's.
+    """
+    namespace = f"lance_catalog$waiting{uuid.uuid4().hex[:8]}"
     assert moto_client.post(f"/v1/namespace/{namespace}/create", json={}).status_code == 200
     created = moto_client.post(f"/v1/table/{namespace}$t/create", content=encode_arrow_stream(pa.table({"id": pa.array([1, 2], pa.int64())})), headers=ARROW)
     assert created.status_code == 200, created.text
@@ -547,8 +497,7 @@ def test_a_trash_task_the_purge_refuses_holds_itself_for_a_wait_that_doubles(
 
 
 def test_a_drop_whose_base_record_the_database_does_not_answer_drops_nothing_and_answers_503(moto_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A drop reads the table's base record before anything changes; a read the catalog's database does not answer drops
-    nothing and is the spec's 503."""
+    """The base record lists the other places the table may read files from. The drop reads it before it changes anything."""
     from lakehouse.records import data_directories
 
     rows = pa.table({"id": pa.array([1], pa.int64())})
@@ -567,41 +516,20 @@ def test_a_drop_whose_base_record_the_database_does_not_answer_drops_nothing_and
     assert moto_client.post(f"/v1/table/{table}/describe", json={}).status_code == 200, "a drop that could not read its base record dropped the table"
 
 
-# --------------------------------------------------------------------------- #
-# ADR 0146 — the deadline ends the recovery
-#
-# A recoverable drop is a DeregisterTable whose bytes stay for re-registration until `expires_at`; past it the table is
-# in DropTable's state, its data deleted asynchronously by the purge. So an undrop past the deadline is refused even
-# while the bytes are still on storage, and `/tasks` reports the deadline as the end of the window.
-# --------------------------------------------------------------------------- #
-
-
 def test_an_expired_drop_does_not_undrop_while_its_bytes_await_the_purge(moto_client_recoverable: TestClient, catalog_database: PostgresDatabase) -> None:
-    """Past the deadline, before the purge, the bytes are there and the undrop is refused 409 naming the deadline, and
-    the table stays dropped."""
+    """The deadline ends the time to undrop, even while the files are still there (ADR 0146)."""
     rows = pa.table({"id": pa.array([1, 2], pa.int64())})
     assert moto_client_recoverable.post("/v1/namespace/lance_catalog$exp/create", json={}).status_code == 200
     assert _create(moto_client_recoverable, "lance_catalog$exp$t", rows).status_code == 200
     dropped = _uuid(moto_client_recoverable, "lance_catalog$exp$t")
     assert moto_client_recoverable.post("/v1/table/lance_catalog$exp$t/drop", json={}).status_code == 200
 
+    live = moto_client_recoverable.get("/management/v1/table/lance_catalog$exp$t/tasks").json()["trash"]
     seeding.age_trash(catalog_database.url, dropped, by=timedelta(days=30))
-
     tasks = moto_client_recoverable.get("/management/v1/table/lance_catalog$exp$t/tasks").json()["trash"]
-    assert tasks and tasks[0]["expired"] is True
+
+    assert [(entry["uuid"], entry["expired"]) for entry in (*live, *tasks)] == [(dropped, False), (dropped, True)]
     undropped = moto_client_recoverable.post("/management/v1/table/lance_catalog$exp$t/undrop", json={})
     assert undropped.status_code == 409, undropped.text
     assert "grace period ended" in undropped.json()["detail"], undropped.text
     assert moto_client_recoverable.post("/v1/table/lance_catalog$exp$t/describe", json={}).status_code == 404
-
-
-def test_a_live_deadline_is_not_reported_as_expired(moto_client_recoverable: TestClient) -> None:
-    """The flag must distinguish 'you have a week' from 'go now', or it is noise."""
-    rows = pa.table({"id": pa.array([1], pa.int64())})
-    assert moto_client_recoverable.post("/v1/namespace/lance_catalog$live/create", json={}).status_code == 200
-    assert _create(moto_client_recoverable, "lance_catalog$live$t", rows).status_code == 200
-    assert moto_client_recoverable.post("/v1/table/lance_catalog$live$t/drop", json={}).status_code == 200
-
-    tasks = moto_client_recoverable.get("/management/v1/table/lance_catalog$live$t/tasks").json()["trash"]
-    assert tasks and tasks[0]["expired"] is False
-    assert tasks[0]["expires_at"]

@@ -1,12 +1,7 @@
-"""A model change that leaves tuples the new model does not read is followed by code, not by a step at a door: the
-estate's publisher of the model brings the store's tuples to the shape its image's model reads, once per store, and
-records that in the store ([[LH-635]]).
+"""When a new authorization model no longer reads some tuples, the catalog's boot rewrites them, once per store.
 
-Each boot is the publish path, `auth_lifespan.build_fga_client` as a `Publisher` naming the release's former lineage
-account, against the pinned OpenFGA through a gateway that counts the tuple writes it forwards and, while armed, answers
-the delete of a `governance_prober` tuple 503 as an OpenFGA that stopped answering does. A store holding the old
-relations holds the model this image carries without the record's relation and with `estate#governance_prober` put
-back, and the tuples that change left behind; a store created at this model holds none.
+The store records each migration it has had. A boot that OpenFGA stops answering part way records nothing, and the next
+one finishes the work.
 """
 
 import copy
@@ -75,7 +70,7 @@ class _Gateway:
 
 
 def _model_with_the_old_relations() -> dict[str, Any]:
-    """This image's model without the record's relation and with ``estate#governance_prober`` put back."""
+    """This image's model without the relation migrations are recorded under, and with `estate#governance_prober` put back."""
     model = copy.deepcopy(model_document())
     model.pop("id", None)
     model["type_definitions"] = [definition for definition in model["type_definitions"] if definition["type"] != "tuple_migration"]
@@ -88,7 +83,7 @@ def _model_with_the_old_relations() -> dict[str, Any]:
 
 
 def _store(api: str, held: set[tuple[str, str, str]] | None) -> str:
-    """A store of the test's own: at the model with the old relations holding ``held``, or, for ``None``, created empty."""
+    """A store of the test's own: at the model with the old relations holding `held`, or, for `None`, created empty."""
     store = httpx.post(f"{api}/stores", json={"name": f"estate-{uuid.uuid4().hex}"}, timeout=10).json()["id"]
     if held is not None:
         model = httpx.post(f"{api}/stores/{store}/authorization-models", json=_model_with_the_old_relations(), timeout=10).json()["authorization_model_id"]
@@ -113,7 +108,7 @@ def _root(api: str, store: str) -> tuple[frozenset[str], set[tuple[str, str, str
 
 
 async def _booted(settings: _ServiceSettings, threads: ThreadSet, lineage: str | None) -> bool:
-    """Whether the catalog's publish path, naming ``lineage`` as the former lineage account, built its client; a boot
+    """Whether the catalog's publish path, naming `lineage` as the former lineage account, built its client; a boot
     OpenFGA stopped answering ends unbuilt."""
     publisher = Publisher(store_work=nullcontext, lineage_account=lineage)
     try:

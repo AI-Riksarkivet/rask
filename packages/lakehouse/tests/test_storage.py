@@ -1,3 +1,4 @@
+import logging
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +14,7 @@ from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.errors import StoreUnansweredError
 from lakehouse.storage.options import StorageOptions
 from lakehouse.storage.outage import reads_as_store_outage
-from lakehouse.storage.stored_objects import delete_objects, list_under
+from lakehouse.storage.stored_objects import FILE_AUDIT_LOGGER, delete_objects, list_under
 from lakehouse.storage.uri import s3_object, split_s3_uri
 
 
@@ -36,7 +37,7 @@ def test_s3_object_joins_a_key_beneath_a_location() -> None:
 )
 @mock_aws
 def test_a_listing_names_every_object_beneath_its_location(location: str, listed: list[str]) -> None:
-    """A warehouse's root is its bucket: ``s3://bkt`` names every object in it, where a key names what lies beneath it."""
+    """A warehouse's root is its bucket, so `s3://bkt` must name every object in it."""
     client = boto3.client("s3", region_name="us-east-1")
     client.create_bucket(Bucket="bkt")
     for key in ("top", "table/data/0.lance"):
@@ -51,8 +52,8 @@ _PER_KEY_ERRORS: Final = frozendict({b"busy": b"SlowDown", b"denied": b"AccessDe
 
 
 class _FailingStore(BaseHTTPRequestHandler):
-    """A store that answers a listing 503, and a batch delete with a per-key error for the key ``busy`` (``SlowDown``)
-    and for the key ``denied`` (``AccessDenied``)."""
+    """A store that answers a listing 503, and a batch delete with a per-key error for the key `busy` (`SlowDown`)
+    and for the key `denied` (`AccessDenied`)."""
 
     protocol_version = "HTTP/1.1"
 
@@ -104,9 +105,17 @@ def test_a_listing_the_store_does_not_answer_raises_its_own_error_chained(failin
         pytest.param("denied", False, id="a-key-the-store-refused"),
     ],
 )
-def test_a_batch_delete_reads_as_an_outage_only_for_a_key_the_store_did_not_get_to(failing_store: StorageOptions, key: str, outage: bool) -> None:
-    """A per-key error in a DeleteObjects answer is no client exception, so the delete's own error says which it is."""
+def test_a_batch_delete_reads_as_an_outage_only_for_a_key_the_store_did_not_get_to(
+    failing_store: StorageOptions, caplog: pytest.LogCaptureFixture, key: str, outage: bool
+) -> None:
+    """S3 answers a batch delete 200 and lists each key's error in the body, so the client raises nothing itself.
+
+    The file audit log names only the key that went.
+    """
+    caplog.set_level(logging.INFO, logger=FILE_AUDIT_LOGGER)
+
     with pytest.raises(OSError) as caught:
         delete_objects("s3://bucket/table", failing_store, ["bucket/idle", f"bucket/{key}"])
 
-    assert reads_as_store_outage(caught.value) is outage
+    logged = [record.__dict__["file_audit.path"] for record in caplog.records if record.name == FILE_AUDIT_LOGGER]
+    assert (reads_as_store_outage(caught.value), logged) == (outage, ["bucket/idle"])

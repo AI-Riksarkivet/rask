@@ -1,15 +1,8 @@
-"""[[LH-437]] A table's base holding an IAM wildcard is vended around, and never fails the vend.
+"""A table's base whose path holds an IAM wildcard is vended around, and never fails the vend.
 
-A table's bases come off its manifest, which its writer chose, and the register door admits a base inside the
-table's own root, or one directory beneath an approved data base, on its location alone. ``*`` is a wildcard in the
-session policy a credential is scoped by, with no escape, so no statement can name such a base without widening it.
-A base inside the table's own root needs none: the table's own statements already reach it, so the vend is direct
-and the policy says nothing of the base. A directory beneath the approved base is reachable only with the catalog's
-own credential, so both vending doors answer as they do for any base the policy cannot address: server-mediated.
-
-Driven through the real register, credentials and describe doors on the two-store estate
-(``conftest.two_store_catalog``), whose lifespan builds the deployed ``WebIdentityVendor``; only its token exchange
-is replaced, keeping the policy it would send.
+`*` has no escape in a session policy, so no statement can name such a base without widening it. A base inside the table's
+own root needs no statement, so the vend is direct. One beneath an approved data base is reachable only with the catalog's
+own credential, so the answer is server-mediated.
 """
 
 import json

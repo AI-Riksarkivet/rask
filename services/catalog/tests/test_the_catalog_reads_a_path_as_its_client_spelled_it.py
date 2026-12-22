@@ -1,9 +1,6 @@
-"""The catalog reads a request's path as its client spelled it: a name spelled as pylance's Rust client spells it (a space
-as a bare `+`, a `+` as `%2B`) reaches routing as the name, and the same path under the public prefix reaches it
-unchanged ([[LH-526]]).
+"""A name in a request's path reaches routing as the name, however its client spelled it.
 
-Driven at the layer's ASGI entry, as the server hands it a request: ``raw_path`` as sent, ``path`` decoded as uvicorn
-decodes it.
+pylance's Rust client sends a space as a bare `+` and a `+` as `%2B`, which uvicorn's own decoding reads otherwise.
 """
 
 import asyncio
@@ -20,15 +17,15 @@ from tests.catalog_settings import catalog_settings
 
 PREFIX = "/api/catalog"
 
-#: Names a client may send: any text holding no `$` (the delimiter), `/` or control character, drawn half from the
-#: characters the client and the server spell differently (a space, `+`, `%`).
+#: Names a client may send. Half the characters are the ones client and server spell differently, which a draw from the
+#: whole of Unicode would rarely hold.
 names = st.text(
     st.one_of(st.sampled_from(" +%a"), st.characters(codec="utf-8", exclude_categories=["Cc", "Cs"], exclude_characters="$/")), min_size=1, max_size=20
 )
 
 
 def _routed_path(raw: str, prefix: str) -> str:
-    """The path the layer beneath the reader routes on, for a request whose client sent ``raw``."""
+    """The path routing sees for a request whose client sent `raw`."""
     app = Starlette()
     app.state.settings = catalog_settings(public_path_prefix=prefix)
     seen: list[str] = []

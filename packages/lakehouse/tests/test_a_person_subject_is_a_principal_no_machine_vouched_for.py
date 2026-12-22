@@ -1,10 +1,6 @@
-"""A person subject is a principal no machine identity vouched for, and no other value is one ([[LH-063]], ADR 0181).
+"""A value can address a person only when it is a principal no machine identity vouched for.
 
-`lakehouse.governed.subjects.is_person_subject` is the ONE rule deciding whether a value can address a person.
-`rask_lance.originator` and a control event's `extra.subject` are addresses a notifier tells, and the lakehouse's
-run-event builders and the door that accepts the claim ask the same rule before they stamp one, so a value one side
-lets through and the other drops is a silent miss. A value that is not one person's subject is not a weaker address: it
-addresses a role, a team or `*`, which no one reads.
+Events carry such subjects for a notifier to tell; one that names a role, a team or a service reaches nobody.
 """
 
 import pytest
@@ -13,10 +9,7 @@ from lakehouse.governed.principal import Principal
 from lakehouse.governed.subjects import is_person_subject
 
 
-# NO WORKLOAD NAME is asserted here, deliberately: the platform is forbidden to know about one, so a
-# denylist entry for a modality would be the defect rather than the fix. These are a name no identity provider vouches
-# for (a role, a team or a stage author spells the same way), a service account's and a Dex client's principals, and an
-# FGA user id in place of a subject ([[LH-063]], ADR 0181: a person is a principal no machine identity vouched for).
+# A name no identity provider vouches for, a service account, a Dex client, and an FGA user id in place of a subject.
 _NOT_ADDRESSES = [
     "data_eng",
     "kubernetes~system:serviceaccount:default:rask-sa-catalog",
@@ -38,7 +31,6 @@ def test_a_persons_subject_passes(value: str) -> None:
 
 @pytest.mark.parametrize("subject", [pytest.param("", id="empty"), pytest.param("   ", id="only-spaces"), pytest.param("a\x00b", id="a-control-character")])
 def test_a_subject_that_names_nobody_is_no_principal(subject: str) -> None:
-    """A principal is the key of every grant, so a subject no person could be told apart by is refused where the
-    principal is built, whichever issuer vouched for it."""
+    """Every grant is keyed by a principal, so a subject that tells nobody apart is refused whichever issuer vouched for it."""
     with pytest.raises(ValueError, match="a principal's subject"):
         Principal(idp_id="corp", subject=subject)

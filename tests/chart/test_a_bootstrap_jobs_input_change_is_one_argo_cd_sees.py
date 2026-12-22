@@ -1,9 +1,7 @@
-"""A changed input of a bootstrap Job changes an object Argo CD compares, so the next sync runs the Job again ([[XC-164]]).
+"""A changed input of a bootstrap Job changes an object Argo CD compares, so the next sync runs the Job again.
 
-Argo CD leaves its hooks out of the state it compares (gitops-engine `pkg/sync/reconcile.go` `splitHooks`, read at v3.5.7),
-and every bootstrap Job is a hook there (`lance.reconciledJob`). A value that changed only a Job, the streams' max age or a
-store policy, would leave the Application Synced, and no auto-sync would run the Job that applies it.
-`<release>-bootstrap-inputs` is a plain ConfigMap holding, per bootstrap template, a digest of its Jobs' specs.
+Argo CD leaves hooks, which every bootstrap Job is, out of the state it compares: a value that changed only a Job would
+leave the Application Synced and never be applied. `<release>-bootstrap-inputs` is a ConfigMap of each template's digest.
 """
 
 from tests.chart.chart_render import DEFAULT_ARGS, by_source

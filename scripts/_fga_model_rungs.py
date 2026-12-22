@@ -1,9 +1,4 @@
-"""Flatten an OpenFGA authorization model to one `type#relation` per rung, sorted.
-
-ONE implementation for both sides of `fga-store-check.sh`'s report (`_fga_store_check.py`): the repo's
-`model.json` and the model read off the running store. Two flatteners would be a fourth and fifth copy
-of the thing that check exists to catch, and the estate has already paid for that class of drift once.
-"""
+"""An OpenFGA authorization model as one sorted `type#relation` line per relation."""
 
 from typing import Any
 

@@ -1,5 +1,5 @@
-// Package operator holds the rask operator's generate step: everything below is written from the code's markers, so the
-// resource definitions, the Role and the deep copies cannot drift from the types and the reconcilers.
+// Package operator holds the generate step that writes the deep copies, the resource definitions and the Role from the
+// code's markers.
 package operator
 
 //go:generate go tool controller-gen object paths=./api/...

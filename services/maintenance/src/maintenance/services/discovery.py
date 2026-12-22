@@ -1,7 +1,7 @@
-"""Where the estate's Lance datasets are: a bounded walk of one bucket, and the prefixes it could not reach.
+"""Walks a bucket for its Lance datasets, to a bounded depth, and names the prefixes it did not reach.
 
-Pure list-logic over a pyarrow filesystem: the drift report's storage walk (``reconcile.py``) lists each bucket's
-datasets with it.
+Control prefixes (`CONTROL_PREFIXES`) are never entered: no governed dataset lives under one, and a walk stopped inside
+one would report a gap that blocks the purge for good.
 """
 
 import pyarrow.fs as pafs
@@ -11,57 +11,18 @@ from lakehouse.records.control_prefixes import CONTROL_PREFIXES
 
 
 class Discovery(BaseModel):
-    """What one bucket's walk found — AND what it did not reach.
-
-    ``truncated`` keeps the depth bound from being silent: a dataset nested deeper than ``max_depth`` is
-    never seen by the walk, and a report over the datasets the walk happened to reach would be the "0 that means we
-    did not look" the drift report forbids. A
-    prefix the walk stopped at is DATA the caller must dispose of — the reconciler files an
-    ``IncompleteScan``.
-    """
+    """What one bucket's walk found, and what it did not reach."""
 
     uris: list[str] = []
-    #: Prefixes the walk stopped at because it hit ``max_depth`` — each may hide any number of datasets.
+    #: Prefixes at the depth limit that may still hold datasets below them. The caller must report each as unscanned.
     truncated: list[str] = []
 
 
-#: Control-plane bookkeeping the walk never enters. No dataset is ever written under one, so descending
-#: costs S3 round-trips on the hot discovery path and, worse, MANUFACTURES coverage gaps: a subtree the
-#: walk stops inside becomes an `IncompleteScan`, which blocks `purge.report_is_clean` for a gap that
-#: cannot be filled. Measured 2026-09-08: 10 of the primary bucket's 59 truncated prefixes were under one
-#: control prefix the walk did not then skip.
-#: `_staging` is where a DISTRIBUTED write lands its output before the one merge that converges it
-#: into the tier (LH-007). It is a real Lance dataset while it
-#: exists, so without this it would be discovered, maintained and counted among the estate's governed
-#: tables. Once the destination exists the set is already unreachable — the walk descends a dataset
-#: root's children only into `tree/` — but on the run that CREATES the destination the parent is still a
-#: plain directory, and a crash inside that window leaves the set findable. One underscore, so the
-#: `__`-prefix rule above does not cover it.
-#: The set is the estate's one list (:data:`lakehouse.records.control_prefixes.CONTROL_PREFIXES`), which the
-#: catalog's destructive drop and the purge refuse a location crossing.
-
-
 def _may_hide_a_dataset(fs: pafs.FileSystem, path: str) -> bool:
-    """Could a Lance dataset exist somewhere below ``path``? One listing, and it answers by EVIDENCE.
+    """Whether a dataset could lie below `path`: true if it holds a directory, or cannot be listed.
 
-    A dataset IS a directory with a ``_versions/`` child (`objectfs.is_lance_dataset_root`, the
-    estate's one definition of the marker), so a directory whose children are all FILES cannot hide
-    one at any depth. Saying otherwise is inventing a coverage gap — and an invented gap is not
-    cosmetic: `purge.report_is_clean` blocks on any `IncompleteScan`, so a prefix that will never hold
-    a dataset blocks reclamation exactly as hard as a manifest nobody could read, and blocks it
-    forever because nothing about that prefix will ever change.
-
-    Measured on the deployed estate 2026-09-10: 64 of 64 `incomplete` units were `depth limit
-    reached`, the majority `s3://lance-catalog/models/<model>/<hash>` — model artefacts, which are
-    files. Walking `models/` to depth 8 finds 0 datasets (recorded in
-    `test_the_bucket_walk_does_not_invent_coverage_gaps.py`'s header), so raising the bound buys
-    nothing and this buys all of it.
-
-    ERRS TOWARD REPORTING. An unreadable or vanished prefix returns True — the walk genuinely does not
-    know, and trading a false gap for a false CLEAN is strictly worse: the first blocks a purge, the
-    second lets one run over ground nobody scanned. That is also why this asks the cheap question
-    (are there directories) rather than recursing to look for a marker: one listing per truncated
-    prefix, at the bound only, against a scan whose dominant cost is opening every dataset it found.
+    A dataset is a directory with a `_versions/` child, so a directory holding only files hides none. An unreadable path
+    counts as a gap, since calling it clean could let a purge run over ground nobody scanned.
     """
     try:
         children = fs.get_file_info(pafs.FileSelector(path, recursive=False, allow_not_found=True))
@@ -71,33 +32,23 @@ def _may_hide_a_dataset(fs: pafs.FileSystem, path: str) -> bool:
 
 
 def _is_a_prefix_of_an_existing_bucket(fs: pafs.FileSystem, root: str) -> bool:
-    """Whether ``root`` is a key prefix inside an existing bucket, which S3 lists as absent until an object lands under it.
+    """Whether `root` is a key prefix inside a bucket that exists. Raises when the store does not answer.
 
-    A bucket is the store's own container and exists by itself; a key prefix exists only while some object sits under it.
-    pyarrow reads an empty listing of a prefix as an absent path (measured on pyarrow 25.0.0 against moto: one
-    ListObjectsV2, then `Path does not exist`), so a configured data base no table has written to yet reads exactly as an
-    unreachable one. The bucket's own answer is what says the prefix is merely empty. A probe that fails raises, so a
-    store that will not answer is reported rather than certified.
+    pyarrow reports a prefix no object sits under as absent, as it does an unreachable one, so the bucket is asked.
     """
     bucket, _, prefix = root.partition("/")
-    return isinstance(fs, pafs.S3FileSystem) and bool(prefix) and fs.get_file_info(bucket).type == pafs.FileType.Directory
+    if not prefix or fs.type_name != "s3":
+        return False
+    return bool(fs.get_file_info(bucket).type == pafs.FileType.Directory)
 
 
 def discover_datasets(fs: pafs.FileSystem, bucket: str, *, max_depth: int = 3) -> Discovery:
-    """Lance datasets under ``bucket`` — a directory IS a dataset iff it has a ``_versions/`` child
-    (the Lance table-layout marker); any other directory is a namespace prefix and is recursed into
-    (bounded by ``max_depth``). Nothing inside a dataset is walked, its branches included: a branch is part of its
-    table, whose pass lists its branches through Lance's own ``branches.list()`` and maintains each
-    (``table_pass._datasets_of``), and the drift report judges a table by its root. Skips ``__`` bookkeeping dirs (the
-    namespace index ``__manifest``) and the estate's own segments (``control_prefixes.CONTROL_PREFIXES``) — no dataset
-    ever lives under them, and probing them is wasted S3 round-trips on the hot discovery path.
+    """The Lance datasets under `bucket`: each directory with a `_versions/` child, down to `max_depth` levels.
 
-    The catalog lays top-level tables out as ``<uuid>_<table_id>/``, but a registered table's dataset
-    may sit below a prefix of the writer's choosing (``pipeline/bronze``, ``pipeline/silver`` …) — without
-    the marker probe a walk would report the ``pipeline/`` prefix as a failed dataset AND never
-    reach the real ones under it.
+    A dataset's own directories are not walked, so its branches are not listed.
 
-    Returns a :class:`Discovery`, not a bare list, so the depth cut-off cannot be dropped on the floor.
+    Raises:
+        FileNotFoundError: The bucket does not exist. It is never reported as empty.
     """
     found = Discovery()
 
@@ -105,14 +56,8 @@ def discover_datasets(fs: pafs.FileSystem, bucket: str, *, max_depth: int = 3) -
         try:
             entries = fs.get_file_info(pafs.FileSelector(prefix, recursive=False))
         except FileNotFoundError:
-            # A prefix named by one listing can be gone before the walk descends into it — the estate
-            # writes and reclaims continuously, and BOTH callers catch per BUCKET, so a raise here would
-            # cost a whole bucket its maintenance for the tick over one vanished sub-prefix.
-            #
-            # ONLY below the root, or at a root that is a prefix of a bucket that exists. A bucket that does
-            # not exist must stay distinguishable from an empty one: both callers rely on that raise to report
-            # the bucket rather than certify it as clean, and swallowing it here would be the "0 that means we
-            # did not look" this module forbids.
+            # Below the root, a prefix can be deleted between its listing and this one, and that must not cost the bucket
+            # its whole walk. At the root, only a prefix nothing has been written under yet is empty.
             if depth == 1 and not _is_a_prefix_of_an_existing_bucket(fs, prefix):
                 raise
             return
@@ -128,8 +73,6 @@ def discover_datasets(fs: pafs.FileSystem, bucket: str, *, max_depth: int = 3) -
             elif depth < max_depth:
                 _walk(info.path, depth + 1)
             elif _may_hide_a_dataset(fs, info.path):
-                # Not a dataset, out of depth, and it CONTAINS DIRECTORIES — so something below may be
-                # one and the walk cannot say. Record the prefix rather than returning silently.
                 found.truncated.append(f"s3://{info.path}")
 
     _walk(bucket, 1)

@@ -1,59 +1,11 @@
-"""Which commit a table's ref takes next once a commit has lost its race to other writers ([[LH-259]], ADR 0186).
+"""The turn that lets a commit which lost its race to other writers land next (ADR 0186).
 
-THE CATALOG FINALIZES EXACTLY THE VERSION A COMMIT FOLLOWS. Under managed versioning every version of a table is a
-put-if-not-exists of the version after the one its writer planned or staged on (``lance_docs/ns_catalog/spec.yaml``
-CreateTableVersion), so a writer that commits more often than another plans and finalizes wins every version, and the
-slower one plans again until its attempts run out. Measured against a real ``dir`` root with the catalog's ``/insert``
-appending in a tight loop: all ten plans of a ``cast(NULL)`` add lost in 6 of 6 rounds, an update and a delete answered
-409 after ten, and a stock writer committing through ``version/create`` landed 0 appends beside 639. A schema change is
-the sharpest case, since Lance cannot rebase a ``Merge`` over an Append (``lance_docs/lance/format/table/transaction.md``
-§ Merge Compatibility) and answers it by making schema changes while no other write happens
-(``lance_docs/lance/guide/data_evolution.md``).
+Each commit must follow the version it was planned on, so a slow writer can lose to faster ones until its attempts run out.
+A commit that loses takes the turn of its ref, or is handed it, and the other writers wait. A writer that waits
+`HOLD` in all goes on without a turn, and a turn lapses after `HOLD`, so a holder that died stalls the ref no longer.
 
-A TURN IS ONE REF'S, FOR ONE COMMIT. A catalog door's commit that lost its race takes the turn of the ref it commits on
-and holds it for its remaining attempts (:meth:`TableTurns.held`); a stock writer that lost its race is handed the ref's
-turn (:meth:`TableTurns.hand`) under its verified caller and its transaction's uuid, which pylance keeps when it stages the
-commit again on the version that won (measured on pylance 13.0.0), so its retry finalizes next. Every other finalize of
-that ref waits while a turn is held (:meth:`TableTurns.wait`), so the holder meets only the writers already past their
-wait. A writer waits rather than being refused: measured on pylance 13.0.0, a stock writer whose finalize answered 409 with
-no version at its target failed its commit as of unknown outcome.
-
-A HANDED TURN HOLDS THE CATALOG'S OWN WRITERS, NOT A STOCK WRITER'S PEERS. The catalog's doors and its ``/insert`` commit
-in-process, far faster than a stock writer's round trip, so they wait out a turn handed to one; other stock writers race it
-as Lance's own backoff spreads them (:meth:`TableTurns.wait_doors_in_loop`). Measured 2026-10-31 with 16 stock writers on
-one table at the estate's round trip: waiting on each other's handed turns they landed 4 of 32 appends, racing them 10 of
-32, as many as with no turn. A handed turn that lapses unused simply lapses, and nothing is held against the identity of
-its writer, which a pipeline's workers share.
-
-A TURN IS ONE ROW of ``rask.commit_turns`` (revision 0040, ADR 0230 §4), keyed by the table's uuid (ADR 0173 §8) and the
-ref, under the table's row in ``rask.governed_objects``, so the table's ending deletes its turns. The database picks the
-winner: a take is one upsert that overwrites only a turn lapsed on the database's clock (``clock_timestamp()``), so of
-two takers at once the second finds the first's turn live, and a lapsed turn is overwritten by the next take rather than
-swept. A turn lapses at the hold its take named, so a holder that crashed, or a writer that never retried, stalls the
-ref's writers for at most that long; and a waiter waits :data:`HOLD` at most in all, however many commits take the turn
-one after another, then races as it would with no turn.
-
-A REF'S WAITERS IN ONE PROCESS SHARE ONE WATCH of its row (:class:`_Watch`), on the loop the catalog's pool runs on: the
-first waiter starts it, it reads the row in a short read-only transaction of its own and sleeps between reads, 20 ms at
-first doubling to 250 ms and never past the turn's own end, and every waiter of the ref is answered by the same reads, so
-a waiter costs the same however many wait and holds no pooled connection while it sleeps. Read per waiter, the reads and
-the catalog's CPU grew with the waiters: measured on the estate 2026-10-31, with the turn kept as a record on the object
-store, 53 writers waiting on one held turn pegged the
-catalog's 1-CPU limit, and a describe of another table slowed from 0.07 s to 1-2 s. The process's own take, hand and
-release wake the watch at once; another replica's are seen at its next read. A waiter takes an answer read after it
-joined, or one begun at most :data:`_SHARED_READ_SECONDS` before; one that joins after the process's own last write of the
-turn takes none begun before that write, while a waiter already joined at the write may take the read then in flight,
-begun before it. Only waiting takes the watch's answers: whether the row keeps a writer's own turn, which decides its release, is
-read from the database once the wait ends, and a take is its upsert.
-
-A WAITER HOLDS NO REQUEST THREAD WHERE IT CAN AVOID IT. A door that awaits :meth:`TableTurns.wait_in_loop` holds none while
-it waits. One that waits from a thread (:meth:`TableTurns.wait`) parks its thread on the pool's loop in one of
-:data:`catalog.core.config.COMMIT_TURN_THREAD_WAITERS` seats of that pool, and a thread that finds every seat taken reads the row once and is refused
-when the turn is held, as a bulkhead refuses.
-
-A database that does not answer refuses the commit before it lands (``ServiceUnavailableError``, 503 code 17); a release
-never raises, and a turn it cannot end lapses. Every method of :class:`TableTurns` but the two ``*_in_loop`` waits is
-BLOCKING IO; callers threadpool it.
+A turn is a row of `rask.commit_turns`, judged on the database's clock. All waiters of a ref in one process share one
+reader of its row, because a reader each took the whole CPU limit at some fifty waiters.
 """
 
 import asyncio
@@ -98,86 +50,79 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-#: How long a turn is held: a catalog door's commit holds it for its remaining attempts and releases it at the end, and a
-#: stock writer is handed it for its retries. Lance's own commit retries give up after 30 s (``DEFAULT_COMMIT_RETRY_TIMEOUT``,
-#: ``rust/lance/src/io/commit.rs:88`` at v13.0.0), and each follows its conflict by a random 0 to 3 slots of 1.1 times the
-#: first attempt's duration, then 0 to 7 (``SlotBackoff``, ``rust/lance-core/src/utils/backoff.rs``), so only this budget
-#: covers every retry a writer makes: measured on the estate 2026-10-31, a stock writer's retries came 6.2, 6.7 and 11.7 s
-#: after its 409s, and a turn held 5 s lapsed before each.
+#: How long a turn is held. A client's Lance retries its commit for 30 s (`DEFAULT_COMMIT_RETRY_TIMEOUT`, Lance 13.0.0), and
+#: its retries can come more than ten seconds after the 409, so a shorter turn would lapse before them.
 HOLD: Final = timedelta(seconds=30)
 
-#: Each pool's seats a thread waits for a turn in (:data:`catalog.core.config.COMMIT_TURN_THREAD_WAITERS`, which the
-#: catalog's settings and the chart keep below the request threads): a catalog's start opens its pool, so its seats are
-#: that start's and end with it.
+#: For each pool, the seats that bound how many threads wait for a turn at once.
 _THREAD_WAITER_SEATS: Final[weakref.WeakKeyDictionary[Database, threading.BoundedSemaphore]] = weakref.WeakKeyDictionary()
 _SEATS_MADE: Final = threading.Lock()
 
 
 def _seats(database: Database) -> threading.BoundedSemaphore:
-    """The seats ``database``'s threads wait for a turn in, made on first use."""
+    """The seats of `database`, made on first use."""
     with _SEATS_MADE:
         if (seats := _THREAD_WAITER_SEATS.get(database)) is None:
             seats = _THREAD_WAITER_SEATS[database] = threading.BoundedSemaphore(COMMIT_TURN_THREAD_WAITERS)
         return seats
 
 
-#: How long a ref's watch sleeps between two reads of its row (:func:`backoff`): 20 ms at first, so a turn of one quick
-#: commit hands over at once, doubling to 250 ms, so a watch waiting out a whole hold reads the row about 130 times
-#: rather than 1,500.
+#: How long a watch sleeps between two reads: the first sleep, and the longest that doubling reaches.
 _POLL_SECONDS: Final = 0.02
 _POLL_CAP_SECONDS: Final = 0.25
 
-#: How old a read of a ref's row a waiter joining its watch takes rather than asking for another.
+#: The oldest read a joining waiter may share.
 _SHARED_READ_SECONDS: Final = 0.1
 
-#: The most doublings :func:`backoff` makes: far past any cap a caller names, and far below a float's 2**1024.
+#: Bounds the exponent in `backoff`, since a float overflows at 2**1024.
 _MAX_DOUBLINGS: Final = 64
 
-#: The ref a table's main is kept under: Lance records main as no branch.
+#: The key of main, which Lance names by no branch.
 _MAIN: Final = ""
 
 
 def _ref_key(ref: str | None) -> str:
-    """The key a ref's row is kept under: its branch, or :data:`_MAIN` for main, which Lance records as no branch."""
     return _MAIN if ref is None else ref
 
 
-#: The server's answer to a turn whose table's row is gone.
+#: The foreign key violation of a take whose table's row is gone.
 _NO_TABLE_ROW: Final = "23503"
-#: The server's answer to a transaction it ended to break a deadlock: a take racing its table's ending.
+#: A deadlock, between a take and the ending of its table.
 _DEADLOCK: Final = "40P01"
 
 
 def backoff(attempt: int, *, first: float, cap: float) -> float:
-    """The seconds to wait before attempt ``attempt + 1`` (counted from 0): ``first``, doubled each attempt up to ``cap``,
-    with up to half of it again at random, so writers waiting on one row read or write it apart rather than in step. Any
-    attempt past the one that reaches ``cap`` waits ``cap``: the exponent is bounded, since a float overflows at 2**1024."""
-    wait = min(first * 2 ** min(attempt, _MAX_DOUBLINGS), cap)
+    """The seconds to wait after attempt number `attempt`, counted from 0.
+
+    It is `first` doubled for each attempt, at most `cap`, plus up to half as much again at random, so that writers waiting
+    on one row do not all come back at once.
+    """
+    wait = min(first * 2.0 ** min(attempt, _MAX_DOUBLINGS), cap)
     return wait + random.uniform(0, wait / 2)  # noqa: S311 — spreads racing writers, guards nothing
 
 
 class Writer(BaseModel):
-    """A stock writer a turn is handed to: its verified caller (``""`` with authentication off) and the uuid of the
-    transaction it staged, which pylance keeps when it stages the commit again (measured on pylance 13.0.0)."""
+    """A client's own Lance writer, which commits through `version/create`."""
 
     model_config = ConfigDict(frozen=True)
 
+    #: The verified caller. Empty when authentication is off.
     caller: str
+    #: The uuid of the transaction it staged. pylance keeps it when it stages the commit again (13.0.0).
     transaction: str = Validated(min_length=1)
 
     @property
     def token(self) -> str:
-        """The token its turn is held under: no other caller's commit, nor its own other commits, holds it."""
+        """The token its turn is held under. It includes the caller, so nobody else can use the turn."""
         return f"{self.caller}#{self.transaction}"
 
 
 class CommitTurnBusyError(Exception):
-    """A take found another commit still holding the turn at its deadline, a wait found every seat a thread waits in taken
-    and the turn held, or the table's row went while the take was judged."""
+    """The turn could not be had: another commit still held it, too many threads were waiting, or the table ended."""
 
 
 class CommitTurnRow(SQLModel, table=True):
-    """One ref's turn, shaped as revision 0040 creates it."""
+    """One ref's turn. It is deleted with its table's row."""
 
     __tablename__ = "commit_turns"
     __table_args__ = ({"schema": SCHEMA},)
@@ -191,19 +136,19 @@ class CommitTurnRow(SQLModel, table=True):
 
 
 class Holder(BaseModel):
-    """The commit holding a ref's turn, as one read of its row found it."""
+    """The commit holding a ref's turn, as one read found it."""
 
     model_config = ConfigDict(frozen=True)
 
     token: str
-    #: The caller a stock writer's turn was handed to; ``None`` for a catalog door's own.
+    #: The caller of the `Writer` the turn was handed to. `None` when a commit of the catalog took it.
     handed_to: str | None
-    #: The seconds the turn had left on the database's clock when it was read.
+    #: The seconds the turn had left when it was read.
     left: float
 
 
 def _holds(holder: Holder | None, mine: str | None, *, doors_only: bool) -> bool:
-    """Whether ``holder`` is a commit but the one holding ``mine`` (a catalog door's alone where ``doors_only``)."""
+    """Whether a commit other than `mine` holds the turn. With `doors_only`, a turn handed to a `Writer` does not count."""
     return holder is not None and holder.token != mine and not (doors_only and holder.handed_to is not None)
 
 
@@ -212,16 +157,16 @@ def _sqlstate(exc: sa_exc.DBAPIError) -> str | None:
 
 
 def _live(table_uuid: uuids.UUID, ref: str) -> tuple[ColumnElement[bool], ...]:
-    """The live turn of ``ref``, judged on the database's clock."""
+    """Selects the turn of `ref` unless it has lapsed."""
     return (col(CommitTurnRow.table_uuid) == table_uuid, col(CommitTurnRow.ref) == ref, col(CommitTurnRow.expires_at) > func.clock_timestamp())
 
 
 async def _take(session: AsyncSession, table_uuid: uuids.UUID, ref: str, *, token: str, handed_to: str | None, hold: timedelta) -> str | None:
-    """Take ``ref``'s turn for ``token`` unless a live turn stands, and answer the token holding it once the statement ran:
-    ``token`` when it took it or held it already, another's, or ``None`` when that turn lapsed meanwhile.
+    """Take the turn for `token` unless another commit holds it, and answer the token that holds it now.
 
-    One statement, so the database picks the winner of two takers: the upsert overwrites a turn only once it lapsed on
-    the database's clock, and a taker that waited on another's row lock judges the row that one left."""
+    `None` when the other commit's turn lapsed between the two statements. Taking is one statement, so that of two takers
+    at once only one succeeds.
+    """
     # One reading of the clock stamps both ends of the turn, so it lasts exactly `hold`.
     clock = sa_select(func.clock_timestamp().label("at")).subquery()
     proposed = sa_select(literal(table_uuid, Uuid), literal(ref, Text), literal(token, Text), literal(handed_to, Text), clock.c.at, clock.c.at + hold)
@@ -233,7 +178,7 @@ async def _take(session: AsyncSession, table_uuid: uuids.UUID, ref: str, *, toke
     ).returning(col(CommitTurnRow.token))
     try:
         if (taken := (await session.exec(statement)).first()) is not None:
-            return taken[0]
+            return str(taken[0])
     except sa_exc.DBAPIError as exc:
         if (state := _sqlstate(exc)) == _NO_TABLE_ROW:
             raise CommitTurnBusyError(f"table {table_uuid} ended, so no commit takes its turn") from exc
@@ -250,7 +195,7 @@ async def _holder(session: AsyncSession, table_uuid: uuids.UUID, ref: str) -> Ho
 
 
 async def _keeps(session: AsyncSession, table_uuid: uuids.UUID, ref: str, *, token: str) -> bool:
-    return (await session.exec(select(literal(True)).where(*_live(table_uuid, ref), col(CommitTurnRow.token) == token))).first() is not None
+    return (await session.exec(select(literal(value=True)).where(*_live(table_uuid, ref), col(CommitTurnRow.token) == token))).first() is not None
 
 
 async def _release(session: AsyncSession, table_uuid: uuids.UUID, ref: str, *, token: str) -> bool:
@@ -263,34 +208,32 @@ async def _release(session: AsyncSession, table_uuid: uuids.UUID, ref: str, *, t
 
 
 class _WaitOutlastedError(Exception):
-    """A waiter's deadline came before the read it waits for."""
+    """A waiter's deadline came first."""
 
 
 class _WatchEndedError(Exception):
-    """A ref's watch ended with waiters joined, by a fault of its own rather than of a read: each of them reads again, on
-    a watch started anew."""
+    """A watch failed by itself while it had waiters. Each of them must join a new one."""
 
 
 class _Watch:
-    """One ref's turn as this process reads it for every waiter of the ref, on the loop the pool runs on, so it takes no
-    lock: one task reads the row while the ref has waiters, and each waiter takes the reads it may (:meth:`answer`).
+    """Reads one ref's turn for all its waiters in this process, in one task that runs while there are any.
 
-    Reads are numbered from 1 as they begin, and a waiter names the first read it takes by that number, never by a time:
-    ``monotonic`` counts from the node's boot, and past 2**24 s (about 194 days) a nanosecond added to a reading leaves it
-    unchanged. A time judges only whether a joining waiter may share a read already begun."""
+    Everything here runs on the loop of the database pool, so there is no lock. Reads are numbered, and a waiter names the
+    first read it may use by its number: two times from `monotonic` can be equal, two numbers cannot.
+    """
 
     def __init__(self, turns: TableTurns, ref: str, watches: dict[tuple[uuids.UUID, str], _Watch]) -> None:
         self._turns, self._ref, self._watches = turns, ref, watches
-        #: The last answer published, the number of its read and when that read began (``monotonic``).
+        #: The last answer, the number of its read, and when that read began.
         self._answer: Holder | Exception | None = None
         self._answered_read = 0
         self._answered_at = float("-inf")
-        #: How many reads have begun, and when the one in flight began (``None`` between reads).
+        #: How many reads have begun, and when the one now running began.
         self._begun = 0
         self._reading_since: float | None = None
-        #: No waiter takes a read numbered below this: the first read begun after the process's own last write of the turn.
+        #: The first read begun after this process last wrote the turn. New waiters may use none before it.
         self._fresh_read = 1
-        #: What each waiter still joined raises once the reads have ended.
+        #: What the remaining waiters raise once the reads have ended.
         self._ended: Exception | None = None
         self._answered = asyncio.Event()
         self._poked = asyncio.Event()
@@ -302,10 +245,10 @@ class _Watch:
         return self._turns.table_uuid, self._ref
 
     def join(self) -> int:
-        """Count one more waiter, starting the reads if none runs; the number of the first read it may take."""
+        """Add a waiter, and answer the number of the first read it may use."""
         self._waiters += 1
         if self._task is None:
-            # A context of its own: the reads are no request's, and open no transaction a waiter's context holds.
+            # An empty context, so that the reads do not run inside the trace or transaction of the first waiter.
             self._task = asyncio.get_running_loop().create_task(self._run(), context=contextvars.Context())
         shared_from = monotonic() - _SHARED_READ_SECONDS
         if self._answered_read >= self._fresh_read and self._answered_at >= shared_from:
@@ -316,23 +259,22 @@ class _Watch:
         return self._begun + 1
 
     def leave(self) -> None:
-        """Count one waiter fewer; the reads end once none is left."""
+        """Remove a waiter. The reads end when none is left."""
         self._waiters -= 1
         if not self._waiters:
             self._poked.set()
 
     def wrote(self) -> None:
-        """The process wrote the ref's turn, or found it other than the watch last read it: no waiter takes a read begun
-        before now, and the row is read again at once."""
+        """Read the row again at once, because this process changed the turn. New waiters use no read begun before now."""
         self._fresh_read = self._begun + 1
         self._poked.set()
 
     async def answer(self, read: int, until: float) -> tuple[Holder | None, int]:
-        """The answer of read number ``read`` or of a later one, and that read's number.
+        """The answer of read number `read` or a later one, and that read's number.
 
         Raises:
-            _WaitOutlastedError: None came by ``until`` (``monotonic``).
-            _WatchEndedError: The reads ended by a fault of the watch's own before that read.
+            _WaitOutlastedError: None came by `until`, a time of `monotonic`.
+            _WatchEndedError: The watch failed before that read.
             ServiceUnavailableError: The catalog's database did not answer the read.
             InternalError: The database refused the read.
         """
@@ -343,7 +285,7 @@ class _Watch:
                 async with asyncio.timeout(until - monotonic()):
                     await self._answered.wait()
             except TimeoutError as outlasted:
-                # Its own deadline, told apart from a read's TimeoutError, which opening a connection can raise unmapped.
+                # A type of its own, because a read can raise `TimeoutError` too, when it opens a connection.
                 raise _WaitOutlastedError from outlasted
         if isinstance(self._answer, Exception):
             raise self._answer
@@ -355,7 +297,7 @@ class _Watch:
         answered.set()
 
     async def _run(self) -> None:
-        # Whatever ends the reads, a waiter still joined is answered: by the read's own error, or told to read again.
+        # Whatever ends the reads, the waiters must be answered, or each would wait out its whole deadline.
         ended: Exception = _WatchEndedError(f"the watch of a commit turn on table {self._turns.table_uuid} ended")
         try:
             attempt = 0
@@ -385,8 +327,7 @@ class _Watch:
             self._answered.set()
 
     async def _pause(self, holder: Holder | None, attempt: int) -> int:
-        """Sleep until the next read: the backoff, never past the turn's end, or until the watch is poked; the attempt the
-        next pause backs off by, which stops growing once the backoff reaches its cap."""
+        """Sleep until the next read is due, the turn lapses or the watch is poked, and answer the next attempt's number."""
         pause = backoff(attempt, first=_POLL_SECONDS, cap=_POLL_CAP_SECONDS)
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(pause if holder is None else min(pause, max(holder.left, 0.0))):
@@ -394,14 +335,13 @@ class _Watch:
         return attempt + 1 if _POLL_SECONDS * 2**attempt < _POLL_CAP_SECONDS else attempt
 
 
-#: Each pool's watches, by table and ref; a pool's are touched only on the loop it runs on.
+#: Each pool's watches, by table and ref. Touch them only on that pool's loop.
 _WATCHES: Final[weakref.WeakKeyDictionary[Database, dict[tuple[uuids.UUID, str], _Watch]]] = weakref.WeakKeyDictionary()
 
 
 class TableTurns(BaseModel):
-    """One table's commit turns: the catalog's database they are rows of, and the table's uuid."""
+    """One table's commit turns. The methods that are not `async` block, and must not run on the event loop."""
 
-    # `arbitrary_types_allowed` for `database`: a pool is no pydantic type.
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     database: SkipValidation[Database]
@@ -418,7 +358,7 @@ class TableTurns(BaseModel):
             watch.wrote()
 
     async def read_holder(self, ref: str) -> Holder | None:
-        """The commit holding ``ref``'s turn now, read in a transaction of its own on the pool's loop.
+        """The commit that holds the turn of `ref` now. Await it on the loop of the database pool.
 
         Raises:
             ServiceUnavailableError: The catalog's database did not answer.
@@ -428,8 +368,7 @@ class TableTurns(BaseModel):
             return await _holder(session, self.table_uuid, ref)
 
     async def _wait_out(self, ref: str, *, mine: str | None, doors_only: bool, until: float) -> None:
-        """Return once no commit but the one holding ``mine`` holds ``ref``'s turn, as the ref's watch reads it, or at
-        ``until`` (``monotonic``)."""
+        """Return once no commit but `mine` holds the turn, or at `until`, a time of `monotonic`."""
         watch = self._watch(ref)
         read = watch.join()
         try:
@@ -446,19 +385,22 @@ class TableTurns(BaseModel):
                     continue
                 if not _holds(holder, mine, doors_only=doors_only):
                     return
-                # The next answer is a later read.
                 read = answered + 1
         finally:
             watch.leave()
 
     def wait(self, ref: str | None, *, mine: str | None = None, until: float | None = None) -> None:
-        """Return once no commit but the one holding ``mine`` holds ``ref``'s turn, or at ``until`` (a ``monotonic``
-        deadline, :data:`HOLD` from now when ``None``), whichever comes first: a waiter outlasts no single hold, however
-        many commits take the turn one after another. The calling thread parks on the pool's loop in one of
-        :data:`catalog.core.config.COMMIT_TURN_THREAD_WAITERS` seats; with none free, the row is read once.
+        """Block until no other commit holds the turn of `ref`, or until the deadline.
+
+        At most `COMMIT_TURN_THREAD_WAITERS` threads wait at once. One more does not wait: it looks once.
+
+        Args:
+            ref: The branch, or `None` for main.
+            mine: The token of the caller's own turn, which it does not wait for.
+            until: The deadline, a time of `monotonic`. `HOLD` from now when `None`.
 
         Raises:
-            CommitTurnBusyError: Every seat was taken and another commit holds the turn.
+            CommitTurnBusyError: Too many threads were waiting, and another commit holds the turn.
             ServiceUnavailableError: The catalog's database did not answer.
             InternalError: The database refused a read.
         """
@@ -475,12 +417,10 @@ class TableTurns(BaseModel):
             seats.release()
 
     async def wait_in_loop(self, ref: str | None, *, mine: str | None = None) -> bool:
-        """:meth:`wait` from the event loop the pool runs on, holding no request thread and no seat, and stopping when the
-        request is cancelled; then whether the row keeps a turn under ``mine``, read from the database, which the commit releases
-        once it lands.
+        """Wait as `wait` does, for `HOLD` at most, without holding a thread. Await it on the loop of the database pool.
 
-        Measured 2026-11-01 with the turn kept as a record on a local control root: 53 waiters on one held turn cost the
-        process 32-35 millicores of CPU waiting in the loop, against 60-62 with each wait in a thread.
+        Returns:
+            Whether `mine` still holds the turn. If so, the caller releases it once its commit has landed.
 
         Raises:
             ServiceUnavailableError: The catalog's database did not answer.
@@ -489,8 +429,10 @@ class TableTurns(BaseModel):
         return await self._waited(ref, mine=mine, doors_only=False)
 
     async def wait_doors_in_loop(self, ref: str | None, *, mine: str | None = None) -> bool:
-        """:meth:`wait_in_loop`, waiting out only a catalog door's turn, never one handed to a stock writer, which a stock
-        writer's peers race.
+        """Wait as `wait_in_loop` does, but only for a turn that a commit of the catalog took.
+
+        For one `Writer` against another. They race a turn handed to one of them, because more of their commits land that
+        way than when they wait for each other. The catalog's own commits are faster and must wait for a handed turn.
 
         Raises:
             ServiceUnavailableError: The catalog's database did not answer.
@@ -510,16 +452,13 @@ class TableTurns(BaseModel):
             async with self.database.filing() as session:
                 return await _take(session, self.table_uuid, ref, token=token, handed_to=handed_to, hold=HOLD)
         finally:
-            # Taken or found held, the row is not what the watch last read.
             self._wrote(ref)
 
     def take(self, ref: str | None) -> str:
-        """Hold ``ref``'s turn for :data:`HOLD` for a catalog door's commit, once no other commit holds it, waiting
-        :data:`HOLD` at most; the token :meth:`release` ends it with.
+        """Take the turn of `ref` for a commit of the catalog, waiting `HOLD` at most, and answer the token to release it by.
 
         Raises:
-            CommitTurnBusyError: Another commit still held the turn after the wait, the wait found every seat taken, or
-                the table's row went.
+            CommitTurnBusyError: Another commit still held the turn, too many threads were waiting, or the table ended.
             ServiceUnavailableError: The catalog's database did not answer.
             InternalError: The database refused the take.
         """
@@ -531,11 +470,10 @@ class TableTurns(BaseModel):
         return token
 
     def hand(self, ref: str | None, writer: Writer) -> None:
-        """Hand ``ref``'s turn to ``writer`` for :data:`HOLD`, unless another commit holds it now; a turn ``writer`` holds
-        already is kept as it is.
+        """Give the turn of `ref` to `writer` for `HOLD`. A turn it already holds is not made longer.
 
         Raises:
-            CommitTurnBusyError: Another commit holds the turn, or the table's row went.
+            CommitTurnBusyError: Another commit holds the turn, or the table ended.
             ServiceUnavailableError: The catalog's database did not answer.
             InternalError: The database refused the take.
         """
@@ -550,24 +488,22 @@ class TableTurns(BaseModel):
         return released
 
     def release(self, ref: str | None, token: str) -> None:
-        """End the turn ``token`` holds on ``ref``, held or handed. Never raises: a turn this cannot end lapses at the hold
-        its take named."""
+        """End the turn that `token` holds on `ref`. Never raises: a turn it cannot end lapses by itself."""
         try:
             released = self.database.run_blocking(partial(self._releasing, _ref_key(ref), token))
         except Exception as exc:  # noqa: BLE001 — a release runs in a `finally`, and must not replace the commit's own outcome
             log.warning("commit_turn_not_released", extra={"table_uuid": str(self.table_uuid), "reason": f"{type(exc).__name__}: {exc}"[:300]})
             return
         if not released:
-            # Lapsed and taken by another commit since, or gone with the table's row.
+            # The turn lapsed and another commit took it, or the table ended.
             log.warning("commit_turn_gone", extra={"table_uuid": str(self.table_uuid)})
 
     @contextmanager
     def held(self, ref: str | None) -> Generator[str]:
-        """``ref``'s turn held while the block runs, its token handed to the block.
+        """Hold the turn of `ref` while the block runs, and give the block its token.
 
         Raises:
-            CommitTurnBusyError: Another commit still held the turn after the wait, or the table's row went; the block did
-                not run.
+            CommitTurnBusyError: The turn could not be taken; the block did not run.
             ServiceUnavailableError: The catalog's database did not answer the take; the block did not run.
         """
         token = self.take(ref)

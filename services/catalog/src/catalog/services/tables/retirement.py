@@ -1,10 +1,7 @@
-"""How a table leaves the catalog at its own door: a drop into the trash, a drop that destroys its bytes, and a detach
-that keeps them.
+"""How a table leaves the catalog: dropped into the trash, destroyed, or deregistered with its bytes kept.
 
-Each acts on the table the door's name resolved to (ADR 0173 §7): its first write lands only on the table's row as that
-resolution read it, at its revision, so a rename, drop or deregister landed since refuses it, and it settles what it
-filed where it fails. The door authorizes the caller, files what it announces and ends the
-table's grants; nothing here reads a request or a grant.
+Each acts on the table its name resolved to. The first write lands only if the table's row is at the revision that
+resolution read, so a rename, drop or deregister landed since is answered 409.
 """
 
 import logging
@@ -12,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import timedelta
 from functools import partial
-from typing import Final
+from typing import Final, cast
 
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
@@ -21,6 +18,7 @@ from lance_namespace import (
     DeregisterTableResponse,
     DropTableResponse,
     LanceNamespace,
+    LanceNamespaceError,
     TableNotFoundError,
 )
 from pydantic import BaseModel, ConfigDict, SkipValidation
@@ -28,7 +26,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import native
 from catalog.core.config import CatalogStore
-from catalog.services import clone_ending_records, clone_endings, object_endings, protections, request_lease, table_claims, trashing
+from catalog.services import clone_ending_records, clone_endings, namespace_fences, object_endings, protections, request_lease, table_claims, trashing
 from catalog.services.clone_ending_records import FiledEnding
 from catalog.services.table_claims import ResolvedTable
 from catalog.services.tables import destroy
@@ -43,22 +41,21 @@ from lakehouse.storage.options import StorageOptions
 log = logging.getLogger(__name__)
 
 
-#: How much of its step's lease a drop must still have to detach by name: the call must fit inside what is left.
+#: How much of its lease a drop must have left to start the detach, which has to finish inside it.
 STEP_MARGIN: Final = timedelta(minutes=1)
-#: How long a drop holds the step its mark owes before it stops acting on it.
+#: How long after its mark a drop may still start the detach.
 STEP_HELD: Final = request_lease.LEASE - STEP_MARGIN
 
 
 def past_its_lease(name: str) -> request_lease.LeftToTheCatalogError:
-    """What a drop answers once it has run its step's lease out before its detach: the mark stands, so the drop
-    happened, and the catalog detaches the object."""
+    """The error of a drop that marked `name` and ran out of its lease. The catalog completes the drop."""
     return request_lease.LeftToTheCatalogError(
         f"the drop of {name} is marked and this request ran past its lease before detaching it; the catalog completes the drop"
     )
 
 
 def _lost_turn(holder: str) -> ConcurrentModificationError:
-    """What a drop answers once its mark found the row changed: another request acted on the table since its resolution."""
+    """The error of a drop whose table another request changed since its name was resolved."""
     return ConcurrentModificationError(f"cannot drop {holder}: it changed while this request was being served; describe it and retry")
 
 
@@ -72,21 +69,22 @@ async def drop_resolved[T](
     so: StorageOptions,
     database: Database,
 ) -> tuple[DropTableResponse, T]:
-    """Drop the table ``table`` resolved to, as ``dropping`` says: into the trash under a grace period, else its bytes.
-    What the drop answers, and what ``owe`` answered in the transaction that marked the table dropped.
+    """Drop `table` into the trash when `dropping.grace` is above 0, else destroy it.
 
-    THE MARK IS THE DROP (ADR 0230 §1). One statement marks the table's row dropped where it is as the door's resolution
-    read it (its revision, owed nothing), not dropped already, and no protection guards it (`trashing.mark_dropped`), in
-    the transaction ``owe`` marks the drop's event owed in, and owes the detach on the row. A rename landing since moved
-    the revision, so it answers this drop 409, and one landing after the mark finds the row owed and answers 409 itself,
-    rather than the drop reaching whatever table holds the name by then. Before it commits nothing has changed and every failure answers as one that changed
-    nothing; once it has, the drop is completed, by this request or, where it stops, by the catalog on its own
-    (`catalog.api.owed_steps`), so a failure after it answers an error for a drop that will finish.
+    Marking the table's row dropped is the drop (ADR 0230 §1). A failure before the mark commits changed nothing. After
+    it the drop will finish, by this request or by the catalog's timer, even where this request answers an error.
 
-    WHAT CANNOT BE CLOSED: the detach is a Lance manifest write by name, which cannot check the row's owed step. The
-    request asks that it still holds the step right before the call (`trashing.step_held_for`), :data:`STEP_MARGIN` short
-    of the lease past which the catalog settles the drop, so only a ``deregister_table`` call that itself outlasts the
-    margin can land after the catalog's, on a table created under the name since. Accepted by the owner, 2026-11-20.
+    `owe` runs in the transaction of the mark, and its result is returned beside the response.
+
+    The detach goes by name and cannot check the row. A `deregister_table` call that outlasts `STEP_MARGIN` could therefore
+    land after the catalog completed the drop, on a table created under the same name since.
+
+    Raises:
+        TableNotFoundError: The table has no location.
+        ProtectedTableError: The table is protected and `dropping.force` is false. Nothing changed.
+        ConcurrentModificationError: The table changed since its name was resolved, or a namespace above it is being
+            dropped and this drop is recoverable. Nothing changed.
+        LeftToTheCatalogError: The drop is marked and the catalog completes it.
     """
     canonical = fga_ids.canonical_object_id(dropping.segments)
     if table.location is None:
@@ -100,7 +98,7 @@ async def drop_resolved[T](
 
 
 class Dropping(BaseModel):
-    """What a door asks of one drop: the table as it read it, who drops it, and how."""
+    """One drop: the table, who drops it, and how."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -108,26 +106,24 @@ class Dropping(BaseModel):
     table_uuid: str
     known: DatasetUuids
     dropped_by: str | None
-    #: The drop's own id, which its row and its announcements carry.
+    #: The drop's own id, carried by its row and its events.
     drop: str
-    #: The days the drop stays recoverable; 0 destroys the bytes.
+    #: Days the drop stays recoverable. 0 destroys the bytes.
     grace: float
-    #: Whether the caller overrides the table's protection.
+    #: The uuids of every namespace above the table, for a recoverable drop. Empty for one that destroys.
+    above: list[str]
+    #: Whether to override the table's protection.
     force: bool
-    #: The door dropping it, as the record of a clone's end names it.
+    #: The operation that drops it, kept in the record of a clone's end.
     door: str = "drop"
 
 
 class HeldDrop(BaseModel):
-    """What both paths of one drop share: the table its name resolved to, and who drops it."""
+    """A drop and the table its name resolved to."""
 
-    # `arbitrary_types_allowed` for `ns` and `database`: neither a LanceNamespace nor a pool is a pydantic type.
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
-    # A namespace connection is opaque: what the door was handed is what it uses, a stand-in in a test included.
     ns: SkipValidation[LanceNamespace]
-    # The store settings are read for a few attributes, and a door test stands in a plain namespace object for them
-    # (`test_an_undrop_announces_the_table_exists_again.py`), so they are taken as given.
     settings: SkipValidation[CatalogStore]
     database: SkipValidation[Database]
     table: ResolvedTable
@@ -141,7 +137,7 @@ class HeldDrop(BaseModel):
         return str(self.table.location)
 
     def dropped(self, *, residue: bool) -> trashing.Dropped:
-        """What the drop keeps of the table on its row, landing only on the row its resolution read."""
+        """What the table's row keeps of the drop. `residue` means its bytes can only be deleted, never restored."""
         read = self.table.claim
         return trashing.Dropped(
             kind="table",
@@ -155,70 +151,86 @@ class HeldDrop(BaseModel):
         )
 
     async def mark[T](self, session: AsyncSession, *, residue: bool, owe: Callable[[AsyncSession], Awaitable[T]]) -> T:
-        """Mark the table dropped in ``session``'s transaction and owe what the drop announces in it.
+        """Mark the table dropped and run `owe`, both in `session`'s transaction.
 
         Raises:
-            ProtectedTableError: A protection guards the table and the drop does not override it; nothing changed.
-            ConcurrentModificationError: The row changed since the resolution read it, another drop marked the table
-                first, or a change of its name is under way; nothing changed.
+            ProtectedTableError: The table is protected and the drop does not override it. Nothing changed.
+            ConcurrentModificationError: The row changed since it was read, another drop marked it first, or a change of
+                its name is under way. Nothing changed.
         """
         dropping = self.dropping
         grace = 0 if residue else dropping.grace
         if not await trashing.mark_dropped(session, [self.dropped(residue=residue)], drop=dropping.drop, grace_days=grace, force=dropping.force):
             protected, _ = await trashing.refused_as(session, [dropping.table_uuid])
-            protections.require_not_protected(bool(protected), kind="table", obj_id=self.canonical, force=False)
+            protections.require_not_protected(protected=bool(protected), kind="table", obj_id=self.canonical, force=False)
             raise _lost_turn(self.canonical)
         return await owe(session)
 
     async def confirm(self) -> None:
-        """Confirm the detach on the table's row. A failure leaves it for the catalog to settle."""
-        async with self.database.writing() as session:
-            await trashing.confirm_drops(session, [self.dropping.table_uuid], drop=self.dropping.drop)
+        """Record on the table's row that it is detached.
+
+        Raises:
+            LeftToTheCatalogError: The database refused. The table is detached and the catalog records it later.
+        """
+        try:
+            async with self.database.writing() as session:
+                await trashing.confirm_drops(session, [self.dropping.table_uuid], drop=self.dropping.drop)
+        except Exception as exc:
+            await self.leave_past_its_detach(exc)
+            raise
+
+    async def leave_past_its_detach(self, exc: Exception) -> None:
+        """Hand a drop that `exc` stopped after its detach to the catalog.
+
+        Raises:
+            LeftToTheCatalogError: `exc` would tell the caller that the drop was refused.
+        """
+        await trashing.leave_to_the_catalog(self.database, [self.dropping.table_uuid], by=self.dropping.drop)
+        request_lease.raise_as_landed(f"the drop of {self.canonical}", exc)
 
 
 async def _drop_into_the_trash[T](held: HeldDrop, *, owe: Callable[[AsyncSession], Awaitable[T]]) -> tuple[DropTableResponse, T]:
-    """Mark the table ``held`` names dropped, detach its ``__manifest`` row, and confirm the detach on the mark."""
-    # A failure of the mark's transaction changed nothing, or may have marked the drop, which the catalog then completes.
+    """Mark the table dropped, remove its name from `__manifest`, and record that on the row.
+
+    Its grants, maintenance policy and protection stay for an undrop, and its row keeps the location, so no other table is
+    registered over bytes that can still be restored.
+    """
     async with held.database.writing() as session:
+        # Before the mark locks a row, or it could deadlock with a drop raising its fence.
+        await namespace_fences.keep_out_drops(session, held.dropping.above, resource="table", segments=held.dropping.segments)
         owed = await held.mark(session, residue=False, owe=owe)
-    # MARKED FIRST, DETACHED SECOND. A drop that stops between the two leaves a row marked dropped on a table still
-    # registered, which the catalog completes by detaching it; the other order would leave bytes no row and no name
-    # leads to, which nothing could find. The trashed table keeps its grants and its maintenance policy for the undrop,
-    # and the mark ended its protection, the drop it guarded having happened.
+    # Marked before detached: a drop that stops in between is completed by the catalog. In the other order it would leave
+    # bytes that no row and no name leads to.
     try:
         left = await trashing.step_held_for(held.database, held.dropping.table_uuid, by=held.dropping.drop, within=STEP_HELD)
         if left is None or left <= timedelta(0):
             raise past_its_lease(held.canonical)
-        with suppress(TableNotFoundError):  # the catalog settled this drop while the request was held up
+        with suppress(TableNotFoundError):  # the catalog completed this drop meanwhile
             await run_in_threadpool(native.call, held.ns, "deregister_table", DeregisterTableRequest(id=held.dropping.segments))
     except Exception:
         await trashing.leave_to_the_catalog(held.database, [held.dropping.table_uuid], by=held.dropping.drop)
         raise
-    # [[LH-204]] The trashed table keeps its row, and with it its location, until undrop or purge, so no other id
-    # registers over bytes someone can still restore.
     await held.confirm()
-    # The bytes are deleted later, by the purge, so the spec's answer is a transaction id to track the deletion by
-    # (`spec.yaml` DropTableRequest): `<table id>$<its uuid>`, which DescribeTransaction answers from the row.
+    # The bytes are deleted later, so the answer carries the id DescribeTransaction reports the deletion under.
     return DropTableResponse(transaction_id=fga_ids.canonical_object_id([*held.dropping.segments, held.dropping.table_uuid])), owed
 
 
 class _BeforeRemoval[T]:
-    """What a destroying drop does once its table's bytes are judged, right before the row goes, and what it then knows:
-    what the mark's transaction owed, whether the location holds a dataset, and the clone's ending it filed."""
+    """Marks a table that is being destroyed as dropped, right before its name leaves `__manifest`.
+
+    `marked` is empty until the mark committed, then holds what `owe` returned.
+    """
 
     def __init__(self, held: HeldDrop, owe: Callable[[AsyncSession], Awaitable[T]]) -> None:
         self._held = held
         self._owe = owe
         self.marked: list[T] = []
-        self.holds_a_dataset = True
+        self.holds_data = True
         self.ending: FiledEnding | None = None
 
-    def __call__(self, holds_a_dataset: bool) -> None:
-        # [[LH-532]] MARKED BEFORE THE ROW GOES: the table's row is marked dropped as residue, bytes to delete and never
-        # to restore, in the statement that judges its protection, so the bytes keep their row until
-        # the purge reclaims them. A clone's ending is filed in the mark's transaction, once every judgement has passed
-        # (ADR 0198 §1), so a refused mark files none: its tags are released after the row is gone, by this door or,
-        # when that fails, by maintenance's audit.
+    def __call__(self, holds_data: bool) -> None:  # noqa: FBT001 — called through a `Callable[[bool], None]`
+        # A clone's ending is filed in the mark's transaction (ADR 0198 §1), so a refused drop files none, and maintenance
+        # releases the clone's tags if this request fails to.
         held = self._held
         intent = clone_endings.intent_for(held.database, held.location, table=held.canonical, forget_record=True, door=held.dropping.door)
 
@@ -229,23 +241,22 @@ class _BeforeRemoval[T]:
             return owed
 
         self.marked.append(held.database.write_blocking(marking))
-        self.holds_a_dataset = holds_a_dataset
+        self.holds_data = holds_data
         self.ending = None if intent is None else FiledEnding(**intent.model_dump(), filing=held.dropping.drop)
 
 
 async def destroy_held[T](held: HeldDrop, *, so: StorageOptions, owe: Callable[[AsyncSession], Awaitable[T]]) -> tuple[DropTableResponse, T]:
-    """Destroy the table ``held`` names: its ``__manifest`` row goes, and its bytes are maintenance's to delete under the
-    table's own row the drop marked, which keeps the location, the base record and the table's records until the purge
-    ends them. A
-    location holding no dataset has nothing the purge takes, so what the table kept ends here. What the drop answers,
-    and what ``owe`` answered in the transaction that marked the table dropped.
+    """Remove the table's name and leave its bytes for the purge to delete.
+
+    The marked row keeps the location and the table's records until the purge ends them. A location holding no data is
+    emptied here and the records end with it. `owe` runs in the transaction of the mark, and its result is returned
+    beside the response.
 
     Raises:
-        ProtectedTableError: A protection guards the table and the drop does not override it; nothing changed.
-        TableNotFoundError: The ``__manifest`` row went by another hand after the mark: the catalog settles the mark,
-            and the purge reclaims the bytes.
-        TableBytesLeftError: The row is gone and a location holding no dataset could not be emptied, or the row removed
-            named another location.
+        ProtectedTableError: The table is protected and the drop does not override it. Nothing changed.
+        TableNotFoundError: The name was removed by another request after the mark. The catalog completes the drop.
+        TableBytesLeftError: The name is gone, and either a location holding no data could not be emptied or the name led
+            to another location.
     """
     dropping = held.dropping
     before = _BeforeRemoval(held, owe)
@@ -255,6 +266,7 @@ async def destroy_held[T](held: HeldDrop, *, so: StorageOptions, owe: Callable[[
         so,
         dropping.segments,
         location=held.location,
+        laid_out=held.table.require_row().catalog_laid_out,
         estate_roots=(held.settings.registry_root, held.settings.root),
         table_uuid=dropping.table_uuid,
         claims=held.claims,
@@ -263,37 +275,36 @@ async def destroy_held[T](held: HeldDrop, *, so: StorageOptions, owe: Callable[[
     try:
         response = await run_in_threadpool(destroying)
     except destroy.TableBytesLeftError:
-        # The ``__manifest`` row is gone and bytes remain: the table's own row keeps the location, and the grants stay. The trash purge reclaims the objects; the drop's announcements are owed with the mark. A location
-        # that held only the reservation marker has nothing the purge takes, so its row ends here.
-        if before.holds_a_dataset:
+        # The purge deletes a table's data. Where there is none, the catalog's timer empties the location and ends the table.
+        if before.holds_data:
             await held.confirm()
         else:
-            await object_endings.end_what_it_keeps(held.database, "table", uuid=dropping.table_uuid)
+            await trashing.leave_to_the_catalog(held.database, [dropping.table_uuid], by=dropping.drop)
         raise
     except CommitOutcomeUnknownError:
-        # The mark may have applied, and the catalog settles the drop where it did.
+        # The mark may have committed. The catalog completes the drop if it did.
         raise
     except Exception:
-        # Unmarked, nothing changed. Marked, the drop is the catalog's to complete: the owed detach stays, and so does an
-        # ending filed, which the finish judges on its own reads once the lease passes.
         if before.marked:
             await trashing.leave_to_the_catalog(held.database, [dropping.table_uuid], by=dropping.drop)
         raise
-    if before.holds_a_dataset:
+    if before.holds_data:
         return await _leave_for_the_purge(held, before.ending, response), before.marked[0]
-    await _end_destroyed(held, before.ending)
+    try:
+        await end_destroyed(held.settings, held.database, location=held.location, table_uuid=dropping.table_uuid)
+    except Exception as exc:
+        await held.leave_past_its_detach(exc)
+        raise
+    if before.ending is not None:
+        await run_in_threadpool(clone_endings.clear_ending, held.database, before.ending)
     return response, before.marked[0]
 
 
 async def _leave_for_the_purge(held: HeldDrop, ending: FiledEnding | None, response: DropTableResponse) -> DropTableResponse:
-    """Leave the destroyed table ``held`` names to the purge, and answer ``response`` with the id its deletion is tracked by.
+    """Leave the table's bytes to the purge, and add to `response` the id DescribeTransaction reports the deletion under.
 
-    The bytes wait under the marked row: it keeps the location, the base record that names the data directories stays, and the
-    task the drop's announcement queues releases and reclaims them. A clone's tags on its sources go here, since nothing
-    reads the clone again and a source is not destroyed while one stands; a release that fails leaves ``ending`` for
-    maintenance's finish. The data is not deleted yet, so the answer carries a transaction id
-    (``lance_docs/ns_catalog/spec.yaml``, DropTableRequest), which DescribeTransaction answers from the row until the
-    purge ends it.
+    A clone's tags on its sources are released now, because a source cannot be destroyed while one exists. If that fails,
+    maintenance finishes it from `ending`.
     """
     await held.confirm()
     if ending is not None:
@@ -302,33 +313,22 @@ async def _leave_for_the_purge(held: HeldDrop, ending: FiledEnding | None, respo
     return response.model_copy(update={"transaction_id": tracked})
 
 
-async def _end_destroyed(held: HeldDrop, ending: FiledEnding | None) -> None:
-    """End what a destroyed table leaves: its base record, a clone's ending, and what the catalog keeps under its uuid,
-    its row, and so its location, last."""
-    location, table_uuid = held.location, held.dropping.table_uuid
-    # [[LH-279]] The base record goes with the bytes: left behind, it would sanction its bases for the next
-    # table registered at this location.
-    so = held.settings.storage_options()
-    await run_in_threadpool(partial(base_registry.forget_base_record, held.database, location, uuid=table_uuid, storage_options=so))
-    if ending is not None:
-        await run_in_threadpool(clone_endings.clear_ending, held.database, ending)
-    # What was kept for the table under its uuid ends with it ([[LH-523]]), its own row included; a table created later
-    # at this name holds another uuid, so nothing left here could govern it.
-    await object_endings.end_what_it_keeps(held.database, "table", uuid=table_uuid)
+async def end_destroyed(settings: CatalogStore, database: Database, *, location: str, table_uuid: str) -> None:
+    """Delete the records of a destroyed table whose location is empty. Its row, which holds the location, goes last."""
+    # Left behind, the base record would allow its bases to the next table registered at this location.
+    so = settings.storage_options()
+    await run_in_threadpool(partial(base_registry.forget_base_record, database, location, uuid=table_uuid, storage_options=so))
+    await object_endings.end_what_it_keeps(database, "table", uuid=table_uuid)
 
 
 async def settle_a_restored_table(ns: LanceNamespace, database: Database, *, table: ResolvedTable, canonical: str) -> ResolvedTable:
-    """Return the row an unfinished undrop left on the table a deregister resolved to a live table's, before its detach;
-    the table as the deregister then acts on it.
+    """Finish an undrop of `table` that stopped before its row said so, and return the table resolved again.
 
-    The name resolved to the table, so an undrop whose row still says dropped registered it and stopped: its row is
-    settled first, since one left on a detached table reads as a table still in the trash, whose bytes the purge deletes at its
-    deadline though the deregister keeps them. Settling moves the row's revision, so the name is resolved again for the
-    deregister's mark to land on the row as it stands now; ``table`` is returned as it was where nothing was settled.
+    Without this a deregister would leave a row marked dropped, and the purge would delete the bytes the deregister keeps.
+    `table` is returned unchanged when its row is not marked dropped.
 
     Raises:
-        ConcurrentModificationError: A drop of the table is marked and still owes its detach, or the name holds another
-            table once the row is settled.
+        ConcurrentModificationError: A drop or an undrop of the table is unfinished, or its name leads to another table.
         ServiceUnavailableError: The catalog's database did not answer.
     """
     table_uuid = table.require_uuid()
@@ -336,24 +336,28 @@ async def settle_a_restored_table(ns: LanceNamespace, database: Database, *, tab
         kept = await trash.get(session, table_uuid, kind="table")
         if kept is None:
             return table
-        if kept.owed_step != "undrop":
-            raise ConcurrentModificationError(f"cannot deregister {canonical}: a drop of it is still settling; retry shortly")
-        await trashing.settle(session, kept, restored=True)
+        if kept.owed_step != "undrop" or not await trashing.settle(session, kept, restored=True):
+            raise ConcurrentModificationError(f"cannot deregister {canonical}: a drop or an undrop of it is still settling; retry shortly")
     again = await run_in_threadpool(table_claims.resolve, ns, database, table.segments)
     if again.uuid != table_uuid:
         raise ConcurrentModificationError(f"cannot deregister {canonical}: it changed while this request was being served; describe it and retry")
     return again
 
 
-async def detach_unidentified(ns: LanceNamespace, database: Database, *, table: ResolvedTable, segments: list[str]) -> DeregisterTableResponse:
-    """Remove from ``__manifest`` the name of ``table``, which no row identifies, under a row made to hold its location
-    for the step ([[LH-534]]); the bytes stay, and nothing kept under a uuid is touched, since none names the table.
+async def _deregister(ns: LanceNamespace, segments: list[str]) -> DeregisterTableResponse:
+    answered = await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=segments))
+    return cast("DeregisterTableResponse", answered)  # typed by the method's name
 
-    The name is resolved again once the row holds the location, so a deregister acts only where the name still leads
-    there: any other change of the name owes its step on a row of its own, which this one's excludes at that location.
+
+async def detach_unidentified(ns: LanceNamespace, database: Database, *, table: ResolvedTable, segments: list[str]) -> DeregisterTableResponse:
+    """Deregister a table the catalog has no row for. Its bytes stay.
+
+    A row is made to hold the location for the duration, and the name is resolved again under it, so that no other request
+    changes the name meanwhile.
 
     Raises:
-        ConcurrentModificationError: A row holds the location, or the name leads elsewhere now.
+        ConcurrentModificationError: A row already holds the location, or the name now leads elsewhere.
+        LeftToTheCatalogError: The table is deregistered but the temporary row could not be removed. The catalog does it.
     """
     canonical = fga_ids.canonical_object_id(segments)
     held = await run_in_threadpool(table_claims.hold_unidentified, database, table)
@@ -362,47 +366,60 @@ async def detach_unidentified(ns: LanceNamespace, database: Database, *, table: 
         await run_in_threadpool(table_claims.end, database, held)
         raise ConcurrentModificationError(f"cannot deregister {canonical}: it changed while this request was being served; describe it and retry")
     try:
-        response: DeregisterTableResponse = await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=segments))
+        response = await _deregister(ns, segments)
     except Exception:
         await run_in_threadpool(partial(table_claims.put_back, ns, database, held, undo=table_claims.end))
         raise
-    await run_in_threadpool(table_claims.end, database, held)
+    try:
+        await run_in_threadpool(table_claims.end, database, held)
+    except Exception as exc:
+        await run_in_threadpool(table_claims.leave_to_the_catalog, database, held)
+        request_lease.raise_as_landed(f"the deregister of {canonical}", exc)
+        raise
     return response
 
 
-async def detach(ns: LanceNamespace, settings: CatalogStore, database: Database, *, table: ResolvedTable, segments: list[str]) -> DeregisterTableResponse:
-    """Remove ``table``'s row from ``__manifest`` and end its own row, so its location is free; the bytes stay.
+async def detach(
+    ns: LanceNamespace, settings: CatalogStore, database: Database, *, table: ResolvedTable, segments: list[str], force: bool
+) -> DeregisterTableResponse:
+    """Deregister `table`: remove its name and its row, which frees the location. Its bytes stay.
 
-    The door acts on the table its name resolved to (ADR 0173 §7, [[LH-521]]): it owes the deregister on the table's row
-    as its resolution read it before its ``__manifest`` call, so a rename landing since answers this deregister 409, as
-    one landing after the mark answers itself.
+    Raises:
+        ProtectedTableError: The table is protected and `force` is not set. Nothing changed.
+        ConcurrentModificationError: The table changed since its name was resolved. Nothing changed.
+        PartiallyAppliedError: The name is gone, and the tag a clone holds on its source could not be deleted. The location
+            stays held until maintenance deletes the tag.
+        LeftToTheCatalogError: The name is gone and the catalog finishes the rest.
     """
     canonical = fga_ids.canonical_object_id(segments)
-    # The location the name resolved to, which the mark holds: the finish of a clone's ending reads the bytes there.
     location = str(table.location)
-    # A clone's ending is filed in the mark's transaction (ADR 0198 §1), so a tag release that fails below is finished
-    # by maintenance's audit rather than left for good: the row it would be re-issued against is gone by then. It stays
-    # after a failed native call too: a describe cannot tell whether the row the failure followed is still the clone's,
-    # and the finish judges it on its own reads once a request's lease has passed.
+    # Filed in the mark's transaction, so maintenance finishes a tag release that fails below. It stays after a failed
+    # `deregister_table` too, whose outcome is then unknown.
     intent = await run_in_threadpool(partial(clone_endings.intent_for, database, location, table=canonical, forget_record=False, door="deregister"))
     marked = await run_in_threadpool(
-        partial(table_claims.mark, database, table, step="deregister", verb="deregister", then=None if intent is None else clone_endings.files(intent))
+        partial(
+            table_claims.mark,
+            database,
+            table,
+            step="deregister",
+            verb="deregister",
+            force=force,
+            then=None if intent is None else clone_endings.files(intent),
+        )
     )
     ending = None if intent is None else FiledEnding(**intent.model_dump(), filing=marked.by)
     try:
-        response: DeregisterTableResponse = await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=segments))
+        response = await _deregister(ns, segments)
     except Exception:
-        # A deregister that never landed is put back; one that may have landed before its answer was lost is the
-        # catalog's to settle on what ``__manifest`` shows.
+        # Undone if it never landed. If that cannot be told, the catalog settles it from `__manifest`.
         await run_in_threadpool(table_claims.put_back, ns, database, marked)
         raise
-    # The detached bytes are nobody's now, so the version a clone among them was promised on its sources goes (ADR 0198
-    # §1), and then the table's row ([[LH-204]]): the base record stays, for the bytes it describes. The tags go first,
-    # while the row still holds the location, so no clone registered there meanwhile can hold a tag of the same name,
-    # and a tag that cannot be deleted leaves the location held rather than free with the tag standing.
+    # The clone's tags on its sources go while the row still holds the location: a clone registered there meanwhile would
+    # hold a tag of the same name. The base record stays with the bytes it describes.
     try:
         so = settings.storage_options()
         await run_in_threadpool(partial(base_registry.release_clone_sources, database, location, uuid=table.uuid, storage_options=so))
+        await run_in_threadpool(table_claims.end, database, marked)
     except (OSError, ValueError) as exc:
         log.error("deregister_clone_tags_kept", extra={"table": canonical, "location": location, "error": f"{type(exc).__name__}: {exc}"[:300]})
         await run_in_threadpool(table_claims.leave_to_the_catalog, database, marked)
@@ -411,7 +428,10 @@ async def detach(ns: LanceNamespace, settings: CatalogStore, database: Database,
             "maintenance's hourly audit releases the tag and the location from the record of the clone's end this door filed",
             extensions={"table": canonical, "detached": True},
         ) from exc
-    await run_in_threadpool(table_claims.end, database, marked)
+    except LanceNamespaceError as exc:
+        await run_in_threadpool(table_claims.leave_to_the_catalog, database, marked)
+        request_lease.raise_as_landed(f"the deregister of {canonical}", exc)
+        raise
     if ending is not None:
         await run_in_threadpool(clone_endings.clear_ending, database, ending)
     return response

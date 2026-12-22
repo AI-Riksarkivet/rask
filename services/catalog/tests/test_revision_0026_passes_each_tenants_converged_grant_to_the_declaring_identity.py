@@ -1,13 +1,6 @@
-"""Revision 0026, applied to a database the previous release wrote at 0025, passes each grant the converge recorded on a
-tenant's object to the declaring identity and leaves every other record as it stood (ADR 0230 §11, the expand/contract
-rule's data revisions).
+"""Revision 0026 passes each grant the converge recorded on a tenant's object to the declaring identity.
 
-A tenant's object is a project's, or a warehouse's that has a row. The estate's root, the estate's own warehouse (which
-has no row), a warehouse no row names and any other object keep their ``converge`` record; an ``identity`` record is left
-alone; a ``converge`` record whose tuple the identity already recorded leaves one ``identity`` record, not two.
-
-The database is the test's own, rebuilt at 0025; the rows are written there as the server's superuser, and then exactly
-revision 0026 is applied.
+A tenant's object is a project, or a warehouse that has a row. The estate's own warehouse has none.
 """
 
 import psycopg
@@ -15,10 +8,10 @@ import psycopg
 from tests.postgres_server import PostgresDatabase, PostgresServer
 
 
-#: A namespace's FGA object is named by its uuid.
+#: OpenFGA names a namespace by its uuid.
 _NAMESPACE = "namespace:66901c70-b7a0-5fb5-986e-81c0df056025"
 
-#: The records 0025's catalog left: (object, relation, grantee, source).
+#: The records before the revision: object, relation, grantee, source.
 _AT_0025 = [
     ("project:acme", "admin", "user:ada", "converge"),
     ("warehouse:acme-wh", "reader", "role:analysts#assignee", "converge"),

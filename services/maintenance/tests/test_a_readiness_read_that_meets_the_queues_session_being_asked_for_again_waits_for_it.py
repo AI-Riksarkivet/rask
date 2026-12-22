@@ -1,6 +1,7 @@
-"""A worker's queue asks for its bus session again before the bus ends it, on the client that holds it, and that client
-is back in a round trip. The readiness read of the queue answers for the connection that came back: a read that fell in
-the moment between the two would report the bus away at every renewal, when nothing was."""
+"""A worker renews its session with the bus before it ends, and its connection is away for a round trip while it does.
+
+A readiness probe that falls in that moment waits for the connection, or each renewal could report the bus as down.
+"""
 
 import asyncio
 from typing import NoReturn
@@ -52,7 +53,7 @@ class _Ended(Exception):  # noqa: N818 — what stands in for the process's end,
 
 @pytest.mark.asyncio
 async def test_a_renewal_that_fails_ends_the_process_as_a_kept_loop_does(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A connection nothing renews is closed by the bus at the session's end, so the loop that renews it is supervised."""
+    """The bus closes a connection that nobody renews, so a worker whose renewal failed must be restarted."""
     monkeypatch.setattr("lakehouse.events.bus._RENEW_MARGIN_SECONDS", (300.0, 300.0))
     client = create_autospec(Client, instance=True)
     client.force_reconnect = AsyncMock(side_effect=RuntimeError("the socket is gone"))
@@ -76,8 +77,8 @@ async def test_a_renewal_that_fails_ends_the_process_as_a_kept_loop_does(monkeyp
 
 @pytest.mark.asyncio
 async def test_a_renewal_that_fails_while_the_worker_drains_ends_nothing(monkeypatch: pytest.MonkeyPatch, maintenance_database: Database) -> None:
-    """The worker runs on a queue whose bus answers nothing: its pulls end empty once the renewal has failed, so the
-    renewal's failure falls inside the drain, which waits for the loops that pull."""
+    """The pulls here return nothing until the renewal has failed. The drain waits for them, so the failure falls inside
+    it."""
     monkeypatch.setattr("lakehouse.events.bus._RENEW_MARGIN_SECONDS", (float("inf"), float("inf")))
     draining, failed = asyncio.Event(), asyncio.Event()
 

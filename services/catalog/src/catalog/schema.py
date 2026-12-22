@@ -1,12 +1,8 @@
-"""``python -m catalog.schema migrate|wait``: the catalog's database schema, from the release.
+"""The command `python -m catalog.schema migrate|wait`: migrate the catalog's database, or wait until it is migrated.
 
-``migrate`` is the release's migration Job, as the migrator role (:func:`catalog.core.schema.migrate`); ``wait`` is the
-catalog pod's init step, as the catalog's role (:func:`catalog.core.schema.wait`). Each exits 0 with the revision the
-database holds, and 1 with the reason it refused, on one line an operator reads in the pod's log.
-
-A command stopped by SIGTERM (the Job's deadline, an eviction, a drain) unwinds as it does on any other failure before
-the process ends: the migration's transaction rolls back, its connections close and its store login is ended, which ends
-the credential the store issued it. Only a process killed outright leaves that credential to live out its lease.
+It exits 0 and prints the revision the database holds, or exits 1 and prints one line with the reason. On SIGTERM the
+migration is rolled back and its database credential revoked; a process killed outright leaves the credential valid until
+its lease ends.
 """
 
 import asyncio
@@ -27,7 +23,7 @@ _STOPPED = "stopped (SIGTERM) before it finished: what it had not committed was 
 
 
 def main(argv: list[str]) -> int:
-    """Run the command ``argv`` names, and return the process's exit status."""
+    """Run the command `argv` names, and return the process's exit status."""
     match argv:
         case ["migrate"]:
             run = migrate(MigrateSettings())
@@ -45,8 +41,7 @@ def main(argv: list[str]) -> int:
         sys.stderr.write(f"{refused}\n")
         return 1
     except sa_exc.DBAPIError as refused:
-        # The migration's own engine answers in SQLAlchemy's terms: named as every refusal is (`lakehouse.database.refusal`),
-        # never with the statement, the parameters SQLAlchemy appends or a detail quoting what a revision bound.
+        # Never print the exception itself: SQLAlchemy adds the statement and its parameters, which may be data.
         said = refusal(refused.orig) if isinstance(refused.orig, psycopg.Error) else f"the catalog's database refused: {type(refused.orig).__name__}"
         sys.stderr.write(f"{said}\n")
         return 1
@@ -55,8 +50,7 @@ def main(argv: list[str]) -> int:
 
 
 async def _stopped_by_sigterm[T](run: Coroutine[object, object, T]) -> T:
-    """``run``, cancelled when SIGTERM arrives, so every block it holds open ends as on a failure; SIGTERM's own effect
-    comes back once it ends."""
+    """The result of `run`, which SIGTERM cancels instead of ending the process, so its cleanup runs."""
     task = asyncio.ensure_future(run)
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, task.cancel)

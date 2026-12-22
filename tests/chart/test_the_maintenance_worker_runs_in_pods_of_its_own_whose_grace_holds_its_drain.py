@@ -1,11 +1,7 @@
-"""Maintenance's worker is its only workload: a process of its own, in pods whose grace holds its drain ([[LH-494]], [[XC-199]]).
+"""Maintenance's worker is its only workload, in pods whose grace period holds preStop, the drain and the teardown.
 
-The worker takes everything it does off the bus on a connection of its own (its tasks, its fired schedules, the
-store's change events and the commit announcements), so its pod serves nothing but its probes: no Service selects it.
-A stopping
-worker lets its running pass finish for `maintenance.queue.drainSeconds`, so the pod's grace must hold preStop, that
-drain and the teardown; the render refuses a drain it cannot hold (`test_invariants.py`), and this holds the rendered
-pod to the same arithmetic with every lifecycle number moved, so only a computed grace passes it.
+A stopping worker lets its running pass finish for `maintenance.queue.drainSeconds`. It takes all its work off the bus, so
+no Service selects its pods.
 """
 
 import pytest
@@ -26,9 +22,8 @@ from tests.chart.chart_render import DEFAULT_ARGS, REPO, render, selects
     ],
 )
 def test_the_worker_runs_in_pods_of_its_own_with_a_grace_that_holds_its_drain(moved: dict[str, int]) -> None:
-    """Its replicas spread over the nodes by their own label, so one node's loss leaves a worker pulling; it takes a
-    resources tier of its own, sized from its measured working set; and the audit, the scan and an orphan check are each
-    bounded by a value of their own, which reaches the worker's settings as that kind's bound."""
+    """The pods also spread over the nodes, take a resources tier of their own, and are told a time bound for each kind of
+    long task."""
     lifecycle = {**yaml.safe_load((REPO / "chart" / "values.yaml").read_text())["lifecycle"], **moved}
     docs = render(
         *DEFAULT_ARGS,

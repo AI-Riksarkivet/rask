@@ -1,15 +1,7 @@
-"""However many catalog replicas start at once against an OpenFGA holding no store of the estate's name, one store exists
-afterwards and every replica answers its id, also when a gateway loses the answer to the create OpenFGA committed
-([[LH-635]]).
+"""Catalog replicas that start at once against an empty OpenFGA make one store between them.
 
-OpenFGA keeps no store name unique, and every service reads the newest store of the name, so a second store would leave
-the grants written to the first read by no one after a restart. Each replica here is the catalog's boot seam,
-`fga_provision.provision`, on a pool of its own on the catalog's database, ordered by the catalog's own lock
-(`catalog.services.row_locks.store_work`), against the pinned OpenFGA. The race is staged on lock state read from
-`pg_stat_activity`, which the test polls: a replica that has listed the stores goes on to create only once every other
-replica has listed too or waits on the lock, which is the interleaving two boots without an order meet. A lost answer is
-a gateway in front of OpenFGA that forwards the first create and answers it 502, as a proxy whose upstream timed out
-does: a create sent again would mint a second store under the lock.
+OpenFGA keeps no store name unique and every service reads the newest store of a name, so after a restart nobody would
+read the grants written to an older one.
 """
 
 import threading
@@ -37,7 +29,7 @@ from tests.postgres_fixtures import OpenedPool, opened_pool
 from tests.postgres_server import ROLES, PostgresDatabase, PostgresServer
 
 
-#: How many replicas boot at once: the chart's production count and one more.
+#: One more than the chart's production count.
 REPLICAS = 3
 #: The name the store's lock carries on the catalog's database, before the key it is entered with.
 _STORE_WORK_LOCK = "rask.openfga-store:"
@@ -45,8 +37,10 @@ _STORE_WORK_LOCK = "rask.openfga-store:"
 
 @contextmanager
 def _a_gateway_losing_the_first_create(upstream: str) -> Generator[str]:
-    """A gateway in front of ``upstream`` that forwards every request and answers the first store create it forwarded 502,
-    as a proxy does whose upstream answered after its timeout: the store exists, and its creator was told nothing."""
+    """A gateway in front of `upstream` that forwards the first store create and answers it 502.
+
+    The store then exists and its creator does not know, as when a proxy times out. Sent again, the create makes a second.
+    """
     lost: list[str] = []
 
     async def losing_the_first_create(method: str, path: str, answered: httpx.Response) -> Response | None:
@@ -75,7 +69,7 @@ def test_replicas_booting_at_once_against_no_store_create_one_and_all_answer_it(
     newest = fga_provision.newest_store
 
     def after_listing(stores: list[Store], store_name: str) -> Store | None:
-        # Each replica's first listing waits for the others; the listing after a lost create is a replica's second.
+        # Only a replica's first listing waits, until every other replica has listed too or waits on the lock.
         replica = threading.get_ident()
         if replica not in listed:
             listed.add(replica)
@@ -130,9 +124,7 @@ def test_the_store_work_order_names_a_wait_for_its_lock_and_nothing_else(  # noq
     held_elsewhere: bool,
     raised: type[ConcurrentModificationError],
 ) -> None:
-    """A replica that cannot take the store's lock within the wait ends its boot naming that wait; a conflict the work
-    under the lock raises leaves as the work raised it. The other replica's hold is a session of the test's own on the
-    catalog's database, holding the key the order takes."""
+    """A conflict raised by the work under the lock must not be reported as a wait for the lock."""
     key = f"store-{uuid.uuid4().hex}"
     with (
         psycopg.connect(postgres_database.url) as replica,

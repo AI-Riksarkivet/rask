@@ -1,5 +1,4 @@
-"""The write judge asked at the door: the write a route makes, the inputs its run declares, the deregister of a table no
-uuid identifies, a stock client's staged run, and the credential tier a spec door vends."""
+"""What the API asks the write judge: which write a request makes, the run it names, and the credential it may be given."""
 
 import logging
 from collections.abc import Mapping, Sequence
@@ -34,6 +33,7 @@ from catalog.api.authz.rungs import (
     VEND_TIER_RUNGS,
     action_relation,
     create_parent_rung,
+    rename_landing_rung,
     rename_relation,
     resource_for,
     route_suffix,
@@ -63,11 +63,10 @@ log = logging.getLogger(__name__)
 
 
 def _classifies_only(body: object) -> bool:
-    """Whether an ``update_field_metadata`` body changes governance keys (``rask.*``) and nothing else.
+    """Whether an `update_field_metadata` body changes governance keys (`rask.*`) and nothing else.
 
-    Every update names at least one key and every key it names is a governance key. A ``replace`` drops every key its
-    update does not name, ordinary ones among them, so it is never only a classification; nor is a body this cannot read,
-    which keeps the writer's rung and is refused or answered by the door's own model.
+    A `replace` never does, since it drops every key it does not name. False for a malformed body, which the endpoint
+    refuses.
     """
     updates = body.get("updates") if isinstance(body, dict) else None
     if not isinstance(updates, list) or not updates:
@@ -81,18 +80,14 @@ def _classifies_only(body: object) -> bool:
 
 
 def _names_only_governance_keys(metadata: object) -> bool:
-    """Whether ``metadata`` is a map naming at least one key, every one of them a governance key (``rask.*``)."""
+    """Whether `metadata` is a map naming at least one key, every one of them a governance key (`rask.*`)."""
     return isinstance(metadata, dict) and bool(metadata) and all(isinstance(key, str) and key.startswith(PLATFORM_PREFIX) for key in metadata)
 
 
 async def write_door(request: Request) -> write_judge.Write | None:
-    """The write this route is about to make, or ``None`` for a door the write judge does not decide.
+    """The write this request is about to make, or `None` where the guard decides without the write judge.
 
-    A write door is every non-read door on a table or materialized view, owner-rung ones included, and every
-    create of one (ADR 0160). The classification is the same one the router's own gate uses, so a door is
-    judged by what its declared rung says it does. ``None`` leaves the request to the rest of ``authorize``:
-    reads, the grant doors (authorized from the body), the root, and a door no map declares, which that path
-    refuses and audits.
+    Every route on a table or a materialized view that does not only read is a write, but for grants and revokes.
     """
     path = route_path(request.scope)
     object_id = request.path_params.get("id")
@@ -109,8 +104,7 @@ async def write_door(request: Request) -> write_judge.Write | None:
     if suffix in CREATE_ON_PARENT_SUFFIXES.get(resource, frozenset()):
         return write_judge.Write(op=suffix, obj=obj, rung=create_parent_rung(resource, segments, suffix=suffix), table=tuple(segments), run=run)
     if suffix == "credentials":
-        # A vend is a read at its default tier and a WRITE at a writing one: the credential is how a
-        # direct-to-storage writer writes, so it is judged on the rung its tier opens.
+        # A credential that can write storage is judged as the write it makes possible.
         tier = vending.requested_tier(request.query_params)
         writing = VEND_TIER_RUNGS.get(tier) if tier is not None else None
         if writing is None:
@@ -124,31 +118,27 @@ async def write_door(request: Request) -> write_judge.Write | None:
         return None
     if fga_type == "table" and suffix == CLASSIFYING_DOOR and _classifies_only(await json_body_or_none(request)):
         relation = CLASSIFY_RELATION
-    table = await rename_landing(request, segments) if suffix == "rename" else tuple(segments)
-    moved_from = tuple(segments) if suffix == "rename" else ()
-    if moved_from:
-        relation = rename_relation(moved_from, table)
-    return write_judge.Write(
-        op=suffix,
-        obj=obj,
-        rung=rung_on(relation, fga_type, segments, suffix=suffix),
-        table=table,
-        run=run,
-        moved_from=moved_from,
-    )
+    if suffix == "rename":
+        destination = await rename_landing(request, segments)
+        return write_judge.Write(
+            op=suffix,
+            obj=obj,
+            rung=rung_on(rename_relation(segments, destination), fga_type, segments, suffix=suffix),
+            table=destination,
+            moved_from=tuple(segments),
+            landing=rename_landing_rung(segments, destination),
+        )
+    return write_judge.Write(op=suffix, obj=obj, rung=rung_on(relation, fga_type, segments, suffix=suffix), table=tuple(segments), run=run)
 
 
 async def require_declared_inputs(run: run_context.RunContext, context: AuthzContext, *, resolver: Resolver) -> dict[str, run_context.RunInput]:
-    """Each input ``run`` declares, by the uuid of the table it names now, once each names a table the committer may read
-    (ADR 0183 §2).
+    """Each input `run` declares, keyed by the uuid of the table it names now, refused unless the caller may read it.
 
-    The name is resolved through ``resolver``, the request's one resolution of every name, and asked ``can_read_data``
-    on that uuid with FGA on. A name holding no table and a table the committer may not read are refused alike, so the
-    refusal tells no committer which tables exist. A commit's provenance is then a fact the catalog checked, and an
-    erasure names what it declared by uuid (:mod:`catalog.services.provenance`).
+    A name that holds no table is refused in the same words, so the refusal does not tell which tables exist.
 
     Raises:
-        InvalidInputError: An input names no table, or one the committer may not read.
+        InvalidInputError: An input names no table, or one the caller does not hold `can_read_data` on.
+        ServiceUnavailableError: FGA is on and unwired, or OpenFGA did not answer.
         UnauthenticatedError: FGA is on and nobody is signed in.
     """
     check = _rung_check(context, resolver=resolver)
@@ -162,12 +152,10 @@ async def require_declared_inputs(run: run_context.RunContext, context: AuthzCon
 
 
 async def declared_inputs(resolver: Resolver, run: run_context.RunContext | None) -> dict[str, run_context.RunInput]:
-    """Each input ``run`` declares, by the uuid of the table its name resolves to through ``resolver``; none for no run.
+    """Each input `run` declares, keyed by the uuid of the table it names; none for no run.
 
-    A door reads here what the write judge already judged (:func:`require_declared_inputs`), from the request's one
-    resolution, so the uuids it records are the ones authorized.
-
-    A table that records no uuid holds no grant ([[LH-534]]), so it is refused as one the committer may not read.
+    It asks no permission: call it after `require_declared_inputs` has, with the same `resolver`, so that the uuids are the
+    authorized ones.
 
     Raises:
         InvalidInputError: An input names no table, or one no uuid identifies.
@@ -192,7 +180,7 @@ def _unreadable_input(entry: run_context.RunInput) -> InvalidInputError:
 
 
 def _rung_check(context: AuthzContext, *, resolver: Resolver) -> write_judge.RungCheck | None:
-    """The write judge's rung check, asked through :func:`require_rung`; ``None`` with FGA off, when every rung allows.
+    """How the write judge asks a rung, or `None` with FGA off, when every rung allows.
 
     Raises:
         ServiceUnavailableError: FGA is on and unwired.
@@ -205,8 +193,7 @@ def _rung_check(context: AuthzContext, *, resolver: Resolver) -> write_judge.Run
         try:
             await require_rung(authz.client, resolver, user=authz.subject, rung=rung)
         except object_uuids.UnidentifiedObjectError:
-            # Every door but the deregister keeps answering code 19 for a table no uuid identifies and code 18 for such a
-            # namespace, and the deregister is a judged write door, so this is the one place that door's rung is asked.
+            # Only a deregister may act on a table no uuid identifies.
             if rung.relation != UNIDENTIFIED_TABLE_RUNG:
                 raise
             await _require_estate_admin_for_unidentified(authz.client, user=authz.subject, root=context.settings.fga_root_object, rung=rung)
@@ -215,12 +202,14 @@ def _rung_check(context: AuthzContext, *, resolver: Resolver) -> write_judge.Run
 
 
 async def _require_estate_admin_for_unidentified(client: OpenFgaClient, *, user: str, root: str, rung: write_judge.Rung) -> None:
-    """Admit the estate admin to deregister a table no uuid identifies, and refuse anyone else as a name holding nothing is refused.
+    """Refuse anybody but the estate admin the deregister of a table no uuid identifies.
 
-    Every grant is held by an object's uuid (ADR 0173 §8), so such a table holds none, and its deregister asks the estate
-    admin's verb for it, ``can_deregister_unidentified_table`` on the estate root ([[LH-534]]). The decision is audited on the
-    table by its name, with the root it was decided on; a refusal names the door's own rung on the name, so it tells no
-    caller that the name holds a table.
+    Grants are held by uuid, so such a table holds none. The refusal is worded as for a name that holds nothing, so it does
+    not tell that a table is there.
+
+    Raises:
+        PermissionDeniedError: The caller is not the estate admin.
+        ServiceUnavailableError: OpenFGA did not answer.
     """
     label = rung_label(rung)
     allowed = await check_recording_outage(client, user=user, relation=UNIDENTIFIED_TABLE_ESTATE_VERB, obj=root, resource=label, decided_on=root)
@@ -239,8 +228,12 @@ async def _require_estate_admin_for_unidentified(client: OpenFgaClient, *, user:
 
 
 async def judge_write(context: AuthzContext, *, resolver: Resolver, write: write_judge.Write) -> None:
-    """Hand ``write`` to the write judge, with the rung asked through :func:`require_rung` when FGA is on, and the run rule
-    read off the namespaces this request resolved, each in a warehouse that is not deactivated."""
+    """Have the write judge admit or refuse `write`: its rung, and the run its namespaces may require.
+
+    Raises:
+        PermissionDeniedError: The caller does not hold the write's rung, or the warehouse is deactivated.
+        InvalidInputError: The run rule refuses the write.
+    """
     check = _rung_check(context, resolver=resolver)
 
     async def properties(segments: list[str]) -> Mapping[str, str] | None:
@@ -265,11 +258,10 @@ async def judge_staged_run(
     run: run_context.RunContext | None,
     adds_data: bool,
 ) -> dict[str, run_context.RunInput]:
-    """Judge the run a stock client's staged commit to table ``segments`` names (ADR 0157), and answer each input it
-    declares by the uuid of the table it names (:func:`require_declared_inputs`).
+    """Judge the run a client's own staged commit names, and return its inputs, each keyed by the table's uuid.
 
-    Only a commit that ``adds_data`` must name a run, under a namespace that requires one, whose rule is then read
-    through ``ns``, the connection the door resolved for the table; any declared input is judged either way.
+    Only a commit that adds data must name a run, and only under a namespace that requires one. The inputs of a run that
+    is named are judged either way.
 
     Raises:
         InvalidInputError: The table lies under a namespace that requires a run and the commit names no run or no input,
@@ -282,8 +274,7 @@ async def judge_staged_run(
     async def inputs(named: run_context.RunContext) -> None:
         declared.update(await require_declared_inputs(named, context, resolver=resolver))
 
-    # The stock client's door asks the rule directly, so its decision is audited here as the catalog's own doors' is in
-    # `write_judge.judge`: every decision under the run rule leaves a record, whichever door took the write.
+    # `judge_run` writes no audit record, as `write_judge.judge` does.
     judged = {
         "subject": caller_subject(context.token),
         "resource": fga_ids.addressed_object("table", list(segments)),
@@ -291,7 +282,7 @@ async def judge_staged_run(
         "requires_run": str(required).lower(),
     }
     try:
-        await write_judge.judge_run(required, run, inputs=inputs, names=names)
+        await write_judge.judge_run(run, required=required, inputs=inputs, names=names)
     except InvalidInputError:
         audit(AuditAction.WRITE_JUDGE, AuditOutcome.DENY, **judged)
         raise
@@ -300,7 +291,7 @@ async def judge_staged_run(
 
 
 async def _granted_vend_tier(client: OpenFgaClient, subject: str, obj: str) -> Literal["read", "write"] | None:
-    """The tier ``subject``'s rungs on ``obj`` open at a spec door, each rung that decided it audited ALLOW."""
+    """The credential tier `subject`'s rungs on `obj` open, each rung that decided it audited."""
     writing = VEND_TIER_RUNGS["write"]
     if await check_recording_outage(client, user=subject, relation=writing, obj=obj):
         audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=writing, subject=subject, resource=obj)
@@ -317,28 +308,25 @@ async def _granted_vend_tier(client: OpenFgaClient, subject: str, obj: str) -> L
 async def spec_vend_tier(
     context: AuthzContext, *, resolver: Resolver, ns: LanceNamespace, segments: Sequence[str], table_uuid: str, door: str
 ) -> Literal["read", "write"] | None:
-    """The highest tier a spec door (``describe``, ``declare``) vends the caller on table ``segments`` (ADR 0156 C3).
+    """The highest credential tier `describe` and `declare` give the caller on a table, or `None` for no credential.
 
-    ``table_uuid`` is the uuid the door resolved the name to (or minted, for a declare), whose object the grants are
-    held by. ``can_write_data`` opens the write tier, and that is a write, so the write judge decides it and audits the
-    tier it was taken under, as it does for the management vend door; ``ns`` is the connection the door already
-    resolved for the table, which is the one its namespace path's tier is read through. ``can_read_data`` with
-    ``can_maintain``, a compaction job's rungs, opens the write tier too: its puts are what a compaction stages, and
-    ``version/create`` admits a maintainer's commit for a compaction's two operations alone (ADR 0162, ADR 0174). Those
-    puts reach what a writer's do, so a put over a committed data file is as open to it as to a writer: no session
-    policy refuses one (``vending.build_session_policy``). ``can_read_data`` alone opens the read tier. None of them, no
-    credential: the door still answers, because describing a table is a metadata read. Maintain is never vended here;
-    it is the maintenance identity's (LH-473). Through a read-only window (``maintenance_read_only``) a write-tier grant
-    opens the read tier: the window refuses every write at the catalog's doors, and a write-tier credential would write
-    storage straight past them.
+    `can_write_data` opens the write tier. So does `can_read_data` with `can_maintain`, since a compaction job writes the
+    files it then commits; such a credential can overwrite a committed data file, as a writer's can. `can_read_data` alone
+    opens the read tier. While the catalog is read-only, the read tier is the highest, because a write credential would
+    write to storage past the catalog. With FGA off the caller gets the write tier.
 
-    The rungs are probed through :func:`check_recording_outage`, which writes no DENY: a reader's describe asking whether it may also
-    write is not an access attempt. An outage is recorded, as at every gate. The rung that decides the tier is audited ALLOW, as every authorization
-    decision is; whether a credential is then minted is the door's ``vend_credentials`` record. With FGA off
-    every rung allows, so the write tier is vended, as the management door vends it.
+    A relation the caller lacks is not audited as a denial, since it asked for no write. An OpenFGA outage is recorded.
+
+    Args:
+        context: The request's authorization context.
+        resolver: The request's name resolver.
+        ns: The connection the endpoint resolved for the table.
+        segments: The table's name.
+        table_uuid: The table's uuid, which its grants are held by.
+        door: The operation named in the write judge's record.
 
     Raises:
-        ServiceUnavailableError: FGA is on and unwired, or OpenFGA failed: fail closed, as every gate here does.
+        ServiceUnavailableError: FGA is on and unwired, or OpenFGA did not answer.
         UnauthenticatedError: FGA is on and nobody is signed in.
     """
     obj = fga_ids.table_object(table_uuid)
@@ -357,5 +345,5 @@ async def spec_vend_tier(
 
 
 async def _names_no_run(run: run_context.RunContext) -> None:
-    """The inputs check of a write that names no run, which the judge never asks."""
+    """The inputs check of a write that names no run, which the judge must never ask."""
     raise InternalError(f"a vend names no run, yet the write judge asked for the inputs of run {run.run_id!r}")

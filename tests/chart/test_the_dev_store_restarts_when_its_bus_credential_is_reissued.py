@@ -1,11 +1,8 @@
 """The development store restarts itself when its bus credential is reissued.
 
-RustFS reads its NATS credential file once, at start. Measured on the dev estate 2026-11-16 (RustFS 1.0.3, helm rev 28):
-after the dev OpenBao reissued the `object-store` user and the bus revoked the old JWT, RustFS kept presenting the old
-one (`authorization violation` every 4 s) for as long as it ran, with the new file already mounted, and published no
-store event. So the container records its credential's digest when it starts, and its liveness probe fails once the
-mounted file no longer has that digest, which has the kubelet restart it onto the new credential. Only the digest is
-written outside the Secret's volume. The rendered commands run here against a stand-in for the store's health door.
+RustFS reads its NATS credential file once, at start, and keeps presenting a revoked one for as long as it runs. So the
+container records the file's digest when it starts, and its liveness probe fails once the mounted file differs. Only the
+digest may be written outside the Secret's volume. The rendered commands run here against a stand-in `curl`.
 """
 
 import os
@@ -23,7 +20,7 @@ def _store() -> dict:
 
 
 def _run(command: list[str], root: Path) -> int:
-    """Run a rendered command with the pod's absolute paths re-rooted under ``root`` and `curl` answering healthy."""
+    """Run a rendered command with the pod's absolute paths re-rooted under `root` and `curl` answering healthy."""
     curl = root / "bin" / "curl"
     curl.parent.mkdir(exist_ok=True)
     curl.write_text("#!/bin/sh\nexit 0\n")

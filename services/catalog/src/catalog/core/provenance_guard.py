@@ -1,36 +1,9 @@
-"""What a WRITER may not change about a table's provenance ([[LH-208]]).
+"""What a table's writer may not change: the platform's own schema metadata, and the table's primary key.
 
-Table metadata and column changes are ordinary writer operations in the Lance Namespace spec
-(`UpdateTableSchemaMetadata`, `AlterTableAlterColumns`, `AlterTableDropColumns`), so the spec puts no
-fence around the keys and columns the estate's provenance rests on. rask therefore reserves them, at
-one choke point every door calls, the same shape `core/formats.py` gives the Lance-only rule.
-
-TWO RESERVED NAMESPACES IN SCHEMA METADATA. `lineage.*` holds the #21 self-describing coordinates the
-catalog stamps at create; `lineage.dataset_id` is the name the catalog stamps on each table it
-writes. `rask.*` is the platform's own
-namespace. A writer who sets or nulls one of them re-points or erases another party's claim about the
-table, so every such write is refused, whichever route the request takes and whatever the create
-payload carries.
-
-THE ROW IDENTITY. A governed row needs no column (ADR 0156 C9): its run and inputs ride the commit
-([[LH-225]]), and the platform names no column of a table's (ADR 0212); a column a consumer relies on is held by the
-table's data contract (`catalog.services.contracts`). The row identity is protected by Lance's own declaration: any
-field carrying `lance-schema:unenforced-primary-key`, and each of its ancestors, in any table
-(`lance_docs/lance/format/table/index.md` § Unenforced Primary Key), read through Lance's own parser
-(`primary_keys.declared_key`), so the key protected here is the key Lance dedupes and merges on: measured on
-pylance 13.0.0, Lance reads `Y` and `on` as a key and ` true` as none. Measured on pylance 12.0.0:
-
-* `drop_columns(["id"])` is accepted and leaves a table with no key;
-* `alter_columns` with a `data_type`, even int64 -> int64, is accepted, strips the key metadata and
-  re-mints the field id, after which `merge_insert(None)` raises "A merge insert operation requires join
-  keys";
-* a rename keeps the key but moves the name a pipeline merges on;
-* dropping or renaming a struct that holds a nested key field is accepted the same way.
-
-Lance itself refuses only `nullable=True` on the key or an ancestor ("Primary key column and all its
-ancestors must not be nullable") and any change to the key's field metadata ("the unenforced primary
-key is a reserved key and cannot be changed once set"). Those stay Lance's refusals, mapped to 400 by
-`catalog.core.lance_refusals.column_op`, and are not restated here.
+Schema metadata under `lineage.*` and `rask.*` is the platform's claim about the table, so every door refuses a write to
+it. The primary key is refused here because Lance does not refuse it: on pylance 12, dropping the key column, re-typing
+it (even to the same type) or dropping a struct that holds it is accepted and leaves a table with no key. Lance itself
+refuses a nullable key and a change to the key's field metadata.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -43,25 +16,25 @@ from catalog.core import primary_keys
 from lakehouse.naming import PLATFORM_PREFIX
 
 
-#: Schema-metadata namespaces only the platform writes. A key under either is refused at every write door.
+#: The schema-metadata prefixes only the platform writes.
 RESERVED_METADATA_PREFIXES: Final = ("lineage.", PLATFORM_PREFIX)
 
 
 def metadata_text(key: str | bytes) -> str:
-    """An Arrow metadata key or value as text: Arrow keeps a schema's or a field's in bytes, a caller's map in str."""
+    """A metadata key or value as text: Arrow keeps them in bytes, a caller's map in str."""
     return key.decode() if isinstance(key, bytes) else key
 
 
 def is_reserved_key(key: str | bytes) -> bool:
-    """Whether a schema-metadata key belongs to the platform rather than to the table's writer."""
+    """Whether a schema-metadata key is the platform's."""
     return metadata_text(key).startswith(RESERVED_METADATA_PREFIXES)
 
 
 def refuse_reserved_keys(keys: Iterable[str | bytes], *, door: str) -> None:
-    """Raise 400 if any of ``keys`` is reserved — a set and a delete alike, since both rewrite the claim.
+    """Refuse a write that sets or deletes a reserved key.
 
     Raises:
-        InvalidInputError: One or more keys sit under a reserved namespace.
+        InvalidInputError: One or more of `keys` is reserved.
     """
     reserved = sorted({metadata_text(key) for key in keys if is_reserved_key(key)})
     if reserved:
@@ -72,7 +45,7 @@ def refuse_reserved_keys(keys: Iterable[str | bytes], *, door: str) -> None:
 
 
 def field_labels(schema: pa.Schema) -> dict[str, dict[str, str]]:
-    """Every field of ``schema`` carrying ``rask.*`` metadata, nested ones included: its dotted path and those keys."""
+    """The `rask.*` metadata of each field that has any, by the field's dotted path."""
     found: dict[str, dict[str, str]] = {}
 
     def walk(field: pa.Field, prefix: str) -> None:
@@ -91,11 +64,7 @@ def field_labels(schema: pa.Schema) -> dict[str, dict[str, str]]:
 
 
 def protected_paths(schema: pa.Schema) -> dict[str, str]:
-    """Each column path a writer may not drop, rename or re-type, with why it is protected.
-
-    A key field's ancestors are protected as the key itself is: dropping a struct drops the key inside
-    it, and renaming one moves the path a key-less merge resolves.
-    """
+    """The column paths a writer may not drop, rename or re-type, each with the reason: the key and its ancestors."""
     protected: dict[str, str] = {}
     for key in primary_keys.declared_key(schema):
         protected[key] = "the table's primary key"
@@ -111,10 +80,10 @@ def _refuse(door: str, verb: str, hits: Mapping[str, str]) -> None:
 
 
 def refuse_provenance_drop(schema: pa.Schema, columns: Sequence[str]) -> None:
-    """Raise 400 if dropping ``columns`` would remove any part of the primary key.
+    """Refuse to drop `columns` when that would remove any part of the primary key.
 
     Raises:
-        InvalidInputError: A named column is protected, or contains a protected path.
+        InvalidInputError: A named column is protected or holds a protected path.
     """
     protected = protected_paths(schema)
     hits = {path: why for path, why in protected.items() for column in columns if path == column or path.startswith(f"{column}.")}
@@ -123,10 +92,9 @@ def refuse_provenance_drop(schema: pa.Schema, columns: Sequence[str]) -> None:
 
 
 def refuse_provenance_alter(schema: pa.Schema, alterations: Sequence[Mapping[str, object]]) -> None:
-    """Raise 400 if an alteration renames or re-types any part of the primary key.
+    """Refuse `alterations`, in pylance's shape, that rename or re-type any part of the primary key.
 
-    ``alterations`` are in pylance's shape (`path`, `name`, `data_type`, `nullable`). A nullability
-    change passes through: Lance refuses it on the key itself.
+    A change of nullability passes: Lance refuses it itself.
 
     Raises:
         InvalidInputError: An alteration renames or re-types a protected path.
@@ -142,31 +110,20 @@ def refuse_provenance_alter(schema: pa.Schema, alterations: Sequence[Mapping[str
 
 
 def _bare(data_type: pa.DataType) -> pa.DataType:
-    """``data_type`` with every struct child's metadata and nullability dropped, so two shapes compare by type alone."""
+    """`data_type` without its struct children's metadata and nullability, so two shapes compare by type alone."""
     if pa.types.is_struct(data_type):
         return pa.struct([pa.field(data_type.field(i).name, _bare(data_type.field(i).type)) for i in range(data_type.num_fields)])
     return data_type
 
 
 def keep_provenance(table_schema: pa.Schema, payload: pa.Table) -> pa.Table:
-    """The rows a create ``mode=Overwrite`` writes over an EXISTING table: the payload's, carrying the table's provenance.
+    """The rows a create with `mode=Overwrite` writes over an existing table, carrying the table's key and reserved metadata.
 
-    rask serves that Overwrite as a new Lance version of the same table ([[LH-242]]): the id, its grants
-    and its time-travel history all continue, so its provenance must continue too. Lance takes an
-    overwrite's schema from the payload, metadata included (measured on pylance 12.0.0: a payload with
-    no metadata erased ``lineage.*`` and the primary key at top level and inside a struct). So:
-
-    * each top-level column :func:`protected_paths` names (a key field, or an
-      ancestor of a nested key) must be in the payload with the table's type, ignoring metadata and
-      nullability, and is written as the table's own field, which carries the key back;
-    * schema metadata under the reserved namespaces is the table's, whatever the payload stamped; the
-      payload's other keys are its own to set.
-
-    Every other column is the payload's to add, drop or re-type, which is what distinguishes this door
-    from ``insert?mode=overwrite``, whose rows always take the table's whole schema.
+    The overwrite is a new version of the same table, and Lance takes its schema from the payload, so without this the
+    payload would erase both. The payload may add, drop or re-type any other column and set any other metadata.
 
     Raises:
-        InvalidInputError: The payload lacks a protected column, or gives one another type.
+        InvalidInputError: The payload lacks a protected column, or gives it another type.
     """
     protected = {path: why for path, why in protected_paths(table_schema).items() if "." not in path}
     names = set(payload.schema.names)

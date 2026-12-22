@@ -1,57 +1,7 @@
-"""Each NATS client reaches exactly its own subjects, a client with no credential reaches nothing, each service's pod
-presents only its ServiceAccount token and is granted a short session it renews, and each service takes its deliveries
-on its own connection ([[XC-078]], [[XC-199]]).
+"""Each client of the bus may do what it needs and nothing more, and loses no event when its session or connection ends.
 
-Closes-when clause 1 ("a publish from a pod without its app's credential is refused on every cascade, control and
-lineage subject"), proved offline: the nats-server the NATS fixture deploys (deploy/fixtures/nats, a prerequisite rask
-never installs) in operator mode with a MEMORY resolver, JetStream and TLS on the client port, test-only keys minted
-with nsc, and one bus user per row of the permission table the chart renders (read off the render, so a values.yaml
-`nats.auth.flagged` grant counts only while its flag is on): a scoped signing key per session user, whose scope the
-bus enforces on every session the stand-in signer (`deploy/fixtures/nats/callout`, two processes) grants, and a static
-user per other row (`nats_auth_rig.bus_users`).
-
-The table is held to a declaration written independently of it and to what the run measures, because a table checked
-only against itself can never be too broad. `PUBLISHERS` is who may publish each data subject, read off every publish
-call site; a table that lets anyone else publish a subject fails, and so does one that withholds one. Every call a
-client makes is read off the broker's trace: a call the table refuses fails the run, and so does a grant of a user
-this module drives that no call of that user used.
-
-Each service's own connection is the seam itself: the real `lakehouse.events.bus.Bus`, connected as the bus user the render
-names that service, handed what the chart hands its pod and nothing else: a token file, the bus's CA and the session's
-length (`nats_auth_rig.Pod`).
-
-* Its pod presents only its token, over TLS verified against the bus's CA (a CA the bus's certificate does not chain to
-  is not connected with), and its session carries exactly its row's grants. A token asking for another user's name, a
-  token no TokenReview authenticates, and a connection with no token at all are each refused.
-* It publishes each of its topics once under its event's id, under an inbox no other user may read; an id another
-  publisher stored a message under is not taken as delivered; a bus it cannot reach fails its publishes at once and is
-  connected to again, by nats-py through a short cut and by the seam's own loop past it; a session whose key grants
-  its user no inbox of its own is not held, and is once the key's scope is changed in place to grant it.
-* Its session is asked for again before the bus ends it, on the same client, for three session lengths while it
-  publishes: nothing acknowledged is lost or doubled. A session it cannot renew (the signers away
-  across the renewal), and one the bus ends unrenewed (the signer grants shorter sessions than the pod was told), each
-  leave it without a connection until the signers answer, and it opens a new one in-process and delivers what it
-  staged meanwhile. A user whose scoped key is withdrawn from the account loses its sessions and is refused, and the
-  other users keep theirs.
-* The catalog follows its control topic (`Bus.follow`): every replica gets every event once and in order, from where it
-  began, through a handling that fails, messages whose publisher gave them the headers of a bus status, and a burst;
-  it leaves no consumer on the stream and may create none anywhere.
-* The catalog reads the commit topic's stream for its commit feed (`Bus.read`), the end from the stream's leader and the
-  page in one batched read: a new reader's last messages, another replica's read on, a read at the end, a read from the
-  oldest, and a read whose place retention passed, answered past the removed messages with a gap.
-* Through an outage longer than nats-py's own reconnects, a following lane delivers again on the rebuilt connection,
-  nothing lost and nothing handled twice.
-
-The chart's stream Job runs as `admin`, presenting its pod's token to the nats CLI with no creds file, both phases with
-their rendered scripts, on a bus that already holds events on three of the declared streams and consumers of other
-subscribers: the declare phase creates and converges every stream and consumer, and a second run changes nothing; the
-retire phase removes what this release declares no longer, leaves what another subscriber holds, removes no stream, and removes nothing it could not read (`admin`'s key
-scoped in place without its consumer reads for that run).
-
-After the run, no file a service's pod was given and no environment a service ran in holds an NKEY seed, a NATS user
-JWT or (in an environment) a bus token, and no signer logged a token.
-
-Run by `dagger call nats-auth` (`make nats-auth`), which provides the binaries and selects this file by path.
+What each user may do is checked against `PUBLISHERS` and against the calls the servers logged, because the chart's own
+table cannot show that it grants too much.
 """
 
 import asyncio
@@ -104,78 +54,62 @@ pytestmark = pytest.mark.nats_auth
 log = logging.getLogger(__name__)
 
 REPO = Path(__file__).resolve().parents[2]
-#: The rig's own observer, a static user every JetStream call and every ack granted: it reads stream and consumer state
-#: and lays out the bus the stream Job first runs on, so no table user's call set carries the test's bookkeeping. It is
-#: minted beside the table and is not a row of it.
+#: The test's own user for arranging and reading the bus, so that its calls are not counted as those of a chart user.
 RIG = "rask-test-rig"
-#: The topics a service publishes on its own connection: the commit topic and the control lane's.
 OWN_CONNECTION_TOPICS = ("lineage.events.v1", "catalog.control.v1")
+#: The topic that announces commits, and the topic of the catalog's control events.
 LINEAGE_TOPIC, CONTROL_TOPIC = OWN_CONNECTION_TOPICS
-#: The stream the catalog's control events are kept on, which each catalog replica follows (`catalog.api.control_lane`).
+#: The stream that keeps the control topic.
 CONTROL_STREAM = "CATALOG_CONTROL"
-#: The stream the commit topic is kept on, which the catalog's commit feed reads by sequence (`catalog.api.v1.endpoints.commit_events`).
+#: The stream that keeps the commit topic.
 LINEAGE_STREAM = "LINEAGE"
-#: How long a read of a stream is asked again for while a replica that answers it has not taken the newest messages.
+#: How long to repeat a read while the server that answers it lacks the newest messages.
 _REPLICA_CAUGHT_UP_WITHIN = 5.0
-#: The age the commit-feed leg has the stream keep a message for, so retention removes messages after a reader's place
-#: within the leg; the duplicate window, at most the age, with it.
+#: How long the stream keeps a message while the test has retention remove some.
 _RETENTION_SECONDS = 3
-#: A session user of the rig's own, of a ServiceAccount of its own, whose scoped key first grants it only the shared
-#: inbox, as a key scoped before its row gave it an inbox of its own would: the bus grants the session and would hand it
-#: no acknowledgement. Minted beside the table and not a row of it: it may publish lineage and read a stored message back.
+#: A user of the test's own that may first listen only on the shared inbox, so the acknowledgements sent to its own inbox
+#: would never reach it.
 UNHEARD = "rask-test-unheard"
-#: How long a session lasts in every leg but the renewal legs: longer than the module runs, so a probe connected at its
-#: start keeps its session to the end.
+#: Longer than the test runs, so that a client keeps its first session to the end.
 _LONG_SESSION = 3600
-#: The renewal legs' session, as the table and the pod are both told it: `BusSettings.session_seconds`'s least, renewed
-#: 15 s in (the seam's least margin is 5 s), and how many lengths the leg outlives.
+#: The shortest session `BusSettings` accepts. A client renews it 5 s before its end.
 _SHORT_SESSION = 20
+#: How many session lengths a client has to keep publishing through.
 _SESSION_LENGTHS = 3
-#: How often the renewal leg publishes.
 _PUBLISH_EVERY = 0.25
-#: How long the signers stay away in the legs that hold them stopped: past a short session's renewal and its end.
+#: Long enough to cover both the renewal and the end of a short session.
 _SIGNERS_AWAY = 14.0
-#: The seam's reconnect budget in this run, shortened from the service's (ten attempts two seconds apart, then a pause of
-#: 2 to 15 s) so that a cut of seconds outlasts nats-py's own reconnects: attempts, seconds apart, and the pause's bounds.
-#: `lakehouse.events.bus` takes them from no setting, so the run sets the module's own.
+#: Shorter than the service's own values, so that a cut of a few seconds outlasts nats-py's reconnects. They are not
+#: settings, so the test patches them into `lakehouse.events.bus`.
 _RECONNECT_ATTEMPTS = 3
 _RECONNECT_WAIT_SECONDS = 1
 _PAUSE_SECONDS = (0.5, 1.0)
 
-#: The render's values the stream Job's retire phase is given: the commit lane retired.
+#: Chart values under which one consumer, `maintenance-arrival`, is no longer declared.
 _ARRIVAL_RETIRED = ("--set", "maintenance.arrivalEnabled=false")
-#: The release mark the stream Job writes on each consumer it declares.
+#: The metadata key under which the stream Job writes its release on each consumer it declares.
 _MARK = "rask.dev/release"
 #: How many events the commit topic's stream holds before the stream Job first runs.
 _HELD_BEFORE = 5
-#: How many control events a burst carries, and how large each is.
+#: How many control events a burst carries, and the bytes of padding in each.
 _BURST, _BURST_BYTES = 2000, 2048
-#: Headers a user the bus admits to a topic can give a message, each of which a client that reads headers as the bus's
-#: word takes for a status of the bus's own (measured on nats-py 2.16.0: an idle heartbeat, an empty pull, a failure),
-#: with the body each is published with.
+#: Bodies and headers that any publisher may send, and that nats-py 2.16.0 takes for the server's own status messages: an
+#: idle heartbeat, an empty pull and a failure.
 _STATUS_HEADED: tuple[tuple[bytes, dict[str, str]], ...] = (
     (b"", {"Status": "100", "Description": "Idle Heartbeat"}),
     (b"", {"Status": "408", "Description": "Request Timeout"}),
     (b"no envelope", {"Status": "500"}),
 )
-#: How long the outage leg waits, its link down, for nats-py to give its connection up and the seam's loop to open a new
-#: client: the shortened reconnect budget above, with room for a loaded host.
+#: How long nats-py may take to give up a cut connection, with room for a busy host.
 _OUTAGE_WITHIN = 30.0
-
-
-#: Who may publish each data subject; every other table user must be refused on it.
-#:
-#: lineage and control: catalog/services/owed_publisher.py, the one publish of the catalog's doors and of its relay
-#: (events_relay.py), which also publishes the rows maintenance writes, so maintenance holds no bus user. maintenance's
-#: tasks, schedules and claims on tables: maintenance/services/queue.py, as the worker's own user. store.events: the
-#: development store's change notifications (deploy/fixtures/rustfs), as its own user. dlq.*: a subscriber outside the
-#: release parks there on its own name; nothing of the lakehouse's publishes there.
 
 
 def _values() -> Path:
     return Path(os.environ.get(VALUES_ENV) or REPO / "chart" / "values.yaml")
 
 
+#: Who may publish each data subject; every other user must be refused. Take a new entry from the code that publishes, not
+#: from the chart's table, which this checks.
 PUBLISHERS: Final[frozendict[str, frozenset[str]]] = frozendict(
     {
         LINEAGE_TOPIC: frozenset({"catalog"}),
@@ -187,16 +121,13 @@ PUBLISHERS: Final[frozendict[str, frozenset[str]]] = frozendict(
         "store.events": frozenset({"object-store"}),
     }
 )
-#: The clients beside the services the table must also name: the stream Job, nats-box, maintenance's worker and the dev
-#: store.
+#: The users of the stream Job, nats-box, maintenance's worker and the development store.
 OTHER_CLIENTS = frozenset({"admin", "monitor", "maintenance-worker", "object-store"})
-#: How each client the render names connects: a session user's pod presents its token, a static user its creds. The
-#: lakehouse's own pods hold no bus credential; the static users are the development fixtures' and nats-box's.
+#: The users of the lakehouse's own pods, which must connect with a token and never with a stored key.
 SESSION_USERS = frozenset({"admin", "catalog", "maintenance-worker"})
-#: The users every grant of which this module's legs exercise; the worker's queue calls are its own module's.
+#: The users whose every grant this test uses. `maintenance-worker` is left out, since its queue does not run here.
 DRIVEN = frozenset({"admin", "monitor", "catalog", "object-store"})
-#: Calls outside a service's row, each of which the broker must refuse: a consumer created, a durable consumer where only
-#: a connection's own may be made, and one on another stream.
+#: Requests that the servers must refuse to a user: here, any consumer the catalog tries to create.
 REFUSED_CALLS: Final[frozendict[str, tuple[str, ...]]] = frozendict(
     {
         "catalog": (
@@ -213,15 +144,15 @@ _ONE_PER_SUBJECT = 10077
 
 
 def _is_data_subject(subject: str) -> bool:
-    """A subject that carries an application's data: not the JetStream API, not a reply inbox, and not $SYS.REQ.USER.INFO,
-    the request in which a client asks the server who it is (monitor's `nats account info`)."""
+    """Whether `subject` carries an application's data. `$SYS.REQ.USER.INFO` is how a client asks who it is."""
     return not subject.startswith(("$JS.", "_INBOX")) and subject != "$SYS.REQ.USER.INFO"
 
 
 def _lane_runs_the_charts_images(tools: Tools, docs: tuple[dict, ...]) -> list[str]:
-    """Every binary the lane runs comes from what the estate deploys: an image rask's render or the NATS fixture runs, or,
-    for one the lane builds (named by its dockerfile), the dockerfile of an image the NATS fixture runs in operator mode,
-    which is where its stand-in signer runs."""
+    """A finding for each binary under test that comes from another image than the chart or the NATS fixture deploys.
+
+    A binary built for the test names its dockerfile, which must be that of an image the fixture runs.
+    """
     deployed = {c["image"] for _, _, c in containers((*docs, *render_fixture("nats")))}
     signing = {c["image"].rpartition("/")[2].partition(":")[0] for _, _, c in containers(render_fixture("nats", "--set", "nats.auth.server=true"))}
     findings = []
@@ -237,8 +168,7 @@ def _lane_runs_the_charts_images(tools: Tools, docs: tuple[dict, ...]) -> list[s
 
 
 def _table_names_every_client(table: dict[str, Permissions], services: list[str], sessions: set[str]) -> list[str]:
-    """The table issues one user per client and none beyond: each service the render names a bus user, and the others;
-    and each of the lakehouse's own is a session user, every other a static one."""
+    """The chart's users are the services and `OTHER_CLIENTS`, and the session users among them are `SESSION_USERS`."""
     clients = OTHER_CLIENTS | set(services)
     findings = [f"no table user for {user}, which the render needs a credential for" for user in sorted(clients - set(table))]
     findings += [f"the table issues {user}, which no client connects as" for user in sorted(set(table) - clients)]
@@ -246,8 +176,7 @@ def _table_names_every_client(table: dict[str, Permissions], services: list[str]
 
 
 def _data_grants_beyond_the_publishers(table: dict[str, Permissions]) -> list[str]:
-    """A user's every data-subject grant must cover a subject `PUBLISHERS` gives it: a grant past them is one no call site
-    makes."""
+    """A finding for each data subject a user may publish without a matching entry in `PUBLISHERS`."""
     return [
         f"{user} may publish {grant}, which covers no data subject PUBLISHERS gives it"
         for user, permissions in sorted(table.items())
@@ -257,17 +186,17 @@ def _data_grants_beyond_the_publishers(table: dict[str, Permissions]) -> list[st
 
 
 def _services(docs: tuple[dict, ...]) -> list[str]:
-    """The bus users the render names its services, each of which publishes on a connection of its own."""
+    """The bus users that the rendered chart's containers connect as."""
     return sorted({env["RASK_BUS_USER"] for _, _, container in containers(docs) if "RASK_BUS_USER" in (env := env_of(container))})
 
 
 def _lane_event(**data: str) -> CloudEvent:
-    """An event of this run's own, under an id no other event carries."""
+    """An event with an id of its own."""
     return CloudEvent(id=f"lane-{secrets.token_hex(12)}", source="rask/lane", type="rask.test.lane.v1", data=data)
 
 
 async def _until(holds: Callable[[], bool], within: float) -> bool:
-    """Whether ``holds`` came true within ``within`` seconds."""
+    """Whether `holds` came true within `within` seconds."""
     deadline = asyncio.get_running_loop().time() + within
     while not holds():
         if asyncio.get_running_loop().time() > deadline:
@@ -277,7 +206,7 @@ async def _until(holds: Callable[[], bool], within: float) -> bool:
 
 
 async def _up(session: Bus) -> bool:
-    """The seam's own readiness verdict of its connection."""
+    """Whether the service's connection reports itself as ready."""
     try:
         await session.answering()
     except ConnectionError:
@@ -286,7 +215,7 @@ async def _up(session: Bus) -> bool:
 
 
 async def _settles(session: Bus, *, up: bool, within: float) -> bool:
-    """Whether the seam's connection came ``up``, or went down, within ``within`` seconds."""
+    """Whether the connection came up, or went down with `up=False`, within `within` seconds."""
     deadline = asyncio.get_running_loop().time() + within
     while await _up(session) is not up:
         if asyncio.get_running_loop().time() > deadline:
@@ -297,7 +226,7 @@ async def _settles(session: Bus, *, up: bool, within: float) -> bool:
 
 @asynccontextmanager
 async def _session_of(settings: BusSettings) -> AsyncGenerator[Bus]:
-    """A service's own connection to the bus, as the chart names it to a pod (`lakehouse.events.bus.bus_session`), up or not."""
+    """The connection a service opens with `settings`, whether or not it comes up."""
     async with Supervisor() as loops, bus_session(loops, settings) as session:
         assert session is not None, "the seam opens no connection for a process named a bus"
         yield session
@@ -305,8 +234,7 @@ async def _session_of(settings: BusSettings) -> AsyncGenerator[Bus]:
 
 @asynccontextmanager
 async def _connected_as(rig: Rig, user: str, url: str | None = None, *, session_seconds: int = _LONG_SESSION, pod: Pod | None = None) -> AsyncGenerator[Bus]:
-    """A service's own connection to the bus, opened as the chart names it to a pod and up: the seam is handed a pod of
-    ``user``'s (its token file and the bus's CA, nothing else) and presents its token."""
+    """The connection a service of `user` opens from its pod, once it is up."""
     settings = (pod or rig.pod(user)).settings(url or rig.url, session_seconds)
     async with _session_of(settings) as session:
         assert await _settles(session, up=True, within=20), f"the seam never connected to the bus as {user}"
@@ -314,20 +242,19 @@ async def _connected_as(rig: Rig, user: str, url: str | None = None, *, session_
 
 
 def _headers(message: dict[str, Any]) -> dict[str, str]:
-    """A stored message's NATS headers, which the stream's API answers as one base64 block of `Name: value` lines under a
-    version line."""
+    """A stored message's headers, which the API returns as one base64 block whose first line is a version."""
     lines = base64.b64decode(message.get("hdrs", "")).decode().split("\r\n")[1:]
     return {name.strip(): value.strip() for name, _, value in (line.partition(":") for line in lines if line)}
 
 
 async def _stream_of(rig: Client, topic: str) -> str:
-    """The one stream that captures ``topic``."""
+    """The one stream that captures `topic`."""
     (stream,) = (await rig.request("$JS.API.STREAM.NAMES", {"subject": topic}) or {}).get("streams") or [""]
     return stream
 
 
 async def _kept_under(rig: Client, stream: str, since: int, message_id: str) -> list[dict[str, Any]]:
-    """The messages ``stream`` took after sequence ``since`` under ``message_id``."""
+    """The messages with id `message_id` that `stream` took after sequence `since`."""
     last = (await _last_seqs(rig)).get(stream, since)
     kept = []
     for seq in range(since + 1, last + 1):
@@ -338,9 +265,7 @@ async def _kept_under(rig: Client, stream: str, since: int, message_id: str) -> 
 
 
 async def _published_once_under_its_id(session: Bus, user: str, topic: str, rig: Client) -> list[str]:
-    """One event published twice on ``user``'s own connection, as its producer and then its relay would: the stream keeps
-    it once, under the event's id and as the structured envelope, and the second publish, which the stream answers as a
-    duplicate, is taken as delivered once the seam has read the stored message back."""
+    """An event published twice, as happens when its first publish is retried, succeeds both times and is stored once."""
     stream = await _stream_of(rig, topic)
     since = (await _last_seqs(rig)).get(stream, -1)
     event = _lane_event(probe=user)
@@ -353,15 +278,16 @@ async def _published_once_under_its_id(session: Bus, user: str, topic: str, rig:
     if len(kept) != 1:
         return [f"{stream} keeps {len(kept)} messages under the id of the one event {user} published twice on {topic}"]
     stored = json.loads(base64.b64decode(kept[0]["data"]))
-    # The envelope carries the publish's own trace beside the event, which each publish stamps afresh.
+    # Each publish adds its own trace to the stored event.
     carried = (_headers(kept[0]).get("Content-Type"), {name: value for name, value in stored.items() if name not in TRACE_ATTRIBUTES})
     return [] if carried == (STRUCTURED_CONTENT_TYPE, event.as_wire()) else [f"{stream} keeps {user}'s event on {topic} as {carried}"]
 
 
 async def _an_id_another_message_holds_is_not_delivered(session: Bus, user: str, topic: str, squatter: Client) -> list[str]:
-    """A message id names nobody, so a publisher of ``topic`` can store a message of its own under an event's id first, and
-    the stream then drops the event and still acknowledges it. The seam reads the stored message back, finds another
-    event, and does not count its own delivered, so the event stays staged for its relay."""
+    """An event whose id another publisher already used must fail to publish.
+
+    The stream drops it as a duplicate but still acknowledges it, so without a check the event would be lost.
+    """
     event = _lane_event(probe=user)
     other = {"specversion": "1.0", "id": event.id, "source": "rask/lane", "type": "rask.test.lane.v1", "data": {"probe": "another publisher"}}
     await squatter.js.publish(topic, json.dumps(other).encode(), timeout=5, headers={"Nats-Msg-Id": event.id})
@@ -373,8 +299,7 @@ async def _an_id_another_message_holds_is_not_delivered(session: Bus, user: str,
 
 
 async def _services_publish_as_themselves(bus: Rig, services: list[str], rig: Client, probes: dict[str, Client]) -> list[str]:
-    """Each service on the seam its events are published with, as the bus user the render names it: every topic it
-    publishes, kept once under its event's id, and an id another publisher of the topic took first."""
+    """Each service publishes to each of its topics, once with a new event id and once with an id already taken."""
     findings: list[str] = []
     for user in services:
         async with _connected_as(bus, user) as session:
@@ -386,15 +311,15 @@ async def _services_publish_as_themselves(bus: Rig, services: list[str], rig: Cl
 
 
 def _ended(caplog: pytest.LogCaptureFixture, user: str) -> int:
-    """How many connections of ``user``'s the seam has said closed for good, its loop then opening another."""
+    """How many of `user`'s connections were logged as closed for good, after which the service opens another."""
     return sum(1 for r in caplog.records if r.name == seam.__name__ and r.getMessage() == "bus_connection_ended" and r.__dict__.get("user") == user)
 
 
 async def _a_service_outlasts_a_bus_it_cannot_reach(bus: Rig, user: str, rig: Client, caplog: pytest.LogCaptureFixture) -> list[str]:
-    """``user``'s own connection through a `Link` the test cuts. While the bus cannot be reached a publish fails at once, so its
-    event stays staged and no caller waits out its own timeout. After a short cut nats-py reconnects by itself, on the same client.
-    Past its own attempts it closes for good, and the seam's loop opens another client, presenting the token the pod's
-    file holds then, so the process publishes again with no restart."""
+    """A service cut off from the bus fails its publishes at once, and publishes again without a restart.
+
+    After a short cut nats-py reconnects the same client. After a long one it gives up, and the service opens a new client.
+    """
     findings: list[str] = []
     topic, clock = LINEAGE_TOPIC, asyncio.get_running_loop().time
     link = Link(bus.broker.port, bus.pki)
@@ -434,11 +359,12 @@ async def _a_service_outlasts_a_bus_it_cannot_reach(bus: Rig, user: str, rig: Cl
 
 
 async def _a_session_with_no_inbox_of_its_own_is_not_held(bus: Rig, rig: Client) -> tuple[list[str], set[tuple[str, str]]]:
-    """A session whose key grants its user no inbox of its own would connect, and every publish on it would wait out its
-    timeout unacknowledged with the process answering as connected. The seam asks the bus for its inbox when it connects,
-    so it does not hold such a session and fails its publishes at once; once the key's scope is changed in place to grant
-    the inbox (the same key), the seam's next session is held. Returns its findings and the subscription the broker must
-    have refused.
+    """A service that may not listen on its own inbox must not count as connected, since no acknowledgement can reach it.
+
+    Its publishes fail at once, and work after the user is granted the inbox.
+
+    Returns:
+        The findings, and the subscription the servers must have refused.
     """
     findings: list[str] = []
     topic, clock = LINEAGE_TOPIC, asyncio.get_running_loop().time
@@ -471,8 +397,7 @@ async def _a_session_with_no_inbox_of_its_own_is_not_held(bus: Rig, rig: Client)
 
 
 def _stream_job(bus: Rig, script: str, home: Path) -> tuple[list[str], str]:
-    """One phase of the chart's stream Job, run as `admin` against this broker; it must exit 0 within the runs Kubernetes
-    would give it (`Rig.run_stream_job_until_done`). Returns the findings and what the runs printed."""
+    """Run one script of the chart's stream Job until it succeeds. Returns the findings and what the runs printed."""
     try:
         runs = bus.run_stream_job_until_done(script, home, 300.0)
     except subprocess.TimeoutExpired as exc:
@@ -489,7 +414,7 @@ def _stream_job(bus: Rig, script: str, home: Path) -> tuple[list[str], str]:
 
 
 class _Object(BaseModel):
-    """One stream or consumer as the bus holds it: its config, and when it was made."""
+    """One stream or consumer on the bus. A new `created` shows that it was deleted and made again."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -498,7 +423,7 @@ class _Object(BaseModel):
 
 
 async def _bus_objects(rig: Client) -> dict[str, _Object]:
-    """Every stream (by name) and consumer (`<stream>/<consumer>`) the bus holds."""
+    """Every stream and consumer on the bus, by its name or by `<stream>/<consumer>`."""
     held: dict[str, _Object] = {}
     for stream in (await rig.request("$JS.API.STREAM.NAMES") or {}).get("streams") or []:
         info = await rig.request(f"$JS.API.STREAM.INFO.{stream}") or {}
@@ -510,8 +435,7 @@ async def _bus_objects(rig: Client) -> dict[str, _Object]:
 
 
 def _declared(docs: tuple[dict, ...]) -> set[str]:
-    """The streams and consumers a render's declare phase names: each stream it declares, and each consumer
-    (`<stream>/<consumer>`) it converges."""
+    """The streams and consumers the rendered chart declares, named as in `_bus_objects`."""
     script = stream_job_script(docs, "nats://unused:4222")
     streams = {line.split()[1] for line in script.splitlines() if line.strip().startswith(("converge_stream ", "converge_bucket "))}
     return streams | {"/".join(line.split()[1:3]) for line in script.splitlines() if line.strip().startswith("converge_consumer ")}
@@ -525,9 +449,10 @@ def _prepared(home: Path, name: str, config: dict[str, Any]) -> str:
 
 
 async def _a_bus_holding_events_and_other_subscribers(bus: Rig, home: Path, rig: Client) -> list[str]:
-    """The bus the stream Job first runs on, laid out with the nats CLI as the rig's superuser: three of the streams it
-    declares (LINEAGE holding `_HELD_BEFORE` events), and on LINEAGE a consumer of another subscriber's with no mark
-    (`lane-stranger`) and one carrying another release's (`lane-other-release`)."""
+    """Give the bus streams, events and other subscribers' consumers before the stream Job first runs.
+
+    Of the two consumers, `lane-stranger` names no release and `lane-other-release` names another one.
+    """
     limits = {"retention": "limits", "max_consumers": -1, "max_msgs": -1, "max_bytes": -1, "max_msgs_per_subject": -1, "max_msg_size": -1}
     stored = {**limits, "storage": "file", "discard": "old", "num_replicas": 3, "duplicate_window": 120_000_000_000}
     streams = {
@@ -543,10 +468,10 @@ async def _a_bus_holding_events_and_other_subscribers(bus: Rig, home: Path, rig:
     findings: list[str] = []
 
     async def laid_out(name: str, args: list[str], info: str) -> list[str]:
-        """Add one stream or consumer with the nats CLI, and again after the Job's waits (`JOB_BACKOFF`) when the bus did
-        not take it: one copied to three servers can outlast the CLI's request deadline, and an add the bus finished after
-        the CLI gave up shows as the object being there; or the bus refuses it until a peer whose route came back is
-        known again, as it refuses the Job."""
+        """Add one stream or consumer with the nats CLI, trying again as the Job would.
+
+        On a busy host the CLI can give up on an add that the bus then finishes, so finding the object there also counts.
+        """
         printed = ""
         for wait in (0.0, *JOB_BACKOFF):
             await asyncio.sleep(wait)
@@ -574,14 +499,13 @@ async def _a_bus_holding_events_and_other_subscribers(bus: Rig, home: Path, rig:
 
 
 def _id_of(delivery: Delivery) -> str:
-    """The id of the envelope ``delivery`` carries; empty for a body that is no envelope, or whose id is no string."""
+    """The id of the event in `delivery`, or an empty string when it holds none."""
     event_id = (delivery.envelope() or {}).get("id")
     return event_id if isinstance(event_id, str) else ""
 
 
 def _the_first_run_made_what_the_bus_lacked(printed: str, declared: set[str]) -> list[str]:
-    """The declare phase's first run creates every declared object the bus lacked, and converges the ones it held
-    (LINEAGE, DLQ and CATALOG_CONTROL)."""
+    """The first declaring run reports that it created what was missing and converged the three streams already there."""
     held = {"LINEAGE", "DLQ", CONTROL_STREAM}
     created = {line.split()[1].removesuffix(":") for line in printed.splitlines() if line.startswith(("stream ", "consumer ")) and line.endswith(": created")}
     converged = {
@@ -597,8 +521,7 @@ def _the_first_run_made_what_the_bus_lacked(printed: str, declared: set[str]) ->
 
 
 async def _a_second_declare_changes_nothing(bus: Rig, docs: tuple[dict, ...], home: Path, rig: Client) -> list[str]:
-    """The declare phase run again on a bus it declared converges every object to the config it already holds: no
-    stream or consumer is made again or changed."""
+    """Declaring the same streams and consumers again neither changes nor remakes any of them."""
     before = await _bus_objects(rig)
     findings, _ = await asyncio.to_thread(_stream_job, bus, stream_job_script(docs, bus.url), home)
     after = await _bus_objects(rig)
@@ -609,11 +532,13 @@ async def _a_second_declare_changes_nothing(bus: Rig, docs: tuple[dict, ...], ho
 
 
 async def _the_retire_phase_removes_nothing_it_could_not_read(bus: Rig, retired: tuple[dict, ...], home: Path, rig: Client) -> tuple[list[str], set[str]]:
-    """A retire run that can read no consumer fails and removes nothing: a consumer it could not read is not one it knows
-    to be this release's. For the run, `admin`'s scoped key is scoped in place without `$JS.API.CONSUMER.INFO`, so every
-    consumer read the Job makes fails as a read during a JetStream leader move does, while it may still list and delete
-    ([[LH-343]]); its scope is restored after. Returns the findings and the broker's log lines of that run, whose
-    consumer-read refusals are the ones it asked for."""
+    """A retiring run that cannot read the consumers fails and deletes none, since it cannot tell whose they are.
+
+    For this run `admin` may list and delete consumers but not read one, which fails as it does while a stream's leader moves.
+
+    Returns:
+        The findings, and the servers' log lines of the run, in which refused consumer reads are expected.
+    """
     granted = bus.permissions("admin")
     blind = granted.model_copy(update={"publish": tuple(s for s in granted.publish if not s.startswith("$JS.API.CONSUMER.INFO."))})
     before, logged = await _bus_objects(rig), set(bus.broker.log_text().splitlines())
@@ -632,9 +557,7 @@ async def _the_retire_phase_removes_nothing_it_could_not_read(bus: Rig, retired:
 
 
 async def _the_retire_phase_removes_what_git_declares_no_longer(bus: Rig, retired: tuple[dict, ...], home: Path, rig: Client) -> list[str]:
-    """The retire phase on a render that no longer declares the commit lane (`maintenance.arrivalEnabled=false`) removes
-    that consumer, which carries the release's mark, under admin's own grants. It leaves the consumer that carries no
-    mark and the one that carries another release's, and removes no stream."""
+    """A retiring run deletes the one consumer of this release that the chart no longer declares, and nothing else."""
     before = await _bus_objects(rig)
     findings, _ = await asyncio.to_thread(_stream_job, bus, stream_job_script(retired, bus.url, retire=True), home)
     after = await _bus_objects(rig)
@@ -657,8 +580,7 @@ async def _last_seqs(rig: Client) -> dict[str, int]:
 
 
 async def _without_credential(bus: Rig) -> list[str]:
-    """A client presenting nothing over TLS is the servers' sentinel, which grants nothing: the signer refuses it a
-    session, and it is turned away at CONNECT, for the reason auth gives and no other."""
+    """A client that presents nothing is refused when it connects, and the signer names the missing token as the reason."""
     try:
         nc = await nats.connect(bus.url, name="no-credential", tls=bus.pki.trust(), allow_reconnect=False, max_reconnect_attempts=0, connect_timeout=5)
     except Exception as exc:  # noqa: BLE001 — which exception carries the refusal is the client's choice; the text is the server's
@@ -678,7 +600,7 @@ async def _without_credential(bus: Rig) -> list[str]:
 
 
 async def _refused_a_session(bus: Rig, settings: BusSettings, reason: str) -> list[str]:
-    """The seam, handed ``settings``, is refused a session for ``reason`` (the signer's word) and holds no connection."""
+    """A service with `settings` is refused by the signer for `reason` and does not connect."""
     refused = len([d for d in bus.signers.decisions() if d.reason == reason])
     async with _session_of(settings) as session:
         if not await _until(lambda: len([d for d in bus.signers.decisions() if d.reason == reason]) > refused, 20):
@@ -687,10 +609,7 @@ async def _refused_a_session(bus: Rig, settings: BusSettings, reason: str) -> li
 
 
 async def _a_pod_presents_only_its_token(bus: Rig) -> list[str]:
-    """A pod's process is handed its token file and the bus's CA and nothing else, and connects over TLS verified against
-    that CA: with a CA the bus's certificate does not chain to it is never connected and the signer is never asked. A
-    token of one ServiceAccount asking for another user's name, and a token no TokenReview authenticates, are each
-    refused a session by the signer, the seam holding no connection; a client presenting nothing is refused too."""
+    """A pod sends its token only to a bus it can verify, and is refused without a valid token for the user it asks to be."""
     findings: list[str] = []
     stranger = Pki.make(bus.home / "stranger-pki")
     pod = bus.pod("catalog")
@@ -714,13 +633,12 @@ async def _a_pod_presents_only_its_token(bus: Rig) -> list[str]:
 
 
 async def _owner_publish(client: Client, user: str, subject: str) -> list[str]:
-    """An owner's publish of one of its subjects, acknowledged by the stream that captures it. Nothing when it lands; the
-    finding when it is refused."""
+    """Publish to a subject that `user` may publish. Returns a finding if it is refused."""
     try:
         await client.js.publish(subject, json.dumps({"probe": user}).encode(), timeout=3)
     except APIError as exc:
-        # The stream answered, so the broker admitted the publish: a task subject keeps one message (MAINTENANCE_TASKS),
-        # and the owner's earlier probe holds it. A refused publish draws no answer from any stream.
+        # An answer from the stream shows that the publish was allowed. A task subject keeps one message, which an earlier
+        # probe already put there.
         return [] if exc.err_code == _ONE_PER_SUBJECT else [f"{user} publishes {subject} and its stream refused it: {exc}"]
     except Exception as exc:  # noqa: BLE001 — any failure to land is the finding
         return [f"{user} publishes {subject} and was refused ({type(exc).__name__})"]
@@ -728,11 +646,9 @@ async def _owner_publish(client: Client, user: str, subject: str) -> list[str]:
 
 
 async def _permitted_inside_the_window(clients: dict[str, Client]) -> list[str]:
-    """One acknowledged publish by an owner of every owned subject, sent inside the refused-publish window.
+    """Have an owner publish to every owned subject while others' publishes are being refused.
 
-    A deploy's own producers keep publishing while the matrix runs, so a stream can take a permitted message at any
-    moment of the window. Every run carries one on each stream, so the check is held to telling a permitted message from
-    a foreign one rather than to an empty window.
+    The streams then hold new messages that are allowed, which `_landed_in_the_window` must tell from the forbidden ones.
     """
     findings: list[str] = []
     for subject, owners in sorted(PUBLISHERS.items()):
@@ -744,16 +660,14 @@ async def _permitted_inside_the_window(clients: dict[str, Client]) -> list[str]:
 async def _publish_matrix(
     bus: Rig, table: dict[str, Permissions], rig: Client
 ) -> tuple[list[str], set[tuple[str, str]], set[tuple[str, str]], dict[str, Client]]:
-    """Every table user against every data subject, and against every inbox another user holds alone: an owner's publish
-    is acked, anyone else's must not land, and nobody else may listen for the replies to a user's own connection. A
-    session user's probe presents a token of its ServiceAccount, so what it may do is its scoped key's scope.
+    """Every user publishes to every data subject and tries to listen on every other user's inbox.
 
-    Returns the publishes and the subscriptions that must have been refused; the broker's log, read once it stops, says
-    whether they were.
+    Returns:
+        The findings, the publishes and the subscriptions that the servers must have refused, and the clients by user.
     """
     clients = {user: await bus.client(user, name=f"probe-{user}") for user in table}
     findings: list[str] = []
-    # The development store reads its stream's info before it publishes there (deploy/fixtures/rustfs).
+    # The development store reads this before it publishes, so the grant must be there and used.
     if await clients["object-store"].request("$JS.API.STREAM.INFO.STORE_EVENTS") is None:
         findings.append("the store's read of STORE_EVENTS's info was not answered")
     for user, client in clients.items():
@@ -775,11 +689,7 @@ async def _publish_matrix(
 
 
 async def _landed_in_the_window(rig: Client, before: dict[str, int], after: dict[str, int], marker: str) -> list[str]:
-    """Each message a stream took inside the refused-publish window that a foreign probe sent, or that cannot be read.
-
-    A permitted publisher's message may land in the window and proves nothing; one carrying this run's marker is a
-    publish the broker had to refuse, and one the rig cannot read is not shown to be anything else.
-    """
+    """A finding for each message between `before` and `after` that carries `marker`, or that cannot be read."""
     findings: list[str] = []
     for name in sorted(before.keys() | after.keys()):
         first, last = before.get(name, 0), after.get(name, -1)
@@ -797,8 +707,7 @@ async def _landed_in_the_window(rig: Client, before: dict[str, int], after: dict
 
 
 async def _calls_outside_a_row_are_refused(probes: dict[str, Client]) -> tuple[list[str], set[tuple[str, str]]]:
-    """Each of `REFUSED_CALLS`, sent by its user: none is answered, and the broker's log must hold each refusal. Returns
-    the findings and the calls the broker must have refused."""
+    """Send each of `REFUSED_CALLS`. Returns the findings and the calls the servers must have refused."""
     findings: list[str] = []
     refused: set[tuple[str, str]] = set()
     for user, subjects in REFUSED_CALLS.items():
@@ -813,11 +722,11 @@ async def _calls_outside_a_row_are_refused(probes: dict[str, Client]) -> tuple[l
 
 
 class _Followed:
-    """What each catalog replica following the control topic was handed, in order."""
+    """The events that each catalog replica was given, in order."""
 
     def __init__(self) -> None:
         self.handed: dict[str, list[tuple[int, str]]] = {}
-        #: The events, by their `leg` and `n`, whose handling fails once it has recorded them, each with what it raises.
+        #: What handling an event raises, by the event's `leg` and `n`. The event is recorded first.
         self.failing: dict[tuple[str, str], type[BaseException]] = {}
 
     def handle_of(self, replica: str) -> Follow:
@@ -841,9 +750,10 @@ async def _control_consumers(rig: Client) -> set[str]:
 
 
 async def _followers(stack: AsyncExitStack, bus: Rig, followed: _Followed, replicas: tuple[str, ...], publisher: Bus) -> dict[str, asyncio.Task[None]]:
-    """``replicas`` following the control topic, each on a connection of its own as `catalog`, once each has begun: a
-    follower begins after the stream's last message as its connection is up, so an event is published until each
-    follower has been handed the latest one."""
+    """Have `replicas` follow the control topic, and return once all of them do.
+
+    A follower gets only events published after it began, so this publishes events until every replica gets the latest.
+    """
     following = {}
     for replica in replicas:
         session = await stack.enter_async_context(_connected_as(bus, "catalog"))
@@ -865,13 +775,11 @@ async def _publish_control(publisher: Bus, count: int, leg: str) -> list[str]:
 
 
 async def _the_catalogs_control_lane(bus: Rig, publisher: Bus, rig: Client, caplog: pytest.LogCaptureFixture) -> list[str]:
-    """Two catalog replicas following the control topic: each is handed every event published after it began, once and
-    in the stream's order, and none it began after; an event whose handling fails, or is cancelled from within while
-    nobody asked the follower to stop, is said and the events behind it are handed on; a message whose publisher gave
-    it the headers of a bus status is handed on like any other, and the events behind it too; a burst is handed on
-    whole; the followers leave no consumer on the stream; each takes its place again on a stream made again; and two
-    replicas reading the topic by sequence read the same messages under the same sequences, a place past a stream made
-    again read as a gap."""
+    """Two catalog replicas each get every control event published after they began, once and in order.
+
+    That holds when handling an event fails, when a message looks like a status of the server, in a burst, and after the
+    stream is made again. Replicas that read the stream by sequence see the same messages.
+    """
     findings: list[str] = []
     followed = _Followed()
     held = await _publish_control(publisher, 2, "held-before")
@@ -884,8 +792,7 @@ async def _the_catalogs_control_lane(bus: Rig, publisher: Bus, rig: Client, capl
         def since(replica: str) -> list[str]:
             return followed.ids(replica)[began[replica] :]
 
-        # One handling raises, and one meets the cancellation of something it awaited: neither is a stop asked of the
-        # follower.
+        # A handler raises `CancelledError` when something it awaits is cancelled. That must not stop the follower.
         followed.failing.update({("followed", "1"): RuntimeError, ("followed", "3"): asyncio.CancelledError})
         first = await _publish_control(publisher, 5, "followed")
         for replica in following:
@@ -907,7 +814,7 @@ async def _the_catalogs_control_lane(bus: Rig, publisher: Bus, rig: Client, capl
                     findings.append(
                         f"control lane, a status header: {replica} was handed {since(replica)[len(first) :]} after it, not each headed message and {second}"
                     )
-            # The burst goes out as plain publishes the stream captures, as fast as one connection sends them.
+            # Plain publishes wait for no acknowledgement, so they arrive as fast as one connection can send.
             padding = "x" * _BURST_BYTES
             for n in range(_BURST):
                 await raw.nc.publish(CONTROL_TOPIC, json.dumps({"id": f"burst-{n}", "padding": padding}).encode())
@@ -922,8 +829,7 @@ async def _the_catalogs_control_lane(bus: Rig, publisher: Bus, rig: Client, capl
                 findings.append(f"control lane, burst: {replica} was not handed the burst whole and in order")
         if consumers := await _control_consumers(rig):
             findings.append(f"control lane: the followers left {sorted(consumers)} on {CONTROL_STREAM}, where a follower holds no consumer")
-        # Two replicas read the topic by sequence (`Bus.read`, the events poll): the last messages for a new reader, then
-        # onward from a place the other replica gave, the same messages under the same sequences.
+        # A place that one replica gave a reader must work at the other.
         readers = [await stack.enter_async_context(_connected_as(bus, "catalog")) for _ in range(2)]
         recent = await readers[0].read(CONTROL_STREAM, CONTROL_TOPIC, after=0, limit=5)
         onward = await readers[1].read(CONTROL_STREAM, CONTROL_TOPIC, after=recent.messages[1].sequence, limit=5) if len(recent.messages) > 1 else None
@@ -931,8 +837,8 @@ async def _the_catalogs_control_lane(bus: Rig, publisher: Bus, rig: Client, capl
             findings.append(f"control lane, a read: a new reader was answered {[_id_of(m) for m in recent.messages]} (gap {recent.gap}), not the last five")
         elif onward is None or [_id_of(m) for m in onward.messages] != burst[-3:] or onward.gap:
             findings.append(f"control lane, a read: another replica read on from the first's place as {onward}, not the last three")
-        # The stream is removed and made again as it was, as an operator does for a setting no edit changes: it numbers
-        # its messages from 1 again, behind every follower's place.
+        # An operator remakes a stream to change a setting that cannot be edited. Its messages are numbered from 1 again,
+        # below the number each follower has reached.
         config = (await rig.request(f"$JS.API.STREAM.INFO.{CONTROL_STREAM}") or {}).get("config")
         removed = await rig.request(f"$JS.API.STREAM.DELETE.{CONTROL_STREAM}")
         made = await rig.request(f"$JS.API.STREAM.CREATE.{CONTROL_STREAM}", config)
@@ -949,12 +855,49 @@ async def _the_catalogs_control_lane(bus: Rig, publisher: Bus, rig: Client, capl
         for task in following.values():
             task.cancel()
         await asyncio.gather(*following.values(), return_exceptions=True)
+        # An emptied stream keeps its numbering, so a reader that had read everything has missed nothing.
+        end = (await readers[0].read(CONTROL_STREAM, CONTROL_TOPIC, after=0, limit=5)).end
+        async with _emptied_by_retention(rig, CONTROL_STREAM) as staging:
+            emptied = await readers[1].read(CONTROL_STREAM, CONTROL_TOPIC, after=end, limit=5)
+        findings += staging
+        if emptied.gap or emptied.messages or emptied.end != end:
+            findings.append(f"control lane, a read of an emptied stream: a place at its end {end} was answered {emptied}, not nothing and no gap")
     return findings
 
 
+@asynccontextmanager
+async def _emptied_by_retention(rig: Client, stream: str) -> AsyncGenerator[list[str]]:
+    """``stream`` emptied by its own age limit, which the rig shortens until the block ends: the streams refuse a purge
+    (`deny_purge`). Yields what the rig could not do, complete once the block has ended."""
+    config = (await rig.request(f"$JS.API.STREAM.INFO.{stream}") or {}).get("config") or {}
+    age = _RETENTION_SECONDS * 1_000_000_000
+    staging: list[str] = []
+
+    async def configured(wanted: dict[str, Any]) -> None:
+        answer = await rig.request(f"$JS.API.STREAM.UPDATE.{stream}", wanted) or {"error": "no answer"}
+        if "error" in answer:
+            staging.append(f"retention: the rig could not give {stream} an age limit of {wanted.get('max_age')} ns: {answer['error']}")
+
+    async def held() -> int | None:
+        return ((await rig.request(f"$JS.API.STREAM.INFO.{stream}") or {}).get("state") or {}).get("messages")
+
+    try:
+        await configured({**config, "max_age": age, "duplicate_window": age})
+        deadline = asyncio.get_running_loop().time() + 4 * _RETENTION_SECONDS
+        while (left := await held()) != 0 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.2)
+        if left != 0:
+            staging.append(f"retention: {stream} still holds {left} messages past {4 * _RETENTION_SECONDS} s of a {_RETENTION_SECONDS} s age limit")
+        yield staging
+    finally:
+        await configured(config)
+
+
 async def _read_once_held(reader: Bus, holds: Callable[[StreamPage], bool], *, after: int, limit: int, oldest: bool = False) -> StreamPage:
-    """A read of the commit topic's stream, asked again for up to ``_REPLICA_CAUGHT_UP_WITHIN`` until ``holds``: a stream
-    replica that has not yet taken the newest messages may answer the batch, and its page ends early."""
+    """Read the commit topic's stream until the page satisfies `holds`, or time runs out.
+
+    Any server with a copy of the stream may answer, and one that lacks the newest messages returns a shorter page.
+    """
     deadline = asyncio.get_running_loop().time() + _REPLICA_CAUGHT_UP_WITHIN
     while True:
         page = await reader.read(LINEAGE_STREAM, LINEAGE_TOPIC, after=after, limit=limit, oldest=oldest)
@@ -964,7 +907,7 @@ async def _read_once_held(reader: Bus, holds: Callable[[StreamPage], bool], *, a
 
 
 async def _publish_lineage(publisher: Bus, count: int, leg: str) -> list[str]:
-    """Publish ``count`` events of this run on the commit topic; their ids, in order."""
+    """Publish `count` events on the commit topic. Returns their ids in order."""
     published = []
     for n in range(count):
         event = _lane_event(leg=leg, committed=str(n))
@@ -974,13 +917,11 @@ async def _publish_lineage(publisher: Bus, count: int, leg: str) -> list[str]:
 
 
 async def _the_catalogs_commit_feed(publisher: Bus, bus: Rig, rig: Client) -> list[str]:
-    """Two catalog replicas read the commit topic's stream by sequence as the catalog's commit feed reads it (`Bus.read`,
-    `GET /management/v1/commit-events`, ADR 0231), under the catalog's own grants: the stream's end from its leader and
-    the page in one batched read, which any of the stream's replicas may answer. A new reader is answered the last
-    messages, another replica reads on from the place the first gave, the same messages under the same sequences; a
-    reader at the end is answered nothing and no gap; a reader asking from the oldest is answered the stream's first
-    messages, the ones just published last among them; and a reader whose place retention passed is answered the
-    stream's first message after it, and the gap."""
+    """Two catalog replicas read committed events as the catalog's commit feed does, and agree on their order.
+
+    A new reader gets the latest events or, if it asks, the oldest. A reader with a place gets what follows it, from either
+    replica, and is told of a gap when events after its place are gone.
+    """
     published = await _publish_lineage(publisher, 5, "commit-feed")
     async with _connected_as(bus, "catalog") as first, _connected_as(bus, "catalog") as second:
         recent = await _read_once_held(first, lambda page: [_id_of(m) for m in page.messages] == published, after=0, limit=5)
@@ -1005,29 +946,17 @@ async def _the_catalogs_commit_feed(publisher: Bus, bus: Rig, rig: Client) -> li
 
 
 async def _a_page_across_sequences_retention_removed(publisher: Bus, reader: Bus, rig: Client, *, place: int) -> list[str]:
-    """Retention removes three messages after a reader's place, as the stream's age limit does when a follower stops for
-    longer than it: the rig shortens the age the stream keeps a message for and gives the stream its configuration back
-    once read. The reader is answered the stream's first message after the place, past the removed ones, and the gap."""
-    config = (await rig.request(f"$JS.API.STREAM.INFO.{LINEAGE_STREAM}") or {}).get("config")
-    removed = await _publish_lineage(publisher, 3, "removed-by-retention")
-    shortened = {**(config or {}), "max_age": _RETENTION_SECONDS * 1_000_000_000, "duplicate_window": _RETENTION_SECONDS * 1_000_000_000}
+    """A reader away for longer than the stream keeps events gets the first event still there, and is told of the gap."""
+    after_removed = place + len(await _publish_lineage(publisher, 3, "removed-by-retention"))
     findings: list[str] = []
-    try:
-        if "error" in (await rig.request(f"$JS.API.STREAM.UPDATE.{LINEAGE_STREAM}", shortened) or {"error": "no answer"}):
-            return [f"commit feed, retention: the rig could not shorten {LINEAGE_STREAM}'s age limit"]
-        after_removed = place + len(removed)
-
-        async def first_held() -> int:
-            return int(((await rig.request(f"$JS.API.STREAM.INFO.{LINEAGE_STREAM}") or {}).get("state") or {}).get("first_seq", 0))
-
-        deadline = asyncio.get_running_loop().time() + 4 * _RETENTION_SECONDS
-        while await first_held() <= after_removed and asyncio.get_running_loop().time() < deadline:
-            await asyncio.sleep(0.2)
+    async with _emptied_by_retention(rig, LINEAGE_STREAM) as staging:
+        for after, missed in ((after_removed, False), (place, True)):
+            emptied = await reader.read(LINEAGE_STREAM, LINEAGE_TOPIC, after=after, limit=5)
+            if emptied.gap is not missed or emptied.messages or emptied.end != after_removed:
+                findings.append(f"commit feed, an emptied stream: a place at {after} of {after_removed} was answered {emptied}, not a gap of {missed}")
         kept = await _publish_lineage(publisher, 2, "kept-after-retention")
         page = await _read_once_held(reader, lambda page: [_id_of(m) for m in page.messages] == kept, after=place, limit=5)
-    finally:
-        if "error" in (await rig.request(f"$JS.API.STREAM.UPDATE.{LINEAGE_STREAM}", config) or {"error": "no answer"}):
-            findings.append(f"commit feed, retention: the rig could not give {LINEAGE_STREAM} its configuration back")
+    findings += staging
     if [_id_of(m) for m in page.messages] != kept or not page.gap or page.messages[0].sequence <= after_removed:
         findings.append(
             f"commit feed, retention: a reader whose place it passed was answered {[_id_of(m) for m in page.messages]} (gap {page.gap}), not {kept} and a gap"
@@ -1039,10 +968,10 @@ async def _a_page_across_sequences_retention_removed(publisher: Bus, reader: Bus
 
 
 async def _a_following_lane_delivers_again_after_an_outage(bus: Rig, publisher: Bus, caplog: pytest.LogCaptureFixture) -> list[str]:
-    """A catalog replica following, through a `Link` the test cuts for longer than nats-py reconnects by itself: its
-    connection closes for good and the seam's loop opens another, presenting its pod's token again. Events published while
-    it is cut off are handed on once the bus is back, on the rebuilt connection and with no process started again: none
-    lost, none handed twice, in order."""
+    """A replica cut off for so long that nats-py gives up gets the events it missed once the bus is back.
+
+    It gets them once and in order, on a new connection and without a restart.
+    """
     followed = _Followed()
     link = Link(bus.broker.port, bus.pki)
     findings: list[str] = []
@@ -1081,18 +1010,17 @@ async def _a_following_lane_delivers_again_after_an_outage(bus: Rig, publisher: 
 
 
 def _granted(bus: Rig, user: str) -> int:
-    """How many sessions the signers granted ``user``."""
+    """How many sessions the signers granted `user`."""
     return sum(1 for d in bus.signers.decisions() if (d.event, d.user) == ("bus_session_granted", user))
 
 
 def _expired(log_text: str, user: str) -> int:
-    """How many of ``user``'s sessions the bus ended at their length: the error it sends the client as it ends one, as its
-    trace shows it."""
+    """How many of `user`'s sessions the servers ended because their time was up."""
     return sum(1 for line in log_text.splitlines() if f'/APP/user:{user}" - ->> [-ERR' in line and "User Authentication Expired" in line)
 
 
 async def _ids_kept(rig: Client, stream: str, since: int) -> Counter[str]:
-    """How many messages ``stream`` holds after sequence ``since`` under each message id."""
+    """How many messages `stream` holds after sequence `since`, by message id."""
     kept: Counter[str] = Counter()
     for seq in range(since + 1, (await _last_seqs(rig)).get(stream, since) + 1):
         message = ((await rig.request(f"$JS.API.STREAM.MSG.GET.{stream}", {"seq": seq})) or {}).get("message") or {}
@@ -1101,7 +1029,7 @@ async def _ids_kept(rig: Client, stream: str, since: int) -> Counter[str]:
 
 
 class _Delivered(BaseModel):
-    """One event a leg published as its relay would: asked for, acknowledged (or not), and how many publishes it took."""
+    """When one event was first published and when acknowledged, if ever, and how many publishes it took."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -1112,7 +1040,7 @@ class _Delivered(BaseModel):
 
 
 async def _published_until_taken(session: Bus, event: CloudEvent, within: float) -> _Delivered:
-    """Publish ``event`` again under its id until the bus takes it, as a relay of owed events does, for up to ``within`` s."""
+    """Publish `event` under the same id until the bus takes it, for up to `within` seconds."""
     clock = asyncio.get_running_loop().time
     asked, publishes = clock(), 0
     while clock() - asked < within:
@@ -1127,10 +1055,13 @@ async def _published_until_taken(session: Bus, event: CloudEvent, within: float)
 
 
 async def _a_session_is_renewed_on_the_same_client(bus: Rig, rig: Client, caplog: pytest.LogCaptureFixture) -> tuple[list[str], dict[str, float]]:
-    """A catalog process on sessions of `_SHORT_SESSION` s, as its table and its pod are both told, publishing every
-    `_PUBLISH_EVERY` s for `_SESSION_LENGTHS` lengths and more: its session is asked for again before each ends, the
-    connection never closes for good, and the client is the one it opened. Every event the bus acknowledged is stored
-    once. Returns the findings and what it measured: the longest a publish waited for its acknowledgement."""
+    """A service that publishes for longer than its sessions last renews each in time and keeps its client.
+
+    Every event is acknowledged and stored once.
+
+    Returns:
+        The findings, and the figures to log.
+    """
     findings: list[str] = []
     clock, user = asyncio.get_running_loop().time, "catalog"
     since = (await _last_seqs(rig))[LINEAGE_STREAM]
@@ -1165,13 +1096,14 @@ async def _a_session_is_renewed_on_the_same_client(bus: Rig, rig: Client, caplog
 
 
 async def _a_session_it_cannot_renew_is_opened_again(bus: Rig, rig: Client, caplog: pytest.LogCaptureFixture) -> tuple[list[str], dict[str, float]]:
-    """Twice, a catalog process on sessions of `_SHORT_SESSION` s loses its session while the signers are away for
-    `_SIGNERS_AWAY` s: once at its renewal (its pod told the session's true length, so its own renewal drops the session
-    the signers cannot replace), and once at the session's end (its pod told a longer one, as a pod not yet rolled after
-    the table shortened its sessions, so it never asks and the bus ends the session). Its publishes fail at once while it
-    has no session and stay staged; the kubelet rotates its token meanwhile. Once the signers answer again it opens a new
-    connection in-process, presenting the rotated token, and delivers what it staged, each event stored once. Returns the
-    findings and how long each stretch was without a connection after the signers were back."""
+    """A service that loses its session while the signers are down reconnects without a restart once they are back.
+
+    It loses the session at the renewal, and then at the session's end, because its pod was told that sessions last longer
+    than they do. It reconnects with the pod's new token, and every publish that failed is then stored once.
+
+    Returns:
+        The findings, and the figures to log.
+    """
     findings: list[str] = []
     measured: dict[str, float] = {}
     clock, user = asyncio.get_running_loop().time, "catalog"
@@ -1218,9 +1150,10 @@ async def _a_session_it_cannot_renew_is_opened_again(bus: Rig, rig: Client, capl
 
 
 async def _a_withdrawn_key_ends_its_users_sessions(bus: Rig, caplog: pytest.LogCaptureFixture) -> list[str]:
-    """Withdrawing the maintenance worker's scoped key from the account (its new JWT pushed to every server) ends its
-    session, and every session the signer goes on granting it is refused by the bus, whose account no longer holds the key; the
-    catalog's connection, signed by its own key, stays up on the same client and publishes."""
+    """Withdrawing one user's signing key ends its session and keeps it out, though the signer still grants it sessions.
+
+    The catalog, whose sessions are signed with another key, stays connected and publishes.
+    """
     findings: list[str] = []
     async with _connected_as(bus, "maintenance-worker") as withdrawn, _connected_as(bus, "catalog") as kept:
         first, ended, granted = kept._client, _ended(caplog, "catalog"), _granted(bus, "maintenance-worker")
@@ -1248,7 +1181,7 @@ async def _a_withdrawn_key_ends_its_users_sessions(bus: Rig, caplog: pytest.LogC
 
 
 def _monitor_reads(bus: Rig, home: Path) -> list[str]:
-    """nats-box's read-only operator view, as `monitor`: the streams, their consumers, one consumer, and the account."""
+    """An operator can look at the streams, the consumers and the account as `monitor`."""
     findings: list[str] = []
     reads = (
         ["stream", "ls"],
@@ -1267,9 +1200,11 @@ def _monitor_reads(bus: Rig, home: Path) -> list[str]:
 
 
 def _refusals_against_the_expected(log_text: str, bus: Rig, foreign: set[tuple[str, str]], overheard: set[tuple[str, str]], blind: set[str]) -> list[str]:
-    """The broker must have refused every foreign publish, every subscription to another user's inbox and every call
-    outside a row, and nothing else: any other refusal is a missing allowance. The consumer reads of the stream Job's run
-    under a key scoped without them (``blind``, its log lines) are the refusals that run asked for."""
+    """The servers refused every publish in `foreign` and every subscription in `overheard`, and nothing else.
+
+    Any other refusal means that a client lacks a grant it needs. The log lines in `blind` are judged on their own, because
+    that run of the stream Job was meant to be refused its consumer reads.
+    """
     asked = [v for line in blind for v in violations(line) if v.subject.startswith("$JS.API.CONSUMER.INFO.")]
     seen = [(bus.mint.user_of(v.user_key), v) for v in violations("\n".join(line for line in log_text.splitlines() if line not in blind))]
     refused = {(user, v.subject) for user, v in seen if v.kind == "Publish"}
@@ -1290,8 +1225,7 @@ def _refusals_against_the_expected(log_text: str, bus: Rig, foreign: set[tuple[s
 
 
 def _grants_no_call_used(log_text: str, bus: Rig, table: dict[str, Permissions], refused: set[tuple[str, str]]) -> list[str]:
-    """Each grant of a user this module drives that no call of that user used: a row broader than what its client does.
-    A call the broker refused, which the run sent to prove a refusal, uses no grant."""
+    """A finding for each grant of a `DRIVEN` user that none of its calls needed. Calls in `refused` do not count."""
     calls = client_calls(log_text)
     findings: list[str] = []
     for user in sorted(DRIVEN & set(table)):
@@ -1302,8 +1236,10 @@ def _grants_no_call_used(log_text: str, bus: Rig, table: dict[str, Permissions],
 
 
 def _the_runs_secrets_stayed_with_the_rig(bus: Rig) -> list[str]:
-    """No file a pod was given and no environment its process ran in holds a seed, a NATS user JWT or (in the environment)
-    a token, and no signer logged a token. The in-process services ran in this process, so its environment is theirs."""
+    """No pod was given a seed or a user JWT, no token is in an environment, and no signer logged one.
+
+    The services ran inside this process, so its environment is theirs.
+    """
     findings = secrets_in([bus.home / "pods"], {"the test process, where the services ran": dict(os.environ)}, bus.reviewer.tokens())
     logged = bus.signers.log_text()
     return findings + [f"a signer logged a token it was asked about ({token[:4]}…)" for token in bus.reviewer.tokens() if token in logged]
@@ -1344,8 +1280,7 @@ async def test_nats_admits_each_client_only_to_its_own_subjects(tmp_path: Path, 
         unreadable, blind = await _the_retire_phase_removes_nothing_it_could_not_read(bus, retired, tmp_path, rig)
         findings += unreadable
         findings += await _the_retire_phase_removes_what_git_declares_no_longer(bus, retired, tmp_path, rig)
-        # The next reconcile's declare, after the retire, changes nothing. That a held start other than the first message
-        # is declared back is the stream Job unit test's (test_the_stream_job_converges_each_stream_to_its_declared_config.py).
+        # The next upgrade declares again after the retiring run.
         findings += [f"after the retire: {finding}" for finding in await _a_second_declare_changes_nothing(bus, retired, tmp_path, rig)]
         findings += await _a_pod_presents_only_its_token(bus)
         matrix, foreign, overheard, probes = await _publish_matrix(bus, table, rig)

@@ -1,12 +1,6 @@
-"""A cascade reads its subtree's protection, and a recoverable one clears it, in one statement of the catalog's database
-however many objects the subtree holds (ADR 0230 §1).
+"""A cascade reads and clears its subtree's protection in one statement, however many objects the subtree holds.
 
-A list bound one parameter per object stops at the protocol's ceiling of 65,535 parameters a statement (measured on the
-development fixture's Postgres through psycopg: 65,536 uuids refused with "number of parameters must be between 0 and
-65535", which the catalog answered as a database that did not answer), so the uuids are bound as one array, and a
-subtree past that size is read and cleared like any other.
-
-Against the catalog's own pool on a database of the test's own, the rows arranged and read back as its superuser.
+Postgres takes at most 65,535 parameters in a statement, so the uuids must be bound as one array.
 """
 
 import asyncio

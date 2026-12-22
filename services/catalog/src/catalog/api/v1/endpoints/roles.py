@@ -1,40 +1,8 @@
-"""A project's roles: mint, list, read, end, and decide who is in one ([[LH-557]]).
+"""The endpoints that create, list, fill, release and delete a project's roles.
 
-A role is the estate's one group: ``role:<uuid>#assignee`` is a subject every grant door takes, so access is granted to
-a persona rather than person by person, and a grant to a role reaches each of its assignees (the model resolves it).
-A role lives under its project, the tenant the model scopes it to, and what a role is granted goes through the
-per-object grant doors as any subject's does.
-
-Who may do what is the model's (``model.fga``): ``can_create_role`` (the project's ``role_creator``), ``can_list_roles``
-and a role's ``can_read`` (the project's members and security admins), and a role's ``can_manage_assignees`` and
-``can_delete`` (the project's ``security_admin``). A refusal answers the missing project's or role's 404, so no door
-tells a caller which ids exist (the rule the project and warehouse doors keep). A name is judged before anything is
-asked, since a malformed name tells nothing about the project.
-
-An assignee is a principal or another standing role of the same project; anything else is refused 400 (code 13). Three
-rules keep a change of who is in a role from raising anyone's access past what its caller could grant:
-
-* No assignment raises the caller's own access: assigning themselves, or a role they are in, is refused 403 unless they
-  already hold the role (:func:`grant_authority.refuse_self_elevation`, the grant doors' own separation of duties).
-* While a project's ``admin`` reaches the role, held by it or by a role it is nested beneath however deep, changing who
-  is in it asks ``can_grant_admin`` on that project, the rung the members door asks to make an admin, so a security
-  admin makes and unmakes no admin through a role ([[LH-597]]). Ending such a role asks it too.
-* No change empties the chain a project's ``admin`` reaches its people through: removing the last person it reaches,
-  or ending a role it reaches them through, is refused 409 (code 14), as the members door keeps a project administered
-  ([[LH-434]]).
-
-A role the estate's declaration holds is git's (ADR 0235): the identity that reconciles the declaration
-(``can_declare_roles`` on the estate root) makes it with ``managed_by: git``, takes one that stands only with ``adopt``,
-and hands it back at its release door. While git declares a role, who is in it and its end are that identity's alone, and
-every other caller its own door would admit is refused 403 (code 15); the identity fills, empties and ends no role git
-does not declare, at these doors. So that nobody else decides who a declared role reaches or whether it stands, a
-declared role belongs to a project git declares, whose delete is that identity's too and ends its roles with it, and
-holds no role git does not declare: such an assignee is refused 400, an adopt of a role holding one is refused 409, and
-a role or a project is released only once no declared role is held by it. The three rules above hold for the identity
-as for anyone, with one difference: where a project's ``admin`` reaches the role it asks ``can_declare_grants`` on the
-estate root, the verb it declares a project's administrators by, since it holds no rung on any project. The mark is
-judged on the role as the request read it, so a change its door admitted just before an adopt lands, and is the
-declaration's drift to correct.
+A caller who may not act on a project or role is answered the same 404 as for a missing one, so nobody can find out which
+exist. A role git declares (ADR 0235) belongs to a declared project and holds only declared roles, so that nobody but the
+identity that applies the declaration decides who is in it.
 """
 
 import logging
@@ -53,7 +21,7 @@ from catalog.api.declared import admit_change, declares
 from catalog.api.dependencies import ControlEmitterDep, DatabaseDep
 from catalog.api.security import actor_of
 from catalog.api.v1.endpoints.members import ProjectId
-from catalog.core.identifiers import require_names
+from catalog.core.identifiers import require_new_name
 from catalog.core.not_found import ProjectNotFoundError, RoleNotFoundError
 from catalog.schemas import AssigneeRequest, Role, RoleCreateRequest, RoleDeleted, RoleList, RoleRecord
 from catalog.services import project_admins, role_grants, roles, subject_tuples
@@ -76,14 +44,13 @@ log = logging.getLogger(__name__)
 
 management_router = APIRouter(prefix="/management/v1/projects", tags=["roles"])
 
-#: The verb, on the estate root, of the identity that reconciles the roles git declares (ADR 0235), and the one it
-#: declares a project's administrators by.
+#: What the identity that applies git's declaration holds on the estate root: one permission for roles, one for grants.
 _DECLARES: Final = "can_declare_roles"
 _DECLARES_GRANTS: Final = "can_declare_grants"
 
 
 async def _project_gate(*, context: AuthzContext, database: Database, project_id: str, relation: str) -> OpenFgaClient:
-    """The client, once the caller holds ``relation`` on an existing ``project_id``; else the missing project's 404."""
+    """The OpenFGA client, for a caller holding `relation` on the project; anybody else gets a missing project's 404."""
     try:
         await door_gates.require_relation(context, relation=relation, obj=fga_ids.project_object(project_id))
     except PermissionDeniedError as exc:
@@ -100,11 +67,10 @@ def _project_is_not_gits(project_id: str) -> NotDeclaredByGitError:
 
 
 async def _declaring_gate(*, context: AuthzContext, database: Database, project_id: str) -> OpenFgaClient:
-    """The client, once the caller is the identity that declares roles and git declares ``project_id``. A caller who is
-    not is answered as the role door answers a create of theirs, and one it would admit is told what declaring asks.
+    """The OpenFGA client, for the identity that declares roles, in a project git declares.
 
     Raises:
-        ProjectNotFoundError: The project is absent, or its caller may neither declare a role nor create one in it.
+        ProjectNotFoundError: The project is absent, or the caller may neither declare a role nor create one in it.
         PermissionDeniedError: The caller may create a role in the project and is not the declaring identity.
         NotDeclaredByGitError: Git does not declare the project.
     """
@@ -115,7 +81,7 @@ async def _declaring_gate(*, context: AuthzContext, database: Database, project_
         registered = await project_registry.get_project(session, project_id)
     if registered is None:
         raise ProjectNotFoundError(f"project not found: {project_id}")
-    # Answered here before any tuple is written; the role's own write judges it again on the project's locked row.
+    # Refused before any tuple is written, and judged again on the project's locked row when the role is.
     if registered.managed_by != GIT:
         raise _project_is_not_gits(project_id)
     return decisions.require_fga(context.settings, context.client, feature="roles")
@@ -127,8 +93,10 @@ async def _standing_role(database: Database, project_id: str, role_id: uuid.UUID
 
 
 async def _role_gate(*, context: AuthzContext, database: Database, project_id: str, role_id: uuid.UUID, relation: str) -> tuple[OpenFgaClient, RoleRecord]:
-    """The client and the role, once the caller holds ``relation`` on standing role ``role_id`` of ``project_id``, or is
-    the declaring identity reading a role git declares, to find where it drifted; else the missing role's 404."""
+    """The OpenFGA client and the role, for a caller holding `relation` on it; anybody else gets a missing role's 404.
+
+    The declaring identity may also read a role git declares.
+    """
     missing = RoleNotFoundError(f"role not found: {role_id}")
     refused: PermissionDeniedError | None = None
     try:
@@ -144,16 +112,15 @@ async def _role_gate(*, context: AuthzContext, database: Database, project_id: s
 
 
 async def _changeable_role(
-    *, context: AuthzContext, database: Database, project_id: str, role_id: uuid.UUID, relation: str
+    *, context: AuthzContext, database: Database, project_id: str, role_id: uuid.UUID, relation: str, **recorded: str
 ) -> tuple[OpenFgaClient, RoleRecord]:
-    """The client and standing role ``role_id`` of ``project_id``, for a caller who may change it: the holder of
-    ``relation`` on it while its project's doors manage it, and the declaring identity while git declares it
-    (``declared.admit_change``).
+    """The OpenFGA client and the role, for a caller who may change it: only the declaring identity while git declares it.
+
+    `recorded` are more fields of the audit record.
 
     Raises:
-        RoleNotFoundError: The role is absent, or its caller may not change it.
-        PermissionDeniedError: Git declares the role, and its caller holds ``relation`` without being the declaring
-            identity.
+        RoleNotFoundError: The role is absent, or the caller may not change it.
+        PermissionDeniedError: Git declares the role, and the caller holds `relation` but is not the declaring identity.
     """
     missing = RoleNotFoundError(f"role not found: {role_id}")
     role = await _standing_role(database, project_id, role_id)
@@ -161,7 +128,7 @@ async def _changeable_role(
 
     async def at_its_door() -> None:
         try:
-            await door_gates.require_relation(context, relation=relation, obj=obj)
+            await door_gates.require_relation(context, relation=relation, obj=obj, **recorded)
         except PermissionDeniedError as exc:
             raise missing from exc
 
@@ -182,7 +149,7 @@ async def _assignees(client: OpenFgaClient, role_id: uuid.UUID) -> list[str]:
     status_code=status.HTTP_201_CREATED,
     responses={status.HTTP_200_OK: {"model": Role, "description": "A declared create of a role that stands: the role as it stands, with its assignees"}},
 )
-async def create_role(  # noqa: PLR0913 — the project, the role, the answer's status and the request's wiring
+async def create_role(
     *,
     project_id: ProjectId,
     body: RoleCreateRequest,
@@ -191,31 +158,20 @@ async def create_role(  # noqa: PLR0913 — the project, the role, the answer's 
     database: DatabaseDep,
     control: ControlEmitterDep,
 ) -> Role:
-    """Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.
+    """Create a role in a project, with nobody in it.
 
-    A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
-    when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
-    between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
-    starts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from
-    minting it.
+    Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
+    when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
+    role of the name, and 400 when the name is not valid.
 
-    A create with ``managed_by: git`` is the declaring identity's (``can_declare_roles`` on the estate root, ADR 0235)
-    and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
-    description the create names: one git declares already, and one it does not only when the create says ``adopt``,
-    which marks it with whoever is in it; without ``adopt`` such a role is refused 409 (code 2) and left as it stood.
-    A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
-    \f
-
-    Raises:
-        InvalidInputError: The name is not a name (ADR 0173 §4).
-        ProjectNotFoundError: The project is absent, or its caller may not create a role in it.
-        PermissionDeniedError: The create declares the role as git's, and its caller is not the declaring identity.
-        NamespaceAlreadyExistsError: A standing role of the project holds the name.
-        NotDeclaredByGitError: The create declares the role, and git does not declare its project; or one git does not
-            declare holds the name, and the create does not adopt it or the role holds a role git does not declare.
-        ConcurrentModificationError: The standing role ended, or its mark changed, while the create claimed it.
+    `managed_by: git` declares the role as managed from git. It requires `can_declare_roles` on the estate: without it
+    a caller who may create roles in the project is refused with 403, and anyone else with 404. The project must be one
+    that git declares, or it is refused with 409. When a declared role of the name exists, it is given the description
+    sent and answered with 200. A role of the name that git does not declare is refused with 409 and left unchanged,
+    unless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared
+    too. A 409 with code 14 means the role changed during the call: send it again.
     """
-    require_names([body.name])
+    require_new_name([body.name])
     claim = None if body.managed_by is None else Claim.ADOPT if body.adopt else Claim.DECLARE
     if claim is None:
         wired = await _project_gate(context=context, database=database, project_id=project_id, relation="can_create_role")
@@ -227,15 +183,18 @@ async def create_role(  # noqa: PLR0913 — the project, the role, the answer's 
     return await _minted(wired, context, database=database, control=control, project_id=project_id, body=body)
 
 
-async def _minted(  # noqa: PLR0913 — the store, the caller, the database, the emitter and the role to make
+async def _minted(
     wired: OpenFgaClient, context: AuthzContext, *, database: Database, control: CatalogControl, project_id: str, body: RoleCreateRequest
 ) -> Role:
-    """The role ``body`` names, made in ``project_id``: its ``project`` edge, then its row with its announcement, the
-    edge removed again where the row is not written.
+    """Write the role's `project` tuple, then its row, so a role is listed only once its permissions work.
+
+    The tuple is deleted again when the row is not written. One left by a request that stopped in between, or whose commit
+    has an unknown outcome, names no role and grants nothing.
 
     Raises:
-        NamespaceAlreadyExistsError: A standing role of the project holds the name.
-        NotDeclaredByGitError: The create declares the role, and git no longer declares its project.
+        ProjectNotFoundError: The project is gone, or it is being deleted.
+        NamespaceAlreadyExistsError: The project already has a role of the name.
+        NotDeclaredByGitError: The role is declared, and git no longer declares its project.
     """
     actor = caller_subject(context.token)
     role_id = uuid.uuid4()
@@ -244,12 +203,12 @@ async def _minted(  # noqa: PLR0913 — the store, the caller, the database, the
     await fga_writes.write_tuples(wired, [edge], actor=actor, origin="create")  # noqa: TID251
     try:
         async with database.writing() as session:
-            if body.managed_by is not None and not await project_registry.hold_declared(session, project_id):
+            project = await project_registry.require_held(session, project_id)
+            if body.managed_by is not None and project.managed_by != GIT:
                 raise _project_is_not_gits(project_id)
             record = await roles.create_role(
                 session, role_id=role_id, project=project_id, name=body.name, description=body.description, created_by=actor, managed_by=body.managed_by
             )
-            # Owed with the role's row, so the role and its announcement commit together or not at all.
             owed = (
                 await owe_control(
                     control,
@@ -276,16 +235,15 @@ async def _minted(  # noqa: PLR0913 — the store, the caller, the database, the
     return Role(**record.model_dump(), assignees=[])
 
 
-async def _claimed(  # noqa: PLR0913 — the store, the caller, the database and the declared create
+async def _claimed(
     wired: OpenFgaClient, context: AuthzContext, *, database: Database, project_id: str, body: RoleCreateRequest, claim: Claim
 ) -> RoleRecord | None:
-    """The standing role of ``project_id`` the declared create ``body`` names, claimed for git; ``None`` when no role of
-    the project holds the name, so the create makes one. A role this marks is logged, as its release is.
+    """The project's existing role of the name, marked as declared by git, or `None` when there is none.
 
     Raises:
-        NotDeclaredByGitError: Git does not declare the role and the create does not adopt it, or the role holds a role
-            git does not declare, or git no longer declares the project; nothing was changed.
-        ConcurrentModificationError: The role ended, or its mark changed, between its read and its claim.
+        NotDeclaredByGitError: Git does not declare the role and it is not adopted, or it holds a role git does not declare,
+            or git no longer declares the project. Nothing was changed.
+        ConcurrentModificationError: The role was deleted, or its mark changed, since it was read.
     """
     async with database.reading() as session:
         stood = await roles.read_named(session, project_id, body.name)
@@ -306,7 +264,7 @@ async def _claimed(  # noqa: PLR0913 — the store, the caller, the database and
 
 
 def _role_ids(objects: list[str]) -> list[uuid.UUID]:
-    """The uuid of each ``role:<uuid>`` among ``objects``; an id no role door minted names no role."""
+    """The uuid of each role object, leaving out ids that are no uuid."""
     found: list[uuid.UUID] = []
     for obj in objects:
         try:
@@ -317,7 +275,7 @@ def _role_ids(objects: list[str]) -> list[uuid.UUID]:
 
 
 async def _undeclared_roles_in(wired: OpenFgaClient, database: Database, role: RoleRecord) -> list[str]:
-    """The roles directly in ``role`` that git does not declare, as OpenFGA objects, sorted."""
+    """The roles directly in `role` that git does not declare."""
     nested = _role_ids([user.partition("#")[0] for user in await _assignees(wired, role.id) if user.startswith("role:")])
     async with database.reading() as session:
         declared = {held.id for held in await roles.declared_roles(session, among=nested)}
@@ -325,7 +283,7 @@ async def _undeclared_roles_in(wired: OpenFgaClient, database: Database, role: R
 
 
 async def _declared_roles_holding(wired: OpenFgaClient, database: Database, role: RoleRecord) -> list[str]:
-    """The roles git declares that ``role`` is directly in, as OpenFGA objects, sorted."""
+    """The roles git declares that `role` is directly in."""
     naming = await subject_tuples.tuples_naming(wired, roles.assignees_of(role.id))
     holders = _role_ids([t.object for t in naming if t.relation == roles.ASSIGNEE and t.object.startswith("role:")])
     async with database.reading() as session:
@@ -334,7 +292,11 @@ async def _declared_roles_holding(wired: OpenFgaClient, database: Database, role
 
 @management_router.get("/{project_id}/roles")
 async def list_roles(*, project_id: ProjectId, context: AuthzContextDep, database: DatabaseDep) -> RoleList:
-    """The project's standing roles, ordered by name, gated on ``can_list_roles``; a role's assignees are its own read."""
+    """List a project's roles by name, without who is in them.
+
+    Requires `can_list_roles` on the project. Refused with 404 when the project does not exist or the caller may not list
+    its roles.
+    """
     await _project_gate(context=context, database=database, project_id=project_id, relation="can_list_roles")
     async with database.reading() as session:
         records = await roles.list_roles(session, project_id)
@@ -343,7 +305,10 @@ async def list_roles(*, project_id: ProjectId, context: AuthzContextDep, databas
 
 @management_router.get("/{project_id}/roles/{role_id}")
 async def get_role(*, project_id: ProjectId, role_id: uuid.UUID, context: AuthzContextDep, database: DatabaseDep) -> Role:
-    """One role and its direct assignees, gated on the role's ``can_read``."""
+    """Return one role with the people and roles directly in it.
+
+    Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
+    """
     wired, role = await _role_gate(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_read")
     return Role(**role.model_dump(), assignees=await _assignees(wired, role.id))
 
@@ -357,19 +322,13 @@ async def delete_role(
     database: DatabaseDep,
     announcer: AnnouncerDep,
 ) -> RoleDeleted:
-    """End a role, gated on its ``can_delete``, and on the project's ``can_grant_admin`` while the project's ``admin``
-    reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`). A role git declares
-    is ended by the declaring identity alone.
+    """Delete a role and every grant made to it.
 
-    Refused 409 (code 14) while ending it would leave a project whose ``admin`` reaches nobody, before anything is revoked. An
-    ending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it
-    took is announced though the ending failed after it ([[LH-576]]).
-    \f
-
-    Raises:
-        RoleNotFoundError: The role is absent, or its caller may not delete it.
-        PermissionDeniedError: Git declares the role, and its caller could delete it were it not.
-        ConcurrentModificationError: Ending it would strand a project.
+    Requires `can_delete` on the role, and `can_grant_admin` on each project the role makes people admins of. A role git
+    declares is deleted only by the identity that applies the declaration, with 403 for others who could otherwise delete
+    it. Refused with 404 when the role does not exist or the caller may not delete it, and with 409 (code 14), before
+    anything is revoked, when a project would be left without an admin. A delete that fails part-way may have revoked some
+    of the grants; the role is still listed, and deleting it again finishes the work.
     """
     wired, role = await _changeable_role(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_delete")
     actor, announced = caller_subject(context.token), actor_of(context.token)
@@ -384,10 +343,13 @@ async def delete_role(
 
 
 async def _assignee(*, database: Database, role: RoleRecord, raw: str) -> str:
-    """The OpenFGA user ``raw`` names as an assignee of ``role``: a principal, or another standing role of its project,
-    which git declares where it declares ``role``, so nobody else decides who a declared role reaches."""
+    """The OpenFGA user `raw` names: a principal, or another role of the project, declared by git where `role` is.
+
+    Raises:
+        InvalidInputError: It names neither, the role itself, or a role git does not declare for a declared one.
+    """
     user = fga_ids.grantee_object(raw)
-    if user.startswith("user:"):
+    if user.startswith("user:") and user != fga_ids.USER_WILDCARD:
         return user
     nested, _, relation = user.partition("#")
     if not nested.startswith("role:") or relation != roles.ASSIGNEE:
@@ -404,18 +366,18 @@ async def _assignee(*, database: Database, role: RoleRecord, raw: str) -> str:
     return user
 
 
-def _admin_grant(*, context: AuthzContext, role: RoleRecord) -> project_admins.Permit:
-    """Asks, of each project whose ``admin`` reaches ``role``, what making its administrator asks of the caller admitted
-    to change the role: ``can_grant_admin`` on that project, and of the declaring identity, admitted because git
-    declares the role, ``can_declare_grants`` on the estate root. A refusal answers the missing role's 404, as the
-    role's own gate does."""
+def _admin_grant(*, context: AuthzContext, role: RoleRecord, **recorded: str) -> project_admins.Permit:
+    """A check that the caller may make admins of the projects the role makes people admins of; refused as a missing role.
+
+    Without it, whoever may fill a role could make admins through it. `recorded` are more fields of its audit records.
+    """
 
     async def permit(projects: list[str]) -> None:
         root = context.settings.fga_root_object
         asked = [(_DECLARES_GRANTS, root)] if role.managed_by == GIT and projects else [("can_grant_admin", project) for project in projects]
         try:
             for relation, obj in asked:
-                await door_gates.require_relation(context, relation=relation, obj=obj)
+                await door_gates.require_relation(context, relation=relation, obj=obj, **recorded)
         except PermissionDeniedError as exc:
             raise RoleNotFoundError(f"role not found: {role.id}") from exc
 
@@ -432,23 +394,21 @@ async def assign_role(
     database: DatabaseDep,
     announcer: AnnouncerDep,
 ) -> Role:
-    """Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on
-    the project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent. Who is in a role git
-    declares is the declaring identity's alone to change.
+    """Add a person, or another role of the project, to a role.
 
-    The assignment is one Write with the project's ``admin_revision`` (:func:`project_admins.confer`), judged on the
-    read that found whether ``admin`` reaches the role.
-    \f
+    Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
+    someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
 
-    Raises:
-        RoleNotFoundError: The role is absent, or its caller may not manage its assignees.
-        PermissionDeniedError: Git declares the role and its caller is not the declaring identity, or the assignment would
-            raise the caller's own access.
-        InvalidInputError: The assignee is the role itself, neither a principal nor a role, no standing role of the project,
-            or a role git does not declare where it declares this one.
-        ConcurrentModificationError: Who administers the project changed under both of the assignment's reads.
+    Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
+    access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
+    assignee is neither a person nor another role of the project, when git declares this role but not that one, and when the
+    roles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the
+    call: send it again.
     """
-    wired, role = await _changeable_role(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_manage_assignees")
+    grantee = grant_authority.recorded_grantee(body.user)
+    wired, role = await _changeable_role(
+        context=context, database=database, project_id=project_id, role_id=role_id, relation="can_manage_assignees", grantee=grantee
+    )
     user = fga_ids.require_a_named_issuer(await _assignee(database=database, role=role, raw=body.user), context.settings.named_idp_ids)
     obj = roles.role_object(role.id)
     if context.token is not None:
@@ -456,7 +416,7 @@ async def assign_role(
     actor = caller_subject(context.token)
     tup = fga_writes.ClientTuple(user=user, relation=roles.ASSIGNEE, object=obj)
     told = announcing.grant_announcement(tup, action="grant_added", actor=actor_of(context.token))
-    permit = _admin_grant(context=context, role=role)
+    permit = _admin_grant(context=context, role=role, grantee=user)
     async with announcer.announcing(door="role_assign", target=obj, announcements=[told]) as filing:
         if await project_admins.confer(wired, tup, actor=actor, origin="grant_api", permit=permit):
             audit(AuditAction.ROLE_ASSIGN, AuditOutcome.SUCCESS, subject=actor, resource=obj, project=project_id, grantee=user)
@@ -474,24 +434,23 @@ async def unassign_role(
     database: DatabaseDep,
     announcer: AnnouncerDep,
 ) -> Role:
-    """Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+    """Remove a person or a role from a role.
 
-    Refused 409 (code 14) when the project's ``admin`` would reach nobody without it
-    (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
-    \f
-
-    Raises:
-        RoleNotFoundError: The role is absent, or its caller may not manage its assignees.
-        PermissionDeniedError: Git declares the role, and its caller is not the declaring identity.
-        ConcurrentModificationError: The removal would leave the project nobody administers.
+    Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of.
+    Removing someone who is not in the role changes nothing. Refused with 404 when the role does not exist or the caller may
+    not change it, 403 when git declares the role and the caller is not the identity that applies the declaration, and 409
+    (code 14) when a project would be left without an admin.
     """
-    wired, role = await _changeable_role(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_manage_assignees")
+    grantee = grant_authority.recorded_grantee(body.user)
+    wired, role = await _changeable_role(
+        context=context, database=database, project_id=project_id, role_id=role_id, relation="can_manage_assignees", grantee=grantee
+    )
     user = fga_ids.grantee_object(body.user)
     obj = roles.role_object(role.id)
     actor = caller_subject(context.token)
     tup = fga_writes.ClientTuple(user=user, relation=roles.ASSIGNEE, object=obj)
     told = announcing.grant_announcement(tup, action="grant_revoked", actor=actor_of(context.token))
-    permit = _admin_grant(context=context, role=role)
+    permit = _admin_grant(context=context, role=role, grantee=user)
     async with announcer.announcing(door="role_unassign", target=obj, announcements=[told]) as filing:
         if await project_admins.withdraw(wired, [tup], actor=actor, origin="grant_api", permit=permit):
             audit(AuditAction.ROLE_UNASSIGN, AuditOutcome.SUCCESS, subject=actor, resource=obj, project=project_id, grantee=user)
@@ -501,18 +460,12 @@ async def unassign_role(
 
 @management_router.post("/{project_id}/roles/{role_id}/release")
 async def release_role(*, project_id: ProjectId, role_id: uuid.UUID, context: AuthzContextDep, database: DatabaseDep) -> Role:
-    """Hand a role git declares back to its project's role doors (ADR 0235): its mark is cleared, and it keeps its
-    assignees and every grant made to it.
+    """Stop managing a role from git, keeping the people in it and its grants.
 
-    The declaring identity calls it when the declaration stops naming the role and keeps it; the catalog's converge
-    releases every declared role once git names no declaring identity.
-    A role its own doors already manage is answered as it stands, to whoever may fill it.
-    \f
-
-    Raises:
-        RoleNotFoundError: The role is absent, its caller may not change it, or it ended before the write.
-        PermissionDeniedError: Git declares the role, and its caller is not the declaring identity.
-        ContainerHoldsError: A role git declares holds the role.
+    Requires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does
+    not declare, a caller holding `can_manage_assignees` is answered the role unchanged. Refused with 404 when the role does
+    not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
+    them in `holds`, while the role is in roles git declares: take it out of them first.
     """
     wired, role = await _changeable_role(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_manage_assignees")
     if role.managed_by == GIT:

@@ -149,13 +149,8 @@ data:
       jwt_claim "$1" "s/.*\"$2\":{\"allow\":\[\([^]]*\)\].*/\1/p" | sed 's/\\u003e/>/g; s/\\u003c/</g; s/\\u0026/\&/g' | tr -d '"' | tr ',' '\n' | sort | paste -sd, -
     }
     grants() { printf '%s' "$1" | tr ',' '\n' | sort | paste -sd, -; }
-    # A declared user keeps its key pair, and its JWT while the table grants it what the JWT does, so a reseed leaves no
-    # second credential that admits it. A changed grant is issued under the same key, and every credential the key was
-    # issued up to the stored JWT's issue time is revoked, so the old grant stops admitting. Measured 2026-11-07 on
-    # nats-server 2.14.2, nsc 2.15.0 and nats.go 1.39.1: an older JWT for a reissued key keeps its grant until such a
-    # revocation, which refuses it and admits the newer one; nsc writes the grants sorted, `>` as `>`; and a client
-    # holding the revoked JWT is closed after two refused reconnects, from which a service opens its connection again
-    # with the JWT the store then holds (lakehouse.events.bus).
+    # Keeps the user's JWT while its grants match the table. A changed grant is issued under the same key, and the old JWT is
+    # revoked up to its issue time: until then the server honours both.
     nats_user() {
       j=; s=
       if j=$(bao kv get -field=jwt "secret/nats-user-$1" 2>/dev/null); then
@@ -181,8 +176,7 @@ data:
           [ "$(date +%s)" -gt "$was" ] || sleep 1
           made=reissued
         else
-          # A key whose seed the store no longer holds is revoked and the user given a new pair, so the store turns
-          # Ready again without a hand-run delete.
+          # The key's seed is unreadable, so the key is revoked and the user gets a new pair.
           old=$key; made=replaced
         fi
       fi
@@ -207,13 +201,8 @@ data:
       (umask 077; printf '%s' "$s" > "$B/users/$1.seed")
       echo "NATS user $1: $made"
     }
-    # A user rask stops issuing is revoked in the APP account, so the credential it was issued stops admitting it:
-    # nothing else would, since a user JWT carries no expiry and the account that signed it stays trusted. A session
-    # user falls under it, since the seed issues it no credential. Measured on nats-server 2.14.2 with nsc 2.15.0,
-    # 2026-11-07: a key revoked in a root that holds no users is refused once the account reaches the MEMORY resolver's
-    # resolver_preload and the server reloads its config (SIGHUP, which the bus fixture's reloader sends when its auth
-    # Secret changes), a client connected as it is dropped at that reload, and the other users keep connecting; a
-    # restart keeps it.
+    # Revokes each user rask stopped issuing: a user JWT carries no expiry, so nothing else would end it. The server applies a
+    # revocation when it reloads its config.
     revoke_undeclared() {
       : > "$B/revoked"
       store_list "$BAO_ADDR" kv list -format=json secret/; here=$listed
@@ -229,10 +218,8 @@ data:
         echo "revoked NATS user $u ($key), which rask does not issue"
       done
     }
-    # Every user credential issued before the oldest one a static user holds is revoked, whatever its key: the ones an
-    # earlier seed issued and replaced, which no store still names. Measured 2026-11-07 on nats-server 2.14.2 with nsc
-    # 2.15.0: the account's `*` revocation at a time refuses every user JWT issued up to it and admits the later ones.
-    # Written only when that time moves, so a seed that changes nothing leaves the account as it was.
+    # Revokes every JWT issued before the oldest one a static user holds: those an earlier seed replaced, which no store
+    # still names.
     revoke_older() {
       oldest=
       for u in {{ join " " $natsUsers }}; do
@@ -248,8 +235,7 @@ data:
     }
     apub_shaped() { nkey_shaped "$1" A 56; }
     aseed_shaped() { nkey_shaped "$1" SA 58; }
-    # nsc keeps each account key's seed in its keystore as keys/A/<two characters>/<public key>.nk (measured on nsc
-    # 2.15.0, `generate nkey --account --store`), which the trust root carries, so a reseed keeps every signing key.
+    # nsc 2.15.0 keeps an account key's seed at keys/A/<two characters>/<public key>.nk.
     seed_file() { f=$(find "$B/nsc/keys/A" -name "$1.nk" 2>/dev/null | head -n 1); [ -n "$f" ] && aseed_shaped "$(tr -d ' \n' < "$f")" && printf '%s' "$f"; }
     new_signing_key() {
       sk=$(nsc generate nkey --account --store 2>/dev/null | head -n 1)
@@ -258,10 +244,9 @@ data:
     }
     keep_seed() { (umask 077; tr -d ' \n' < "$(seed_file "$1")" > "$2"); }
     listed() { printf '%s' "$1" | sed -n "s/.*\"$2\":\[\([^]]*\)\].*/\1/p" | tr -d '"' | tr ',' ' '; }
-    # The signer's own account: its user `callout`, which may take the server's requests and answer them and nothing
-    # else; a bearer `sentinel` denied every subject, the server's default_sentinel, so a pod presents no NATS JWT; one
-    # signing key for the signer's answers; and the callout naming `callout` and APP. Each is kept while it is what this
-    # root issued, so a reseed changes nothing the server holds. Measured 2026-11-15 on nsc 2.15.0 and nats-server 2.15.2.
+    # The signer's account AUTH. `callout` is the user the signer answers the server as. `sentinel` is a bearer user denied
+    # every subject: as the server's default_sentinel it lets a pod connect without a NATS JWT. Each is kept while this root
+    # issued it.
     converge_auth() {
       if ! nsc describe account -n AUTH --raw >/dev/null 2>&1; then
         err=$(nsc add account -n AUTH 2>&1) || { echo "nsc could not add the NATS account AUTH: $err" >&2; exit 1; }
@@ -342,9 +327,8 @@ data:
     allow_of() {
       printf '%s' "$1" | sed -n "s/.*\"$2\":{\"allow\":\[\([^]]*\)\].*/\1/p" | sed 's/\\u003e/>/g; s/\\u003c/</g; s/\\u0026/\&/g' | tr -d '"' | tr ',' '\n' | sort | paste -sd, -
     }
-    # One scoped signing key per session user, its role the user's name and its scope the user's row, which the server
-    # enforces on every session the signer signs with it. A key whose role names no session user, or whose seed this
-    # root does not hold, is removed, which closes every session it signed (nats-server 2.15.2, accounts.go:4040-4056).
+    # Removes each signing key whose role names no session user or whose seed this root does not hold; the server then closes
+    # every session the key signed.
     drop_scopes() {
       app_scopes > "$B/scopes"
       roles=" "
@@ -358,6 +342,7 @@ data:
       done < "$B/scopes"
       app_scopes > "$B/scopes"
     }
+    # The server holds every session signed with a user's key to the key's scope, the user's row.
     scope_user() {
       held=$(awk -v r="$1" '$2 == r { print; exit }' "$B/scopes")
       if [ -z "$held" ]; then
@@ -540,8 +525,7 @@ data:
       if [ -f "$HOME/seed/clients-failed" ] && [ $((tick % 12)) -eq 0 ]; then converge_clients; fi
       if [ -f "$0" ] && [ "$(rendered)" != "$self" ]; then
         {{- if $nats }}
-        # The users are issued again under the root the store holds, read back through the Service: one that answers
-        # without it would have the seed mint a root the running bus refuses, so the seed waits for it instead.
+        # Without the root the Service serves, the seed would mint one the running bus refuses.
         if ! svc_get nats-root nsc >/dev/null; then echo "rask's seed changed, and the Service serves no bus trust root yet; waiting" >&2; continue; fi
         {{- end }}
         echo "rask's seed changed; minting a pair for any new signing identity and seeding again"

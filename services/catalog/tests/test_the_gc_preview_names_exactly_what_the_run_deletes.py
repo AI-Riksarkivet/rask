@@ -1,34 +1,15 @@
-"""The GC preview must name exactly the versions the GC run then deletes — on every ref.
+"""The cleanup preview names exactly the versions the cleanup then deletes, on every ref. The deletion cannot be undone.
 
-The preview is the operator's pre-flight for an irreversible call, so the only correct answer is the
-run's own: a version the preview offers and the run keeps misinforms, and a version the preview calls
-protected and the run deletes is data lost behind a promise. Each case below therefore previews one
-ref, runs the reclaim with the same bounds through the ``/run`` door, and compares the preview to the
-versions that actually disappeared.
-
-THE TWO PINS THE PREVIEW HAS TO READ, as Lance records and honours them (measured on pylance 12.0.0,
-2026-09-25, against ``cleanup_old_versions`` itself):
-
-* A TAG PINS A VERSION OF ITS OWN BRANCH. Tags are stored once at the dataset root
-  (``lance_docs/lance/format/table/branch_tag.md`` "Tag Storage"), so ``tags.list()`` answers every branch's tags from any
-  handle, each carrying the ``branch`` it names (``null`` for main — ``("main", 2)`` is stored as
-  ``null`` too). A tag on ``work`` v3 does not protect MAIN's v3, and a main tag on v4 does not protect
-  the BRANCH's v4: cleanup on either ref deletes the same-numbered version the other ref's tag names.
-* A BRANCH PINS THE VERSION IT FORKED FROM on its parent (``parentBranch``/``parentVersion`` in
-  ``_refs/branches/<name>.json``; the guide's "Lance ensures that cleanup does not delete files still
-  referenced by any branch"). Main keeps v2 under ``cleanup_old_versions(older_than=0)`` while ``work``
-  stands on it, and ``work`` keeps the version a branch of ITS OWN was cut from.
-
-THE FIXTURE PUTS A PIN ON EACH SIDE OF EACH RULE, so a preview that reads either one wrongly
-disagrees with the run on both refs: ``pinned`` tags ``work`` v3, ``release`` tags main v4, ``work``
-forks from main v2, and ``deeper`` forks from ``work`` v5.
+Lance keeps a version for two reasons. A tag keeps the version of its own branch only, although `tags.list()` answers
+every branch's tags from any handle. A branch keeps the version of its parent that it was forked from.
 """
 
 import logging
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+import lance
 import lance_namespace
 import pyarrow as pa
 import pytest
@@ -50,8 +31,6 @@ from tests.catalog_settings import catalog_settings
 from tests.door_tables import judged
 
 
-lance = pytest.importorskip("lance")
-
 TABLE_ID = ["db", "rows"]
 BRANCH = "work"
 NESTED = "deeper"
@@ -62,13 +41,16 @@ def _rows(start: int) -> pa.Table:
 
 
 def _registry(tmp_path: Path) -> ControlRoot:
-    """The control root the doors read, so the table holds its location under a uuid as every table does (ADR 0173 §6)."""
+    """The control root the doors read."""
     return ControlRoot(control_root=str(tmp_path / "control"), storage_options={})
 
 
 @pytest.fixture
 def namespace(tmp_path: Path, catalog_pool: Database) -> LanceNamespace:
-    """Main at v1..v6 and ``work`` at v2..v6, with one tag and one child branch pinning each ref."""
+    """Main at v1 to v6 and `work` at v2 to v6. One tag and one child branch keep a version of each.
+
+    `release` tags main v4 and `pinned` tags `work` v3. `work` forks from main v2 and `deeper` from `work` v5.
+    """
     ns = lance_namespace.connect("dir", {"root": str(tmp_path / "data")})
     ns.create_namespace(CreateNamespaceRequest(id=TABLE_ID[:-1]))
     create_table(
@@ -108,9 +90,10 @@ def client(namespace: LanceNamespace, tmp_path: Path) -> Iterator[TestClient]:
         yield test_client
 
 
-def _call(client: TestClient, verb: str, *, branch: str | None, retain_versions: int) -> dict[str, Any]:
+def _call(client: TestClient, verb: str, *, branch: str | None, retention_days: int | None = None) -> dict[str, Any]:
     suffix = f"?branch={branch}" if branch else ""
-    response = client.post(f"/management/v1/table/db$rows/maintenance/{verb}{suffix}", json={"retain_versions": retain_versions})
+    bounds = {"retain_versions": 1, "retention_days": retention_days}
+    response = client.post(f"/management/v1/table/db$rows/maintenance/{verb}{suffix}", json=bounds)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -119,7 +102,16 @@ def _versions(namespace: LanceNamespace, *, branch: str | None) -> set[int]:
     return {int(v["version"]) for v in open_by_name(namespace, StorageOptions(), TABLE_ID, branch=branch).versions()}
 
 
-@pytest.mark.parametrize("retain_versions", [1])
+def _history(namespace: LanceNamespace, *, branch: str | None) -> dict[int, list[int]]:
+    """The rows each version of the ref still reads.
+
+    On a session of its own, since one that read a version before still answers it after its data file is gone.
+    """
+    dataset = lance.dataset(str(open_by_name(namespace, StorageOptions(), TABLE_ID).uri), session=lance.Session())
+    versions = sorted(_versions(namespace, branch=branch))
+    return {version: dataset.checkout_version((branch, version)).to_table()["id"].to_pylist() for version in versions}
+
+
 @pytest.mark.parametrize(
     ("branch", "file_limit"),
     [
@@ -130,32 +122,51 @@ def _versions(namespace: LanceNamespace, *, branch: str | None) -> set[int]:
     ],
 )
 def test_the_preview_offers_exactly_the_versions_the_run_deletes(
-    client: TestClient, namespace: LanceNamespace, branch: str | None, file_limit: int, retain_versions: int, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, namespace: LanceNamespace, branch: str | None, file_limit: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """THE DEFECT. A preview that honours every listed tag and no fork offers main's v2 (the fork
-    ``work`` stands on) and withholds main's v3 (tagged only on ``work``), while the run keeps v2 and
-    deletes v3.
+    """The run deletes nothing of the ref it was not asked about.
 
-    ``main-by-name`` is its own case because Lance records main as null, never as ``"main"``: a
-    request spelling the default ref must meet the same pins as one that omits it. The versions offered are Lance's own
-    answer ([[LH-562]]): the manifests its explanation lists, or, where Lance truncates that list, its explanation of
-    each version alone."""
+    Lance records main as null, so a request that names `main` has a case of its own. Lance shortens a long list of
+    manifests in its explanation, and the preview then asks about each version alone.
+    """
     monkeypatch.setattr(version_retention, "EXPLAIN_FILE_LIMIT", file_limit)
-    before = _versions(namespace, branch=branch)
+    other = None if branch == BRANCH else BRANCH
+    before, elsewhere = _versions(namespace, branch=branch), _history(namespace, branch=other)
 
-    preview = _call(client, "preview", branch=branch, retain_versions=retain_versions)
-    run = _call(client, "run", branch=branch, retain_versions=retain_versions)
+    preview = _call(client, "preview", branch=branch)
+    run = _call(client, "run", branch=branch)
 
     deleted = before - _versions(namespace, branch=branch)
+    assert _history(namespace, branch=other) == elsewhere, "the run reclaimed a ref it was not asked about"
     assert deleted, "the run reclaimed nothing, so agreeing with it proves nothing"
     assert sorted(preview["eligible_versions"]) == sorted(deleted), f"preview offered {sorted(preview['eligible_versions'])}, the run deleted {sorted(deleted)}"
     assert run["old_versions_removed"] == len(deleted)
 
 
+def test_a_version_a_vended_credential_may_still_read_is_neither_offered_nor_deleted(client: TestClient, namespace: LanceNamespace) -> None:
+    """Every version here was current a moment ago, and a vended credential lives longer than that."""
+    vending = catalog_settings().model_copy(update={"vending_mode": "web_identity", "vending_ttl_seconds": 900})
+    cast("FastAPI", client.app).dependency_overrides[request_settings] = lambda: vending
+    before = _versions(namespace, branch=None)
+
+    preview = _call(client, "preview", branch=None)
+    run = _call(client, "run", branch=None)
+
+    assert (preview["eligible_versions"], run["old_versions_removed"], _versions(namespace, branch=None)) == ([], 0, before)
+
+
+def test_a_version_younger_than_the_retention_is_neither_offered_nor_deleted(client: TestClient, namespace: LanceNamespace) -> None:
+    before = _versions(namespace, branch=None)
+
+    preview = _call(client, "preview", branch=None, retention_days=1)
+    run = _call(client, "run", branch=None, retention_days=1)
+
+    assert (preview["eligible_versions"], run["old_versions_removed"], _versions(namespace, branch=None)) == ([], 0, before)
+
+
 @pytest.mark.parametrize(("branch", "expected"), [(None, {"release": 4}), (BRANCH, {"pinned": 3})], ids=["main", "branch"])
 def test_the_preview_names_only_the_tags_that_pin_this_ref(client: TestClient, branch: str | None, expected: dict[str, int]) -> None:
-    """A tag on another ref protects nothing here, so naming it as protection is the same misinformation
-    as withholding the version it does not pin."""
-    preview = _call(client, "preview", branch=branch, retain_versions=1)
+    """A tag on another ref keeps no version of this one."""
+    preview = _call(client, "preview", branch=branch)
 
     assert preview["protected_tags"] == expected

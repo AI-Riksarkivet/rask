@@ -1,8 +1,4 @@
-"""A name is any NFC text of 1 to 255 characters with no `$`, `+`, `/`, control character or edge whitespace, and one
-such character anywhere makes it no name (ADR 0173 §4).
-
-The doors' own refusals and their wiring are `tests/integration/test_a_naming_door_refuses_a_segment_that_is_not_a_name.py`.
-"""
+"""A name is any NFC text of 1 to 255 characters with no `$`, `+`, `/` or control character and no whitespace at either end."""
 
 import unicodedata
 
@@ -14,11 +10,10 @@ from lance_namespace import InvalidInputError
 from catalog.core.identifiers import MAX_NAME_LENGTH, require_names
 
 
-#: Drawn half from the characters ADR 0173 §4 keeps in a name that a narrower rule would refuse (a space between
-#: characters, the IAM wildcards, `%`), so a rule that refused one is found in every run.
+#: Half drawn from characters a narrower rule would wrongly refuse (an inner space, the IAM wildcards, `%`), so such a rule
+#: fails in every run.
 name_characters = st.one_of(st.sampled_from(" *?%a"), st.characters(codec="utf-8", exclude_categories=["Cc", "Cs"], exclude_characters="$+/"))
-#: A name by construction, so the rule is not spelled a second time here: NFC makes no held or control character out of
-#: another and at most triples a text's length (measured over every code point, Python 3.15).
+#: A name by construction: NFC turns no other character into a refused one, and at most triples a text's length.
 names = st.text(name_characters, min_size=1, max_size=MAX_NAME_LENGTH // 3).map(lambda text: unicodedata.normalize("NFC", text).strip()).filter(bool)
 held = st.sampled_from(["$", "+", "/", "\x00", "\x1f", "\x7f", "\x85"])
 

@@ -1,34 +1,8 @@
-"""The store the estate uses HOLDS the model this repo ships — the third copy, checked at last.
+"""The estate's OpenFGA store holds the authorization model of this checkout, without which its services refuse everything.
 
-[[LH-174]]. `model.fga` is the source of truth for every `can_*` the services derive, and there are
-three copies of it: the `.fga` source, the `model.json` the package ships, and whatever OpenFGA
-actually holds. `make fga-test` diffs the first two. Nothing ever looked at the third.
-
-MEASURED 2026-09-18, BEFORE THE FIX: the store's newest model defined 26/27/26 relations on
-warehouse/namespace/table against the repo's 30/29/29 — nine relations the code reasons about and the
-store could not express. `warehouse#maintainer` was one, so `rask-bootstrap-admin` — a Helm HOOK —
-CrashLooped writing a tuple naming it, `make k3s-up` hung, and the release wedged in `pending-upgrade`,
-which refuses every later upgrade. Nine relations behind, and not one test went red.
-
-THE WRITE IS A HOOK (`chart/templates/openfga-model.yaml`, pre-upgrade — before the new pods start,
-before tuples). This is the other half: a hook that writes and a check that the write LANDED are
-different assertions, and only the second one notices a hook that silently stopped running.
-
-THE QUESTION IS THE ONE EVERY SERVICE ASKS ([[LH-201]]): does the store hold a model whose canonical body
-is this checkout's `model.json`, at any depth of its history (`fga_provision.model_history`, the read the hook and
-every service share)? A service checks against the model its own image carries, so a body held below the newest (an
-older image, a revert, a writer that wrote since) is one every pod built from this checkout resolves,
-and the hook writes only a body the store lacks. The store is `LANCE_E2E_FGA_STORE_ID` when the runner
-exports it (`scripts/e2e_live.sh`, which honours the catalog's pin), else the newest named
-`lance-catalog` (`fga_provision.newest_store`). No such store FAILS the run: a skip would read as green over an
-estate whose services all fail closed.
-
-A RED RUN NAMES THE DIFF against the store's newest model per type and relation
-(`lakehouse.governed.auth.write_model.shape`), which is what an operator needs from it. Bodies are
-compared canonically, never as whole documents: a stored model carries a server-assigned `id` and
-default fills the shipped document does not, so that comparison would fail permanently and for the
-wrong reason. A rule narrowed under unchanged names leaves the name diff empty, and the message says
-so rather than reading as a match.
+A Helm hook writes the model before new pods start (`chart/templates/openfga-model.yaml`). Any entry of the store's history
+will do, since each service asks for the model its own image carries. OpenFGA adds an id and defaults to a stored
+model, so the bodies are compared in a canonical form.
 """
 
 import asyncio
@@ -48,12 +22,10 @@ from lakehouse.governed.fga_provision import ModelHistory, client_configuration,
 from lakehouse.governed.fga_resilience import ONE_ATTEMPT
 
 
-#: ALREADY CARRIES ITS SCHEME. `scripts/e2e_live.sh`'s `url` helper exports `http://<host>`, so
-#: prefixing again builds `http://http://…` — which fails as a URLError and reads exactly like "the
-#: store is down", i.e. a SKIP. A gate that skips for a reason it misreports is worse than no gate.
+#: OpenFGA's address, scheme included.
 FGA = os.environ.get("LANCE_E2E_FGA", "").rstrip("/")
+#: The store the catalog is pinned to, or empty for the newest one of its name.
 STORE = os.environ.get("LANCE_E2E_FGA_STORE_ID", "")
-#: The `rask-openfga` token file the runner minted (`scripts/e2e_live.sh`); OpenFGA refuses a call without it ([[XC-077]]).
 FGA_TOKEN_FILE = credential_path(Credential.FGA_TOKEN)
 
 pytestmark = pytest.mark.e2e
@@ -66,7 +38,7 @@ def _get(path: str) -> dict[str, Any]:
 
 
 def _history(store: str) -> ModelHistory[AuthorizationModel]:
-    """``store``'s history read against this checkout's model, as the hook and every service read it."""
+    """`store`'s models, read against this checkout's as every service reads them."""
 
     async def read() -> ModelHistory[AuthorizationModel]:
         async with OpenFgaClient(client_configuration(FGA, token_file=str(FGA_TOKEN_FILE), store_id=store)) as client:
@@ -77,7 +49,7 @@ def _history(store: str) -> ModelHistory[AuthorizationModel]:
 
 @pytest.fixture(scope="module")
 def held() -> tuple[str, ModelHistory[AuthorizationModel]]:
-    """The store the estate uses, and its history read against this checkout's model."""
+    """The store the estate uses, and its models. An OpenFGA with no such store fails, since every service would refuse."""
     if not FGA:
         pytest.skip("set LANCE_E2E_FGA (a deployed OpenFGA) — scripts/e2e_live.sh discovers it")
     skip_unless_live(f"{FGA}/stores", what="OpenFGA", probe=lambda _url, _timeout: _get("/stores"))
@@ -90,7 +62,7 @@ def held() -> tuple[str, ModelHistory[AuthorizationModel]]:
 
 
 def _absent(store: str, read: ModelHistory[AuthorizationModel]) -> str:
-    """What a red run tells an operator: the store's newest model against this checkout's, by name."""
+    """The failure message: which types and relations differ between the store's newest model and this checkout's."""
     if read.newest is None:
         return f"store {store} holds no authorization model at all: neither the `openfga-model` hook nor the catalog has written one"
     shipped, live = shape(model_document()), shape(read.newest.to_dict(serialize=True))

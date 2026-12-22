@@ -1,50 +1,22 @@
-"""The release of what pins an erasure's residual, a grace period after the people it costs were told ([[LH-178]]).
+"""The release of the tags and branches that keep an erased subject's rows, once a grace period has passed (ADR 0138).
 
-ADR 0138 (owner decision D4): when an erasure finds a tag or a branch keeping a version that holds the subject
-(``ErasureReport.pinned_by``), the requester and the table's owners are told, and when the grace period ends
-every pinning tag is deleted and every pinning branch, with its descendants, is deleted and recreated at main's
-head. There is no door that cancels or extends it: an erasure that can be blocked is not an erasure.
+Each pinning tag is deleted, and each pinning branch, with every branch cut from it, is deleted and recreated from main's
+head. The commits of those branches are lost. No door cancels or extends a release.
 
-**THE RELEASE IS DURABLE STATE WITH A DUE TIME, not a timer.** One row per release (``rask.erasure_releases``, ADR 0230
-§1), under its obligation's row and written in the transaction that releases the obligation and owes each person's notice
-(:func:`schedule`), so nobody is told of a release nothing will perform, and no obligation is released with its pins left
-unscheduled. The tick reads what is due by ``due_at`` (:func:`release_due`). A restart loses nothing, and a tick that
-comes late releases late, which costs only time.
-
-**WHERE EACH BRANCH COMES BACK IS RECORDED BEFORE ANY BRANCH GOES.** A branch has no update operation, so its
-only release is delete-and-recreate (``lance_docs/ns_catalog/namespace/operations/index.md``), and the two
-cannot be one commit. The tick that claims a release writes the plan, each branch with the ``(parent,
-version)`` it is recreated at, before it deletes anything, and moves the record to ``recreating`` once the
-deletes are done. A tick that dies anywhere is finished by a later one from the record, at the recorded
-reference, whatever main has done since.
-
-**THE SUBTREE IS READ AGAIN WHEN THE RELEASE RUNS, and on every resumed tick until its deletes are done.** Lance refuses to delete a branch another branch is cut
-from or a tag names (measured on pylance 12.0.0, ``prototypes/lance-erasure-and-commit-door/a1_child_branches.py`` on branch ``prototype/lance-erasure-and-commit-door``),
-so a branch cut from a pinning branch during the grace period goes with it, as do the tags on any branch of
-the subtree. Leaf-first deletes, top-down recreates: each pinning root from main's head, each descendant from
-its recreated parent (``a1b_child_branch_release.py``). The descendants' own commits are lost; their owners had
-the grace period to copy them out (owner, 2026-10-10).
-
-**ONE CLAIM PER RELEASE ACROSS REPLICAS.** A tick that outlasts its window can overlap the next on another replica, so
-a tick TAKES A RELEASE OVER before it plans: one statement that lands only on a row held by nobody or by a tick whose
-claim is older than a request's lease on the database's clock (:data:`catalog.services.request_lease.LEASE`), the one
-clock every replica shares, and answers the row as the last tick left it, which the plan is made from. Every later write
-of the tick, and the row's delete, lands only while it holds the claim, so a tick that was taken over changes nothing
-more of the row. The Lance work runs outside any transaction: the
-claim, not a lock, holds the release while the refs change.
-
-**THE PREDICATE IS NEVER STORED.** It names the subject, and a release row would be one more place the identifier is
-written ([[LH-281]]). The release needs only the refs, which ``pinned_by`` names.
+The plan, with the parent and version each branch comes back at, is recorded before any ref is deleted, so a later tick
+finishes what a stopped one left. A release is claimed for `request_lease.LEASE` on the database's clock, and a tick whose
+claim was taken over writes nothing more to its row. The erasure's predicate is never stored here: it names the subject.
 """
 
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from functools import partial
-from typing import Any, Final, Literal, Protocol
+from typing import Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SkipValidation
+import lance
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, SkipValidation
 from sqlalchemy import ColumnElement, delete, exists, func, literal, or_, update
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -56,6 +28,10 @@ from catalog.services.erasure import Pin
 from catalog.services.request_lease import LEASE
 from catalog.services.tables.versions import identifier_of, tag_incarnation
 from lakehouse.database import Database
+from lakehouse.lancekit.lance_session import fresh_session, open_dataset
+from lakehouse.storage import stored_objects
+from lakehouse.storage.options import StorageOptions
+from lakehouse.table_paths import store_place
 
 
 log = logging.getLogger(__name__)
@@ -86,19 +62,18 @@ class ReleaseRecord(BaseModel):
 
     #: Its obligation's id.
     release_id: str
-    #: The table's name when the erasure was asked of it, for the log.
+    #: The table's name when the erasure was asked of it.
     table: str
-    #: The table's uuid (ADR 0173 §8): the events name the table by it, and by its name when the release runs.
     table_uuid: str
-    #: The dataset root the erasure ran on: the release acts on these bytes whatever the id resolves to later.
+    #: The dataset root the erasure ran on. The release acts on it even if the table's name resolves elsewhere later.
     location: str
     requested_by: str | None
     notified: list[str]
-    #: ``pinned_by``'s refs as the erasure named them: tags, then branches deepest first.
+    #: The pins, each `tag:<name>` or `branch:<name>`.
     refs: list[str] = Field(min_length=1)
     due_at: datetime
     phase: ReleasePhase = "pending"
-    #: Recorded by the claiming tick before any delete: the tags it deletes, and the branches top-down.
+    #: Recorded before any delete: the tags to delete, and the branches to recreate, parents first.
     tags: list[str] = Field(default_factory=list)
     plan: list[Recreate] = Field(default_factory=list)
     last_error: str = ""
@@ -106,34 +81,21 @@ class ReleaseRecord(BaseModel):
     claimed_by: str | None = None
     claimed_since: datetime | None = None
 
-    def change(self, action: RefAction, extra: dict[str, Any], *, incarnation: str | None = None) -> RefChange:
-        """The event-to-be of one ref this release changes on its table."""
+    def change(self, action: RefAction, extra: dict[str, JsonValue], *, incarnation: str | None = None) -> RefChange:
+        """One ref this release changes on its table."""
         return RefChange(action=action, table=self.table, table_uuid=self.table_uuid, location=self.location, extra=extra, incarnation=incarnation)
 
 
-class _Dataset(Protocol):
-    """The pylance surface a release uses."""
-
-    @property
-    def version(self) -> int: ...
-    @property
-    def branches(self) -> Any: ...
-    @property
-    def tags(self) -> Any: ...
-    def create_branch(self, branch: str, reference: Any = None, storage_options: Any = None, **kwargs: Any) -> Any: ...
-
-
 class RefChange(BaseModel):
-    """One ref the release changes, for the untargeted ref-plane event the matching door would emit."""
+    """One ref the release changes, as its event reports it."""
 
     action: RefAction
-    #: The release's table, as it was named when the release was scheduled; the tick names it as it is named now.
+    #: The table's name when the release was scheduled.
     table: str
     table_uuid: str
     location: str
-    extra: dict[str, Any]
-    #: The incarnation a deleted ref was (a tag's ``created_at``, a branch's ``branch_identifier``): what its deletion's
-    #: announcement is judged by, so a ref created again under the name since leaves the deletion landed.
+    extra: dict[str, JsonValue]
+    #: What tells a deleted ref from one created again under its name: a tag's `created_at`, a branch's last identifier.
     incarnation: str | None = None
 
     @property
@@ -143,12 +105,12 @@ class RefChange(BaseModel):
 
 
 class Prepared(BaseModel):
-    """A release a tick holds, its plan recorded and its table open: what it is about to change."""
+    """A release the tick `token` holds, its plan recorded and its table open."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     claimed: ReleaseRecord
-    dataset: SkipValidation[_Dataset]
+    dataset: SkipValidation[lance.LanceDataset]
     token: str
 
 
@@ -163,8 +125,7 @@ def new_release(
     notified: list[str],
     due_at: datetime,
 ) -> ReleaseRecord:
-    """The release of everything ``pins`` names, under ``release_id``: the erasure obligation's own id, whose release it
-    is."""
+    """The release of everything `pins` names. `release_id` is the erasure obligation's id."""
     return ReleaseRecord(
         release_id=release_id,
         table=table,
@@ -197,7 +158,10 @@ def _record(row: Row) -> ReleaseRecord:
 
 
 async def schedule(session: AsyncSession, record: ReleaseRecord) -> None:
-    """Write ``record`` under its obligation's row, in ``session``'s transaction: the one that releases the obligation."""
+    """Write `record` in `session`'s transaction, which must be the one that releases its obligation and owes the notices.
+
+    Otherwise people could be told of a release nothing performs, or an obligation released with its pins left standing.
+    """
     session.add(
         Row(
             obligation=uuid.UUID(record.release_id),
@@ -214,13 +178,10 @@ async def schedule(session: AsyncSession, record: ReleaseRecord) -> None:
 
 
 async def in_flight(session: AsyncSession, table_uuid: str) -> bool:
-    """Whether an erasure of the table ``table_uuid`` is recorded and not finished: an obligation no verification has
-    settled, or a release of its pins not yet run. One statement, so both are read at one instant."""
+    """Whether the table has an open erasure obligation or a release not yet finished, both read at one instant."""
     key = uuid.UUID(table_uuid)
-    # The state is written into the statement, not bound: a generic plan proves the partial index
-    # ``erasure_obligations_open_on`` (``state = 'open'``) only from a constant, and scans every obligation from a
-    # parameter (measured 2026-12-05 on Postgres 16.13: an index-only scan at cost 8 against a sequential scan at 651 over
-    # 20,000 obligations).
+    # The state is a literal because Postgres uses the partial index `erasure_obligations_open_on` (`state = 'open'`) in a
+    # generic plan only for a constant. With a bound parameter it scans every obligation.
     open_obligation = exists().where(col(ErasureObligationRow.table_uuid) == key, col(ErasureObligationRow.state) == literal("open", literal_execute=True))
     standing_release = exists().where(col(Row.table_uuid) == key)
     found = await session.exec(select(or_(open_obligation, standing_release)))
@@ -228,8 +189,10 @@ async def in_flight(session: AsyncSession, table_uuid: str) -> bool:
 
 
 def erasure_in_flight(database: Database, table_uuid: str) -> bool:
-    """:func:`in_flight` on the catalog's database. No deleted branch of the table is restored meanwhile: its bytes may
-    hold what the erasure removes, and no ref the erasure judges names them. BLOCKING IO.
+    """`in_flight`, blocking.
+
+    While it is true no deleted branch of the table may be restored: the branch may hold the erased rows, and the erasure
+    does not look at it.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -238,7 +201,7 @@ def erasure_in_flight(database: Database, table_uuid: str) -> bool:
 
 
 def completion_bound(due_at: datetime, cleanup_window_days: int) -> str:
-    """When the erased bytes can leave storage, in words: the release is the first of four conditions (ADR 0138)."""
+    """When the erased bytes can leave storage, in words. The release is the first of four conditions."""
     return (
         f"the subject's bytes leave storage only after all of: the pins named in refs are released at {due_at.isoformat()}; "
         "compaction rewrites the fragments that hold the subject, since a delete leaves its rows in their data files behind a deletion "
@@ -253,33 +216,78 @@ def _claimable() -> ColumnElement[bool]:
 
 
 async def due(session: AsyncSession, *, now: datetime, limit: int = BATCH) -> list[ReleaseRecord]:
-    """Up to ``limit`` releases due at ``now`` that no tick holds, or whose tick's claim has passed a request's lease on
-    the database's clock, the earliest due first (``erasure_releases_due``). ``now`` is the catalog's clock, the one each
-    due time was set on."""
-    found = await session.exec(select(Row).where(col(Row.due_at) <= now, _claimable()).order_by(col(Row.due_at), col(Row.obligation)).limit(limit))
+    """Up to `limit` releases due at `now` that no live claim holds.
+
+    The least recently attempted come first, so that one that keeps failing holds back no other. Among equals the earliest
+    due comes first. `now` is read from the catalog's clock, on which each due time was set. Claims expire on the
+    database's clock.
+    """
+    order = (col(Row.attempted_at).asc().nulls_first(), col(Row.due_at), col(Row.obligation))
+    found = await session.exec(select(Row).where(col(Row.due_at) <= now, _claimable()).order_by(*order).limit(limit))
     return [_record(row) for row in found.all()]
+
+
+async def _attempted(session: AsyncSession, *, release_id: str) -> None:
+    await session.exec(update(Row).where(col(Row.obligation) == uuid.UUID(release_id)).values(attempted_at=func.clock_timestamp()))
+
+
+def attempting(database: Database, record: ReleaseRecord) -> None:
+    """Record the attempt on `record`, which moves it behind the others in `due`. Call it before acting on it. Blocking.
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    database.write_blocking(partial(_attempted, release_id=record.release_id))
 
 
 class ReleaseLostError(Exception):
     """Another tick holds the release, or finished it."""
 
 
-def prepare(database: Database, record: ReleaseRecord, *, token: str, open_location: Callable[[str], _Dataset]) -> Prepared:
-    """Take the release ``record`` over for the tick ``token`` and record its plan, before any ref changes. BLOCKING IO.
+class BytesGoneError(Exception):
+    """No object is left at the release's location, so nothing pins the subject and the release was ended."""
 
-    Planned from the row the claim returns, not the one the due read found: another tick may have extended the plan and
-    handed the release back since, and a plan from the earlier read would leave what it added deleted. Run while the
-    table's history is held for a branch create ([[LH-308]], [[LH-413]]): a branch is recreated at the version the
-    release recorded, which a reclaim reading the refs before it would delete.
+
+def _open(location: str, storage_options: StorageOptions) -> lance.LanceDataset | None:
+    """The table at `location` on a fresh session, or `None` when no object is left there.
+
+    After a failed open the location is listed, because Lance's error is the same whether all files are gone or only the
+    manifests (pylance 15.0.0).
+
+    Raises:
+        ValueError: Objects are left there, but they do not open as a table.
+        OSError: The same, or the store did not answer.
+    """
+    try:
+        return open_dataset(location, storage_options=storage_options.in_clear(), session=fresh_session())
+    except ValueError, OSError:
+        if any(True for _ in stored_objects.iter_under(store_place(location), storage_options)):
+            raise
+        return None
+
+
+def prepare(database: Database, record: ReleaseRecord, *, token: str, storage_options: StorageOptions) -> Prepared:
+    """Claim the release `record` for the tick `token` and record its plan, before any ref changes. Blocking.
+
+    The plan is made from the row the claim returns: another tick may have added branches to it since `record` was read,
+    and those would otherwise stay deleted. Where a table holds the location, the caller holds its history against a
+    cleanup, which could delete the version the branches are recreated at.
 
     Raises:
         ReleaseLostError: Another tick holds the release, or finished it.
+        BytesGoneError: No object is left at its location. The release was ended.
+        ValueError: The table does not open. The claim stands until `hand_back`.
+        OSError: The same, or the store did not answer.
         ServiceUnavailableError: The catalog's database did not answer.
     """
     held = database.write_blocking(partial(_take_over, release_id=record.release_id, token=token))
     if held is None:
         raise ReleaseLostError
-    dataset = open_location(held.location)
+    dataset = _open(held.location, storage_options)
+    if dataset is None:
+        if not database.write_blocking(partial(_finish, release_id=held.release_id, token=token)):
+            raise ReleaseLostError
+        raise BytesGoneError
     tags, plan = _plan(dataset, held) if held.phase != "recreating" else (held.tags, held.plan)
     claimed = _claimed(held, tags=tags, plan=plan)
     if not database.write_blocking(partial(_record_plan, claimed=claimed, token=token)):
@@ -288,8 +296,7 @@ def prepare(database: Database, record: ReleaseRecord, *, token: str, open_locat
 
 
 def coming(prepared: Prepared) -> list[RefChange]:
-    """Each ref :func:`perform` changes as the table stands now, each deletion with the incarnation it removes: what the
-    tick files before the refs move. BLOCKING IO."""
+    """Each ref `perform` would change as the table stands now, with the incarnation each deletion removes. Blocking."""
     record, dataset = prepared.claimed, prepared.dataset
     changes: list[RefChange] = []
     present = dict(dataset.branches.list() or {})
@@ -311,11 +318,10 @@ def coming(prepared: Prepared) -> list[RefChange]:
 
 
 def perform(database: Database, prepared: Prepared) -> list[RefChange]:
-    """Delete and recreate what ``prepared`` planned, the release moved to its recreates between; the refs it changed.
-    BLOCKING IO.
+    """Delete and recreate the refs `prepared` planned, and answer those it changed. Blocking.
 
     Raises:
-        ReleaseLostError: Another tick took the release over since.
+        ReleaseLostError: Another tick took the release over; it recreates the branches deleted here.
         ServiceUnavailableError: The catalog's database did not answer.
     """
     claimed, dataset = prepared.claimed, prepared.dataset
@@ -330,7 +336,7 @@ def perform(database: Database, prepared: Prepared) -> list[RefChange]:
 
 
 def finish(database: Database, prepared: Prepared) -> None:
-    """End the release ``prepared`` names, its refs released. BLOCKING IO.
+    """Delete the row of the release `prepared`, whose refs are released. Blocking.
 
     Raises:
         ReleaseLostError: Another tick took the release over since.
@@ -345,8 +351,11 @@ def finish(database: Database, prepared: Prepared) -> None:
     )
 
 
-def _plan(dataset: _Dataset, record: ReleaseRecord) -> tuple[list[str], list[Recreate]]:
-    """The tags to delete and the branches to recreate top-down, read from the table as it stands now."""
+def _plan(dataset: lance.LanceDataset, record: ReleaseRecord) -> tuple[list[str], list[Recreate]]:
+    """The tags to delete and the branches to recreate, parents first, read from the table as it stands now.
+
+    Lance refuses to delete a branch that a tag names or another branch is cut from, so both join the plan.
+    """
     forks = {str(name): recorded_branch(meta.get("parent_branch")) for name, meta in (dataset.branches.list() or {}).items()}
     named = {ref.split(":", 1)[1] for ref in record.refs if ref.startswith("branch:")} | {step.branch for step in record.plan}
     subtree = {name for name in named if name in forks}
@@ -377,15 +386,13 @@ def _depth(name: str, forks: dict[str, str | None], subtree: set[str]) -> int:
 
 
 def _claimed(record: ReleaseRecord, *, tags: list[str], plan: list[Recreate]) -> ReleaseRecord:
-    """``record`` as the tick taking it over will hold it: a pending release records ``tags`` and ``plan`` and moves to
-    its deletes; one resumed between its deletes adds what was cut from or put on its subtree since."""
+    """`record` with `tags` and `plan` recorded, or added to what an earlier tick recorded."""
     if record.phase == "pending":
         return record.model_copy(update={"phase": "deleting", "tags": tags, "plan": plan})
     if record.phase == "recreating":
         return record
-    # Resumed between its deletes: a branch cut from the subtree, or a tag put on it, since the plan was recorded would
-    # make Lance refuse a delete on every tick, so it joins the plan. A recorded step keeps its reference, and a newcomer
-    # comes back at the recorded head: being a descendant, it follows its parent.
+    # A branch or tag made in the subtree since the plan was recorded would make Lance refuse a delete on every tick, so it
+    # joins the plan. It comes back at the recorded head, as its parent does.
     recorded = {step.branch for step in record.plan}
     version = record.plan[0].version if record.plan else None
     newcomers = [step if version is None else step.model_copy(update={"version": version}) for step in plan if step.branch not in recorded]
@@ -393,12 +400,7 @@ def _claimed(record: ReleaseRecord, *, tags: list[str], plan: list[Recreate]) ->
 
 
 async def _take_over(session: AsyncSession, *, release_id: str, token: str) -> ReleaseRecord | None:
-    """Hold the release ``release_id`` for the tick ``token`` from now; the release as it then stands, or None when it is
-    gone or another tick holds it inside a request's lease.
-
-    One statement on the database's clock, so of two ticks that ask at once one takes it, and the taker reads the row it
-    took, as the last tick to hold it left it.
-    """
+    """Claim the release for the tick `token`: the row as it then stands, or `None` when it is gone or another tick holds it."""
     taken = await session.exec(
         update(Row)
         .where(col(Row.obligation) == uuid.UUID(release_id), _claimable())
@@ -410,7 +412,7 @@ async def _take_over(session: AsyncSession, *, release_id: str, token: str) -> R
 
 
 async def _record_plan(session: AsyncSession, *, claimed: ReleaseRecord, token: str) -> bool:
-    """Record ``claimed``'s phase, tags and plan on the release the tick ``token`` holds; whether it still holds it."""
+    """Record the phase, tags and plan of `claimed`; `False` when the tick `token` no longer holds the release."""
     recorded = await session.exec(
         update(Row)
         .where(col(Row.obligation) == uuid.UUID(claimed.release_id), col(Row.claimed_by) == token)
@@ -441,16 +443,18 @@ async def _handed_back(session: AsyncSession, *, release_id: str, token: str, er
 
 
 def hand_back(database: Database, release_id: str, *, token: str, error: str) -> None:
-    """Record why a tick failed and end its claim, so the next tick resumes rather than waiting the lease out; a release
-    another tick holds is left to it."""
+    """Record the class of the error the tick `token` failed with and end its claim, so the next tick need not wait for the lease.
+
+    A release another tick holds is left alone. A failure here is logged and not raised.
+    """
     try:
         database.write_blocking(partial(_handed_back, release_id=release_id, token=token, error=error))
     except Exception as exc:  # noqa: BLE001 — the claim then simply runs out
-        log.warning("erasure_release_hand_back_failed", extra={"release": release_id, "error": str(exc)})
+        log.warning("erasure_release_hand_back_failed", extra={"release": release_id, "error_type": type(exc).__name__})
 
 
-def _delete(dataset: _Dataset, record: ReleaseRecord) -> list[RefChange]:
-    """Every tag, then every branch leaf-first; one already gone is skipped, so a resumed tick converges."""
+def _delete(dataset: lance.LanceDataset, record: ReleaseRecord) -> list[RefChange]:
+    """Delete every planned tag, then every branch, children first. One already gone is skipped."""
     changes: list[RefChange] = []
     listed = dataset.tags.list() or {}
     for tag in record.tags:
@@ -469,8 +473,8 @@ def _delete(dataset: _Dataset, record: ReleaseRecord) -> list[RefChange]:
     return changes
 
 
-def _recreate(dataset: _Dataset, record: ReleaseRecord) -> list[RefChange]:
-    """Every branch top-down at its recorded reference; one already back is skipped."""
+def _recreate(dataset: lance.LanceDataset, record: ReleaseRecord) -> list[RefChange]:
+    """Create every planned branch at its recorded reference, parents first. One already back is skipped."""
     changes: list[RefChange] = []
     present = set(dataset.branches.list() or {})
     for step in record.plan:
@@ -483,5 +487,5 @@ def _recreate(dataset: _Dataset, record: ReleaseRecord) -> list[RefChange]:
 
 
 def _recreated(record: ReleaseRecord, step: Recreate) -> RefChange:
-    extra = {"branch": step.branch, "parent_branch": step.parent, "parent_version": step.version, "release_id": record.release_id}
+    extra: dict[str, JsonValue] = {"branch": step.branch, "parent_branch": step.parent, "parent_version": step.version, "release_id": record.release_id}
     return record.change("table_branch_created", extra)

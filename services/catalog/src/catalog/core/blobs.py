@@ -1,15 +1,4 @@
-"""Blob-v2 columns in the catalog: detection and their scanned descriptors.
-
-Lance blob-v2 columns require file format ``>= 2.2`` and are identified by the
-``lance.blob.v2`` Arrow extension type (registered when ``lance`` is imported), with the raw
-``ARROW:extension:name`` field-metadata fallback. These helpers recognise a blob column from an Arrow
-schema without materialising the payloads; blob serving, the create path, erasure and the base checks use
-them. One module answers "which Arrow extension name marks a blob column", so the answer has one place
-to change.
-
-Detection picks no storage version: no writer chooses one from the schema, and every create in
-``services/``, ``packages/`` and ``scripts/`` names ``data_storage_version="2.2"`` (grep, 2026-09-25).
-"""
+"""Finds Lance blob-v2 columns in an Arrow schema, and their descriptors in scanned values, without reading a payload."""
 
 import logging
 from collections.abc import Iterator
@@ -31,22 +20,25 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-#: Arrow extension name Lance stamps on a blob-v2 column (lance_docs/lance/guide/blob.md — Version Compatibility).
+#: The Arrow extension name Lance stamps on a blob-v2 column (`lance_docs/lance/guide/blob.md`).
 BLOB_V2_EXTENSION_NAME = "lance.blob.v2"
 
 
 def is_blob_field(field: pa.Field) -> bool:
-    """True when ``field`` is a Lance blob-v2 column (file format >= 2.2)."""
+    """Whether `field` is a blob-v2 column.
+
+    The type is registered when `lance` is imported; before that the name is only in the field's metadata.
+    """
     if getattr(field.type, "extension_name", None) == BLOB_V2_EXTENSION_NAME:
         return True
     metadata = field.metadata or {}
-    return metadata.get(b"ARROW:extension:name") == BLOB_V2_EXTENSION_NAME.encode()
+    return bool(metadata.get(b"ARROW:extension:name") == BLOB_V2_EXTENSION_NAME.encode())
 
 
 def nested_fields(field: pa.Field) -> list[pa.Field]:
-    """The fields directly beneath ``field`` that a blob-v2 field may be: a Struct's children, a List's or LargeList's item.
+    """The fields directly beneath `field` that may hold a blob: a struct's children, a list's or large list's item.
 
-    Those are the containers a blob-v2 field may appear beneath (`lance_docs/lance/format/table/blob.md` § Table Schema).
+    Lance allows a blob beneath no other container (`lance_docs/lance/format/table/blob.md` § Table Schema).
     """
     dtype = field.type
     if pa.types.is_struct(dtype):
@@ -57,27 +49,28 @@ def nested_fields(field: pa.Field) -> list[pa.Field]:
 
 
 def holds_blob(field: pa.Field) -> bool:
-    """True when ``field`` is a blob-v2 field or holds one beneath a Struct, List or LargeList, at any depth."""
+    """Whether `field` is a blob-v2 field or holds one at any depth."""
     return is_blob_field(field) or any(holds_blob(child) for child in nested_fields(field))
 
 
 def blob_descriptors(value: object, field: pa.Field) -> Iterator[tuple[str, tuple[str, ...], dict[str, object]]]:
-    """``(path, field names, descriptor)`` for each non-null blob descriptor in one scanned value of ``field``.
+    """The non-null blob descriptors in `value`, one value of `field` from a descriptor scan's `to_pylist`.
 
-    ``value`` is the field's value as a descriptor scan's ``to_pylist`` answers it, read along ``field``'s schema rather
-    than by its keys, since a user struct may carry a ``kind`` too. ``path`` places the descriptor in the value
-    (``page.img``, ``pages[0]``); ``field names`` are the schema's, from the column down (``("pages", "item")``). A null
-    container, a null blob and one whose ``kind`` is null hold none (`lance_docs/lance/format/table/blob.md`
-    § Null Descriptors).
+    Yields:
+        The descriptor's place in the value (`page.img`, `pages[0]`), the schema's field names from the column down
+        (`("pages", "item")`), and the descriptor.
     """
     yield from _descriptors(value, field, field.name, names=(field.name,))
 
 
 def _descriptors(value: object, field: pa.Field, path: str, *, names: tuple[str, ...]) -> Iterator[tuple[str, tuple[str, ...], dict[str, object]]]:
+    # The schema says what is a descriptor, since a user's struct may hold a `kind` too. The casts follow it: pyarrow is untyped.
     if value is None:
         return
     if is_blob_field(field):
         descriptor = cast(dict[str, object], value)
+        # A null blob is a null descriptor, or in some released schemas one whose `kind` is null
+        # (`lance_docs/lance/format/table/blob.md` § Null Descriptors).
         if descriptor.get("kind") is not None:
             yield path, names, descriptor
         return
@@ -94,10 +87,10 @@ def _descriptors(value: object, field: pa.Field, path: str, *, names: tuple[str,
 
 
 def schema_has_blob(schema: pa.Schema) -> bool:
-    """True when any field in ``schema`` is or holds a blob-v2 field."""
+    """Whether any field in `schema` is or holds a blob-v2 field."""
     return any(holds_blob(field) for field in schema)
 
 
-#: The descriptor `kind` for an EXTERNAL blob — the payload lives at a URI the dataset does not own.
-#: Measured, not documented: 0 inline, 1 packed, 2 dedicated, 3 external.
+#: The descriptor `kind` of an external blob, whose bytes lie at a URI the dataset does not own
+#: (`lance_docs/lance/format/table/blob.md`).
 EXTERNAL_KIND = 3

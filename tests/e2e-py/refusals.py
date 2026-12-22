@@ -1,14 +1,7 @@
-"""What a refusal owes the caller it refuses, held on every live leg that is refused ([[LH-255]]).
+"""What every refusal by the catalog must hold: the status and the spec's error code, nothing changed, nothing disclosed.
 
-A stock client dispatches on the spec's error code, which every implementation shares, and an HTTP door's status is only
-that code's mapping (`lance_docs/ns_catalog/namespace/operations/errors.md`, `supported-catalogs/lance-rest.md` § Error
-Code to HTTP Status Mapping), so a refusal is the status and the problem body's code together. A 403 that still wrote
-answers both, so the leg reads what the door could change before the call and again after it: the table as its owner
-describes it and the tuples the store holds on it (`fga_store`). And the body, whose `detail` the spec lets carry a stack
-trace, names nothing the caller did not send: not the owner, not where the bytes live, no uuid, not another tenant.
-
-Criterion 2's matrix (`test_the_catalog_is_correct.py`) sends each cell before the cell's verdict is known, so it reads its
-answer itself, and judges a refused one through the same `body_of`, `problem_code` and `names_in`.
+A stock client acts on the code in the problem body. The body names nothing the caller did not send, such as the owner,
+where the bytes live, a uuid or another tenant.
 """
 
 import json
@@ -22,8 +15,7 @@ from lakehouse.naming import UUID_PROPERTY
 
 
 def body_of(answer: requests.Response) -> str:
-    """``answer``'s body as the spec writes it: JSON is UTF-8 (RFC 8259), which `requests` does not assume for
-    `application/problem+json`."""
+    """`answer`'s body read as UTF-8, which `requests` does not assume for `application/problem+json`."""
     return answer.content.decode("utf-8", errors="replace")
 
 
@@ -38,7 +30,7 @@ def problem_code(text: str) -> int | None:
 
 
 def names_in(text: str, names: Iterable[str]) -> list[str]:
-    """The ``names`` a body carries, its JSON escapes resolved, so a name is found however the server encoded it."""
+    """The `names` a body carries, found even where JSON escapes them."""
     try:
         read = json.dumps(json.loads(text), ensure_ascii=False)
     except ValueError:
@@ -47,15 +39,15 @@ def names_in(text: str, names: Iterable[str]) -> list[str]:
 
 
 def described(catalog: str, table: str, headers: Mapping[str, str]) -> dict[str, Any]:
-    """``table`` as its describe answers ``headers``' bearer, with no credential vended: a vend is a session of its own on
-    every call, so a reading compared before and after another call leaves it out."""
+    """`table` as its describe answers `headers`' bearer, with no credential vended, since each vend is a new session and
+    two readings would differ."""
     answer = requests.post(f"{catalog}/v1/table/{table}/describe", headers=headers, json={"vend_credentials": False}, timeout=30)
     assert answer.status_code == 200, f"describe {table} -> {answer.status_code}: {body_of(answer)[:500]}"
     return answer.json()
 
 
 def namespace_uuid(catalog: str, namespace: str, headers: Mapping[str, str]) -> str:
-    """The uuid the catalog minted for ``namespace`` ([[LH-519]]), as its describe answers ``headers``' bearer."""
+    """The uuid the catalog minted for `namespace`, as its describe answers `headers`' bearer."""
     answer = requests.post(f"{catalog}/v1/namespace/{namespace}/describe", headers=headers, json={}, timeout=30)
     assert answer.status_code == 200, f"describe {namespace} -> {answer.status_code}: {body_of(answer)[:500]}"
     return str(answer.json()["properties"][UUID_PROPERTY])
@@ -69,9 +61,15 @@ def assert_refused(
     unchanged: Callable[[], object],
     foreign: Iterable[str],
 ) -> requests.Response:
-    """Send a request its caller may not make, and hold its answer to a refusal: ``status`` with the spec's ``code``,
-    what ``unchanged`` reads the same after the call as before it, and no name of ``foreign`` in the body. The answer is
-    returned for a leg that also holds it to the rung it was refused on."""
+    """Send a request its caller may not make, hold it to a refusal, and return the answer.
+
+    Args:
+        send: Sends the request.
+        status: The HTTP status the refusal must have.
+        code: The spec's error code its body must carry.
+        unchanged: Reads what the request could have changed; it is called before and after.
+        foreign: Names the body must not hold, since the caller did not send them.
+    """
     before = unchanged()
     answer = send()
     body = body_of(answer)

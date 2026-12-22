@@ -1,14 +1,6 @@
-"""A create refused for its SHAPE holds no idempotency key, so the corrected retry under that key runs.
+"""A caller whose create was refused can fix the request and send it again under the same idempotency key.
 
-The create door's claim holds its key's row until the claim is settled. A refusal that left it held would answer the
-caller who fixes the request and retries under the same key 409 `ConcurrentModification` for an attempt that never
-ran. So every refusal that needs nothing but the
-request runs ahead of the claim: the mode, an off-allowlist `data_base`, `properties`
-that are not a JSON map of strings (spec.yaml:3769-3775), a non-Lance format, a malformed run in the
-request's Context, and a body that is not a valid Arrow IPC stream, in its framing or in its buffers.
-
-Driven over HTTP against a real `dir` backend, each as a keyed typo followed by the fixed request under
-the same key, so the second status is read where a retrying client reads it.
+A refusal that kept the key would answer the corrected request 409 for an attempt that never ran.
 """
 
 import struct
@@ -28,10 +20,9 @@ ARROW_STREAM = {"content-type": ARROW_STREAM_MEDIA_TYPE}
 INVALID_INPUT = 13
 CREATE = "/v1/table/lance_catalog$db$t/create"
 KEY = "3f2b8c1a-7d4e-4f6a-9b0c-5e1d2a3b4c5d"
-#: A run the spec Context names whole: its id, a UUID, and its job's namespace and name.
+#: The headers that name a run completely.
 _RUN: Final = frozendict({"x-rask-run-id": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07", "x-rask-job-namespace": "pipelines", "x-rask-job": "nightly"})
-#: Past CPython's int-string conversion limit, so `json.loads` raises a bare `ValueError` rather than
-#: `JSONDecodeError` — valid JSON Python will not parse.
+#: Valid JSON with more digits than Python converts, for which `json.loads` raises a bare `ValueError`.
 _UNPARSEABLE_INT = "1" * 5000
 
 
@@ -62,18 +53,18 @@ _OFFSETS = struct.pack("<iii", 0, 5, 10)
         pytest.param(CREATE, {**_RUN, "x-rask-inputs": "{not-json"}, "inputs are not JSON", id="a-run-whose-inputs-are-not-json"),
         pytest.param(CREATE, {**_RUN, "x-rask-run-id": "run-7"}, "run_id", id="a-run-id-that-is-no-uuid"),
         pytest.param(CREATE, {"x-rask-run-id": _RUN["x-rask-run-id"], "x-rask-job": "nightly"}, "job_namespace", id="a-run-naming-no-job-namespace"),
-        # Refused, never dropped unread: the catalog writes with its own credential ([[LH-258]]).
+        # The catalog writes with its own credential, so it refuses the caller's options instead of ignoring them.
         pytest.param(f'{CREATE}?storage_options={{"aws_region":"x"}}', {}, "storage_options are not accepted", id="client-storage-options"),
     ],
 )
 def test_a_keyed_shape_refusal_lets_the_corrected_retry_run(real_ns_client: TestClient, malformed: str, headers: dict[str, str], refusal: str) -> None:
-    assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
     keyed = {**ARROW_STREAM, "Idempotency-Key": KEY}
 
     refused = real_ns_client.post(malformed, content=_rows(), headers={**keyed, **headers})
     assert refused.status_code == 400, f"the malformed create was not refused 400: {refused.status_code} {refused.text[:300]}"
     assert refused.json().get("code") == INVALID_INPUT, refused.json()
     assert refusal in str(refused.json().get("detail")), f"refused for another reason than the one under test: {refused.json()}"
+    assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
 
     retried = real_ns_client.post(CREATE, content=_rows(), headers=keyed)
 
@@ -85,14 +76,13 @@ def test_a_keyed_shape_refusal_lets_the_corrected_retry_run(real_ns_client: Test
 @pytest.mark.parametrize(
     "body",
     [
-        # pyarrow raises `ArrowInvalid` for the first and a bare `OSError` for the second (pyarrow 25.0.0).
+        # pyarrow raises `ArrowInvalid` for the first and a bare `OSError` for the second.
         pytest.param(b"this is not an arrow ipc stream", id="a-body-that-is-not-arrow"),
         pytest.param(_rows()[:-20], id="a-stream-cut-inside-its-batch"),
-        # This one frames cleanly and reads without error (pyarrow 25.0.0). Unvalidated, Lance persists
-        # 65,531 bytes of process heap for it.
+        # pyarrow reads this one without an error, and Lance would write 65,531 bytes of the process's memory into the
+        # table.
         pytest.param(_tampered(pa.binary(), _OFFSETS, struct.pack("<iii", 0, 5, 65536)), id="binary-offsets-past-the-values-buffer"),
-        # Reading runs the deserializer `import lance` registers for `lance.blob.v2`, which raises a plain
-        # TypeError for a storage type it refuses (pylance 12.0.0).
+        # Lance's own reader of `lance.blob.v2` raises a plain `TypeError` for a storage type it refuses.
         pytest.param(
             encode_arrow_stream(
                 pa.table(
@@ -105,13 +95,13 @@ def test_a_keyed_shape_refusal_lets_the_corrected_retry_run(real_ns_client: Test
     ],
 )
 def test_a_keyed_body_that_is_not_an_arrow_stream_lets_the_corrected_retry_run(real_ns_client: TestClient, body: bytes) -> None:
-    assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
     keyed = {**ARROW_STREAM, "Idempotency-Key": KEY}
 
     refused = real_ns_client.post(CREATE, content=body, headers=keyed)
     assert refused.status_code == 400, f"the malformed body was not refused 400: {refused.status_code} {refused.text[:300]}"
     assert refused.json().get("code") == INVALID_INPUT, refused.json()
     assert "not a valid Arrow IPC stream" in str(refused.json().get("detail")), refused.json()
+    assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
 
     retried = real_ns_client.post(CREATE, content=_rows(), headers=keyed)
 
@@ -121,8 +111,8 @@ def test_a_keyed_body_that_is_not_an_arrow_stream_lets_the_corrected_retry_run(r
 
 
 def test_a_keyed_create_refused_after_its_claim_lets_the_corrected_retry_run(real_ns_client: TestClient) -> None:
-    """[[LH-487]] A refusal the door raises after its claim, before any write (here the namespace the table needs is
-    absent, 404), gives the claim back, so the retry under the same key once the namespace exists runs."""
+    """The table's namespace is missing, which the door learns only after it has claimed the key. It gives the key back, so
+    the retry runs once the namespace exists."""
     keyed = {**ARROW_STREAM, "Idempotency-Key": KEY}
 
     refused = real_ns_client.post(CREATE, content=_rows(), headers=keyed)
@@ -135,7 +125,7 @@ def test_a_keyed_create_refused_after_its_claim_lets_the_corrected_retry_run(rea
 
 
 def test_a_release_the_database_fails_never_answers_over_the_refusal(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The refusal is what the caller is told; a claim the database would not give back is left to its lease."""
+    """The caller is told the refusal. A key the database could not give back is freed when its lease ends."""
 
     async def unreachable(*_args: object, **_kwargs: object) -> None:
         raise ServiceUnavailableError("the database did not answer")
@@ -148,8 +138,7 @@ def test_a_release_the_database_fails_never_answers_over_the_refusal(real_ns_cli
 
 
 def test_string_properties_still_create(real_ns_client: TestClient) -> None:
-    """The positive half: a spec-shaped map passes the shape check and lands on the table, in its schema metadata
-    ([[LH-503]]): the declaration that places the table keeps no properties ([[LH-520]])."""
+    """Valid properties are kept in the table's schema metadata."""
     assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
 
     created = real_ns_client.post(f'{CREATE}?properties={{"team":"eng"}}', content=_rows(), headers=ARROW_STREAM)

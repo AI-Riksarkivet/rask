@@ -1,14 +1,6 @@
-"""Neither the purge nor a destructive drop deletes bytes another live table id resolves to ([[LH-204]]).
+"""After a rename or a register, a live table may stand at the location of a dropped one, under another name.
 
-A liveness check by object id alone purges a trash record whose id is absent from ``__manifest`` even
-when another id is registered at the same location — the state a rename or a register leaves when it
-attaches a dropped table's bytes under a new id — and so deletes a live table. The purge judges a table by
-its location ([[LH-525]]), so a live table at the recorded location is the dropped one still registered, under
-whatever name. A destructive drop deletes
-a location too, so an alias over another table's bytes must not destroy them.
-
-Driven on a real pylance ``dir`` estate: through the real purge with a real trash record on a local
-control root, and through the real catalog app.
+The purge and a destroying drop both delete a location, so they must ask what lies there and not only for the name.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -47,7 +39,7 @@ def test_an_expired_record_whose_bytes_another_id_resolves_to_is_refused(
     location = str(ns.describe_table(DescribeTableRequest(id=["lance_catalog", "team", "orders"])).location)
     ns.deregister_table(DeregisterTableRequest(id=["lance_catalog", "team", "orders"]))
     dropped_at = datetime.now(UTC) - timedelta(days=30)
-    # Released, as the catalog's release door leaves a row the purge may act on.
+    # Released, since the purge acts on no other record.
     seeding.put_trash(
         catalog_database.url,
         str(uuid4()),
@@ -67,7 +59,7 @@ def test_an_expired_record_whose_bytes_another_id_resolves_to_is_refused(
         s3_bucket="lance-catalog", s3_secret_access_key=SecretStr("unit"), control_root=control_root, trash_purge_enabled=True, catalog_url=CATALOG
     )
 
-    # The refusal under test is maintenance's own, which the catalog notes on the record ([[XC-084]]): no session is asked.
+    # Maintenance refuses by itself, so the only request it makes has the catalog note the refusal on the record.
     with respx.mock() as door:
         door.post(url__regex=rf"^{CATALOG}/management/v1/trash/table/[^/]+/refusals").mock(return_value=httpx.Response(200, json={"attempts": 1}))
         out = opened_maintenance_pool.run(purge_expired_trash, settings, report=report, data_roots={f"file://{data}"})

@@ -1,12 +1,7 @@
-"""Every pod that dials the catalog's database verifies the platform's Postgres by its certificate, and dials the
-development fixture, which serves no TLS inside the namespace, plain ([[LH-614]], ADR 0220, ADR 0230 §8).
+"""Every pod that dials the catalog's database verifies the platform's Postgres by its certificate, against the image's
+trust store or the CA `postgres.tls.ca` names, and dials the development fixture, which serves no TLS, plain.
 
-The catalog, maintenance and the migration Job dial it `verify-full`, against the image's trust store or the CA
-`postgres.tls.ca` names, which each of them mounts. A real deployment refuses the fixture (`prod-credentials.yaml`), so
-it dials the platform's server verified by construction (the chart's own OpenFGA's hop:
-`test_the_chart_runs_no_postgres_and_names_the_one_its_openfga_uses.py`). A CA named where a dialler cannot read it,
-beside the fixture or beside the chart's own OpenFGA or the development store, neither of which can mount it, is refused
-at render.
+The chart's own OpenFGA cannot mount that CA, so naming one beside it, or beside the fixture, is refused at render.
 """
 
 import subprocess

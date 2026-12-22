@@ -1,11 +1,7 @@
-"""Every replica the chart can run fits the connections its database admits.
+"""The render refuses values under which the release could open more connections than its Postgres admits.
 
-Each catalog pod keeps its pool full while it idles, and a rollout surges pods beside the ones it replaces, so the
-render counts what every holder can open at once (`lance.databaseConnections`) and refuses values whose worst case
-outgrows `postgres.maxConnections` less `postgres.reservedConnections`. Measured 2026-12-20 on the dev estate (XC-244):
-five autoscaled catalog pods of twenty connections beside OpenFGA's thirty took every slot of the 100-connection
-Postgres, which refused logins and then died out of memory. The defaults, which every other chart test renders, are
-the largest catalog maximum that fits; one replica more is refused here.
+It counts every holder at its worst: each catalog pod's pool stays full while idle, and a rollout adds pods beside the
+ones it replaces. The default autoscaling maximum is the largest that fits.
 """
 
 import json

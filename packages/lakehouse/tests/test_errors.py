@@ -1,7 +1,6 @@
-"""The store's failures in the library's own words (`storage.errors.store_call`).
+"""Each failure of the object store becomes one of the library's own errors, and any other exception passes unchanged.
 
-Driven against real botocore exceptions raised by moto wherever moto answers the case, so a wrong code set cannot pass;
-a status moto does not answer (a server error, a 501) is a ``ClientError`` built in the shape botocore parses one into.
+moto raises the botocore errors it can; a server error or a 501 is a `ClientError` built in the shape botocore gives it.
 """
 
 from collections.abc import Callable
@@ -82,9 +81,8 @@ def test_each_answer_the_store_gives_is_its_own_class_chained_to_the_clients(cal
     ],
 )
 def test_what_the_store_did_not_get_to_is_no_answer_and_a_501_is_a_refusal(failure: ClientError, raised: type[StorageError]) -> None:
-    """The outage rule's two exceptions to reading the status alone. A 501 is a server error that is an answer: the store
-    lacks what was asked. A 400 ``RequestTimeout`` is a client error that is none: the store gave up on a request it had
-    not finished receiving, which the S3 client itself retries as transient."""
+    """The status alone misleads twice: a 501 says the store lacks what was asked, and a 400 `RequestTimeout` that it gave up
+    on a request it had not finished receiving."""
     with pytest.raises(StorageError) as caught, store_call("writing b/k"):
         raise failure
 
@@ -93,8 +91,7 @@ def test_what_the_store_did_not_get_to_is_no_answer_and_a_501_is_a_refusal(failu
 
 
 def test_a_409_is_a_write_that_met_another_in_flight_whatever_code_names_it() -> None:
-    """Neither the condition's verdict (412) nor a refusal: a replace reads it as a record that changed, and a create
-    lets it out, since the write it met may yet fail."""
+    """The write it met may still fail, so a 409 does not say, as a 412 does, that the condition was false."""
     failure = answered(409, "OperationAborted")
     with pytest.raises(StorageError) as caught, store_call("replacing b/k"):
         raise failure
@@ -112,7 +109,6 @@ def test_no_connection_is_no_answer() -> None:
 
 
 def test_a_missing_object_is_caught_as_a_file_not_found() -> None:
-    """What the catchers written for an absent file on a filesystem already name."""
     with pytest.raises(FileNotFoundError) as caught, store_call("reading b/k"):
         raise answered(404, "NoSuchKey")
 
@@ -127,8 +123,7 @@ def test_a_missing_object_is_caught_as_a_file_not_found() -> None:
     ],
 )
 def test_a_failure_that_is_no_answer_of_the_stores_passes_through_as_itself(failure: Exception) -> None:
-    """A defect of the call is no ``OSError``: mapped, every ``except OSError`` around it would answer a refusal or an
-    outage to retry around, where the defect must reach whoever reads the traceback."""
+    """Mapped to a storage error, a defect in our own call would be retried or answered as an outage."""
     with pytest.raises(type(failure)) as caught, store_call("reading b/k"):
         raise failure
 

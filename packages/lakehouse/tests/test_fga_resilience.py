@@ -1,17 +1,10 @@
-"""Unit tests for the OpenFGA resilience + id-canonicalisation fixes in lakehouse.governed.fga_resilience and fga_ids.
+"""What a caller is told when OpenFGA cannot be asked or refuses a write, and what it is sent.
 
-These pin the audit-confirmed contracts WITHOUT touching the network:
-
-* The dominant outage mode of the aiohttp transport (connection refused / DNS / read
-  timeout) is raised as a raw ``aiohttp.ClientError`` / ``TimeoutError`` / ``OSError`` —
-  NOT ``openfga_sdk.ApiException``. Those must be classified transient AND fail closed
-  (``ServiceUnavailableError`` -> 503), on every read/write path, never escape as a 500.
-* The root / delimiter-only id collapses to ``None`` so the grant and check paths agree.
-
-Uses stdlib ``asyncio.run`` so no pytest-asyncio dependency is needed.
+When the network fails, the SDK raises aiohttp's and the system's own errors, which are no `ApiException`.
 """
 
 import asyncio
+import contextlib
 from pathlib import Path
 from typing import Any, cast
 
@@ -20,23 +13,43 @@ import pytest
 from lance_namespace import ServiceUnavailableError
 from openfga_sdk import ApiException, OpenFgaClient
 from openfga_sdk.client.models import ClientTuple, ClientWriteRequest, ClientWriteResponse
-from openfga_sdk.models import ListObjectsResponse, ListUsersResponse
+from openfga_sdk.models import CheckResponse, ListObjectsResponse, ListUsersResponse, ReadRequestTupleKey, ReadResponse
 
 from lakehouse.governed import fga_ids, fga_provision, fga_reads, fga_resilience, fga_writes
 from tests.fga_answers import answer
 
 
-def test_is_transient_classifies_network_errors() -> None:
-    """A down server (raw transport error) is transient; a definitive non-transport error is not."""
-    assert fga_resilience._is_transient(aiohttp.ClientConnectionError("refused")) is True
-    assert fga_resilience._is_transient(TimeoutError()) is True
-    assert fga_resilience._is_transient(ConnectionRefusedError()) is True  # OSError subclass
-    assert fga_resilience._is_transient(ValueError("not a transport error")) is False
+@pytest.mark.parametrize(
+    ("fault", "asked"),
+    [
+        pytest.param(aiohttp.ClientConnectionError("refused"), 2, id="the-connection-dropped"),
+        pytest.param(TimeoutError(), 2, id="no-answer-in-time"),
+        pytest.param(ConnectionRefusedError(), 2, id="refused-by-the-host"),
+        pytest.param(ValueError("not a transport error"), 1, id="a-defect-of-the-call"),
+    ],
+)
+def test_a_check_the_network_dropped_is_asked_again_and_a_defect_is_not(fault: Exception, asked: int) -> None:
+    class _FailsOnce:
+        calls = 0
+
+        async def check(self, body: object, options: object = None) -> CheckResponse:
+            del body, options
+            self.calls += 1
+            if self.calls == 1:
+                raise fault
+            return answer({"allowed": True}, CheckResponse)
+
+    client = _FailsOnce()
+    retry = fga_resilience.RetryPolicy(attempts=2, backoff_seconds=0.0, max_backoff_seconds=0.0)
+
+    with contextlib.suppress(ValueError):
+        assert asyncio.run(fga_reads.check(cast(OpenFgaClient, client), user="dex~alice", relation="can_read_data", obj="table:t", retry=retry)) is True
+
+    assert client.calls == asked
 
 
 def test_list_users_extracts_subjects_and_wildcard() -> None:
-    # The wrapper returns sorted bare subjects; a `user:*` public wildcard surfaces as "*" — an
-    # access review must never hide a public grant.
+    # "*" is a grant to everybody, which an access review must show.
     class _Client:
         async def list_users(self, body: object, options: object = None) -> ListUsersResponse:
             del body
@@ -45,34 +58,29 @@ def test_list_users_extracts_subjects_and_wildcard() -> None:
                 ListUsersResponse,
             )
 
-    result = asyncio.run(fga_reads.list_users(cast(OpenFgaClient, _Client()), relation="reader", obj="table:t"))
-    assert result == ["*", "alice", "bob"]
+    result = asyncio.run(fga_reads.list_users(cast(OpenFgaClient, _Client()), relation="reader", obj="table:t", deadline_seconds=3))
+    assert result.users == ["*", "alice", "bob"]
 
 
 class _TransactionalStore:
-    """A fake that behaves the way a real OpenFGA store actually does on ``Write``.
+    """An OpenFGA store whose `Write` is one transaction, as the real one's is.
 
-    The whole call is ONE transaction. WITHOUT a conflict option, any already-present tuple rejects
-    the entire write with ``write_failed_due_to_invalid_input`` and persists NOTHING (verified live
-    2026-07-26 — writing [existing, new] left only `existing` behind). WITH
-    ``on_duplicate_writes=IGNORE`` (SDK >= 0.10.4, server 1.18.3, verified live 2026-08-28 for
-    SKG-01), the same batch answers 200 and lands the non-duplicates in the SAME transaction.
-    Modelling BOTH is the point: the old shape is what a server too old for the option still does,
-    and the fail-closed test below pins what happens then.
+    A tuple it already holds refuses the whole batch with a 400, unless the write says `on_duplicate_writes=IGNORE` and the
+    server is new enough to honour it: then the rest of the batch lands.
     """
 
     def __init__(self, existing: set[tuple[str, str, str]], *, honours_conflict: bool = True, raced: bool = False) -> None:
         self.tuples = set(existing)
         self.honours_conflict = honours_conflict
         self.raced = raced
-        self.write_calls: list[int] = []  # batch size per call, so the fast path stays provable
+        self.write_calls: list[int] = []  # batch size per call
 
     async def write(self, request: ClientWriteRequest, options: dict[str, object] | None = None) -> object:
         batch = [(t.user, t.relation, t.object) for t in request.writes or []]
         self.write_calls.append(len(batch))
         if self.raced:
-            # A SQL datastore's answer when another transaction inserts the same tuple while this Write runs: it is
-            # rolled back whole, while the other's tuple stands (measured on the dev estate's OpenFGA, 2026-12-04).
+            # What OpenFGA on a SQL database answers when another transaction inserts the same tuple while this one runs:
+            # this one is rolled back whole and the other's tuple stands.
             self.raced = False
             self.tuples.update(batch)
             raise ApiException(
@@ -89,15 +97,19 @@ class _TransactionalStore:
         self.tuples.update(batch)
         return ClientWriteResponse(writes=[], deletes=[])
 
+    async def read(self, body: ReadRequestTupleKey, options: dict[str, object] | None = None) -> ReadResponse:
+        del options
+        found = [
+            {"key": {"user": u, "relation": r, "object": o}, "timestamp": "2026-12-04T00:00:00Z"}
+            for u, r, o in self.tuples
+            if (u, r, o) == (body.user, body.relation, body.object)
+        ]
+        return answer({"tuples": found, "continuation_token": ""}, ReadResponse)
+
 
 def test_write_tuples_lands_siblings_when_one_tuple_already_exists() -> None:
-    """A duplicate in the batch must not silently drop the OTHER grants.
-
-    This is the warehouse-owner bug: ``seed_warehouse`` batches [owner on the warehouse, project edge,
-    admin on the project] and the e2e seed had already written that last tuple, so OpenFGA rejected the
-    whole transaction, ``write_tuples`` swallowed it as "already idempotent", and the creator never got
-    ``owner`` — the next call 403'd with ``can_create_namespace required on warehouse:e2e-wh-a``.
-    """
+    """Somebody who already administers the project creates a warehouse in it. OpenFGA refuses a whole batch over the one
+    tuple it holds, and the creator would be left without the owner grant."""
     seeded = ("user:alice", "admin", "project:acme")
     store = _TransactionalStore({seeded})
     owner = ClientTuple(user="user:alice", relation="owner", object="warehouse:wh-a")
@@ -116,15 +128,11 @@ def test_write_tuples_lands_siblings_when_one_tuple_already_exists() -> None:
 
     assert ("user:alice", "owner", "warehouse:wh-a") in store.tuples, "the owner grant was dropped because a SIBLING tuple already existed"
     assert ("project:acme", "project", "warehouse:wh-a") in store.tuples
-    # ONE transactional call: the conflict option lands the siblings server-side (SKG-01 replaced
-    # the client-side one-tuple-at-a-time fallback, which paid [3, 1, 1, 1] here).
     assert store.write_calls == [3]
 
 
 def test_a_write_another_transaction_raced_is_sent_again_and_lands() -> None:
-    """Two identical grants at once on a SQL datastore: the loser's Write is rolled back and answered 409, which committed
-    nothing, so it is sent again, where the duplicate option lands it, and the grant is answered as the tuple stands
-    (six identical warehouse grants at once on the dev estate, 2026-12-04: three Writes answered 409)."""
+    """Two identical grants are made at once. OpenFGA rolls one back with a 409, so nothing of it was written."""
     owner = ClientTuple(user="user:alice", relation="owner", object="warehouse:wh-a")
     store = _TransactionalStore(set(), raced=True)
 
@@ -142,10 +150,7 @@ def test_a_write_another_transaction_raced_is_sent_again_and_lands() -> None:
 
 
 def test_a_server_too_old_for_the_conflict_option_fails_closed() -> None:
-    """The property the deleted prose-matching fallback actually protected, kept honestly: against
-    a server that 400s duplicates regardless of the option, the seam must raise 503 — never guess
-    from the message text that the post-condition might hold. A silent success here is exactly the
-    warehouse-owner bug (siblings dropped, caller told the grant landed)."""
+    """Such a server refuses the whole batch over a duplicate, so an answer of success could leave the other grants unwritten."""
     store = _TransactionalStore({("user:alice", "owner", "warehouse:wh-a")}, honours_conflict=False)
     with pytest.raises(ServiceUnavailableError):
         asyncio.run(
@@ -163,9 +168,9 @@ def test_a_server_too_old_for_the_conflict_option_fails_closed() -> None:
 @pytest.mark.parametrize(
     ("table_id", "expected"),
     [
-        ("$", None),  # delimiter-only root collapses to None (grant/check agree)
-        ("db1", None),  # single top-level segment has no parent namespace
-        ("a$b$c", "a$b"),  # two levels deep
+        ("$", None),  # the root namespace
+        ("db1", None),
+        ("a$b$c", "a$b"),
     ],
 )
 def test_parent_namespace_id_root_and_nesting(table_id: str, expected: str | None) -> None:
@@ -173,12 +178,7 @@ def test_parent_namespace_id_root_and_nesting(table_id: str, expected: str | Non
 
 
 class _CapturingList:
-    """Fake client recording the whole ListObjects request, not only the subject.
-
-    `list_objects` is the allow-list behind every table listing the catalog serves, so what it SENDS is
-    the disclosure boundary: the subject decides whose list it is, and the context decides whether a
-    time-boxed grant is inside it.
-    """
+    """Records each ListObjects request."""
 
     def __init__(self) -> None:
         self.requests: list[Any] = []
@@ -189,11 +189,7 @@ class _CapturingList:
 
 
 def test_list_fga_user_objects_sends_a_userset_verbatim() -> None:
-    """`list_fga_user_objects` is what lets an estate admin ask a USERSET question.
-
-    A grant to a role is the userset question that explains a real grant, so prefixing it would make that
-    question unaskable.
-    """
+    """An estate admin asks what a role's members may reach. A `user:` put before the subject would ask about somebody else."""
     client = _CapturingList()
     asyncio.run(
         fga_reads.list_fga_user_objects(
@@ -201,14 +197,14 @@ def test_list_fga_user_objects_sends_a_userset_verbatim() -> None:
             fga_user="role:project_admin#member",
             relation="can_get_metadata",
             object_type="table",
+            deadline_seconds=3,
         )
     )
     assert [r.user for r in client.requests] == ["role:project_admin#member"]
 
 
 def test_a_client_whose_token_cannot_be_read_fails_closed_and_names_no_file(tmp_path: Path) -> None:
-    """The pod's own fault at its token is the same answer to a caller as any other failure to ask: the one constant
-    503, in the spec's vocabulary, with the file's path in the log alone."""
+    """The caller gets the same 503 as for any other failure to ask, and the file's path stays in the log."""
     token = tmp_path / "token"
     token.write_text("projected")
 

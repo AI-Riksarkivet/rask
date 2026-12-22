@@ -2,8 +2,6 @@ rask {{ .Chart.AppVersion }} deployed as release "{{ .Release.Name }}" (namespac
 
 
 {{- $root := . }}
-Event-driven path:  catalog --publishes on its own connection--> [NATS JetStream, stream LINEAGE]; a follower reads the commit feed at /api/catalog/management/v1/commit-events
-
 Services (ClusterIP):
 {{- range $name := list "catalog" }}
   - {{ $name }}: {{ include "rask.fullname" $root }}-{{ $name }}:{{ (index $root.Values.services $name).port }}
@@ -12,7 +10,7 @@ Services (ClusterIP):
   - console:   {{ include "lance.fullname" $root }}-console:{{ .Values.console.port }} (the lakehouse's UI, routed at `/`)
 {{- end }}
 {{- if .Values.openfga.enabled }}
-  - postgres:  {{ include "lance.postgresHost" . }}:{{ .Values.postgres.port }} (OpenFGA's database: {{ if .Values.postgres.enabled }}the postgres fixture's development server{{ else }}the platform's Postgres{{ end }})
+  - postgres:  {{ include "lance.postgresHost" . }}:{{ .Values.postgres.port }} (OpenFGA's database and the catalog's: {{ if .Values.postgres.enabled }}the postgres fixture's development server{{ else }}the platform's Postgres{{ end }})
 {{- end }}
 {{- if .Values.objectStore.enabled }}
   - store:     {{ include "lance.objectStoreHost" $root }}:{{ .Values.objectStore.port }} (the rustfs fixture's development store)
@@ -40,10 +38,10 @@ API: http://{{ first . }}/api/catalog/v1/… (the Lance namespace doors) and /ap
 
 API: http://<gateway-address>/api/catalog/v1/… (the Lance namespace doors) and /api/catalog/management/v1/commit-events   (host-less routes, any Host)
 {{- end }}
-The routes attach to {{ range .Values.route.parentRefs }}{{ .namespace | default $root.Release.Namespace }}/{{ .name }} {{ end }}— the platform's Gateway serves them.
+The routes attach to {{ range .Values.route.parentRefs }}{{ .namespace | default $root.Release.Namespace }}/{{ .name }} {{ end }}(the platform's Gateway).
 {{- else }}
 
-Routes disabled — nothing publishes /api; port-forward a service directly.
+No route is rendered, so nothing publishes /api. Port-forward a service to reach it.
 {{- end }}
 
 {{- if .Values.observability.enabled }}
@@ -55,11 +53,11 @@ Observability (the Collector, store, dashboards and alerting are the platform's)
 
 {{- with .Values.auth }}
 
-Auth (Dex OIDC + OpenFGA): {{ if .enabled }}ENABLED{{ else }}off — set auth.enabled=true to demo governance{{ end }}
+Sign-in and authorization: {{ if .enabled }}on{{ else }}off, so every door answers anyone. Set auth.enabled=true.{{ end }}
 {{- if .enabled }}
 {{- if not .bootstrapAdmin }}
-  No estate admin is seeded, so the estate-wide admin doors (GET /management/v1/events among them)
-  stay closed. Install with --set auth.bootstrapAdmin=<idp-id>~<user id> to open them.
+  Nobody administers the estate, so its admin doors refuse everyone. Name the first administrator with
+  --set auth.bootstrapAdmin=<idp-id>~<user id>.
 {{- end }}
 {{- end }}
 {{- end }}
@@ -69,8 +67,7 @@ Inspect:  kubectl get pods   (or: k9s)
 Reminders:
 {{- with .Values.networkPolicy }}
 {{- if .enabled }}
-  * NetworkPolicies are ENFORCING (namespace default-deny). A pod that cannot reach a dependency is a
-    missing allow, not a crash — and every Job/CronJob pod template needs its component labels or the
-    policy blocks it silently. Check the policies before you debug the app.
+  * The namespace denies all traffic no NetworkPolicy allows. When a pod cannot reach something, check the policies first.
+    A Job of your own needs a policy too.
 {{- end }}
 {{- end }}

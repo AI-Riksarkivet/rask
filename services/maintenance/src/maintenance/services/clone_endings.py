@@ -1,12 +1,7 @@
-"""Finishing the ends of registered clones their doors could not finish (ADR 0198 §1), once per audit.
+"""Asks the catalog to finish the ends of registered clones that their doors left unfinished, once per audit.
 
-A door ending a registered clone files the clone's ending before its row goes and removes it once the clone's tags on
-its sources are released. One it could not remove (the store refused a source's tag delete, or the process died) would
-keep each source from being destroyed for good. The catalog finishes it on its own reads, at its finish door; maintenance
-only asks, holding no write on a source's ``_refs/tags``. Asked for every ending each audit lists, so a stranded tag
-lasts at most an audit past a claim's lease. A refusal is the catalog's word (too young, being finished, or the clone
-still stands), logged by the ending's id at WARNING and asked again next audit; never fatal to the audit. An ending
-whose clone stands is removed by the catalog a day after its filing, so no refusal repeats for longer.
+A clone's tags on its source tables keep those tables from being destroyed, so an ending left unfinished blocks their
+drop. The catalog releases the tags itself; maintenance writes nothing under a source's `_refs/tags`.
 """
 
 import logging
@@ -22,17 +17,19 @@ log = logging.getLogger(__name__)
 
 
 class CloneEndingsReport(BaseModel):
-    """One audit's finishes: the endings finished, those the clone kept by standing again, and those refused, with why."""
+    """What the catalog answered for each ending one audit asked about."""
 
     finished: list[str] = Field(default_factory=list)
+    #: Endings dropped because their clone stands again.
     kept: list[str] = Field(default_factory=list)
+    #: Each refused ending with the reason; the next audit asks again.
     refused: dict[str, str] = Field(default_factory=dict)
-    #: Why no ending was listed, when the listing itself was refused or could not be asked.
+    #: Why no ending was listed, when the listing itself failed.
     reason: str | None = None
 
 
 async def finish_clone_endings(settings: MaintenanceCatalogDoor) -> CloneEndingsReport:
-    """Ask the catalog to finish every clone's ending it lists, logged NAMED at WARNING when it did or refused anything."""
+    """Ask the catalog to finish every clone ending it lists. A refusal is reported and never raised."""
     report = CloneEndingsReport()
     try:
         endings = await run_in_threadpool(list_clone_endings, settings)

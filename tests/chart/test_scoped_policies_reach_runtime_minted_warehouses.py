@@ -1,25 +1,8 @@
-"""Maintenance's own identity reads every table's history and writes nothing but its own records ([[XC-084]], [[LH-575]]).
+"""Maintenance's own store identity reads every table's history, no table's rows, and writes nothing.
 
-WHAT IT READS IS HISTORY, NEVER DATA. Its own session lists every bucket, and gets only what a pass, the audit and the
-scan read under it (measured on pylance 13.0.0 behind a counting proxy): manifests, refs, transactions, each root's
-``__manifest`` index and the control records it judges by. A data file, an index file and a backup stay out of its reach,
-so a compromised maintenance pod reads no tenant's rows.
-
-THE BUCKET SET IS NOT KNOWABLE AT RENDER TIME, so the read grant enumerates none. `catalog.warehouses.enabled` (on by
-default) provisions one physically separate bucket per warehouse at `POST /management/v1/warehouses`, with an
-operator-chosen name, and maintenance's discovery and the purge's protection pre-pass open those buckets
-(`lakehouse.records.warehouse_records.maintainable_buckets` extends the configured list from the warehouse registry itself). Measured on the live
-estate 2026-09-04/05: a policy that reached warehouses through a `*-wh` name pattern refused `acme-bucket`.
-
-EVERY WRITE IS A VEND'S, owner, 2026-11-03: a compromised maintenance pod must not be able to defeat an erasure or a hold.
-So its own identity writes only the records no table owns, on the control root: its due records and its cadence
-stamps. A table's bytes are deleted, and its history fence put, under the catalog's maintain-tier vend for
-that table, which puts nothing of the table; the trash is deleted under the reclaim session the catalog vends for one
-record (`catalog.core.vending`).
-
-The evaluator below is IAM-shaped (explicit Deny wins, otherwise an Allow must match) so each test states the OUTCOME a
-credential gets. A string grep cannot: it can only check the buckets the chart names, and a registry-discovered one is
-by definition not among them.
+A warehouse's bucket is made while the estate runs, under a name its admin picks, so the policy must reach a bucket the
+render has never heard of. Maintenance deletes only under a credential the catalog vends it for one table or one trash
+record, so a compromised pod can defeat no erasure and no hold.
 """
 
 import json
@@ -32,22 +15,17 @@ from chart_yaml import FAST_LOADER
 from tests.chart.test_invariants import _helm_template
 
 
-#: A bucket name no static value in the render can possibly contain — the shape `POST /management/v1/warehouses`
-#: mints. Deliberately NOT `*-wh`: that suffix is a convention, not a rule, and the live estate's
-#: `acme-bucket` is the counterexample that broke the cascade.
+#: A warehouse's bucket, made at runtime: a name the render does not hold and that follows no pattern.
 RUNTIME_BUCKET = "acme-bucket"
 CONTROL_BUCKET = "lance-catalog"
 
-_BUCKET_ACTIONS = frozenset({"s3:ListBucket", "s3:GetBucketLocation", "s3:ListAllMyBuckets"})
+_BUCKET_ACTIONS = frozenset(
+    {"s3:ListBucket", "s3:ListBucketVersions", "s3:GetBucketLocation", "s3:GetBucketNotification", "s3:ListAllMyBuckets", "s3:DeleteBucket"}
+)
 
 
 def _policy(rendered: str, name: str) -> dict:
-    """The policy `<release>-object-store-identities` declares for the `name` identity, parsed.
-
-    Read out of the render rather than out of a values file on purpose: what governs the credential is the JSON the hook
-    hands the store's `add-canned-policy` call, and a template that renders valid YAML around invalid JSON is exactly
-    the failure this parse catches.
-    """
+    """The policy `<release>-object-store-identities` declares for the `name` identity, parsed."""
     [identities] = [
         doc["data"]
         for doc in yaml.load_all(rendered, Loader=FAST_LOADER)
@@ -61,49 +39,25 @@ def _matches(pattern: str, value: str) -> bool:
     return fnmatchcase(value, pattern)
 
 
-def _condition_holds(condition: dict, *, prefix: str | None) -> bool:
-    """Only the operators these policies use. An UNKNOWN operator raises rather than passing.
-
-    A condition this evaluator silently ignored would make a Deny look narrower (or an Allow wider)
-    than RustFS treats it, which is the one way a policy test can be worse than no test at all.
-    """
-    for operator, clauses in condition.items():
-        for key, patterns in clauses.items():
-            if key != "s3:prefix":
-                raise AssertionError(f"unhandled condition key {key!r} — teach the evaluator before relying on it")
-            wanted = [patterns] if isinstance(patterns, str) else list(patterns)
-            # An ABSENT key resolves differently per direction, and getting it backwards makes a Deny
-            # look narrower than it is: a positive operator fails vacuously, a NEGATED one holds
-            # vacuously. RustFS agrees in the direction that matters — the live probe listed the
-            # control bucket's root under exactly this policy and got AccessDenied, which is the
-            # `StringNotLike` Deny applying to a listing that carries no useful prefix.
-            hit = prefix is not None and any(_matches(p, prefix) for p in wanted)
-            if operator == "StringLike" and not hit:
-                return False
-            if operator == "StringNotLike" and hit:
-                return False
-            if operator not in {"StringLike", "StringNotLike"}:
-                raise AssertionError(f"unhandled condition operator {operator!r}")
-    return True
-
-
-def _statement_applies(stmt: dict, *, action: str, arn: str, prefix: str | None) -> bool:
+def _statement_applies(stmt: dict, *, action: str, arn: str) -> bool:
     actions = stmt["Action"] if isinstance(stmt["Action"], list) else [stmt["Action"]]
     if not any(_matches(a, action) for a in actions):
         return False
     resources = stmt["Resource"] if isinstance(stmt["Resource"], list) else [stmt["Resource"]]
     if not any(_matches(r, arn) for r in resources):
         return False
-    return _condition_holds(stmt.get("Condition") or {}, prefix=prefix)
+    # A condition this passed over would read the statement as wider than the store does.
+    assert "Condition" not in stmt, f"this evaluator reads no Condition: {stmt}"
+    return True
 
 
-def allowed(policy: dict, *, action: str, bucket: str, key: str = "", prefix: str | None = None) -> bool:
-    """IAM evaluation, cut to what these two policies use: explicit Deny wins, else an Allow must match."""
+def allowed(policy: dict, *, action: str, bucket: str, key: str = "") -> bool:
+    """IAM evaluation, cut to what these policies use: an explicit Deny wins, else an Allow must match."""
     arn = f"arn:aws:s3:::{bucket}" if action in _BUCKET_ACTIONS else f"arn:aws:s3:::{bucket}/{key}"
     statements = policy["Statement"]
-    if any(s["Effect"] == "Deny" and _statement_applies(s, action=action, arn=arn, prefix=prefix) for s in statements):
+    if any(s["Effect"] == "Deny" and _statement_applies(s, action=action, arn=arn) for s in statements):
         return False
-    return any(s["Effect"] == "Allow" and _statement_applies(s, action=action, arn=arn, prefix=prefix) for s in statements)
+    return any(s["Effect"] == "Allow" and _statement_applies(s, action=action, arn=arn) for s in statements)
 
 
 @pytest.fixture(scope="module")
@@ -111,12 +65,21 @@ def maintenance() -> dict:
     return _policy(_helm_template(), "maintenance")
 
 
-# ---- the maintenance sweep ----------------------------------------------------------------------
+def test_the_catalog_may_empty_a_runtime_warehouses_bucket_that_keeps_versions() -> None:
+    """A warehouse delete with purge lists and deletes every version, each its own IAM action, and then the bucket."""
+    catalog = _policy(_helm_template(), "catalog")
+
+    purge = ("s3:ListBucketVersions", "s3:DeleteObjectVersion", "s3:DeleteBucket")
+    refused = [action for action in purge if not allowed(catalog, action=action, bucket=RUNTIME_BUCKET, key="medallion/data/0-a.lance")]
+    assert refused == []
 
 
 @pytest.mark.parametrize(
     ("action", "bucket", "key", "granted"),
     [
+        pytest.param("s3:ListBucket", RUNTIME_BUCKET, "", True, id="lists-a-runtime-warehouse"),
+        pytest.param("s3:ListAllMyBuckets", RUNTIME_BUCKET, "", True, id="lists-the-accounts-buckets"),
+        pytest.param("s3:GetBucketNotification", RUNTIME_BUCKET, "", True, id="reads-a-runtime-warehouses-event-configuration"),
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "medallion/_versions/1.manifest", True, id="reads-a-runtime-warehouse"),
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "medallion/_refs/tags/t.json", True, id="reads-a-tag"),
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "__manifest/data/0-a.lance", True, id="reads-a-roots-index"),
@@ -125,13 +88,12 @@ def maintenance() -> dict:
         # A distributed write's staged output is no table's history until its merge commits it.
         pytest.param("s3:GetObject", CONTROL_BUCKET, "_staging/write-7/part.json", False, id="reads-no-staged-write"),
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "medallion/data/0-a.lance", False, id="reads-no-data-file"),
-        # A grant's `*` spans `/`, so each history grant is anchored on its file's suffix: a writer's data directory may be
-        # named `_versions`, and no data, deletion, index or blob file ends in `.manifest`, `.json` or `.txn`.
+        # A grant's `*` spans `/`, so each history grant ends in its file's suffix: a writer may name a data directory
+        # `_versions`.
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "base/_versions/data/0-a.lance", False, id="reads-no-data-file-under-a-directory-named-for-history"),
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "medallion/_indices/u/page_lookup.lance", False, id="reads-no-index-file"),
         pytest.param("s3:GetObject", CONTROL_BUCKET, "_backups/pg/openfga.dump", False, id="reads-no-backup"),
-        # Its due list, cadence stamps and the files it forgets are rows of the catalog's database (ADR 0230), so it writes
-        # nothing on the store under its own identity.
+        # Its own records are rows of the catalog's database.
         pytest.param("s3:PutObject", CONTROL_BUCKET, "maintenance/table-x.json", False, id="writes-nothing-of-its-own"),
         pytest.param("s3:DeleteObject", RUNTIME_BUCKET, "medallion/_versions/1.manifest", False, id="deletes-no-version"),
         pytest.param("s3:PutObject", RUNTIME_BUCKET, "medallion/_refs/tags/t.json", False, id="writes-no-ref"),

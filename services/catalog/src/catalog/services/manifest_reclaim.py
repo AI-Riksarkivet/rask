@@ -1,15 +1,8 @@
-"""Reclaim the history of each root's ``__manifest``, the ``dir`` backend's namespace index ([[LH-251]]).
+"""Removes old versions of `__manifest`, the Lance table in which the `dir` backend lists a root's namespaces and tables.
 
-A ``dir`` root keeps its namespaces and tables as rows of one Lance table, ``<root>/__manifest``
-(``lance_docs/ns_catalog/catalog/dir/index.md`` § V2: Manifest), and every namespace operation rewrites it whole as a new
-version. Nothing in the backend reclaims those versions: its rewrite commits with ``skip_auto_cleanup`` (lance v13.0.0
-``rust/lance-namespace-impls/src/dir/manifest.rs``), so ``lance.auto_cleanup.*`` on the index does nothing. Measured on
-pylance 13.0.0: one version and one data file per operation, each a full copy, and a dropped id readable at latest - 1.
-
-As a Lance table the index takes the format's own reclamation, so the catalog, its only writer, runs
-``cleanup_old_versions`` on it under its own store identity, removing versions older than ``manifest_retain_seconds``.
-That is safe for the catalog's connections only because none is served past ``connection_max_age_seconds``
-(``catalog.core.namespace.NamespaceConnections``). The index carries no tag or branch, so no history fence applies.
+Every namespace operation writes the whole table again as a new version, and the backend never removes one (it commits with
+`skip_auto_cleanup`, as read in Lance 13.0.0). A dropped name stays readable in the old versions until they are removed.
+The retention must be longer than `connection_max_age_seconds`, since an open connection still reads its older version.
 """
 
 import logging
@@ -32,7 +25,7 @@ MANIFEST_TABLE: Final = control_prefixes.NAMESPACE_INDEX
 
 
 class RootReclaim(BaseModel):
-    """What one root's reclaim removed, and how many versions of the index it kept."""
+    """What one root's reclaim removed and kept."""
 
     root: str
     versions_removed: int
@@ -41,10 +34,9 @@ class RootReclaim(BaseModel):
 
 
 async def roots(database: Database, settings: CatalogStore) -> list[str]:
-    """Every root an index can be at, once each: the catalog's own, and every standing warehouse's.
+    """Every root an index can be at: the catalog's own, and every warehouse's.
 
-    A deactivated warehouse's root is reclaimed too: its index is the catalog's bookkeeping, not the tenant's data, and
-    the ids an offboarding drops are what the history would otherwise keep readable.
+    Deactivated warehouses are included, because the names dropped from them would otherwise stay readable.
     """
     async with database.reading() as session:
         records = await standing_warehouses(session)
@@ -53,7 +45,7 @@ async def roots(database: Database, settings: CatalogStore) -> list[str]:
 
 
 def reclaim(root: str, storage_options: StorageOptions, *, older_than: timedelta) -> RootReclaim | None:
-    """Remove the versions of ``root``'s index older than ``older_than``; ``None`` when the root holds no index.
+    """Remove the versions of `root`'s index older than `older_than`. `None` when the root holds no index. Blocking.
 
     Raises:
         OSError: The store did not answer.

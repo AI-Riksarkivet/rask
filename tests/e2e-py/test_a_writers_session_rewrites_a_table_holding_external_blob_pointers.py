@@ -1,17 +1,8 @@
-"""A writer's session rewrites a table whose blob column points through an external base, on a real RustFS ([[LH-410]]).
+"""A writer's credential can compact a table whose blobs live in another bucket, and cannot read that bucket.
 
-A vend never grants an external blob base: it is a pointer base, whose bytes the blob door serves, and a credential's
-unit is a prefix that may hold every tenant's objects ([[LH-209]]). A bring-your-own compaction signs with such a vend
-(ADR 0162), so its rewrite has to run without reading through the base: Lance copies the descriptors and never opens
-what they point at. moto enforces no session policy, so whether RustFS lets the rewrite's own calls through under the
-write tier's policy, while refusing that session the external object itself, is this lane's.
-
-The parent is a user holding the whole data plane, the shape of the catalog's own policy, and the session is minted by
-AssumeRole with the policy `catalog.core.vending.build_session_policy` writes for the write tier. The rewrite is planned
-and executed and not committed: a stock client's commit is the catalog's to finalize (`version/create`), which the
-write tier's policy leaves to it.
-
-Run by `dagger call rustfs-provisioning` (`make rustfs-provisioning`) against the throwaway RustFS it binds.
+The catalog vends no credential for the other bucket, since a prefix there may hold every tenant's objects. The rewrite
+needs none, because Lance copies the pointers and opens nothing they name. Run by `make rustfs-provisioning`, since moto
+enforces no session policy.
 """
 
 import json
@@ -25,7 +16,7 @@ from botocore.exceptions import ClientError
 from lance.blob import Blob, blob_array
 from lance.optimize import Compaction
 from pydantic import SecretStr
-from throwaway_rustfs import ThrowawayStore, admin, s3_client
+from throwaway_rustfs import ThrowawayStore, admin, canned_policy, s3_client
 
 from catalog.core.vending import build_session_policy
 from lakehouse.storage.credential import S3KeyPair
@@ -33,18 +24,6 @@ from lakehouse.storage.objectfs import lance_storage_options
 
 
 pytestmark = pytest.mark.rustfs_provisioning
-
-#: The catalog's own canned policy, the whole data plane, which the vend narrows.
-_DATA_PLANE = {
-    "Version": "2012-10-17",
-    "Statement": [
-        {
-            "Effect": "Allow",
-            "Action": ["s3:ListBucket", "s3:GetBucketLocation", "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
-            "Resource": ["arn:aws:s3:::*", "arn:aws:s3:::*/*"],
-        }
-    ],
-}
 
 
 def test_a_writers_session_rewrites_the_table_and_is_refused_the_objects_its_pointers_name(rustfs_store: ThrowawayStore) -> None:
@@ -55,7 +34,7 @@ def test_a_writers_session_rewrites_the_table_and_is_refused_the_objects_its_poi
         root.create_bucket(Bucket=bucket)
     parent, secret, policy = f"catalog{suffix}", uuid.uuid4().hex, f"rask-compact-parent-{suffix}"
     store_admin = admin(rustfs_store)
-    store_admin.put("add-canned-policy", {"name": policy}, json.dumps(_DATA_PLANE).encode())
+    store_admin.put("add-canned-policy", {"name": policy}, canned_policy("catalog").encode())
     store_admin.put("add-user", {"accessKey": parent}, json.dumps({"secretKey": secret, "status": "enabled"}).encode())
     store_admin.put("set-user-or-group-policy", {"policyName": policy, "userOrGroup": parent, "isGroup": "false"}, b"")
     own = lance_storage_options(rustfs_store.endpoint, S3KeyPair(access_key_id=parent, secret_access_key=SecretStr(secret)), "us-east-1").in_clear()
@@ -87,6 +66,7 @@ def test_a_writers_session_rewrites_the_table_and_is_refused_the_objects_its_poi
     )
     vended = lance_storage_options(rustfs_store.endpoint, session, "us-east-1").in_clear()
 
+    # Executed and left uncommitted: the writer's policy leaves the final manifest to the catalog.
     table = lance.dataset(location, storage_options=vended)
     rewrites = [task.execute(table) for task in Compaction.plan(table, options={"target_rows_per_fragment": 1024}).tasks]
 

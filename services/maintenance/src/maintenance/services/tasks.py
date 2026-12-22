@@ -1,11 +1,4 @@
-"""What each task on the work queue runs, and the worker's lifetime in its own process (ADR 0198 §2).
-
-Five kinds: a table's pass (:mod:`maintenance.services.table_pass`), which schedules the table's next one and, when none
-is held, its orphan check; a table's orphan check (:mod:`maintenance.services.orphan_check`), which schedules its next
-one and, after it raised the table's listing floor, holds the table's pass; a trash record's release at its deadline
-(:mod:`maintenance.services.trash_task`); the hourly audit and the daily scan (:mod:`maintenance.services.audit`). Each
-runs on one replica at a time, as the queue hands it out.
-"""
+"""What each kind of task on the work queue runs, and the worker's lifetime in its process."""
 
 import logging
 from collections.abc import AsyncGenerator, Callable, Collection
@@ -21,6 +14,7 @@ from lakehouse.events.bus import BusSettings
 from lakehouse.events.control_emit import ControlEmitter
 from lakehouse.governed.secrets import SecretStore
 from lakehouse.process.supervision import EndProcess, Supervisor, end_process
+from lakehouse.records.maintenance_outcomes import WORKER_LOST
 from maintenance.core.config import MaintenanceQueue, MaintenanceSettings
 from maintenance.core.lineage_emit import MaintenanceEmitter
 from maintenance.core.metrics import create_orphan_check_series, create_signature_refused_series, create_task_series
@@ -32,7 +26,7 @@ from maintenance.services.queue_sampler import ARRIVALS_SAMPLED, SAMPLE_SECONDS,
 from maintenance.services.queue_wire import BUS_USER, Task, TaskKind
 from maintenance.services.queue_worker import Worker
 from maintenance.services.store_events import StoreEvents
-from maintenance.services.table_pass import TableTask, emit_pass_lineage, emit_zero_baselines, run_table_pass
+from maintenance.services.table_pass import TableTask, emit_pass_lineage, emit_zero_baselines, record_failed_pass, run_table_pass
 from maintenance.services.trash_task import run_trash_task
 
 
@@ -42,10 +36,10 @@ log = logging.getLogger(__name__)
 async def run_task(
     task: Task, *, settings: MaintenanceSettings, queue: TaskQueue, emitter: MaintenanceEmitter, control: ControlEmitter, database: Database
 ) -> None:
-    """Run one task off the queue. A failure raises, and the worker delivers the task again or ends it.
+    """Run one task off the queue; a failure of its work raises.
 
-    A table's next pass, or check, that the bus does not take is left to the audit, which queues or schedules every one no
-    schedule holds: running the whole pass again to retry one publish would cost the table's reads for nothing.
+    A next pass or check the bus does not take is logged and left to the hourly audit, which schedules any that is
+    missing: raising would run the whole pass again to retry one publish.
     """
     match task.kind:
         case "table":
@@ -56,7 +50,7 @@ async def run_task(
             try:
                 await queue.schedule_at(task, outcome.next_due)
                 if settings.orphan_check_enabled:
-                    # A check held already keeps its time: the guarded hold leaves it standing.
+                    # A check already scheduled keeps its time.
                     await queue.schedule_first(Task(kind="orphans", uuid=task.uuid, location=task.location), datetime.now(UTC) + FLOOR)
             except QueueUnavailableError as exc:
                 log.warning("maintenance_next_pass_unscheduled", extra={"uuid": task.uuid, "error": str(exc)[:300]})
@@ -65,13 +59,19 @@ async def run_task(
         case "trash":
             await run_trash_task(task, settings=settings, queue=queue, control=control, database=database)
         case "audit":
-            await run_audit(settings, queue=queue, database=database)
+            await run_audit(settings, queue=queue, control=control, database=database)
         case "scan":
             await run_scan(settings, control=control, database=database)
 
 
+async def record_lost(task: Task, *, database: Database) -> None:
+    """Record a table's pass as failed when every worker that took its `task` died; other kinds of task keep no outcome."""
+    if task.kind == "table":
+        await run_in_threadpool(partial(record_failed_pass, database, task.uuid, error_class=WORKER_LOST))
+
+
 async def _check_orphans(task: Task, *, settings: MaintenanceSettings, queue: TaskQueue, database: Database) -> None:
-    """Run ``task``'s check and hold the next one at the interval the check chose, which rides the schedule's body."""
+    """Run `task`'s check and schedule the next one at the interval it chose, which the next task carries."""
     checked = await run_in_threadpool(partial(run_orphan_check, task, settings, database=database))
     now = datetime.now(UTC)
     try:
@@ -84,10 +84,9 @@ async def _check_orphans(task: Task, *, settings: MaintenanceSettings, queue: Ta
 
 @asynccontextmanager
 async def connected_queue(settings: MaintenanceQueue, loops: Supervisor) -> AsyncGenerator[TaskQueue | None]:
-    """The work queue, connected as this service's own bus user and drained on the way out; ``None`` for a stack with no
-    bus. ``loops`` keeps the renewal of the connection's session.
+    """The work queue, connected under this pod's own token and drained on the way out; `None` for a stack with no bus.
 
-    The worker holds no bus credential: its connection presents this pod's own token (`lakehouse.events.bus.BusSettings`).
+    `loops` runs the renewal of the connection's session.
 
     Raises:
         OSError: The pod's token is not there to read.
@@ -113,29 +112,17 @@ async def running_worker(
     database: Database,
     end: EndProcess = end_process,
 ) -> AsyncGenerator[TaskQueue | None]:
-    """Connect the work queue (:func:`connected_queue`), keep the audit's and the scan's schedules, and run the worker
-    until its process stops; the queue it runs on. A stack with no bus runs no worker and yields ``None``. ``secrets`` is the
-    process's session with its secret store, which the commit lane reads its signers' published keys under, and
-    ``database`` its pool on the catalog's database, which a pass reads the policy governing its table from.
+    """Connect the work queue and run the worker on it until the block ends; a stack with no bus runs none and yields `None`.
 
-    Every loop runs under a supervisor (`lakehouse.process.supervision`): one that ends before the worker stops, with an error or
-    without, ends the process by ``end``, so no fault of one leaves a replica that stays Ready and does nothing (ADR 0203).
-    A loop waits out the bus's own errors itself (a bind, a fetch, a settle or a cadence the bus does not take), so only
-    a fault ends one. The two cadences are asserted again every ``_CADENCE_SECONDS``, since a schedules stream purged or
-    recreated loses them with every table's schedule, and the audit they start is what queues those tables again; a
-    cadence is a clock, so asserting it again moves no firing.
-
-    On the way out the worker finishes the task it is running, within ``drain_seconds``, before the connection drains:
-    a task cut short is delivered to another replica once its heartbeat stops. No loop's end ends the process while it
-    drains, the session's renewal included. A worker that cannot start, because the
-    bus refuses its cadences or holds no claims bucket, leaves the connection closed all the same.
+    A loop that ends before the worker stops, with an error or without, ends the process through `end`, so no replica stays
+    Ready and does nothing (ADR 0203). On the way out the worker has `drain_seconds` to finish its task before the
+    connection drains; a task cut short is delivered to another replica.
 
     Raises:
         OSError: The pod's token is not there to read.
         ClaimsBucketMissingError: The bus holds no claims bucket.
     """
-    # The session's renewal has a supervisor of its own, entered before the connection and left after it: the worker's
-    # loops are drained on the way out (`_worker_on`), and the renewal runs until the connection closes.
+    # The session's renewal has its own supervisor, because it must run on through the drain until the connection closes.
     async with Supervisor(end=end) as session, connected_queue(settings, session) as queue:
         if queue is None:
             yield None
@@ -144,9 +131,7 @@ async def running_worker(
             try:
                 yield queue
             finally:
-                # The renewal goes on through the drain, which a session's end would cut, but its fault ends nothing
-                # from here: ending the process would cut the pass the drain lets finish, and a session the bus ends
-                # unrenewed ends the process all the same (`TaskQueue.connect`).
+                # From here a fault of the renewal must not end the process, which would cut the pass being drained.
                 session.wind_down()
 
 
@@ -162,7 +147,7 @@ async def _worker_on(
     database: Database,
     end: EndProcess,
 ) -> AsyncGenerator[None]:
-    """Run the worker's loops on ``queue`` until the block ends, then drain them."""
+    """Run the worker's loops on `queue` until the block ends, then drain them."""
     await queue.bind_claims()
     await _assert_cadences(queue, settings)
     emit_zero_baselines()
@@ -178,6 +163,7 @@ async def _worker_on(
         max_deliver=settings.task_max_deliver,
         max_pass_seconds=settings.max_pass_seconds,
         max_seconds_by_kind=settings.max_seconds_by_kind,
+        lost=partial(record_lost, database=database),
         retry_ended_seconds=settings.recheck_hours * 3600,
         store_events=StoreEvents(settings, queue, database=database).hold_passes,
         arrivals=Arrivals(settings, queue, secrets=secrets, database=database).hold_task if settings.arrival_enabled else None,
@@ -194,12 +180,13 @@ async def _worker_on(
         try:
             yield
         finally:
-            # From here a loop ends because the worker drains it, which is no fault.
+            # From here a loop that ends was drained and is no fault.
             loops.wind_down()
             await worker.drain(loops.running, settings.drain_seconds)
 
 
-#: How often the cadences are asserted.
+#: How often the audit's and the scan's schedules are written again. A schedules stream that was purged or made again has
+#: lost them with every table's, and the audit is what queues those tables again. Writing one again moves no firing.
 _CADENCE_SECONDS: Final = 900.0
 
 
@@ -209,8 +196,6 @@ async def _assert_cadences(queue: TaskQueue, settings: MaintenanceQueue) -> None
 
 
 async def _keep_cadences(worker: Worker, queue: TaskQueue, settings: MaintenanceQueue) -> None:
-    """Assert the two cadences again every ``_CADENCE_SECONDS`` until the worker stops; a bus that does not take them is
-    asked again at the next."""
     while not worker.stopping():
         await worker.pause(_CADENCE_SECONDS)
         if worker.stopping():
@@ -222,8 +207,6 @@ async def _keep_cadences(worker: Worker, queue: TaskQueue, settings: Maintenance
 
 
 async def _sample_queue(worker: Worker, queue: TaskQueue, consumers: Collection[tuple[str, str]]) -> None:
-    """Sample the queue's streams and ``consumers`` into their gauges every ``SAMPLE_SECONDS`` until the worker stops, the
-    first at once (:func:`maintenance.services.queue_sampler.sample_queue`)."""
     while not worker.stopping():
         await sample_queue(queue, consumers)
         await worker.pause(SAMPLE_SECONDS)

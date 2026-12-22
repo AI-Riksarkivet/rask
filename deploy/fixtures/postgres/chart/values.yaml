@@ -1,9 +1,7 @@
 # NOT FOR PRODUCTION (deploy/fixtures/README.md).
 
-# -- The Service and StatefulSet name: `<rask release>-postgres`, the host rask's chart dials under `postgres.enabled`.
+# -- The Service and StatefulSet name: `<rask release>-postgres`, which rask's chart dials under `postgres.enabled`.
 name: rask-postgres
-# Stock PostgreSQL, a multi-arch image named by digest: a tag is mutable, and this server holds every grant of the
-# estate it serves.
 image: postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
 # -- The Service's port: rask's `postgres.port`.
 port: 5432
@@ -11,26 +9,23 @@ port: 5432
 user: lance
 # -- The one database the server is initialised with, OpenFGA's: rask's `postgres.database`.
 database: openfga
-# The catalog's database, its base roles and the issuer, which the provisioning Job converges on every install of this
-# fixture (files/provision.sql): rask's `postgres.catalog` defaults, which a rask release overriding them names here too.
+# Must equal rask's `postgres.catalog`. The provisioning Job converges them on every install (files/provision.sql).
 catalog:
   # -- The catalog's database, owned by the migrator role: rask's `postgres.catalog.database`.
   database: catalog
-  # -- The three base roles, which log in as nobody, and the issuer the store's database engine logs in as: rask's `postgres.catalog.roles`.
+  # -- The base roles, which cannot log in, and the issuer the store's database engine logs in as: rask's `postgres.catalog.roles`.
   roles: { migrator: rask_migrator, catalog: rask_catalog, maintenance: rask_maintenance, issuer: rask_issuer, ender: rask_session_ender }
   issuer:
     # -- The store secret holding the issuer's password (field `password`): rask's `postgres.catalog.issuer.secret`.
     secret: database-issuer
-# -- The claim the database lives on. A StatefulSet's claim template is immutable after install.
+# -- Size of the database's volume, which cannot change after install.
 storage: 1Gi
 rask:
-  # -- The rask release whose SecretStore (`<release>-vault`) holds the passwords: the dev store's `postgres` secret and the issuer's.
+  # -- The rask release whose SecretStore (`<release>-vault`) holds the passwords.
   release: rask
-  # -- Refresh interval of the ExternalSecret that delivers the password.
+  # -- Refresh interval of the ExternalSecrets that deliver the passwords.
   refreshInterval: "1h"
-# -- The server's container resources. The memory limit holds the lakehouse's declared connection budget under load
-# (`postgres.maxConnections` in rask's chart): measured 2026-12-20 (XC-244), about 100 busy backends exceeded 512Mi and the
-# server was killed out of memory.
+# -- The server's resources. The memory limit must hold rask's `postgres.maxConnections` under load: about 100 busy connections use more than 512Mi.
 resources:
   requests: { cpu: 50m, memory: 128Mi }
   limits: { cpu: "1", memory: 1Gi }

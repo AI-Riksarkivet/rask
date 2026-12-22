@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
-# Writes `packages/lakehouse/src/lakehouse/events/openlineage_models.py`, the Pydantic models every lineage event the
-# lakehouse emits is built from, out of the OpenLineage schemas `spec/lakehouse-events.json` gathers: the 2-0-2 core
-# and each standard facet under `spec/openlineage/` (copies of what openlineage.io publishes at those immutable URLs),
-# and rask's own facets under `spec/facets/rask/`. The module is committed; `make openlineage-models-check` fails when it
-# is not what this writes.
+# Generate `packages/lakehouse/src/lakehouse/events/openlineage_models.py`, the Pydantic models of the lineage events, from
+# the schemas `spec/lakehouse-events.json` gathers. The result is committed.
 #
-# Every option is load-bearing for the bytes an event is signed over:
-#   --read-format-as-annotation   a `date-time`, `uri` or `uuid` stays the string the producer wrote; a parsed datetime
-#                                 or URL is written back in another spelling (`+00:00` as `Z`), which changes the bytes.
-#   --http-local-ref-path, --no-allow-remote-refs
-#                                 every `https://openlineage.io/spec/...` reference is read from `spec/openlineage/`, so
-#                                 a regeneration reads the pinned copy and never the network.
+# An event is signed over its bytes, so these options must stay:
+#   --read-format-as-annotation   a `date-time`, `uri` or `uuid` stays the string the producer wrote. Parsed, it could be
+#                                 written back in another spelling (`+00:00` as `Z`).
 #   --allow-population-by-field-name, --snake-case-field, --remove-special-field-name-prefix
-#                                 a builder names `event_type` and `producer`; the wire keys stay the aliases.
+#                                 Python names a field `event_type`, and the wire key stays its alias.
+#
+# --http-local-ref-path and --no-allow-remote-refs read each `https://openlineage.io/spec/...` reference from the copies in
+# `spec/openlineage/`.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -4,15 +4,13 @@
 #   scripts/fixtures.sh <name>... [-- <extra helm args for every fixture named>]
 #   scripts/fixtures.sh --vendor [<name>...]   vendor each local fixture chart's dependencies (all by default), no cluster
 #
-# NOT FOR PRODUCTION: a fixture stands in for what a platform team runs (deploy/fixtures/README.md, ADR 0153).
-# Every helm call goes through scripts/helm.sh, so RASK_EXPECT_CONTEXT and the kubeconfig guard hold here too.
+# Not for production: a fixture stands in for what a platform team runs (deploy/fixtures/README.md).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HELM="$ROOT/scripts/helm.sh"
 MARK="rask.dev/fixture=not-for-production"
 
-# Each fixture is a directory of deploy/fixtures, named as the directory is.
 fixture_names() { local d; for d in "$ROOT"/deploy/fixtures/*/; do d="${d%/}"; printf '%s\n' "${d##*/}"; done; }
 
 VENDOR_ONLY=false
@@ -21,8 +19,7 @@ if [ "${1:-}" = "--vendor" ]; then
   if [ "$#" -eq 0 ]; then mapfile -t ALL_FIXTURES < <(fixture_names); set -- "${ALL_FIXTURES[@]}"; fi
 fi
 
-# The kubectl calls below pick the same cluster scripts/helm.sh picks: the k3s estate when nothing is named and no
-# other context is expected, and otherwise only the context the caller declared (~/.kube/config can name a dead one).
+# The kubectl calls below must reach the cluster scripts/helm.sh picks, so this repeats its choice.
 K3S="$HOME/.kube/k3s.yaml"
 if ! "$VENDOR_ONLY" && [ -z "${KUBECONFIG:-}" ] && [ -r "$K3S" ]; then
   if [ -z "${RASK_EXPECT_CONTEXT:-}" ] || [ "$(KUBECONFIG="$K3S" kubectl config current-context 2>/dev/null || true)" = "$RASK_EXPECT_CONTEXT" ]; then
@@ -57,8 +54,7 @@ for name in "$@"; do
     SOURCE=("$CHART" --repo "$REPO" --version "$VERSION")
   else
     SOURCE=("$dir/$CHART")
-    # A local chart that names upstream charts as dependencies vendors them first; `dependency build` resolves only
-    # repositories the local helm config knows, so each one the chart declares is added under a name derived from it.
+    # `helm dependency build` resolves only repositories the local helm config knows, so add each one the chart declares.
     if grep -q '^dependencies:' "$dir/$CHART/Chart.yaml"; then
       REPOS=()
       while read -r repo; do
@@ -70,36 +66,29 @@ for name in "$@"; do
     fi
   fi
   "$VENDOR_ONLY" && continue
-  # values.yaml is the fixture's settings.
   VALUES=()
   [ -f "$dir/values.yaml" ] && VALUES+=(-f "$dir/values.yaml")
-  # SET_FILES names repo files a value is read from (`<key>=<path from the repo root>`, space-separated): an artefact
-  # that lives outside the fixture's chart, as the alerting rules do.
+  # SET_FILES names files outside the fixture's chart that a value is read from, as `<key>=<path from the repo root>`,
+  # space-separated.
   for pair in $SET_FILES; do
     [ -f "$ROOT/${pair#*=}" ] || { echo "deploy/fixtures/$name/fixture.env: SET_FILES names ${pair#*=}, which does not exist" >&2; exit 2; }
     VALUES+=(--set-file "${pair%%=*}=$ROOT/${pair#*=}")
   done
 
-  # THE HANDOVER. Every object this fixture renders that already exists under another Helm release is annotated
-  # helm.sh/resource-policy=keep first, so that release's next upgrade (the one that stops rendering it) leaves it
-  # standing, and the install takes ownership of it. An object no release owns is adopted the same way: a custom
-  # resource or a CRD changes owner in place. A kind the cluster does not serve yet (a CRD the fixture itself installs) has
-  # nothing to hand over, so its lookup error is not a failure.
+  # Take over the objects this fixture renders that exist already, under another Helm release or none. Each is annotated
+  # helm.sh/resource-policy=keep first, or the old release's next upgrade would delete it.
   #
-  # A WORKLOAD WHOSE SELECTOR CHANGES cannot change owner in place, because a selector is immutable and most charts put
-  # the release name in it. A Deployment or DaemonSet is deleted and the install creates it again. A StatefulSet keeps
-  # its pods: it is deleted with --cascade=orphan, its pods are relabelled to the new selector, and the install's
-  # StatefulSet adopts them and replaces them one at a time onto the same claims, so a clustered store (NATS JetStream)
-  # keeps its quorum and its data. Each re-created workload is annotated keep after the install, as an adopted one is.
+  # A workload's selector is immutable and usually holds the release name, so a workload whose selector changes is created
+  # again. A Deployment or DaemonSet is deleted. A StatefulSet is deleted with --cascade=orphan and its pods relabelled, so
+  # the new one adopts them and replaces them one at a time on the same claims, and NATS JetStream keeps its quorum and
+  # its data. These are annotated keep after the install.
   OWN=()
   REPARENTED=()
   RENDER="$(mktemp)"
   trap 'rm -f "$RENDER"' EXIT
-  # The install renders against the capabilities the cluster serves, so the handover render is given the same ones, or a
-  # chart that guards on an API (a CloudNativePG Cluster) lists other objects here than its install creates.
-  # Helm counts every served group/version and each kind at each of them (`kubectl api-resources` names a kind at its
-  # group's preferred version only), and a group whose discovery fails still counts as served. Read per fixture: an
-  # earlier one in the same run can install the CRDs a later one guards on.
+  # A chart may render an object only if the cluster serves its API, so this render is given what the cluster serves, as
+  # the install is: every group/version and each kind at each of them. `kubectl api-resources` names a kind at its
+  # group's preferred version only. Read again for each fixture, because an earlier one can install CRDs.
   capabilities="$(python3 -c '
 import json, subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -180,10 +169,8 @@ for item in items(sys.stdin.read()):
       kubectl annotate "$kind" "$obj" "${NS[@]}" helm.sh/resource-policy=keep --overwrite >/dev/null
       echo ">> $name: $kind/$obj (release $owner) kept and handed to release $RELEASE"
     done <<<"$held"
-    # --force-conflicts too: an adopted object can carry fields its controller manages at runtime (an operator
-    # may own its CRDs' conversion-webhook namespace), and Helm 4's server-side apply refuses those as conflicts. The
-    # new owner's controller sets them again once it runs.
-    # Helm 3 applies client-side, where a field another manager set is no conflict and the flag does not exist.
+    # Helm 4 applies server-side and refuses a field the object's controller has set, so it needs --force-conflicts too.
+    # The controller sets such a field again. Helm 3 has no such flag.
     OWN=(--take-ownership)
     major="$("$HELM" version --template '{{.Version}}')" || { echo "!! helm version failed" >&2; exit 2; }
     major="${major#v}"; major="${major%%.*}"
@@ -192,16 +179,10 @@ for item in items(sys.stdin.read()):
   fi
 
   echo ">> fixture $name: ${SOURCE[*]} as release $RELEASE in $NAMESPACE"
-  # A failed install (a pod that never turns Ready) still created the re-created workloads, and the old release's next
-  # upgrade deletes any of them not yet marked keep (measured 2026-10-11: Dex's first install failed on its pod, the
-  # next `make k3s-up` found the workload owned by the fixture and re-created nothing, and rask's upgrade deleted it).
-  # So the marks below are written whatever the install's outcome, and its status is returned after them.
-  # WAIT=false is for a stand-in whose pod needs something rask's own install creates (the object store's root credential,
-  # which ESO writes from rask's dev store): on an empty cluster it starts once rask is installed.
-  # --reset-values: a fixture's values are its chart's defaults, the files above and the caller's arguments, and nothing
-  # an earlier install was given. Every caller passes what a fixture needs on each run (the Makefile, e2e_stack.sh,
-  # install_from_empty.sh), so git and the command line are the whole of it: a client's Dex values no longer passed take
-  # its Dex clients and origins with them on the next run, and a value set once by hand does not outlive it.
+  # WAIT=false is for a fixture whose pod needs something rask's own install creates, such as the object store's root
+  # credential. --reset-values, so nothing an earlier install was given stays on. A failed install has still created the
+  # workloads, and the old release's next upgrade would delete them, so they are marked keep below before its status is
+  # returned.
   READY=(--wait --timeout 600s)
   [ "$WAIT" = "false" ] && READY=()
   installed=0
@@ -222,8 +203,7 @@ for item in items(sys.stdin.read()):
     fi
   done
   [ "$installed" -eq 0 ] || exit "$installed"
-  # A fixture in a namespace it shares with rask (SHARED_NAMESPACE=true) leaves the namespace unlabelled: the mark says
-  # everything in it is throwaway, which rask's own namespace is not.
+  # The mark says everything in the namespace is throwaway, so a namespace shared with rask does not get it.
   if [ "$SHARED_NAMESPACE" != "true" ]; then
     kubectl label namespace "$NAMESPACE" "$MARK" --overwrite >/dev/null
   fi

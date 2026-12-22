@@ -1,6 +1,5 @@
-# The rask operator's release on the local k3s estate (operator/charts/rask-operator), installed by
-# `make k3s-operator` with --reset-values, so this file is the whole of its configuration. Its ServiceAccount is the one
-# deploy/values-local.yaml's `operator.serviceAccount.name` names, which is how the catalog grants it `operator`.
+# The operator's release on the local k3s estate. `make k3s-operator` installs it with --reset-values, so this file is all
+# of its configuration. deploy/values-local.yaml's `operator.serviceAccount.name` must name its ServiceAccount.
 image:
   repository: localhost:5000/lance-operator
   # The build the estate runs, set for each build and committed.
@@ -9,8 +8,6 @@ image:
 catalog:
   url: http://rask-catalog.default.svc:2333
 
-# The load suite's size leg declares its scratch tenants in rask-load (namespaces-local.yaml), each a `load-*` project
-# with a warehouse of the same id, and may declare nothing else there.
 watchNamespaces:
   rask-load:
     projects: ["load-*"]

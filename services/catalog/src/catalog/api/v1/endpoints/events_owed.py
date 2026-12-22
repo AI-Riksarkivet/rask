@@ -1,14 +1,6 @@
-"""The doors of the events the bus refused, at ``/management/v1/events-owed``.
+"""The endpoints that list, retry and end the events the bus refused.
 
-An event the catalog owes the bus and the bus can never take (too large, or a row that does not verify as this catalog's
-own) is kept, refused with its reason, by the relay (`catalog.api.events_relay`). These doors list the refused events,
-ask for one again (a retry marks it owed, and the relay's next tick publishes it if the bus takes it now) and end one an
-operator will not send again. They ask the estate rungs an operator holds over events the lakehouse could not deliver,
-``can_read_parked_events`` to list and ``can_replay_parked_events`` to retry or end, on the estate root, so no new grant is
-made for them. A retry and an end are each recorded on the audit trail.
-
-The router guard leaves this path to its handlers (``rungs._RESOURCES`` names none of it), so each gate is the route's
-own dependency.
+The router-wide guard only authenticates these paths, so each route carries its own permission check.
 """
 
 from typing import Annotated
@@ -21,6 +13,7 @@ from catalog.api.authz import door_gates
 from catalog.api.authz.context import AuthzContextDep
 from catalog.api.dependencies import DatabaseDep
 from catalog.api.security import CurrentToken
+from catalog.core.storable import MAX_INTEGER
 from catalog.schemas import EndedEvent, RefusedEventsPage, RefusedEventSummary, RetriedEvent
 from catalog.services import events_owed
 from catalog.services.events_owed import RefusedEvent
@@ -30,12 +23,12 @@ from lakehouse.governed.door_caller import caller_subject
 
 
 async def require_can_read_refused_events(context: AuthzContextDep) -> None:
-    """The list's gate: the caller holds ``can_read_parked_events`` on the estate root."""
+    """Refuse a caller without `can_read_parked_events` on the estate root."""
     await door_gates.require_relation(context, relation="can_read_parked_events", obj=context.settings.fga_root_object)
 
 
 async def require_can_retry_refused_events(context: AuthzContextDep) -> None:
-    """The retry's gate: the caller holds ``can_replay_parked_events`` on the estate root."""
+    """Refuse a caller without `can_replay_parked_events` on the estate root."""
     await door_gates.require_relation(context, relation="can_replay_parked_events", obj=context.settings.fga_root_object)
 
 
@@ -43,7 +36,7 @@ management_router = APIRouter(prefix="/management/v1/events-owed", tags=["events
 
 
 def _summary(event: RefusedEvent) -> RefusedEventSummary:
-    """``event`` as the list names it: the envelope's type and subject where its row holds an envelope."""
+    """The event as the list answers it, without a type or subject when its body is no valid CloudEvent."""
     try:
         envelope = CloudEvent.model_validate_json(event.body)
     except ValidationError:
@@ -62,12 +55,14 @@ def _summary(event: RefusedEvent) -> RefusedEventSummary:
 @management_router.get("/refused", dependencies=[Depends(require_can_read_refused_events)])
 async def list_refused_events(
     database: DatabaseDep,
-    after: Annotated[int | None, Query(ge=0, description="The `next` an earlier page answered, to read the page after it.")] = None,
+    after: Annotated[int | None, Query(ge=0, le=MAX_INTEGER, description="The `next` an earlier page answered, to read the page after it.")] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> RefusedEventsPage:
-    """The events the bus refused, oldest written first, a page at a time: ``next`` is the ``after`` of the page after
-    this one, ``null`` once this page reached the last. A retried event leaves the list, and comes back if the bus refuses
-    it again."""
+    """List the events the message bus refused, oldest first, a page at a time.
+
+    Requires `can_read_parked_events` on the estate. `next` is the `after` of the following page, and `null` on the last.
+    A retried event leaves the list, and comes back if the bus refuses it again.
+    """
     async with database.reading() as session:
         page = await events_owed.refused_page(session, after=after, limit=limit)
     return RefusedEventsPage(events=[_summary(event) for event in page.events], next=page.next)
@@ -75,12 +70,10 @@ async def list_refused_events(
 
 @management_router.post("/{event_id}/retry", dependencies=[Depends(require_can_retry_refused_events)])
 async def retry_refused_event(event_id: str, database: DatabaseDep, token: CurrentToken) -> RetriedEvent:
-    """Ask for the refused event ``event_id`` again: it is owed from now, and the relay publishes it on its next tick,
-    where the bus takes it, or refuses it again with the reason it finds then.
-    \f
+    """Send a refused event to the message bus again.
 
-    Raises:
-        TransactionNotFoundError: No refused event has the id.
+    Requires `can_replay_parked_events` on the estate. The event is sent shortly after the answer, so read the refused
+    events to learn whether the bus refused it again, and why. Refused with 404 when no refused event has the id.
     """
     async with database.writing() as session:
         owed = await events_owed.ask_again(session, event_id)
@@ -92,12 +85,10 @@ async def retry_refused_event(event_id: str, database: DatabaseDep, token: Curre
 
 @management_router.delete("/{event_id}", dependencies=[Depends(require_can_retry_refused_events)])
 async def end_refused_event(event_id: str, database: DatabaseDep, token: CurrentToken) -> EndedEvent:
-    """End the refused event ``event_id``, which an operator will not ask for again: its row is deleted, it leaves the
-    refused list, and nothing sends it. Only a refused event ends here; an owed one is the relay's.
-    \f
+    """Delete a refused event, which is then never sent.
 
-    Raises:
-        TransactionNotFoundError: No refused event has the id.
+    Requires `can_replay_parked_events` on the estate. Refused with 404 when no refused event has the id, which includes an
+    event still waiting to be sent.
     """
     async with database.writing() as session:
         ended = await events_owed.end_refused(session, event_id)

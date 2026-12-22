@@ -1,16 +1,11 @@
-"""Who administers a project, and changing that without leaving a project nobody administers ([[LH-434]], [[LH-597]]).
+"""Who administers a project, and changing that without leaving a project nobody administers.
 
-A project's ``admin`` is held by people and by roles, and a role's assignees are people and other roles, so who
-administers a project is every person its ``admin`` tuples reach through any chain of roles
-(:class:`Administration`). A project whose ``admin`` reaches nobody can be governed through none of its own doors:
-nobody inside it can grant, and ``can_administer`` also gates its delete. Counting ``admin`` tuples does not answer
-that: a role holding ``admin`` may reach nobody.
+A project is administered by each person its `admin` tuples reach through any chain of roles. If they reach nobody, nobody
+inside the project can grant on it or delete it, and a role that holds `admin` may reach nobody.
 
-Every door that changes a project's ``admin`` tuples or who is in a role goes through :func:`confer` or
-:func:`withdraw`: the members door, the role doors, the principal delete door ([[LH-233]]), a role's ending
-([[LH-557]]) and the declaration converge. Each judges the administration it read and commits in one Write that moves
-the project's ``admin_revision``, which the store refuses whole once another such change moved it, so no two of them,
-each judged on its own read, both commit.
+Every change to a project's `admin` tuples or to who is in a role must go through `confer` or `withdraw`. Each judges what
+it read and commits in one Write that moves the project's `admin_revision`. The store refuses that Write if another change
+moved the revision first, so two changes judged on the same read cannot both commit.
 """
 
 from collections.abc import Awaitable, Callable
@@ -28,42 +23,46 @@ if TYPE_CHECKING:
 
 
 ADMIN: Final = "admin"
-#: How many times a change reads the administrations it touches: once, and once more after another change moved them.
+#: Attempts a change gets: a second one after another change moved what the first read.
 READS: Final = 2
-#: The tuples OpenFGA takes in one Write, writes and deletes together (its default ``maxTuplesPerWrite``).
+#: OpenFGA's default `maxTuplesPerWrite`, which counts writes and deletes together.
 _TUPLES_PER_WRITE: Final = 100
 
-#: Asked with the projects whose administration a change touches; raises to refuse the caller.
+#: The most roles in a chain of nested roles. OpenFGA refuses a check that takes too many rewrites, and every check through
+#: such a chain answers 503. On OpenFGA 1.18.3 the limit is 17 roles above the deepest table a door makes; 10 leaves 7 levels
+#: for relations the model may gain.
+MAX_ROLE_CHAIN: Final = 10
+
+#: Called with the projects whose administration a change touches. Raises to refuse the caller.
 type Permit = Callable[[list[str]], Awaitable[None]]
 
 
 def is_admin(t: fga_writes.ClientTuple) -> bool:
-    """Whether ``t`` is a project's ``admin`` tuple."""
+    """Whether `t` is a project's `admin` tuple."""
     return t.relation == ADMIN and t.object.startswith("project:")
 
 
 def is_assignment(t: fga_writes.ClientTuple) -> bool:
-    """Whether ``t`` assigns its subject to a role."""
+    """Whether `t` assigns its subject to a role."""
     return t.relation == ASSIGNEE and t.object.startswith("role:")
 
 
 def _role_of(subject: str) -> str | None:
-    """The role whose assignees the userset ``subject`` names (``role:<id>#assignee``), or ``None`` for any other subject."""
+    """The role in a `role:<id>#assignee` subject, or `None` for any other subject."""
     role, _, relation = subject.partition("#")
     return role if relation == ASSIGNEE and role.startswith("role:") else None
 
 
 def revision_number(subject: str) -> int:
-    """The ``n`` of a ``revision:<n>`` subject; ``0`` for one that names no number, which the next revision outgrows."""
+    """The `n` of a `revision:<n>` subject, or 0 where it names no number."""
     _, _, number = subject.partition(":")
     return int(number) if number.isdigit() else 0
 
 
 def next_revision(tuples: list[fga_writes.ClientTuple], obj: str) -> tuple[fga_writes.ClientTuple, list[fga_writes.ClientTuple]]:
-    """The ``admin_revision`` tuple a Write changing project ``obj``'s administration writes, and the ones it deletes.
+    """The `admin_revision` tuple a change to project `obj` writes, and the ones it deletes.
 
-    A Write carrying both commits only while the revision is the one ``tuples`` were read at (:func:`fga_writes.commit_unless_changed`),
-    so two changes to who administers a project, each judged on one read, cannot both commit.
+    A Write that carries both commits only while the revision is still the one in `tuples`.
     """
     revisions = [t for t in tuples if t.object == obj and t.relation == fga_reads.ADMIN_REVISION]
     following = 1 + max((revision_number(t.user) for t in revisions), default=0)
@@ -71,31 +70,30 @@ def next_revision(tuples: list[fga_writes.ClientTuple], obj: str) -> tuple[fga_w
     return moved, [fga_writes.ClientTuple(user=t.user, relation=t.relation, object=obj) for t in revisions]
 
 
-#: What a change takes away: grants, each ``(subject, object)``.
+#: The grants a change takes away, each `(subject, object)`.
 type Withdrawn = frozenset[tuple[str, str]]
 
 
 class Administration(BaseModel):
-    """One project's ``admin`` tuples and every role they reach, as one pass read them.
+    """One project's own tuples, and every role its `admin` reaches.
 
-    ``tuples`` are the project's own, read before any role, so a Write moving the revision among them is refused once
-    any other change to this administration committed after that read.
+    `tuples` must be read before any role. The revision among them then makes the store refuse a Write if anything here
+    changed after that read.
     """
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     project: str
     tuples: list[fga_writes.ClientTuple]
-    #: Each role the project's ``admin`` reaches, and its direct assignees.
+    #: The direct assignees of each role the project's `admin` reaches.
     assignees: dict[str, frozenset[str]]
 
     def bears(self, role: str) -> bool:
-        """Whether the project's ``admin`` reaches the assignees of ``role``, so being in it is administering the project."""
+        """Whether being in `role` makes one an administrator of the project."""
         return role in self.assignees
 
     def _reached(self, without: Withdrawn) -> set[tuple[str, str]]:
-        """Each grant ``(subject, object)`` the project's ``admin`` passes through once ``without`` is gone. A role is
-        walked once, so roles assigned to each other in a ring end the walk."""
+        """The grants the project's `admin` passes through once `without` is gone. Roles may hold each other in a ring."""
         pending = [(t.user, self.project) for t in self.tuples if t.object == self.project and t.relation == ADMIN]
         reached: set[tuple[str, str]] = set()
         walked: set[str] = set()
@@ -112,8 +110,7 @@ class Administration(BaseModel):
         return reached
 
     def survives(self, without: Withdrawn) -> bool:
-        """Whether the project is still administered once ``without`` is gone: the change takes nothing its ``admin``
-        passes through, or a person is still reached."""
+        """Whether the change may go ahead: `without` takes nothing the `admin` passes through, or a person is still reached."""
         left = self._reached(without)
         return left == self._reached(frozenset()) or any(subject.startswith("user:") for subject, _ in left)
 
@@ -123,7 +120,7 @@ async def _on(client: OpenFgaClient, obj: str, relation: str) -> set[str]:
 
 
 async def administration(client: OpenFgaClient, project: str) -> Administration:
-    """Read ``project``'s administration: its own tuples first, then each role its ``admin`` reaches, each once."""
+    """Read `project`'s own tuples, and then each role its `admin` reaches."""
     tuples = await fga_reads.read_object_tuples(client, project)
     assignees: dict[str, frozenset[str]] = {}
     pending = [role for t in tuples if t.object == project and t.relation == ADMIN and (role := _role_of(t.user)) is not None]
@@ -137,8 +134,7 @@ async def administration(client: OpenFgaClient, project: str) -> Administration:
 
 
 async def _projects_of(client: OpenFgaClient, role: str) -> list[str]:
-    """The project ``role`` belongs to, and each project whose ``admin`` a role holding ``role`` among its assignees,
-    through any chain, is granted. Each role is asked once."""
+    """The project `role` belongs to, and each project it administers, itself or through the roles it is nested in."""
     projects = sorted(user for user in await _on(client, role, "project") if user.startswith("project:"))
     pending, asked = [role], set[str]()
     while pending:
@@ -152,10 +148,55 @@ async def _projects_of(client: OpenFgaClient, role: str) -> list[str]:
     return projects
 
 
+async def _chain(role: str, following: Callable[[str], Awaitable[set[str]]]) -> int:
+    """How many roles the longest chain from `role` along `following` holds, itself included.
+
+    A role reached two ways counts at the deeper one, since a permission check walks every way. A ring has no end, so the
+    walk stops once past `MAX_ROLE_CHAIN`.
+    """
+    asked: dict[str, set[str]] = {}
+    depth, level = 0, {role}
+    while level and depth <= MAX_ROLE_CHAIN:
+        depth += 1
+        asked |= {current: await following(current) for current in level - asked.keys()}
+        level = {further for current in level for further in asked[current]}
+    return depth
+
+
+async def refuse_a_chain_past_the_bound(client: OpenFgaClient, target: fga_writes.ClientTuple) -> None:
+    """Refuse to nest one role in another where a chain through both would pass `MAX_ROLE_CHAIN`, or they would form a ring.
+
+    Any other tuple passes. Two nestings that are each judged before the other is written can pass the bound together, unless
+    the Write is arbitrated as `confer`'s is.
+
+    Raises:
+        InvalidInputError: The chain would be too long, or a ring.
+        ServiceUnavailableError: OpenFGA did not answer.
+    """
+    nested = _role_of(target.user)
+    if nested is None or not is_assignment(target):
+        return
+
+    async def held_by(role: str) -> set[str]:
+        holders = {t.object for t in await fga_reads.read_subject_tuples(client, f"{role}#{ASSIGNEE}", "role") if is_assignment(t)}
+        # The assignment itself is counted too, so that a ring it would close is found.
+        return holders | {target.object} if role == nested else holders
+
+    async def holds(role: str) -> set[str]:
+        return {inner for assignee in await _on(client, role, ASSIGNEE) if (inner := _role_of(assignee)) is not None}
+
+    if await _chain(target.object, held_by) + await _chain(nested, holds) > MAX_ROLE_CHAIN:
+        raise InvalidInputError(
+            f"{nested} in {target.object} makes a chain of more than {MAX_ROLE_CHAIN} roles, or a ring of roles holding each other, "
+            "deeper than a permission check follows: assign its people, or a role nested less deep"
+        )
+
+
 async def administrations(client: OpenFgaClient, targets: list[fga_writes.ClientTuple]) -> dict[str, Administration]:
-    """The administration of every project a change to ``targets`` (``admin`` tuples and role assignments) can touch,
-    by project: an ``admin`` tuple's own project, and for an assignment its role's project and every project that role
-    administers through the roles it is nested in."""
+    """The administration of every project a change to `targets` can touch, by project.
+
+    That is an `admin` tuple's own project, and for a role assignment the role's project and each one the role administers.
+    """
     projects: list[str] = []
     for target in targets:
         projects.extend([target.object] if is_admin(target) else await _projects_of(client, target.object))
@@ -163,25 +204,24 @@ async def administrations(client: OpenFgaClient, targets: list[fga_writes.Client
 
 
 def touched(scope: dict[str, Administration], targets: list[fga_writes.ClientTuple]) -> list[str]:
-    """The projects of ``scope`` whose administration ``targets`` change: an ``admin`` tuple's, and those whose
-    ``admin`` reaches an assignment's role."""
+    """The projects of `scope` whose administrators `targets` change."""
     return sorted(project for project, held in scope.items() if any(t.object == project or held.bears(t.object) for t in targets))
 
 
 async def _held(client: OpenFgaClient, targets: list[fga_writes.ClientTuple]) -> list[fga_writes.ClientTuple]:
-    """Those of ``targets`` the store holds now."""
+    """The `targets` the store holds now."""
     held = {obj: await fga_reads.read_object_tuples(client, obj) for obj in dict.fromkeys(t.object for t in targets)}
     return [t for t in targets if any(h.user == t.user and h.relation == t.relation and h.object == t.object for h in held[t.object])]
 
 
 def _revisions(scope: dict[str, Administration]) -> tuple[list[fga_writes.ClientTuple], list[fga_writes.ClientTuple]]:
-    """The revision tuples a Write changing every administration in ``scope`` writes, and those it deletes."""
+    """The revision tuples a change to every project in `scope` writes, and those it deletes."""
     moves = [next_revision(held.tuples, project) for project, held in scope.items()]
     return [moved for moved, _ in moves], [t for _, replaced in moves for t in replaced]
 
 
 def _fits(scope: dict[str, Administration], targets: list[fga_writes.ClientTuple]) -> bool:
-    """Whether changing ``targets`` and moving every revision in ``scope`` is one Write the store takes."""
+    """Whether `targets` and the revisions of `scope` fit in one Write."""
     moved, stale = _revisions(scope)
     return len(targets) + len(moved) + len(stale) <= _TUPLES_PER_WRITE
 
@@ -202,21 +242,21 @@ async def _commit(
     actor: str,
     origin: fga_writes.TupleOrigin,
 ) -> bool:
-    """Apply the change in one Write that moves the revision of every project in ``scope``; whether it committed."""
+    """Apply the change and move every revision in `scope`, in one Write. `False` if another change came first."""
     moved, stale = _revisions(scope)
     return await fga_writes.commit_unless_changed(client, deletes=[*deletes, *stale], writes=[*writes, *moved], actor=actor, origin=origin)  # noqa: TID251
 
 
 async def confer(client: OpenFgaClient, target: fga_writes.ClientTuple, *, actor: str, origin: fga_writes.TupleOrigin, permit: Permit | None = None) -> bool:
-    """Write ``target``, a project's ``admin`` tuple or a role assignment; whether this call wrote it.
+    """Write `target`, a project's `admin` tuple or a role assignment. `False` if it was already held.
 
-    ``permit`` is asked with the projects the tuple makes its subject an administrator of, on the read the Write is
-    judged by: a role nested beneath one holding a project's ``admin`` confers that ``admin``, however deep. Writing
-    what is held is a no-op.
+    `permit` is called with every project the tuple makes its subject an administrator of, on the same read the Write is
+    judged by. A role nested at any depth beneath one that holds a project's `admin` confers that `admin`.
 
     Raises:
-        ConcurrentModificationError: The administrations the tuple touches changed under both reads.
-        InvalidInputError: The tuple touches more administrations than one Write moves.
+        ConcurrentModificationError: Other changes moved the administrations it touches, twice.
+        InvalidInputError: It touches more projects than one Write can move, or nests a role past `MAX_ROLE_CHAIN` or in a
+            ring.
     """
     for _ in range(READS):
         scope = await administrations(client, [target])
@@ -224,6 +264,7 @@ async def confer(client: OpenFgaClient, target: fga_writes.ClientTuple, *, actor
             await permit(touched(scope, [target]))
         if await _held(client, [target]):
             return False
+        await refuse_a_chain_past_the_bound(client, target)
         _refuse_a_change_past_one_write(scope, target)
         if await _commit(client, scope, deletes=[], writes=[target], actor=actor, origin=origin):
             return True
@@ -233,17 +274,15 @@ async def confer(client: OpenFgaClient, target: fga_writes.ClientTuple, *, actor
 async def withdraw(
     client: OpenFgaClient, targets: list[fga_writes.ClientTuple], *, actor: str, origin: fga_writes.TupleOrigin, permit: Permit | None = None
 ) -> list[fga_writes.ClientTuple]:
-    """Delete ``targets``, project ``admin`` tuples and role assignments; those this call removed.
+    """Delete `targets`, project `admin` tuples and role assignments, and return those this call removed.
 
-    Removing what is not held is a no-op. A removal after which a project's ``admin`` reaches no person is refused
-    (409, code 14), whatever ``admin`` tuples are left. ``permit`` is asked as :func:`confer` asks it. Targets whose
-    removal and revisions are more than one Write takes are removed in halves, each judged on the administrations the
-    half before it left.
+    `permit` is called as `confer` calls it. More targets than one Write takes are removed in halves, so when a later half is
+    refused the earlier ones stay removed.
 
     Raises:
-        ConcurrentModificationError: The removal would leave a project nobody administers, or the administrations it
-            touches changed under both reads.
-        InvalidInputError: One target touches more administrations than one Write moves.
+        ConcurrentModificationError: The removal would leave a project whose `admin` reaches no person, or other changes moved
+            the administrations it touches, twice.
+        InvalidInputError: One target touches more projects than one Write can move.
     """
     for _ in range(READS):
         scope = await administrations(client, targets)

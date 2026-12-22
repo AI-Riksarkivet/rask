@@ -1,19 +1,7 @@
-"""A service is the Kubernetes service account its projected token names ([[LH-220]], ADR 0156 C5).
+"""Machine callers: verifying a service's projected ServiceAccount token at a door, and reading this pod's own.
 
-A door verifies the token offline against the cluster issuer's key set (`OIDCVerifier`, carrying the fetch
-credential and CA that issuer demands): signature, issuer, the door's audience, expiry, and the lifetime it was
-minted with. The issuer signs any lifetime a TokenRequest asks for, and nothing offline tells that a token's pod or
-account is gone, so a token minted for longer than the door admits (`max_lifetime`) is refused however much of that
-lifetime is left ([[LH-585]]): a deleted account's token is good for at most that long. Any token that verifies is
-the principal `kubernetes~<sub>` (`lakehouse.governed.principal`), where the token's `sub` is the account's full
-username, `system:serviceaccount:<ns>:<sa>`, the name the API server gives the account, so it names one account.
-No list of accounts stands in front of the door: an account in any namespace authenticates, and what it may do is
-decided by OpenFGA alone, against the tuples that name that principal. An account with no tuple is authenticated and
-refused.
-
-A caller reads its own token from the file the kubelet projects, on every request: the kubelet replaces it at 80%
-of a 600 s lifetime (measured: rotated at age 515 s), so a copy kept for the life of the process is refused within
-ten minutes.
+An account in any namespace authenticates; what it may do is OpenFGA's to say, and an account with no tuple is refused
+there.
 """
 
 import logging
@@ -21,10 +9,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
 import jwt
-from lance_namespace import ServiceUnavailableError, UnauthenticatedError
+from lance_namespace import ServiceUnavailableError
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from lakehouse.governed.oidc import OIDCVerifier, claimed_issuer
+from lakehouse.governed.oidc import OIDCVerifier, RefusedTokenError, claimed_issuer
 from lakehouse.governed.principal import CLIENT_IDP_SUFFIX, SERVICE_ACCOUNT_IDP, Principal
 from lakehouse.governed.projected_token import EmptyTokenFileError, read_token_file
 
@@ -35,29 +23,29 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-#: The username prefix the Kubernetes API server gives every service account (`system:serviceaccount:<ns>:<sa>`).
+#: What the Kubernetes API server puts before every ServiceAccount's `<ns>:<sa>`.
 _ACCOUNT_PREFIX = "system:serviceaccount:"
 
 
 def service_account_principal(account: str) -> Principal:
-    """The principal a service account is: `kubernetes~` and its full username. `UnauthenticatedError` for any other username.
+    """The principal of the ServiceAccount whose full username is `account`.
 
-    A token the issuer signed for something other than a service account (a node, a user it impersonates) names no
-    account, so it proves no principal here. Namespace and account name are DNS labels and never empty.
+    Raises:
+        RefusedTokenError: `account` is not the full username of a ServiceAccount.
     """
     namespace, _, name = account.removeprefix(_ACCOUNT_PREFIX).partition(":")
     if not account.startswith(_ACCOUNT_PREFIX) or not namespace or not name or ":" in name:
-        raise UnauthenticatedError("Invalid or expired token")
+        raise RefusedTokenError
     return Principal(idp_id=SERVICE_ACCOUNT_IDP, subject=account)
 
 
 def client_principal(idp_id: str, client_id: str) -> Principal:
-    """The principal a client of the issuer named `idp_id` signed in for itself is: `<idp_id>-client~<client id>`."""
+    """The principal of a client signed in for itself at the issuer named `idp_id`: `<idp_id>-client~<client id>`."""
     return Principal(idp_id=f"{idp_id}{CLIENT_IDP_SUFFIX}", subject=client_id)
 
 
 class ServicePrincipal(BaseModel):
-    """A machine caller: a service account the cluster vouched for, or a client the IdP vouched for (ADR 0181)."""
+    """A machine caller: a ServiceAccount the cluster vouched for, or a client an identity provider vouched for."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -72,17 +60,21 @@ class ServicePrincipal(BaseModel):
 
     @classmethod
     def for_account(cls, account: str) -> Self:
-        """The service account `account` names; `UnauthenticatedError` for a username that names none."""
+        """The ServiceAccount `account` names; `RefusedTokenError` for a username that names none."""
         return cls(principal=service_account_principal(account))
 
     @property
     def subject(self) -> str:
-        """The principal key, the subject id every door's authorization reads from a verified caller."""
+        """The principal key authorization checks."""
         return self.principal.key
 
 
 class ServiceAccountVerifier:
-    """Verify one door's projected service-account tokens, and name the subject each one is."""
+    """Verify one door's projected ServiceAccount tokens offline, against the cluster issuer's keys.
+
+    Nothing offline tells that a token's account was deleted, so a token minted for longer than `max_lifetime` seconds is
+    refused, however little of it is left: a deleted account's token works for at most that long.
+    """
 
     def __init__(
         self,
@@ -100,7 +92,7 @@ class ServiceAccountVerifier:
         self._oidc = OIDCVerifier(self.issuer, audience, cache_ttl, leeway=leeway, fetch_token_file=fetch_token_file, ca_file=ca_file)
 
     def issued(self, token: str) -> bool:
-        """Whether the token claims this issuer: the question that routes it, asked before its signature is checked."""
+        """Whether the token claims this issuer. The claim is unverified: it only picks the verifier."""
         try:
             return claimed_issuer(token) == self.issuer
         except jwt.PyJWTError:
@@ -115,21 +107,30 @@ class ServiceAccountVerifier:
         await self._oidc.refresh_forever(threads)
 
     def verify(self, token: str) -> ServicePrincipal:
-        """The principal the token proves; `UnauthenticatedError` for a token at fault, `ProviderUnavailableError` for the issuer."""
+        """The principal the token proves.
+
+        Raises:
+            RefusedTokenError: The token is at fault.
+            ProviderUnavailableError: The issuer could not be reached or trusted.
+        """
         claims = self._oidc.verify(token)
         if (lifetime := claims.exp - claims.iat) > self._max_lifetime:
-            # The caller is told what every refused token is told; the operator, which account and by how much.
+            # The caller reads what every refused token reads; the log names the account and the excess.
             log.warning("service_account_token_minted_too_long", extra={"account": claims.sub, "lifetime_seconds": lifetime, "max_seconds": self._max_lifetime})
-            raise UnauthenticatedError("Invalid or expired token")
+            raise RefusedTokenError
         return ServicePrincipal.for_account(claims.sub)
 
 
 class IdentityTokenUnavailableError(ServiceUnavailableError):
-    """This pod's projected identity token could not be read, so the call is not sent rather than sent without it."""
+    """This pod's projected identity token could not be read, so the call was not sent."""
 
 
 def read_identity_token(path: str | Path) -> str:
-    """This pod's projected identity token, read now."""
+    """This pod's projected identity token, read now. Call it for every request: the kubelet rotates the file.
+
+    Raises:
+        IdentityTokenUnavailableError: The file is missing, empty or unreadable.
+    """
     try:
         return read_token_file(path)
     except EmptyTokenFileError as exc:
@@ -139,7 +140,7 @@ def read_identity_token(path: str | Path) -> str:
 
 
 def identity_bearer(path: str | Path) -> dict[str, str]:
-    """The Authorization header carrying this pod's identity token, read now."""
+    """The `Authorization` header carrying this pod's identity token, read now as `read_identity_token` reads it."""
     return {"Authorization": f"Bearer {read_identity_token(path)}"}
 
 

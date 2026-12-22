@@ -1,18 +1,7 @@
-"""A writer cannot rewrite the provenance a table carries ([[LH-208]]).
+"""A writer cannot set or remove what the catalog itself records on a table: its uuid, its lineage id and its primary key.
 
-Every door below runs at the writer rung, and the Lance Namespace spec treats each as an ordinary
-writer operation. Measured on pylance 12.0.0 before the guard: `schema_metadata/update` set or nulled
-`lineage.dataset_id` and wrote `rask.*` on both of its routes; a create payload's schema metadata and
-its `properties` landed on the table verbatim while lineage emission was off; `drop_columns` and
-`alter_columns` dropped, renamed and re-typed the unenforced primary
-key (a re-type strips the key, after which a key-less `merge_insert` refuses the table); and
-`nullable=True` on the key, which Lance itself refuses, answered 500.
-
-The table's uuid is the platform's too ([[LH-519]]): measured 2026-10-21 before the declare and register doors
-held their `properties` to the same rule, a declare naming `rask.uuid` answered 200 echoing it, and so did a register.
-
-Driven through the real catalog app on a real `dir` namespace, and each case reads the table back from
-disk, because a 400 that still committed the change would be the worst answer of all.
+Each door here is one any writer may use. The table is read back from disk every time, because a refusal that still
+committed the change would be the worst answer.
 """
 
 import json
@@ -32,9 +21,8 @@ PK = {"lance-schema:unenforced-primary-key": "true"}
 DECLARED: Final = frozendict({b"lineage.dataset_id": b"m$t"})
 FORGED_UUID = "00000000-0000-4000-8000-000000000000"
 
-#: A governed table's shape: the key, top level and nested, so ancestors are exercised, and a payload column.
-#: The nested key field declares itself `on`, a spelling Lance reads
-#: as part of the key (pylance 13.0.0), so the guard protects the key Lance dedupes on, not a parse of its own.
+#: One key field is nested, so its parent must be guarded too. It is marked with `on`, which Lance also reads as "part of
+#: the key" (pylance 13).
 SCHEMA = pa.schema(
     [
         pa.field("id", pa.int64(), nullable=False, metadata=PK),
@@ -54,8 +42,7 @@ def _rows(metadata: dict[bytes, bytes] | None = None) -> pa.Table:
 
 @pytest.fixture
 def tier(real_ns_client: TestClient) -> tuple[TestClient, str]:
-    """`m$t` created through the catalog, with the platform's own `lineage.dataset_id` written the way
-    the cascade writes it: by pylance, not through a door."""
+    """`m$t` made through the catalog, with a `lineage.dataset_id` written by pylance, since no door takes one."""
     assert real_ns_client.post("/v1/namespace/lance_catalog$m/create", json={}).status_code == 200
     created = real_ns_client.post("/v1/table/lance_catalog$m$t/create?mode=create", content=encode_arrow_stream(_rows()), headers=ARROW)
     assert created.status_code == 200, created.text
@@ -64,7 +51,7 @@ def tier(real_ns_client: TestClient) -> tuple[TestClient, str]:
     return real_ns_client, location
 
 
-#: (door, body) for each write a writer must not be able to make. A `create` row writes a NEW table.
+#: The door and the body of each write that must be refused. A `create` case makes a new table.
 CASES: dict[str, tuple[str, Any]] = {
     "set lineage.* on the native route": ("/v1/table/lance_catalog$m$t/schema_metadata/update", {"lineage.dataset_id": "lance_catalog$victim$payroll"}),
     "null lineage.* on the dataplane route": ("/v1/table/lance_catalog$m$t/schema_metadata/update", {"lineage.dataset_id": None}),
@@ -75,11 +62,11 @@ CASES: dict[str, tuple[str, Any]] = {
     "lineage.* in a create payload": ("create", _rows({b"lineage.dataset_id": b"victim$payroll"})),
     "rask.* in a create payload": ("create", _rows({b"rask.blob.external_base": b"s3://other/"})),
     "lineage.* in create properties": ("create?properties=" + json.dumps({"lineage.dataset_id": "lance_catalog$victim$payroll"}), _rows()),
-    # [[LH-519]] The catalog mints a table's uuid and answers it as `rask.uuid`; no door takes one from a caller.
+    # The catalog gives a table its uuid and answers it as `rask.uuid`. No door takes one from a caller.
     "rask.* in declare properties": ("/v1/table/lance_catalog$m$u/declare", {"properties": {UUID_PROPERTY: FORGED_UUID}}),
     "rask.* in register properties": ("/v1/table/lance_catalog$m$u/register", {"location": "elsewhere", "properties": {UUID_PROPERTY: FORGED_UUID}}),
     "lineage.* in an insert overwrite payload": ("/v1/table/lance_catalog$m$t/insert?mode=overwrite", _rows({b"lineage.dataset_id": b"victim$payroll"})),
-    # [[LH-242]] A create overwrite of an existing table is a new version of it, so it keeps the table's key.
+    # A create that overwrites a table makes a new version of it, so the key must stay.
     "a create overwrite without the primary key": ("/v1/table/lance_catalog$m$t/create?mode=overwrite", _rows().drop_columns(["id"])),
     "drop the primary key": ("/v1/table/lance_catalog$m$t/drop_columns", {"columns": ["id"]}),
     "drop a struct holding a key field": ("/v1/table/lance_catalog$m$t/drop_columns", {"columns": ["st"]}),
@@ -129,11 +116,8 @@ def _ref(location: str, branch: str | None) -> lance.LanceDataset:
     ],
 )
 def test_an_overwrite_keeps_the_tables_provenance(tier: tuple[TestClient, str], door: str, branch: str | None, loose: bool) -> None:
-    """An overwrite whose payload carries no metadata is a legal write, and it must not erase the stamp
-    or the primary key: Lance takes an overwrite's schema from its payload. Both arms of the insert door,
-    the native one (main) and the in-process one (a branch), and both coercions: a payload already in the
-    table's types, and one the door casts (a browser sends float64 for every number). The create door
-    takes no branch and casts nothing: its payload's types are the table's new schema ([[LH-242]])."""
+    """Lance takes the schema of an overwrite from its rows, so rows that carry no metadata would erase the lineage id and
+    the key. `loose` rows are not in the table's types, as from a browser, which sends every number as float64."""
     client, location = tier
     query = "mode=overwrite"
     if branch:

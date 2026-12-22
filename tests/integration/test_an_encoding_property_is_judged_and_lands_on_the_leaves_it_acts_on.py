@@ -1,14 +1,7 @@
-"""A create's ``lance-encoding:*`` knobs are judged at the door and stamped on the fields each acts on ([[LH-246]]).
+"""A create's `lance-encoding:*` settings are checked, and set on each field they act on.
 
-Lance reads each knob from a field's own metadata (`lance_docs/lance/format/file/encoding.md` § Compression Configuration), and the
-table keeps that metadata, so every later write encodes under it. Measured on pylance 13.0.0: an empty create
-holding `compression=bogus` commits and every later append fails `OSError: Unknown compression scheme`, and
-`dict-size-ratio=7` raises pyo3's `PanicException` on the first low-cardinality page. A value Lance cannot honour,
-in the properties or on the payload's own fields, is therefore refused 400 at the create, before anything is written.
-
-Nothing is set by default (ADR 0066, [[LH-034]]): a plain create stamps no knob.
-
-Driven over HTTP against a real `dir` backend; the stamped metadata is read off the dataset the create wrote.
+The table keeps them and every later write encodes under them. Lance checks none of them at the create (pylance 13), so
+a bad value would make every later append fail or panic.
 """
 
 import json
@@ -34,8 +27,7 @@ INVALID_INPUT = 13
 TABLE = "/v1/table/lance_catalog$db$t"
 PREFIX = b"lance-encoding:"
 
-#: One field of each shape the knobs tell apart: 64-, 32- and 16-bit fixed width, boolean, variable width, a list's
-#: item, a struct's children, and a fixed-size list (whose item Lance encodes under no knob, measured).
+#: One field of each shape the settings treat differently. Lance applies none of them to a fixed-size list's item.
 SCHEMA = pa.schema(
     [
         pa.field("id", pa.int64()),
@@ -74,7 +66,7 @@ def _encoding_on_each_field(client: TestClient) -> dict[str, dict[str, str]]:
 
 
 def _with_blob_threshold(value: str) -> pa.Schema:
-    """A blob-v2 column whose inline threshold is ``value``: Lance refuses one that is no non-negative integer on write."""
+    """A schema with a blob column whose inline threshold is `value`."""
     payload = blob_field("payload")
     return pa.schema(
         [pa.field("id", pa.int64()), payload.with_metadata({**(payload.metadata or {}), b"lance-encoding:blob-inline-size-threshold": value.encode()})]
@@ -82,7 +74,7 @@ def _with_blob_threshold(value: str) -> pa.Schema:
 
 
 def _with_item_metadata(metadata: dict[str, str]) -> pa.Schema:
-    """SCHEMA with ``metadata`` on the list's item, so a judge reading only top-level fields misses it."""
+    """`SCHEMA` with `metadata` on the list's item, which a check of top-level fields only would miss."""
     tags = pa.field("tags", pa.list_(pa.field("item", pa.string(), metadata=metadata)))
     return SCHEMA.set(SCHEMA.get_field_index("tags"), tags)
 
@@ -131,6 +123,12 @@ def client(real_ns_client: TestClient) -> TestClient:
             SCHEMA,
             "lance-encoding:compression-level='23' is not accepted: zstd takes a level from 0 to 22",
             id="a-zstd-level-past-22",
+        ),
+        pytest.param(
+            {"lance-encoding:compression": "zstd", "lance-encoding:compression-level": "1" * 5000},
+            SCHEMA,
+            f"lance-encoding:compression-level={'1' * 5000!r} is not accepted: Lance takes an integer of at most 19 digits",
+            id="a-level-of-more-digits-than-python-converts",
         ),
         pytest.param(
             {"lance-encoding:structural-encoding": "fullzip"},
@@ -190,7 +188,7 @@ def _table_uri(client: TestClient) -> str:
 
 
 def _knob_set_outside_the_catalog(client: TestClient) -> None:
-    """A knob Lance honours and the create door refuses, already on a field: as a table an earlier writer left."""
+    """Set on a field, through pylance, a setting Lance accepts and the create door refuses."""
     lance.dataset(_table_uri(client)).update_field_metadata({"name": {"lance-encoding:structural-encoding": "miniblock"}})
 
 

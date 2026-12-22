@@ -1,44 +1,17 @@
-"""The commit lane: which announced events put a task on the work queue, and the worker's handling of each (ADR 0198 §2).
+"""Turns the catalog's commit announcements into tasks on the work queue.
 
-A commit is what makes a table's maintenance due sooner than its clock: a write moves its fragment and index counts, and
-a bring-your-own job's compaction is a write through the catalog like any other, so the pass after it takes the table
-off the due list. The lane reads the one announcement every governed writer converges on, `lineage.events.v1`, which
-also carries the catalog's lifecycle markers, and maps each event to at most one task (:mod:`maintenance.services.queue_wire`):
+* A write or a registration holds its table's pass for `MAINTENANCE_COMMIT_PASS_DELAY_SECONDS`, unless one is held
+  already, so a burst of commits makes one pass. An undrop needs the delay: it announces the table before it clears the
+  trash record, and a pass that read the record in between would end the table's schedule.
+* A drop queues the trash task of the table's uuid now.
+* Every other operation is acknowledged and queues nothing.
 
-* A **write** or a **registration** holds its table's pass a delay out (``MAINTENANCE_COMMIT_PASS_DELAY_SECONDS``), unless
-  one is held already, which covers it (:meth:`maintenance.services.queue.TaskQueue.follow_up`): a burst of commits makes
-  one pass, at most one per delay, and that pass reads the table after every commit it covers. A create is announced as a
-  write. A registration (``register_table``, which both undrop doors send too) waits
-  the same delay, which an undrop needs: it announces the table before it clears the trash record, and a pass that read
-  the record in between would end the table's schedule.
-* A **drop** (``drop_table``) queues the trash task of the table's uuid (:mod:`maintenance.services.trash_task`), which
-  holds itself until the record's release, or ends at once when the drop filed no record. The catalog announces a drop
-  as OpenLineage's ``DatasetEvent``, as it does every change that committed no rows: the event has no run, and its
-  ``dataset`` carries the operation and the table's uuid. A drop is the one such event the lane acts on, since a change
-  that committed no rows leaves a pass nothing to look at.
-* A declaration, a deregistration and a rename move no bytes and keep the table's uuid and location, so they are
-  acknowledged untouched, and so is maintenance's own run (``expire_versions``), which the pass that emitted it has already
-  followed with the table's next schedule. A declared table's first pass comes with its first commit.
-
-**The event is a hint; the pass is the decision.** A write event carries the table and its location, and no fragment or
-row count, so nothing here can tell whether work is due, only that it is worth looking.
-
-**The worker pulls the lane itself** (:class:`Arrivals`, :meth:`maintenance.services.queue_worker.Worker.run_arrivals`), from a
-durable consumer of `lineage.events.v1` the chart's stream Job declares, so its replicas compete for each announcement
-and one of them holds the task it asks for.
-
-A WRITE IS ITS PUBLISHER'S CLAIM UNTIL ITS SIGNATURE IS CHECKED ([[XC-078]], owner ruling R4). The bus's permission
-table says who may publish on the topic, not who wrote a given event, and the location a write names is what this
-service reads. So before it acts, the lane checks the write's `rask_signature` against the keys its signer publishes,
-with the signer sets lineage verifies with (`RASK_EVENT_SIGNERS`, `RASK_EVENT_DELEGATORS`), and `RASK_SIGNATURE_DOORS`
-decides what it does with the verdict (`lakehouse.events.door_verdict`): off checks nothing, observe acts as before and counts
-what enforcing would refuse, and enforce acts only on a write a listed signer's key verifies. A refusal is acknowledged
-and holds nothing, since no redelivery can sign bytes already published; a key list that cannot be read is asked for
-again, since it says nothing about the signature. Only an event the lane would hold a task for is checked
-(:func:`lane_task`), so an event it acknowledges untouched costs no key read.
+The bus says who may publish, not who wrote an event. So the signature of every event the lane would act on is checked
+first, as `RASK_SIGNATURE_DOORS` says.
 """
 
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -67,40 +40,33 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-#: This lane's name on the signature counters and log lines.
 ARRIVAL_DOOR: Final[SignatureDoor] = "maintenance-arrival"
-#: Bounds what an event's own text can put into a log line: the identity and the ids it carries are its publisher's.
+#: Bounds what an event's publisher can put into a log line.
 _MAX_LOGGED_CHARS: Final = 300
 
 
-#: Operations that ask nothing of maintenance. A declaration holds no data yet; a deregistration and a rename move no
-#: bytes and keep the table's uuid and location, which its task and its schedule are keyed by; ``expire_versions`` is
-#: maintenance's own run, announced on the topic this lane reads.
+#: Operations that need no pass: a declared table holds no data yet, a deregistration and a rename move no bytes, and
+#: `expire_versions` is maintenance's own run.
 _UNTOUCHED: Final = frozenset({"declare_table", "deregister_table", "rename_table", "expire_versions"})
 _DROP: Final = "drop_table"
 
 
 class LaneTask(BaseModel):
-    """The task one event asks for: a table's pass, held a delay out, or a dropped table's release, queued now."""
+    """The task one event asks for: a table's pass, held for the delay, or a dropped table's trash task, queued now."""
 
     kind: Literal["table", "trash"]
-    #: The table's uuid as the event names it; ``None`` when it names none, and the handler reads the claim at
-    #: ``location`` for it.
+    #: `None` when the event names none; the table's row at `location` then gives it.
     uuid: str | None = None
-    #: The table's physical location from the event's ``dataSource`` facet; empty for a drop, which names none.
+    #: Empty for a drop.
     location: str = ""
 
 
 def lane_task(event: object) -> LaneTask | None:
-    """The task this lane would queue for ``event``, or ``None`` when it acknowledges the event untouched.
+    """The task `event` asks for, or `None` to acknowledge it and do nothing.
 
-    ONE DECISION FOR THE CHECK AND THE ACT ([[XC-078]]). The lane checks the signature of exactly the events this
-    selects and holds a task for exactly those, so what it acts on cannot widen past what it checks. FAILS CLOSED on
-    anything it cannot read, a CloudEvent whose `data` is not an object included: events arrive off a bus and are
-    client-controlled, so a malformed one is ignored rather than raised, which would turn one bad publish into a
-    redelivery loop. A pass needs the table's location and a release needs its uuid, so a write naming no
-    location, a drop naming no uuid and an event naming one that is no uuid are acknowledged without a read: a pass must never be pointed at a location nobody
-    confirmed.
+    The events selected here are exactly those whose signature is checked. An event that cannot be read gives `None`
+    rather than an error, since an error would deliver it again forever. So does a write that names no location, a drop
+    that names no uuid, and a uuid that is not one.
     """
     if not isinstance(event, dict):
         return None
@@ -122,8 +88,8 @@ def lane_task(event: object) -> LaneTask | None:
     return LaneTask(kind="table", uuid=uuid, location=location)
 
 
-def _dropped(dataset: dict[str, Any]) -> LaneTask | None:
-    """The trash task a ``DatasetEvent`` asks for when its ``dataset`` is a dropped table naming its uuid, or ``None``."""
+def _dropped(dataset: Mapping[str, object]) -> LaneTask | None:
+    """The trash task of a dropped table's `DatasetEvent`, the form the catalog announces a change that wrote no rows in."""
     facets = dataset.get("facets")
     lance = facets.get(LANCE_FACET) if isinstance(facets, dict) else None
     if not isinstance(lance, dict) or lance.get("operation") != _DROP:
@@ -132,17 +98,16 @@ def _dropped(dataset: dict[str, Any]) -> LaneTask | None:
     return LaneTask(kind="trash", uuid=uuid) if uuid is not None and is_canonical_uuid(uuid) else None
 
 
-def _first_output(event: dict[str, Any]) -> dict[str, Any] | None:
-    """The first output the event names a dataset by, or ``None``: a catalog event names the one table it is about."""
+def _first_output(event: Mapping[str, object]) -> dict[str, Any] | None:
+    """The event's first named output. A catalog event is about one table."""
     outputs = event.get("outputs")
     if not isinstance(outputs, list):
         return None
     return next((output for output in outputs if isinstance(output, dict) and isinstance(output.get("name"), str) and output["name"]), None)
 
 
-def _location_of(output: dict[str, Any]) -> str | None:
-    """The output's physical URI from the standard ``dataSource`` facet, or ``None`` when absent: a producer outside the
-    catalog may emit a write event without one, and its table is found by its next pass or the audit."""
+def _location_of(output: Mapping[str, object]) -> str | None:
+    """The output's URI from its `dataSource` facet, which a producer other than the catalog may leave out."""
     facets = output.get("facets")
     source = facets.get("dataSource") if isinstance(facets, dict) else None
     uri = source.get("uri") if isinstance(source, dict) else None
@@ -150,38 +115,32 @@ def _location_of(output: dict[str, Any]) -> str | None:
 
 
 def _bounded(value: object) -> str | None:
-    """A string the event carries, cut to `_MAX_LOGGED_CHARS`; anything else is None."""
+    """A string cut to `_MAX_LOGGED_CHARS`; anything else is `None`."""
     if not isinstance(value, str):
         return None
     return value if len(value) <= _MAX_LOGGED_CHARS else f"{value[:_MAX_LOGGED_CHARS]}..."
 
 
 class Arrivals:
-    """What one replica does with the commit lane's deliveries: holds the task each admitted announcement asks for."""
+    """Checks each commit announcement one replica is delivered and queues the task it asks for."""
 
     def __init__(self, settings: MaintenanceSettings, queue: TaskQueue, *, secrets: SecretStore | None, database: Database) -> None:
         self._settings = settings
         self._queue = queue
-        #: The catalog's database, whose table rows say which table holds a location an event names without a uuid.
         self._database = database
-        #: The process's session with its secret store, which the signers' published keys are read under.
         self._secrets = secrets
-        #: This replica's key reader, built on first use and kept so its cache outlives one delivery.
+        #: Built on first use and kept, so its cache outlives one delivery.
         self._keys: PublishedKeys | None = None
 
     async def hold_task(self, body: bytes) -> ArrivalOutcome:
-        """Put the task the announcement ``body`` asks for on the work queue (:func:`lane_task`), now or held, and
-        answer how the delivery is acknowledged.
+        """Queue or hold the task the announcement `body` asks for.
 
-        A table's pass is held a delay out, unless one is held already, which covers this event; a drop's release is
-        queued now, unless one is queued already. An event the lane leaves untouched, a write no table's claim holds and
-        an event no listed signer's key verifies are acknowledged and hold nothing: none of those is repaired by a
-        redelivery. Handled as a span of the trace the announcement was published under, so the task it holds is linked
-        to the commit that asked for it.
+        Whatever outcome this returns, the delivery is to be acknowledged: another delivery would not change an event the
+        lane ignores or refuses.
 
         Raises:
-            ValueError: ``body`` is no event envelope.
-            OSError: The keys a signer publishes, or the claim at the write's location, could not be read.
+            ValueError: `body` is no event envelope.
+            OSError: The signer's published keys, or the table's row at the write's location, could not be read.
             QueueUnavailableError: The bus did not take the task.
         """
         envelope = envelope_of(body)
@@ -211,8 +170,7 @@ class Arrivals:
         return "held" if held else "covered"
 
     def _claimed_uuid(self, location: str) -> str | None:
-        """The uuid of the table whose row holds ``location``, for an event that names none; ``None`` when no table's
-        row does. Blocking.
+        """The uuid of the table whose row holds `location`, or `None`. Blocking.
 
         Raises:
             ServiceUnavailableError: The catalog's database did not answer.
@@ -220,13 +178,10 @@ class Arrivals:
         held = row_at(self._database, location)
         return held.uuid if held is not None else None
 
-    async def _judged(self, arrived: dict[str, Any], *, event_id: object) -> DoorVerdict:
-        """The lane's verdict on an event it would hold a task for, counted and logged whenever it is anything but a
-        pass.
+    async def _judged(self, arrived: Mapping[str, object], *, event_id: object) -> DoorVerdict:
+        """Check the event's signature as the configured mode says, and log and count any verdict but a pass.
 
-        Over the event exactly as it arrived, never a re-serialisation: the producer signed the document it published.
-        Off answers before any key is read; otherwise the check reads the store through a blocking client, so it runs in
-        the threadpool.
+        Pass the event exactly as it arrived: the signature covers the document its producer published.
         """
         mode = self._settings.signature_doors
         if mode is DoorMode.OFF:

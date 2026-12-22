@@ -1,19 +1,7 @@
-"""A warehouse's delete runs alone however its attempts interleave (ADR 0230 §1, `catalog.services.delete_runs`): a model
-of its lease, checked by hypothesis against the real delete door.
+"""A state machine over the real warehouse delete door: starts, steps, passed leases, deaths and failures in any order.
 
-Two deletes at once stand for two replicas: each request's attempt is arbitrated by the warehouse's row in the catalog's
-database, which both replicas share. Each delete parks at every renew (`DeleteRun.require_running`, asked before every
-step that changes another store) until the machine lets it take that step, and the lease clock is the row's
-``deleting_since``, aged past the lease as a request taken for dead leaves it.
-
-Actions: a delete starts; a running delete takes its next step; the lease of the attempt marking the row passes; a
-request dies mid-way, never handing back; a step fails and hands the delete back. Invariants, after every action:
-
-1. every delete answers 200, or 409 code 14, or, where a step of its own failed, 503 code 17 naming what landed;
-2. an attempt no longer marking the row takes no further step;
-3. once a delete answered 200, the warehouse has ended and no grant on it, its namespace or its table is left;
-4. the row is marked only by an attempt whose request has not answered, and a delete started while no attempt marks
-   it, or while the one that does is past its lease, takes the delete over.
+Two deletes at once stand for two replicas, which share the warehouse's row. Each delete parks at every renew
+(`DeleteRun.require_running`, asked before every step that changes another store) until the machine releases it.
 """
 
 import asyncio
@@ -51,11 +39,11 @@ _MOST_REQUESTS = 4
 
 
 class _Mark(BaseModel):
-    """The delete's mark on the warehouse's row: its attempt, whether that is past the lease, and whether the warehouse
-    has ended."""
+    """The delete's mark on the warehouse's row."""
 
     model_config = ConfigDict(frozen=True)
 
+    started: bool
     attempt: str | None
     past_lease: bool
     ended: bool
@@ -103,8 +91,7 @@ class _Gates:
 
 
 class _Request(BaseModel):
-    """One delete request: its answer once it has one, the attempt it runs once its mark landed, whether it died, and
-    whether the machine failed a step of it."""
+    """One delete request, and the attempt it runs once its mark landed."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -124,25 +111,24 @@ def _marked(url: str, warehouse_id: str) -> _Mark:
     """The mark on the warehouse's row, read off the catalog's database."""
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            "SELECT deleting_attempt, coalesce(deleting_since <= clock_timestamp() - interval '15 minutes', false), deleted_at IS NOT NULL"
-            " FROM rask.warehouses WHERE id = %s",
+            "SELECT deleting_by IS NOT NULL, deleting_attempt, coalesce(deleting_since <= clock_timestamp() - interval '15 minutes', false),"
+            " deleted_at IS NOT NULL FROM rask.warehouses WHERE id = %s",
             (warehouse_id,),
         ).fetchone()
     assert row is not None, f"no row of {warehouse_id}: a delete that keeps the bytes keeps the row"
-    return _Mark(attempt=row[0], past_lease=row[1], ended=row[2])
+    return _Mark(started=row[0], attempt=row[1], past_lease=row[2], ended=row[3])
 
 
 @pytest.fixture
 def two_connections(catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch) -> PostgresDatabase:
-    """The catalog's pool at two connections, for two deletes held at once; asked for before the catalog, which reads it as
-    it starts."""
+    """The catalog's pool at two connections, for two deletes at once. The catalog reads the size as it starts."""
     monkeypatch.setenv("RASK_DATABASE_POOL_SIZE", "2")
     return catalog_database
 
 
 @pytest.fixture
 def estate(two_connections: PostgresDatabase, governed_catalog: GovernedCatalog) -> GovernedCatalog:
-    """The catalog with ``root`` its estate admin and the project ``acme``."""
+    """The catalog with `root` its estate admin, and the project `acme`."""
     del two_connections
     governed_catalog.store.write((governed_catalog.person(ROOT), "admin", "estate:rask"))
     made = governed_catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=governed_catalog.bearer(ROOT))
@@ -189,8 +175,10 @@ def test_a_warehouse_delete_runs_alone_however_its_attempts_interleave(
             self.ended = False
 
         def _parked_or_answered(self, request: _Request) -> None:
-            """Wait until ``request`` parks at its next renew or answers. Requests start one at a time, so an attempt no
-            request runs yet is the one ``request`` just marked the row with."""
+            """Wait until `request` stops at its next renew or answers.
+
+            Requests start one at a time, so an attempt that belongs to no request yet is this one's.
+            """
             running = {other.attempt for other in self.requests}
 
             def parked() -> list[str]:
@@ -216,7 +204,7 @@ def test_a_warehouse_delete_runs_alone_however_its_attempts_interleave(
             self.requests.append(request)
             self._parked_or_answered(request)
             if mark.attempt is None or mark.past_lease:
-                # Invariant 4: no attempt runs the delete within its lease, so this one takes it.
+                # No attempt runs the delete within its lease, so this one takes it over.
                 assert request.attempt is not None, request.answer.result().text
 
         # One step in eight fails: a failure answers its request, so more of them would end most deletes before a second
@@ -256,22 +244,25 @@ def test_a_warehouse_delete_runs_alone_however_its_attempts_interleave(
                     continue
                 answered = request.answer.result()
                 code = answered.json().get("code") if answered.status_code != 200 else None
-                # Invariant 1.
+                # A delete answers 200, 409 code 14, or 503 code 17 where a step of its own failed.
                 expected = {(503, 17)} if request.failed else {(200, None), (409, 14)}
                 assert (answered.status_code, code) in expected, answered.text
                 if answered.status_code == 200:
                     self.ended = True
             unanswered = {request.attempt for request in self._unanswered() if request.attempt}
-            # Invariant 4: the mark is an unanswered attempt's, or none.
+            # A request that answered no longer runs the delete.
             assert mark.attempt is None or mark.attempt in unanswered, (mark, unanswered)
-            # Invariant 2: an attempt that no longer marks the row takes no step after it lost the mark.
-            for attempt in {request.attempt for request in self.requests if request.attempt}:
+            attempts = {request.attempt for request in self.requests if request.attempt}
+            stepped = not attempts.isdisjoint(gates.passed)
+            # A step may have removed something, so the warehouse stays closed to creates until its delete is done.
+            assert mark.started or self.ended or not stepped, "a delete that took a step gave up its mark"
+            # An attempt that lost the mark takes no further step.
+            for attempt in attempts:
                 if attempt != mark.attempt:
                     self.cutoff.setdefault(attempt, len(gates.passed))
             for attempt, cutoff in self.cutoff.items():
                 assert attempt not in gates.passed[cutoff:], f"attempt {attempt} stepped after another took its delete"
             if self.ended:
-                # Invariant 3.
                 assert mark.ended, "a delete answered 200 and the warehouse stands"
                 assert not {held for held in estate.store.tuples() if held[2] in self.objects}, "a grant outlived the delete"
 

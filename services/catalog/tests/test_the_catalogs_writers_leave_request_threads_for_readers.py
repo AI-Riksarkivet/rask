@@ -1,8 +1,7 @@
-"""The catalog refuses a request thread pool its own writers could hold whole.
+"""The catalog refuses to start with a request thread pool its own writers could fill, so a read always finds a thread.
 
-An admitted bulk write holds one request thread while it commits and a door's commit waiting for its ref's turn sleeps in
-another, so the cap on the first and the seats of the second together stay below the pool the catalog is given, and a
-read always finds a thread ([[XC-204]]). A pool the catalog is not given a bound for is anyio's own, which it does not judge.
+A bulk write holds a thread while it commits, and a commit waiting for its turn holds another. A pool given no size is
+anyio's own, which the catalog does not judge.
 """
 
 import pytest

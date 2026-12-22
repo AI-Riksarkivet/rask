@@ -1,15 +1,11 @@
-"""The project registry's writes, and the reads the catalog's doors make: one row of ``rask.projects`` a tenant
-(ADR 0230, ``lakehouse.records.project_records``).
+"""The project registry: reads and writes of `rask.projects`.
 
-A tenant exists while its row stands, so existence is no warehouse's inference and no OpenFGA tuple's:
-``POST /management/v1/projects`` inserts the row and grants its admin in one operation. A warehouse names its project by
-a foreign key, so the database refuses a project's delete while any warehouse names it, one deleted with its bytes kept
-included. A project whose delete has started names who started it (``deleting_by``) and is absent to every door but that
-delete ([[LH-576]]); a warehouse's create holds the project's row while it inserts, so a delete starting meanwhile waits
-for it and then finds the warehouse.
+A project exists while its row stands. Once its delete has started, `deleting_by` is set and every door but that delete
+treats the project as absent. The database refuses to delete the row while a role or a warehouse names it, including a
+deleted warehouse whose bytes were kept.
 """
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Any, Final
 
@@ -18,12 +14,14 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, delete, func, select, tuple_, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.core.not_found import ProjectNotFoundError
 from catalog.services import delete_runs
 from catalog.services.registries import GIT, Claim, ListingKey, ProtectionChange, judge_claim, protection_values
+from catalog.services.row_locks import waiting_at_most
 from lakehouse.records.project_records import ProjectRecord, ProjectRow, project_record
 
 
-#: The relation a delete's starter is named by on the trail, as the column that keeps them.
+#: The relation the audit trail names a delete's starter by.
 DELETING_BY: Final = "deleting_by"
 
 _COLUMNS: Final = (
@@ -38,67 +36,81 @@ _COLUMNS: Final = (
 
 
 async def get_project(session: AsyncSession, project_id: str) -> ProjectRecord | None:
-    """The project ``project_id``, or ``None`` when it does not exist or its delete has started ([[LH-576]]): no warehouse,
-    role, grant or policy is made for a project whose delete is ending what it held."""
+    """The project, or `None` when it does not exist or its delete has started."""
     record = await get_project_record(session, project_id)
     return None if record is None or record.is_being_deleted else record
 
 
 async def hold_declared(session: AsyncSession, project_id: str) -> bool:
-    """Whether git declares the standing project ``project_id``, its row share-locked until the transaction ends, so a
-    release of the project waits for what this transaction writes beneath it, and judges it."""
+    """Whether git declares the project, holding its row until the transaction ends.
+
+    A release of the project waits for the hold, and so sees what this transaction writes beneath it.
+    """
     row = (await session.exec(select(ProjectRow).where(col(ProjectRow.id) == project_id).with_for_update(read=True))).first()
     return row is not None and row.deleting_by is None and row.managed_by == GIT
 
 
 async def get_project_record(session: AsyncSession, project_id: str) -> ProjectRecord | None:
-    """The project's row as it stands, a delete it names included, or ``None``: what the delete door reads to start or
-    finish a delete."""
+    """The project, even while it is being deleted, or `None`."""
     row = (await session.exec(select(ProjectRow).where(col(ProjectRow.id) == project_id))).first()
     return None if row is None else project_record(row)
 
 
 async def hold_project(session: AsyncSession, project_id: str) -> ProjectRecord | None:
-    """The project ``project_id`` while it stands and no delete of it has started, its row held until the transaction
-    ends, or ``None``.
+    """`get_project`, holding the row `FOR SHARE` until the transaction ends.
 
-    Held ``FOR SHARE``, which a delete's start (an update of the row) waits for: a warehouse created under the hold is
-    committed before the delete reads which warehouses the project holds.
+    The start of a delete updates the row and so waits for the hold. A warehouse or role created under it is committed
+    before the delete reads which ones the project holds.
     """
     statement = select(ProjectRow).where(col(ProjectRow.id) == project_id, col(ProjectRow.deleting_by).is_(None)).with_for_update(read=True)
     row = (await session.exec(statement)).first()
     return None if row is None else project_record(row)
 
 
+async def require_held(session: AsyncSession, project_id: str) -> ProjectRecord:
+    """`hold_project`, for a write that adds something to the project.
+
+    Call it in the transaction that writes. A project read earlier may be gone by then, and the database would refuse the
+    write for a key that names nothing.
+
+    Raises:
+        ProjectNotFoundError: The project does not exist, or its delete has started.
+        ConcurrentModificationError: Another transaction held the project's row past the wait.
+    """
+    async with waiting_at_most(session, what=f"project {project_id!r}"):
+        held = await hold_project(session, project_id)
+    if held is None:
+        raise ProjectNotFoundError(f"project not found: {project_id}")
+    return held
+
+
 async def _held(session: AsyncSession, project_id: str) -> ProjectRecord | None:
-    """The project's row, a delete it names included, held ``FOR SHARE`` until the transaction ends, or ``None``."""
+    """`get_project_record`, holding the row `FOR SHARE` until the transaction ends."""
     row = (await session.exec(select(ProjectRow).where(col(ProjectRow.id) == project_id).with_for_update(read=True))).first()
     return None if row is None else project_record(row)
 
 
 async def establish(session: AsyncSession, project_id: str, *, created_by: str | None, claim: Claim | None = None) -> tuple[ProjectRecord, bool]:
-    """Insert the project ``project_id``, made by ``created_by`` at the database's time, or answer the one that stands;
-    the project, and whether this call inserted it.
+    """Insert the project, or find the one that stands, and say whether this call inserted it.
 
-    With ``claim`` the project is git's (ADR 0235): a new one is inserted marked, one git already declares is answered
-    as it stands, and one made at its doors is marked only where the claim adopts it. With none, one git declares is
-    refused: a create at its door changes nothing of it, its admins included.
+    A create may be repeated: the project keeps the time and author of its first one. The row is held until the transaction
+    ends, so a delete that starts meanwhile waits for the grant the create writes and removes it too.
 
-    A project made again keeps the time and author of its first create, so a create retried after its grant failed
-    converges. Of two creates at once the database inserts one and the other answers its row. Either way the row is held
-    until the transaction ends, so a delete of the project starting meanwhile waits for the grant the create writes, and
-    then takes it with the rest.
+    Args:
+        session: The caller's transaction.
+        project_id: The project's id.
+        created_by: Who makes it.
+        claim: Given when git declares the project, which is then marked as git's. A project made at its own doors is marked
+            only by a claim that adopts.
 
     Raises:
-        ConcurrentModificationError: The project's delete has started; its id is free once that delete has ended
-            what it held.
-        NotDeclaredByGitError: ``claim`` does not adopt, and the project stands unmarked; it is left as it stood.
-        PermissionDeniedError: No ``claim``, and git declares the project that stands.
+        ConcurrentModificationError: The project is being deleted, or was deleted during the call.
+        NotDeclaredByGitError: `claim` does not adopt, and the project was made at its own doors.
+        PermissionDeniedError: No `claim` was given, and git declares the project.
     """
     values = {"id": project_id, "created_by": created_by, "managed_by": GIT if claim is not None else None}
     inserted = await session.exec(insert(ProjectRow).values(**values).on_conflict_do_nothing(index_elements=["id"]).returning(*_COLUMNS))
     row = inserted.mappings().first()
-    # An inserted row is this transaction's own; one that stood is held as a warehouse create holds it.
     record = _written(row) if row is not None else await _held(session, project_id)
     if record is None:
         raise ConcurrentModificationError(f"project {project_id!r} was deleted while it was created; retry")
@@ -113,39 +125,45 @@ async def establish(session: AsyncSession, project_id: str, *, created_by: str |
     return record, row is not None
 
 
-async def set_protection(session: AsyncSession, project_id: str, *, change: ProtectionChange, judged: ProjectRecord | None = None) -> ProjectRecord | None:
-    """Apply ``change`` to the project's deletion protection; the project as written, or ``None`` when it does not stand.
+async def set_protection(
+    session: AsyncSession, project_id: str, *, change: ProtectionChange, judged: ProjectRecord | None = None
+) -> tuple[ProjectRecord, ProjectRecord] | None:
+    """Apply `change` to the project's deletion protection. Answers it before and after, or `None` when it does not exist.
 
-    With ``judged``, the record its caller was admitted on, the write lands only while the same party owns the
-    project's declaration.
+    `judged` is the record the caller was admitted on.
 
     Raises:
-        ConcurrentModificationError: The project's delete has started, or its declaration changed hands since ``judged``.
+        ConcurrentModificationError: The project is being deleted, or passed between git and its doors since `judged`.
     """
+    standing = select(ProjectRow).where(col(ProjectRow.id) == project_id).with_for_update(key_share=True)
+    row = (await session.exec(standing.execution_options(populate_existing=True))).first()
+    before = None if row is None else project_record(row)
     values = protection_values(change, protected=col(ProjectRow.protected), protected_by=col(ProjectRow.protected_by))
-    return await _updated(session, project_id, values, judged=judged)
+    after = await _updated(session, project_id, values, judged=judged)
+    return None if before is None or after is None else (before, after)
 
 
 async def set_manager(session: AsyncSession, project_id: str, *, manager: str | None) -> ProjectRecord | None:
-    """Record who owns the project's declaration ([[XC-213]]): ``git``, or its own doors for ``None``; the project as written,
-    or ``None`` when it does not stand."""
+    """Record who manages the project: git, or its own doors for `None`. Returns `None` when it does not exist.
+
+    Raises:
+        ConcurrentModificationError: The project is being deleted.
+    """
     return await _updated(session, project_id, {"managed_by": manager})
 
 
 async def release_marked(session: AsyncSession) -> list[str]:
-    """Hand back to their own doors every project git marked; their ids, sorted."""
+    """Hand every project git manages back to its own doors, and return their ids, sorted."""
     statement = update(ProjectRow).where(col(ProjectRow.managed_by).is_not(None)).values(managed_by=None)
     released = await session.exec(statement.returning(col(ProjectRow.id)))
     return sorted(released.scalars())
 
 
 async def _updated(session: AsyncSession, project_id: str, values: dict[str, object], *, judged: ProjectRecord | None = None) -> ProjectRecord | None:
-    """Write ``values`` on the project ``project_id``, only while ``judged``'s party still owns its declaration where
-    one is given; the project as written, or ``None`` when it does not stand.
+    """Write `values` on the project. `None` when it does not exist.
 
     Raises:
-        ConcurrentModificationError: The project's delete has started; no change but its delete's lands until it has
-            ended. Or its declaration changed hands since ``judged`` was read.
+        ConcurrentModificationError: The project is being deleted, or passed between git and its doors since `judged`.
     """
     statement = update(ProjectRow).where(col(ProjectRow.id) == project_id, col(ProjectRow.deleting_by).is_(None))
     if judged is not None:
@@ -162,16 +180,19 @@ async def _updated(session: AsyncSession, project_id: str, values: dict[str, obj
 
 
 def _written(row: Mapping[str, Any]) -> ProjectRecord:
-    """The project a write's RETURNING read back, as every reader reads it."""
+    """The project a write's RETURNING gave back."""
     return project_record(ProjectRow.model_validate(dict(row)))
 
 
 async def mark_deleting(session: AsyncSession, read: ProjectRecord, *, by: str, attempt: str) -> ProjectRecord | None:
-    """Record that ``attempt``, started by ``by``, runs the delete of the project ``read`` names ([[LH-576]]), keeping the
-    starter of a delete already started; the project as written, or ``None`` when its row is no longer the one the delete
-    read and judged (gone, made again since, protected, or declared in git since) or another attempt runs its delete within
-    the lease (``delete_runs.LEASE``, on the database's clock). The update waits for every warehouse create and every grant
-    holding the project (:func:`hold_project`, :func:`hold_while_granted`)."""
+    """Record that `attempt` runs the project's delete. A delete already started keeps its first starter.
+
+    It waits for every warehouse create and grant that holds the project.
+
+    Returns:
+        The project, or `None` when it changed since `read` (it is gone, was made again, or its protection or manager
+        changed), or when another attempt runs its delete and its lease has not ended.
+    """
     statement = update(ProjectRow).where(
         col(ProjectRow.id) == read.id,
         col(ProjectRow.created_at) == read.created_at,
@@ -186,8 +207,10 @@ async def mark_deleting(session: AsyncSession, read: ProjectRecord, *, by: str, 
 
 
 async def renew_its_delete(session: AsyncSession, project_id: str, attempt: str) -> bool:
-    """Whether ``attempt`` still runs the delete of ``project_id`` (no other took it over, and no end ended it), renewing its
-    lease from now where it does; the row stays locked until the transaction ends."""
+    """Renew the lease of `attempt` on the project's delete. `False` when it no longer runs the delete.
+
+    The row stays locked until the transaction ends.
+    """
     renewed = await session.exec(
         update(ProjectRow)
         .where(col(ProjectRow.id) == project_id, col(ProjectRow.deleting_attempt) == attempt)
@@ -198,8 +221,7 @@ async def renew_its_delete(session: AsyncSession, project_id: str, attempt: str)
 
 
 async def stop_running_its_delete(session: AsyncSession, project_id: str, attempt: str) -> None:
-    """Leave the delete of ``project_id`` started and run by no attempt, where ``attempt`` runs it, so its re-issue takes it
-    at once."""
+    """End the lease of `attempt`, so that a repeated delete can take over at once. The delete stays started."""
     await session.exec(
         update(ProjectRow)
         .where(col(ProjectRow.id) == project_id, col(ProjectRow.deleting_attempt) == attempt)
@@ -207,9 +229,19 @@ async def stop_running_its_delete(session: AsyncSession, project_id: str, attemp
     )
 
 
+async def hold_for_its_end(session: AsyncSession, project_id: str) -> None:
+    """Keep every new row that names the project waiting until the transaction ends.
+
+    What names it can then be read once and the project's row deleted, with nothing arriving in between.
+    """
+    await session.exec(select(ProjectRow.id).where(col(ProjectRow.id) == project_id).with_for_update())
+
+
 async def delete_project(session: AsyncSession, project_id: str, attempt: str) -> bool:
-    """Delete the project's row whose delete ``attempt`` runs; whether it did. The database refuses it while a warehouse
-    names the project."""
+    """Delete the project's row. `False` when `attempt` no longer runs its delete.
+
+    The database refuses it while a warehouse or a role names the project.
+    """
     deleted = await session.exec(
         delete(ProjectRow).where(col(ProjectRow.id) == project_id, col(ProjectRow.deleting_attempt) == attempt).returning(col(ProjectRow.id))
     )
@@ -217,32 +249,35 @@ async def delete_project(session: AsyncSession, project_id: str, attempt: str) -
 
 
 async def hold_while_granted(session: AsyncSession, project_id: str) -> datetime | None:
-    """Hold the row of the project ``project_id`` until the transaction ends, so no delete marks it meanwhile; when the
-    project it holds was made, or ``None`` when it does not stand with no delete started."""
+    """`standing_since`, holding the row until the transaction ends so that no delete starts meanwhile."""
     held = await hold_project(session, project_id)
     return None if held is None else held.created_at
 
 
 async def standing_since(session: AsyncSession, project_id: str) -> datetime | None:
-    """When the project ``project_id`` was made, while it stands with no delete started, or ``None``."""
+    """When the project was made, or `None` when it does not exist or its delete has started."""
     record = await get_project(session, project_id)
     return None if record is None else record.created_at
 
 
 async def stands(session: AsyncSession, project_id: str) -> bool:
-    """Whether the project's row stands, a delete it names included."""
+    """Whether the project's row exists, even while it is being deleted."""
     return await get_project_record(session, project_id) is not None
 
 
 def listing_key(record: ProjectRecord) -> ListingKey:
-    """Where ``record`` sorts in the project listing."""
+    """Where `record` sorts in the project listing."""
     return ListingKey(created_at=record.created_at, id=record.id)
 
 
-async def project_page(session: AsyncSession, *, after: ListingKey | None, limit: int) -> list[ProjectRecord]:
-    """Up to ``limit`` projects that stand and are not being deleted, after ``after`` in their listing's order (creation
-    time, then id)."""
+async def project_page(session: AsyncSession, *, after: ListingKey | None, limit: int, among: Collection[str] | None = None) -> list[ProjectRecord]:
+    """Up to `limit` projects after `after`, by creation time and then id, only those in `among` where it is given.
+
+    Those being deleted are left out.
+    """
     statement = select(ProjectRow).where(col(ProjectRow.deleting_by).is_(None))
+    if among is not None:
+        statement = statement.where(col(ProjectRow.id).in_(list(among)))
     if after is not None:
         statement = statement.where(tuple_(col(ProjectRow.created_at), col(ProjectRow.id)) > tuple_(after.created_at, after.id))
     rows = await session.exec(statement.order_by(col(ProjectRow.created_at), col(ProjectRow.id)).limit(limit))

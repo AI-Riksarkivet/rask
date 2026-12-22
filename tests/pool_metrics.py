@@ -1,9 +1,4 @@
-"""What a process's pools on the catalog's database export, read through a reader of the test's own as the platform's
-gateway reads them.
-
-`pool_metrics` makes the pools' instruments as `lakehouse.database` makes them, on a meter provider of the test's own, so
-every pool the test opens exports to its reader; `exported_pools` reads each pool's metrics from it by the pool's name.
-"""
+"""The metrics the pools on the catalog's database export, read back through a reader of the test's own."""
 
 import pytest
 from opentelemetry.sdk.metrics import MeterProvider
@@ -14,7 +9,7 @@ from lakehouse import database
 
 
 class ExportedPool(BaseModel):
-    """One pool's metrics as a reader exports them; its waits counted by the ``error.type`` they ended with ("" for none)."""
+    """One pool's metrics; `waits` are counted by the `error.type` they ended with, "" for none."""
 
     connections: dict[str, int] = Field(default_factory=dict)
     limit: int | None = None
@@ -26,14 +21,14 @@ class ExportedPool(BaseModel):
 
 @pytest.fixture
 def pool_metrics(monkeypatch: pytest.MonkeyPatch) -> InMemoryMetricReader:
-    """The reader every pool the test opens exports to, its metrics made as `lakehouse.database` makes them."""
+    """The reader every pool the test opens after this fixture exports to."""
     reader = InMemoryMetricReader()
     monkeypatch.setattr(database, "_INSTRUMENTS", database._pool_instruments(MeterProvider(metric_readers=[reader]).get_meter("lance.database")))
     return reader
 
 
 def exported_pools(reader: InMemoryMetricReader) -> dict[str, ExportedPool]:
-    """Each pool's metrics as ``reader`` collects them now, by the pool's name."""
+    """Each pool's current metrics, by the pool's name."""
     pools: dict[str, ExportedPool] = {}
     data = reader.get_metrics_data()
     for metric in (metric for resource in (data.resource_metrics if data is not None else ()) for scope in resource.scope_metrics for metric in scope.metrics):

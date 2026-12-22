@@ -1,11 +1,7 @@
-"""A pool reaches the catalog's database only over TLS it verifies ([[LH-614]], ADR 0220, ADR 0230 §8).
+"""A pool refuses a database server whose certificate its root did not sign, or does not name the host it dialled.
 
-Every hop that leaves the release is verified TLS, the platform's Postgres among them: a pool dials it `verify-full`, so
-a server whose certificate its root does not sign for the host it dialled is refused before any credential is shown.
-The suite's server serves TLS under a CA minted for the run (`tests.postgres_server`), its certificate naming 127.0.0.1,
-and every pool the suite opens verifies it against that CA. The server this test's pool must refuse is that one, under
-a root that did not sign it, or reached at a host its certificate does not name (`localhost`), which a mode that checks
-only the chain (`verify-ca`, or `require` with a root) would admit.
+The test server's certificate names 127.0.0.1 only. The `localhost` row fails under `verify-ca`, which checks the chain
+and not the host.
 """
 
 from pathlib import Path

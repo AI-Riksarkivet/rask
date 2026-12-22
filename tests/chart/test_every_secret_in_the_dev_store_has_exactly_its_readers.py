@@ -1,27 +1,8 @@
-"""Every secret in the dev store has exactly the readers it is for, and no published token reads the store.
+"""Every secret in the development secret store reaches exactly the readers it is for, and the render holds no store token.
 
-[[XC-165]] (#659), [[XC-199]]. A secret reaches a reader two ways in this chart, and the gate follows each through the dev
-estate as `make k3s-up` renders it, with every plane that holds a credential switched on:
-
-1. the store: an identity logs in to OpenBao and reads what its role's policy grants. An app logs in with the Kubernetes
-   auth method as its pod's ServiceAccount, presenting a token projected for the role's audience into its own container,
-   to the role its environment names (`lakehouse.governed.secrets`). ESO logs in as its own account;
-2. a Kubernetes Secret ESO writes from the store, as a pod mounts it or references it in env;
-3. a credential the store's database engine issues at each read of `database/creds/<engine role>` ([[LH-614]]). For a
-   consumer that keeps a pool, ESO's `VaultDynamicSecret` generator reads it by logging in AS the consumer's own
-   ServiceAccount, and writes it into the Secret that consumer mounts. The gate counts such a login as the generator's
-   for the path it reads, under the account it presents, and requires that account to be the one every pod reading the
-   Secret runs as, and the login's token to live as long as the credential: the store revokes a lease when the token
-   that read it expires (measured live 2026-11-28, helm rev 150: a 3600 s credential read under a 900 s token was
-   dropped after 900 s, and the catalog answered 503 until the next one reached its files). The migration Job reads its
-   own, as in 1, for the one migration it runs, and no Secret holds it.
-
-The store's own pod holds every secret it serves and is not counted. What it holds the generated credentials and its own
-root token in may reach no other pod, and no store token is published: none rides a component, an env value, an argument
-or a probe header.
-
-The store's root access key is named only where it is used or created: by the provisioning hook that writes each identity's
-policy with it and prunes what git no longer declares, and by the dev store's seed, which writes it (ADR 0168).
+A secret is read in three ways: a service logs in to the store as its own ServiceAccount, the External Secrets Operator
+(ESO) copies it into a Kubernetes Secret a pod reads, or ESO logs in as the consumer to have the store issue a database
+credential. The store's own pod holds every secret and is not counted.
 """
 
 import json
@@ -47,21 +28,20 @@ from tests.chart.chart_render import (
 )
 
 
-#: The dev estate as `make k3s-up` renders it, with the planes that hold a credential switched on.
+#: The development estate's own values.
 DEV_ESTATE: Final = (
     "--set", "image.localImages=true", "-f", str(REPO / "deploy/values-local.yaml"),
 )  # fmt: skip
 
-#: The External Secrets Operator's own account, which values.yaml `externalSecrets` binds its role to.
+#: The External Secrets Operator's own account, by namespace and name.
 ESO: Final = ("external-secrets", "external-secrets")
-#: The store's own pod: it holds every secret it serves.
 STORE_POD: Final = "Deployment/rask-openbao"
 #: The KV v2 data path a policy grants a secret by.
 _DATA_PATH: Final = re.compile(r"^secret/data/([^/*]+)$")
-#: The path a policy grants a database credential by, at the engine's default mount (`postgres.catalog.credentials.mount`).
+#: The path a policy grants a database credential by.
 _CREDS_PATH: Final = re.compile(r"^database/creds/[^/*]+$")
 
-#: The development Postgres's own provisioning Job, which sets each catalog role's password as the server's superuser.
+#: The development Postgres's own provisioning Job.
 _PROVISION: Final = "Job/rask-postgres-provision-r1"
 _POSTGRES_CLIENTS: Final = frozenset({"StatefulSet/rask-postgres", "Deployment/rask-openfga", "Job/rask-openfga-migrate-<digest>", _PROVISION})
 _CATALOG_VERIFIERS: Final = frozenset({"catalog", "maintenance"})
@@ -70,26 +50,24 @@ _MAINTENANCE_VERIFIERS: Final = frozenset({"catalog", "maintenance"})
 #: secret -> {"store": identities whose login reads it, "pods": workloads given it by ESO}.
 EXPECTED: Final[dict[str, dict[str, frozenset[str]]]] = {
     "signing-key-rask-sa-catalog": {"store": frozenset({"catalog"})},
-    # The key the catalog derives every announcement's run id under ([[LH-497]]): the catalog's alone.
+    # The key the catalog derives every announcement's run id under.
     "commit-id-key": {"store": frozenset({"catalog"})},
     "signing-key-rask-sa-maintenance": {"store": frozenset({"maintenance"})},
     "signing-public-rask-sa-catalog": {"store": _CATALOG_VERIFIERS},
     "signing-public-rask-sa-maintenance": {"store": _MAINTENANCE_VERIFIERS},
     "nats-user-monitor": {"store": frozenset({"eso"}), "pods": frozenset({"Deployment/rask-nats-box"})},
-    # The development store's own bus user: it publishes each write and delete of a rask bucket on store.events.
+    # The object store's own bus user: it publishes each write and delete of a bucket.
     "nats-user-object-store": {"store": frozenset({"eso"}), "pods": frozenset({"StatefulSet/rask-rustfs"})},
     "nats-server": {"store": frozenset({"eso"}), "pods": frozenset({"StatefulSet/rask-nats"})},
     "nats-route": {"store": frozenset({"eso"}), "pods": frozenset({"StatefulSet/rask-nats"})},
-    # The bus's stand-in signer's own: its user, its answers' key and each session user's scoped key. No lakehouse pod
-    # reads a bus credential: each presents its ServiceAccount token to the bus.
+    # The keys the stand-in signer opens sessions with. A lakehouse pod presents its ServiceAccount token to the bus and
+    # reads no bus credential.
     "nats-callout": {"store": frozenset({"eso"}), "pods": frozenset({"Deployment/rask-nats-signer"})},
     "postgres": {"store": frozenset({"eso"}), "pods": _POSTGRES_CLIENTS},
-    # The issuer's password, the one database password: the store's engine connects with it (the store's own pod), and the
-    # provisioning Job sets it. No pod that connects to the catalog's database holds it.
+    # The password the store's engine connects to the database with, which the provisioning Job sets.
     "database-issuer": {"store": frozenset({"eso"}), "pods": frozenset({_PROVISION})},
-    # Each consumer's database credential, issued by the store's engine to the consumer's own identity at each read and
-    # mounted by that consumer alone; a consumer that logs in to the store as itself may issue its own too. The migration
-    # Job's is issued to its own login alone, for one migration, and given to no pod.
+    # Each database credential is issued under its consumer's own identity. The migration Job reads its own from the store,
+    # and no Kubernetes Secret holds it.
     "database/creds/rask-catalog": {"store": frozenset({"catalog", "ESO as rask-sa-catalog"}), "pods": frozenset({"Deployment/rask-catalog"})},
     "database/creds/rask-migrator": {"store": frozenset({"database-migrator"})},
     "database/creds/rask-maintenance": {
@@ -98,8 +76,7 @@ EXPECTED: Final[dict[str, dict[str, frozenset[str]]]] = {
     },
     "object-store-root": {
         "store": frozenset({"eso"}),
-        # The store itself, rask's provisioning hook, and the dev store's own operator stand-in that puts the event
-        # configuration on every bucket (deploy/fixtures/rustfs, owner 2026-11-09).
+        # The store itself, the provisioning hook, and the fixture's CronJob that turns on each bucket's change events.
         "pods": frozenset(
             {
                 "StatefulSet/rask-rustfs",
@@ -128,8 +105,7 @@ def _pods(docs: tuple[dict, ...]) -> Iterator[tuple[str, dict, dict]]:
 
 
 def _documents(chart: tuple[dict, ...], prefix: str) -> dict[str, dict]:
-    """The roles and policies rask renders for the store (`<release>-secret-store-identities`), by name: `policy-<name>.json`
-    or `role-<name>.json`."""
+    """The roles (`role-`) or policies (`policy-`) the chart renders for the store, by name."""
     found = {}
     for key, text in store_identities(chart).items():
         if key.startswith(prefix) and key.endswith(".json"):
@@ -163,7 +139,7 @@ def _seconds(ttl: object) -> int:
 
 
 def _lease(chart: tuple[dict, ...], path: str) -> int:
-    """How long a credential the store's database engine issues at ``path`` lives: its engine role's `default_ttl`."""
+    """How long a credential the store's database engine issues at `path` lives: its engine role's `default_ttl`."""
     return int(json.loads(store_identities(chart)[f"database-role-{path.rsplit('/', 1)[1]}.json"])["default_ttl"])
 
 
@@ -232,9 +208,8 @@ def _store_readers(estate: tuple[dict, ...], chart: tuple[dict, ...], namespace:
 
 
 def _logins(chart: tuple[dict, ...], estate: tuple[dict, ...]) -> list[str]:
-    """Every pod told the store logs in as its own app's role from its own container, which its environment tells the
-    store the development fixture serves, the role and the mounts ESO's SecretStore reads it through, and which alone among
-    its containers is given the projected token."""
+    """What is wrong with how each pod logs in to the store: a role its account is not bound to, a store token another of
+    its containers can read, or an address, role or mount that is not the store's."""
     [eso] = [doc["spec"]["provider"]["vault"] for doc in chart if doc.get("kind") == "SecretStore"]
     [served] = [
         f"http://{doc['metadata']['name']}:{doc['spec']['ports'][0]['port']}"
@@ -276,16 +251,15 @@ def _logins(chart: tuple[dict, ...], estate: tuple[dict, ...]) -> list[str]:
 
 
 def _reads(value: str, field: str) -> bool:
-    """Whether a template value reads ``field`` of what ESO fetched. A field of ``*`` is every key of its source (a
-    generator's answer, an extracted secret), read by a value that reads any field; a value that reads none (ESO's
-    ``now``) carries no store secret."""
+    """Whether a template value reads `field` of what ESO fetched, `*` standing for any field."""
     if field == "*":
         return re.search(r"\.\w+(?:\s|}})", value) is not None
     return f".{field} " in value or f".{field}}}" in value
 
 
 def _carriers(estate: tuple[dict, ...]) -> tuple[dict[str, dict[str, set[str]]], set[str]]:
-    """Each Kubernetes Secret ESO writes from the store -> its keys -> the store secrets they carry; and the Secrets it fills from a generator."""
+    """Each Kubernetes Secret ESO writes from the store -> its keys -> the store secrets they carry; and the Secrets whose
+    password ESO generates itself."""
     carriers: dict[str, dict[str, set[str]]] = {}
     generated: set[str] = set()
     issued = _generators(estate)
@@ -374,8 +348,7 @@ def _root_id(chart: tuple[dict, ...]) -> str:
 
 
 def _names_the_root_id(container: dict, root_id: str) -> bool:
-    """A literal root access key in the command line or env, or an access key taken from the fleet's `-app` Secret,
-    which carries the root's (`chart/templates/secrets.yaml`)."""
+    """Whether the container names the root access key in its command line or env, or takes it from an `-app` Secret."""
     literals = [*(container.get("command") or []), *(container.get("args") or []), *(entry.get("value") for entry in container.get("env") or [])]
     from_app = (((entry.get("valueFrom") or {}).get("secretKeyRef") or {}) for entry in container.get("env") or [])
     return any(root_id in str(literal) for literal in literals) or any(
@@ -428,21 +401,21 @@ def test_every_secret_in_the_dev_store_has_exactly_its_readers_and_no_published_
 
 
 def test_each_services_store_token_may_ask_the_store_about_itself() -> None:
-    """A service learns that the store dropped its token by asking the store about it ([[XC-199]]), and each role's
-    policy grants that question: the roles carry no `default` policy, so the rendered one is what grants it."""
+    """A service learns that the store dropped its token by asking about it. OpenBao's `default` policy would allow that
+    question, and the roles leave it out, so each service's own policy must."""
     chart = render(*DEFAULT_ARGS)
 
     services = ("rask-catalog", "rask-maintenance")
     policies, roles = _documents(chart, "policy-"), _documents(chart, "role-")
     about_itself = {name: {path: grant for path, grant in policies[name]["path"].items() if path.startswith("auth/")} for name in services}
-    # Nothing else under `auth/`: a service logs in again and never renews, so its policy grants no renewal.
+    # A service logs in again when its token ends, so its policy grants no renewal.
     assert about_itself == {name: {"auth/token/lookup-self": {"capabilities": ["read"]}} for name in services}
     assert {name: roles[name].get("token_no_default_policy") for name in services} == dict.fromkeys(services, True)
 
 
 def test_a_private_ca_named_for_the_platform_store_reaches_every_reader_of_it() -> None:
-    """A platform store under a private CA is verified by each of its readers against the ConfigMap the deployment
-    names: each service and the migration Job (Python trusts its own bundle, never the node's), and ESO."""
+    """Each service, the migration Job and ESO verify the store against the ConfigMap the deployment names. Python trusts a
+    bundle of its own, so a CA installed on the node would not reach them."""
     chart = render(*PROD_ARGS, "--set-string", "openbao.ca.configMap=platform-ca", "--set-string", "openbao.ca.key=bundle.pem")
 
     [secret_store] = [doc for doc in chart if doc.get("kind") == "SecretStore"]
@@ -500,18 +473,15 @@ def test_a_ca_named_beside_the_development_store_is_refused() -> None:
     ],
 )
 def test_a_store_token_lifetime_a_service_would_refuse_fails_the_render(value: str, refusal: str) -> None:
-    """A service takes a store token whose lease is a minute to an hour, so the render refuses the role that would issue
-    any other: a lifetime past the hour, one under the minute its loop needs to keep the login, one written in a form the
-    chart cannot read, and none at all, which leaves the store's default of weeks. It refuses a `tokenMaxTtl` under the
-    `tokenTtl` as well, since the store then issues the shorter one and the role is not what git declares. The hour
-    itself, the default `tokenMaxTtl`, renders in every other test here."""
+    """A service takes only a store token that lives a minute to an hour. With no lifetime set the store's default is weeks,
+    and with a `tokenMaxTtl` under the `tokenTtl` it issues the shorter one."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_chart_text(REPO / "chart", *DEV_ESTATE, "--set-string", value)
     assert refusal in refused.value.stderr
 
 
-#: A client's store reader as a client's own values supply it (`openbao.externalReaders`): its bus user, a name of its
-#: own and a signer's public key, which every verifier may read: the three kinds a reader may hold.
+#: A client's store reader with the three kinds of secret one may hold: its bus user, a secret under its own name, and a
+#: signer's public key.
 _CLIENT_READER: Final = '{"client":{"serviceAccount":"rask-sa-client","secrets":["nats-user-client","client-token","signing-public-rask-sa-catalog"]}}'
 
 
@@ -555,9 +525,9 @@ _CLIENT_READER: Final = '{"client":{"serviceAccount":"rask-sa-client","secrets":
 )
 def test_a_client_store_reader_is_refused_any_read_that_is_not_its_own(app: str, service_account: str, secrets: str, refusal: str) -> None:
     reader = f'openbao.externalReaders={{"{app}":{{"serviceAccount":"{service_account}","secrets":{secrets}}}}}'
-    #: A client's bus user, as a client's own values add it to the issued table.
+    # A client's bus user that holds a credential of its own.
     bus_user = 'nats.auth.users.foo-bar={"publish":["dlq.foo-bar"],"subscribe":["_INBOX.>"]}'
-    #: A client's session user, which presents its own ServiceAccount's token to the bus.
+    # A client's session user, which presents its own ServiceAccount's token to the bus.
     session_user = 'nats.auth.users.session={"serviceAccount":"sa-session","publish":["dlq.session"],"subscribe":["_INBOX_session.>"]}'
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_chart_text(REPO / "chart", *DEV_ESTATE, "--set-json", bus_user, "--set-json", session_user, "--set-json", reader)

@@ -1,25 +1,16 @@
 #!/usr/bin/env bash
-# The backup-and-restore lane's steps on the cluster KUBECONFIG names, once this tree is installed there
-# (`dagger call backup-restore`, .dagger/backup_restore.go; docs/runbooks/RUNBOOK-restore.md). Run from this tree's
-# root, with `rask-dex` and `rask-rustfs` resolving to the fixtures' Dex and store, as a token's issuer and a vended
-# endpoint name them. WORK is the directory the steps share: the seed's record, the backup, the audit lines.
+# The steps of `dagger call backup-restore`, on the cluster KUBECONFIG names with this tree installed. `rask-dex` and
+# `rask-rustfs` must resolve to the fixtures' Dex and store. WORK is the directory the steps share.
 #
-#   seed     the catalog's doors make the upgrade lane's estate (tests/e2e-py/upgrade_from_previous.py seed), and one
-#            audit maintenance runs after it is kept
-#   backup   the read-only window opened through the release, the estate backed up as the runbook does it
-#            (scripts/estate_backup.sh backup), a restore over a kept bucket probed inside the same window, the window
-#            closed
-#   after    writes of every kind the restore must undo (tests/e2e-py/backup_restore.py after)
-#   destroy  the window opened, then the platform's Postgres and object store uninstalled with their volumes and
-#            installed again empty, as a platform replaces a lost server and store
-#   restore  the runbook's restore (scripts/estate_backup.sh restore), then the window closed through the release, which
-#            rolls every pod onto the restored stores
-#   verify   the estate read as the seed recorded it, then written to (tests/e2e-py/backup_restore.py verify); the audit
-#            after the restore compared with the one before the backup; no ERROR in any log the restored pods wrote
+#   seed     make an estate through the catalog's doors, and keep the maintenance audit that follows
+#   backup   open the read-only window, back the estate up, probe a restore over a kept bucket, close the window
+#   after    make writes the restore must undo
+#   destroy  open the window, then replace the Postgres and the object store with empty ones
+#   restore  restore the backup, then close the window, which rolls every pod
+#   verify   compare the estate and the audit with the seed's, write to it, and find no ERROR in a restored pod's log
 #
-# Steps run in the order given. The backup lives in BACKUP, which the lane mounts for the one run of `backup after
-# destroy restore` alone, so the dumps and copies are in no layer the engine keeps; the restore deletes them once it
-# has read them back. Each step fails with the item that differs named, and prints how long its parts took.
+# `backup after destroy restore` must run in one call: the lane mounts BACKUP for that call alone, so no layer the engine
+# keeps holds the backup.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -37,9 +28,8 @@ export LANCE_E2E_CREDENTIALS="$WORK/credentials"
 . scripts/lane_steps.sh
 trap stop_forwards EXIT
 
-# window true|false: open or close the read-only window as git would, by upgrading the release with every value it was
-# installed with and `readOnlyWindow` set; returns once every catalog and maintenance pod runs the new template and the
-# ones it replaced are gone.
+# window true|false: upgrade the release with `readOnlyWindow` set, and return once every catalog and maintenance pod of
+# the old template is gone.
 window() {
   local t0
   t0="$(date +%s)"
@@ -57,9 +47,8 @@ window() {
   echo "==> readOnlyWindow=$1 rolled out in $(since "$t0") s"
 }
 
-# settled <deployment> <component selector>: wait until <deployment> has rolled out and every pod of it belongs to the
-# ReplicaSet that rollout left scaled up. Closing the window returns the template to one an older ReplicaSet already
-# carries, which the Deployment scales up again, so the newest ReplicaSet is not always the current one.
+# settled <deployment> <component selector>: wait until <deployment> has rolled out and no pod of an older template runs.
+# Closing the window scales an older ReplicaSet up again, so the newest ReplicaSet is not always the current one.
 settled() {
   local deploy="$1" current waited=0
   shift
@@ -73,7 +62,6 @@ settled() {
   done
 }
 
-# pods <component selector>: the names of <component>'s pods.
 pods() { kubectl get pods -l "$1" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'; }
 
 seed() {
@@ -81,7 +69,6 @@ seed() {
   t0="$(date +%s)"
   mkdir -p "$LANCE_E2E_CREDENTIALS"
   chmod 0700 "$LANCE_E2E_CREDENTIALS"
-  # The live lanes' confidential sign-in client, read off the deployed Dex as scripts/e2e_live.sh reads it; never printed.
   (umask 077 && kubectl get cm "$RELEASE-dex" -o jsonpath='{.data.config\.yaml}' | sed -n 's/^ *secret: *//p' | head -1 >"$LANCE_E2E_CREDENTIALS/dex-secret")
   [ -s "$LANCE_E2E_CREDENTIALS/dex-secret" ] || { echo "!! the Dex fixture declares no client secret" >&2; return 1; }
   forward 12333 "svc/$RELEASE-catalog"
@@ -99,7 +86,7 @@ backup() {
   t0="$(date +%s)"
   scripts/estate_backup.sh backup "$BACKUP"
   echo "==> backed up in $(since "$t0") s"
-  # Every step of the script runs only inside the window, its probe's too.
+  # estate_backup.sh runs only inside the window.
   overwritten
   window false
 }
@@ -113,10 +100,8 @@ after() {
   echo "==> wrote after the backup in $(since "$t0") s"
 }
 
-# overwritten: a restore over a store that kept its buckets reverts an object rewritten after the backup with the same
-# size, and its tags: a bucket of its own on the live store, inside the backup's window and after its credential wait,
-# backed up with `k` = aaaa tagged t=1, then `k` rewritten as bbbb untagged. The restore refuses the bucket while it holds anything, and with RESTORE_REPLACE=1 reads back aaaa
-# tagged t=1. The bucket is removed after, so the estate's audits never see it.
+# overwritten: a restore refuses a bucket that holds anything, and with RESTORE_REPLACE=1 reverts an object rewritten
+# since the backup at the same size, its tags too. It uses a bucket of its own and removes it after.
 overwritten() {
   local probe=restore-probe dir="$WORK/probe" store=(scripts/estate_backup.sh store)
   printf aaaa >"$WORK/probe-a"
@@ -155,8 +140,7 @@ destroy() {
   kubectl wait --for=condition=Complete job -l app.kubernetes.io/component=postgres-provision --timeout=600s
   local tables buckets bucket objects=0 held
   tables="$(kubectl exec "$RELEASE-postgres-0" -- psql --username lance --dbname catalog -Atc "SELECT count(*) FROM pg_tables WHERE schemaname = 'rask'")"
-  # A bucket the running estate makes again on the new store before the restore (it names it here) is empty: what the
-  # restore must find is a store that holds no object.
+  # The running estate may have made a bucket again on the new store, so objects are counted, not buckets.
   buckets="$(scripts/estate_backup.sh buckets)"
   for bucket in $buckets; do
     # shellcheck disable=SC2016 # a JMESPath literal, read by aws and not by the shell
@@ -189,8 +173,6 @@ verify() {
   stop_forwards
   audit_line "$MAINTENANCE_COMPONENT" "$(cat "$WORK/restored-at")" "$WORK/audit-after.log"
   "${CLIENT[@]}" audits --before "$WORK/audit-before.log" --after "$WORK/audit-after.log"
-  # Every pod the window's close started, from its start: the catalog's boot on the restored stores, and each
-  # maintenance pass since.
   # shellcheck disable=SC2046 # one pod name per word
   held_errors "$(cat "$WORK/rolled-at")" $(pods "$CATALOG_COMPONENT") $(pods "$MAINTENANCE_COMPONENT")
   echo "==> no restored pod logged an error"

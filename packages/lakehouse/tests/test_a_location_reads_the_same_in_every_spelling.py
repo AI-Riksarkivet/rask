@@ -1,7 +1,6 @@
 """Every spelling of one location decodes to one path, and a segment that names no place makes the location name none.
 
-The catalog records a location percent-encoded and the store lists it decoded, and a manifest states it with a leading
-slash where the caller holds the store's scheme, so a base-reference verdict compares :func:`decoded_path` only.
+The catalog records a location percent-encoded, the store lists it decoded, and a manifest states it with a leading slash.
 """
 
 from urllib.parse import quote

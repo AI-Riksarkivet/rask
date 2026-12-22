@@ -1,22 +1,8 @@
-"""The insert and merge_insert doors refuse a body that is not a valid Arrow IPC stream, on both arms.
+"""An Arrow body whose buffers do not match what it declares is refused, on main and on a branch, with nothing written.
 
-A body's framing can parse while its buffers lie: offsets past the values buffer, offsets that
-decrease, string values that are not UTF-8. Decoded by pyarrow and handed to Lance in-process — the
-branch arm of both doors — the first is written as bytes from outside the request (measured on
-pylance 12.0.0: `?branch=work` answered 200 and the branch held a 65,531-byte value from a 2-row,
-10-byte body). Main hands the bytes to the native backend, whose reader refuses the same body as a 500.
-
-Other bodies make the reader raise a class of its own — an unknown dictionary id (KeyError), a
-compressed buffer declaring 2**50 bytes (MemoryError; the decoder refuses it as too large before the
-reader allocates), a 4-bit integer (NotImplementedError) — and
-reading any body runs each registered extension type's deserializer on the caller's metadata, which
-raises what that library raises: `import lance` registers `lance.blob.v2`, whose deserializer raises
-TypeError for a storage type it refuses. Lance refuses metadata that is not UTF-8 with an untyped
-ValueError on write (pylance 12.0.0).
-
-So both doors decode through `tables.writes.read_arrow_body`, over the fleet's one validating decoder in
-`lakehouse.arrow_ipc`, and every such body answers 400 code 13 with nothing written. Driven
-over HTTP against a real `dir` backend.
+Such a body can parse. Offsets that point past its values would store memory from outside the request in the table
+(pylance 12). Others make the reader, or the reader of an extension type, raise errors of its own, which must still
+answer 400.
 """
 
 import struct
@@ -43,7 +29,7 @@ def _table(ids: list[int], blobs: list[bytes], texts: list[str]) -> pa.Table:
 
 
 def _tampered(good: bytes, bad: bytes) -> bytes:
-    """Two new rows whose stream still frames and reads after `good` is overwritten with `bad`."""
+    """Two new rows with the bytes `good` replaced by `bad`. The stream still parses."""
     body = encode_arrow_stream(_table([10, 11], [b"hello", b"world"], ["qq", "zz"]))
     assert body.count(good) == 1, "the bytes to tamper with are not unique in the stream"
     return body.replace(good, bad)
@@ -57,14 +43,14 @@ def _messages(body: bytes) -> list[bytes]:
 
 
 def _a_dictionary_batch_whose_id_names_no_field() -> bytes:
-    """A one-dictionary schema followed by the dictionary batch another stream wrote for its id 1."""
+    """A schema with one dictionary, followed by a dictionary batch from another stream for id 1."""
     one = _messages(encode_arrow_stream(pa.table({"id": pa.array([10], pa.int64()), "d": pa.array(["cat"]).dictionary_encode()})))
     two = _messages(encode_arrow_stream(pa.table({"a": pa.array(["cat"]).dictionary_encode(), "b": pa.array(["dog"]).dictionary_encode()})))
     return b"".join([one[0], two[2], *one[1:], _END_OF_STREAM])
 
 
 def _a_compressed_text_declaring(declared: int, codec: str) -> bytes:
-    """The `s` values buffer's 8-byte uncompressed-length prefix rewritten, so the reader allocates `declared`."""
+    """A compressed `s` column that claims to be `declared` bytes long, which the reader would allocate."""
     table = pa.table({"id": pa.array([10], pa.int64()), "s": ["x" * 1003]})
     sink = pa.BufferOutputStream()
     with ipc.new_stream(sink, table.schema, options=ipc.IpcWriteOptions(compression=codec)) as writer:
@@ -128,29 +114,12 @@ def test_a_write_body_that_is_not_a_valid_arrow_stream_is_refused_and_writes_not
     assert _rows_on(real_ns_client, branch) == 3, "a refused write must write no rows"
 
 
-@pytest.mark.parametrize("branch", ["work"], ids=["branch"])
-@pytest.mark.parametrize("door", ["merge_insert?on=id&when_not_matched_insert_all=true"], ids=["merge_insert"])
-def test_a_valid_body_still_writes(real_ns_client: TestClient, door: str, branch: str | None) -> None:
-    """The positive half: the same two rows, untampered, land on the ref the request names."""
-    _seeded(real_ns_client, branch)
-    separator = "&" if "?" in door else "?"
-    query = f"{separator}branch={branch}" if branch else ""
-
-    written = real_ns_client.post(
-        f"/v1/table/{TABLE}/{door}{query}", content=encode_arrow_stream(_table([10, 11], [b"hello", b"world"], ["qq", "zz"])), headers=ARROW_STREAM
-    )
-
-    assert written.status_code == 200, written.text
-    assert _rows_on(real_ns_client, branch) == 5
-
-
-#: IPC promises 8-byte alignment; decimal128 after an int8 column lands at 8 mod 16 (pyarrow 25.0.0).
+#: Arrow IPC aligns to 8 bytes only, so a decimal128 after an int8 column misses the 16 it needs.
 _DECIMAL_AFTER_INT8 = pa.table({"a": pa.array([1, 2, 3], pa.int8()), "d": pa.array([Decimal("1.5"), None, Decimal("2.25")], pa.decimal128(10, 2))})
 
 
 def test_a_valid_body_that_ipc_leaves_unaligned_for_lance_writes_on_every_arm(real_ns_client: TestClient) -> None:
-    """Create and the branch arms write the decoded table in-process, where pylance panics on a buffer
-    below its type's alignment (pylance 12.0.0); main hands the bytes to the native reader."""
+    """pylance 12 panics on a buffer that is not aligned for its type, so the catalog must align it first."""
     body = encode_arrow_stream(_DECIMAL_AFTER_INT8)
     assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
 

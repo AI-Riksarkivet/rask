@@ -1,26 +1,8 @@
-"""[[LH-319]] Maintenance finds a registered table's bytes where pylance keeps them, under whatever spelling the catalog records.
+"""Maintenance and the catalog find a registered table's files when its location is spelled with percent escapes.
 
-A table the catalog makes lives under the uuid it mints ([[LH-520]]), which needs no spelling. A table registered at a
-location keeps its registrar's spelling, and the catalog records that location as the URL ``describe_table`` answers,
-which percent-encodes it (``spelled/r%C3%A4ksm%C3%B6rg%C3%A5s`` for ``spelled/räksmörgås``, ``spelled/sp%20ace`` for
-``spelled/sp ace``). A trash record keeps that spelling, and a manifest that declares the table as a base names it so.
-Measured on pylance 13.0.0, ``dir`` backend, over moto: the table's versions, data, refs and branches land under the key
-that URL decodes to (``spelled/räksmörgås/``). Read as the one key prefix it spells, the location names nothing at all.
-
-One estate on moto: each dataset is written beside the catalog, then registered, branched and recoverably dropped through
-its doors. Its readers here, each one claim:
-
-- the undrop doors re-attach a recoverably dropped table at the key its recorded location decodes to, where its bytes are,
-  so its reads answer after the table undrop and after the namespace undrop of the cascade that dropped it ([[LH-517]]);
-- the purge reclaims the trash record that drop wrote, stamped long expired, under a clean drift report, and only the
-  table that record's uuid names: a table created since under the same name is another uuid and keeps its bytes
-  ([[LH-525]]). The table's own
-  branch goes with it: the branch declares the table's root as its base, and a delete takes the branch along, so it
-  protects nothing from the purge. What the drop kept for an undrop, its maintenance policy and its base record, ends with
-  the bytes ([[LH-215]], [[LH-279]]);
-- the tombstone sweep's probe counts every object the record still names ([[LH-061]]): a record is cleared only where that
-  count is zero;
-- the compaction gate's dataset-root probe finds the dataset a base declared in the catalog's spelling names.
+The catalog records the location as a URL, `spelled/r%C3%A4ksm%C3%B6rg%C3%A5s`, and Lance keeps the files under the
+decoded key, `spelled/räksmörgås/`. Used as a key as it stands, the recorded location holds nothing, and a table would
+look empty.
 """
 
 import asyncio
@@ -55,12 +37,12 @@ from tests.postgres_server import PostgresDatabase
 
 _ROWS = pa.table({"id": pa.array([1, 2, 3], pa.int64())})
 
-#: A name the catalog answers percent-encoded as UTF-8, and one it answers with an encoded space.
+#: One name with letters outside ASCII and one with a space. The catalog escapes both.
 _NAMES = [pytest.param("räksmörgås", id="non-ascii"), pytest.param("sp ace", id="a-space")]
 
 
 class _Estate:
-    """The catalog on a fresh bucket that is both its namespace root and its control root, as the shipped chart roots them."""
+    """The catalog on a bucket of its own, which holds the tables and the catalog's own files, as when deployed."""
 
     def __init__(self, url: str, client: TestClient, bucket: str, database_url: str) -> None:
         self.database_url = database_url
@@ -70,7 +52,7 @@ class _Estate:
         self.root = f"s3://{bucket}"
         self.key = lance_storage_options(url, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
         self.s3: S3Client = boto3.client("s3", endpoint_url=url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
-        #: The uuid each table's maintenance policy is kept under, as the policy door answered it (ADR 0173 §8).
+        #: The uuid each table's maintenance policy is kept under.
         self.policy_uuids: dict[str, str] = {}
         assert client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
 
@@ -80,20 +62,20 @@ class _Estate:
         return answer.text
 
     def made(self, table: str) -> None:
-        """``table`` created through the create door, at the uuid-named location the catalog chooses."""
+        """Create `table` at a location the catalog chooses."""
         path = f"/v1/table/{quote(table, safe='$')}/create"
         answer = self.client.post(path, content=encode_arrow_stream(_ROWS), headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE})
         assert answer.status_code == 200, f"create {table!r}: {answer.text}"
 
     def reads(self, table: str) -> tuple[int, int]:
-        """What ``count_rows`` and ``query`` answer for ``table``."""
+        """What a row count and a query answer for `table`."""
         counted = int(self.door(table, "count_rows"))
         queried = self.client.post(f"/v1/table/{quote(table, safe='$')}/query", json={"k": 10, "vector": {}})
         assert queried.status_code == 200, f"query {table!r}: {queried.text}"
         return counted, ipc.open_file(pa.BufferReader(queried.content)).read_all().num_rows
 
     def registered(self, table: str, name: str) -> str:
-        """A dataset written at the key ``spelled/<name>``, registered as ``table`` by that raw name; the location described."""
+        """Write a dataset at the key `spelled/<name>` and register it as `table`. Returns the location the catalog gives."""
         lance.write_dataset(
             _ROWS, f"{self.root}/spelled/{quote(name)}", storage_options=self.key.in_clear(), data_storage_version="2.2", enable_stable_row_ids=True
         )
@@ -101,13 +83,12 @@ class _Estate:
         return str(json.loads(self.door(table, "describe"))["location"])
 
     def objects(self) -> dict[str, int]:
-        """Every table object in the bucket and its size: everything outside the catalog's own ``_`` and ``__`` prefixes."""
+        """The tables' files in the bucket, with their sizes. The catalog's own files start with `_` and are left out."""
         listed = [entry for page in self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket) for entry in page.get("Contents", [])]
         return {str(entry["Key"]): int(entry["Size"]) for entry in listed if not str(entry["Key"]).startswith("_")}
 
     def dropped_with_a_branch(self, table: str, name: str) -> dict[str, int]:
-        """``table`` registered, branched, given a maintenance policy and recoverably dropped through the doors; every object
-        it holds, all under one key."""
+        """Register `table`, give it a branch and a maintenance policy, and drop it into the trash. Returns its files."""
         self.registered(table, name)
         self.door(table, "branches/create", name="work")
         answer = self.client.post(f"/management/v1/table/{quote(table, safe='$')}/policy/set", json={"retention_days": 1})
@@ -120,19 +101,19 @@ class _Estate:
         return held
 
     def recorded(self, table: str) -> dict[str, Any]:
-        """The row the drop of ``table`` left."""
+        """The trash record of `table`."""
         dropped = [row for row in seeding.trashed(self.database_url) if row["dropped_as"] == table]
         assert len(dropped) == 1, f"precondition: the drop of {table!r} left one row: {dropped}"
         return dropped[0]
 
     def recorded_location(self, table: str) -> str:
-        """The location the drop's row holds, as the catalog recorded it."""
+        """The location in the trash record of `table`, as the catalog spells it."""
         return str(self.recorded(table)["location"])
 
 
 @pytest.fixture
 def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> Iterator[_Estate]:
-    bucket = f"lh319-{uuid.uuid4().hex[:10]}"
+    bucket = f"spelled-{uuid.uuid4().hex[:10]}"
     boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1").create_bucket(Bucket=bucket)
     for name, value in {
         "LANCE_REST_IMPL": "dir",
@@ -174,6 +155,21 @@ def test_a_dropped_table_answers_its_reads_after_its_undrop(estate: _Estate, mad
     assert estate.reads(table) == (3, 3)
 
 
+def test_a_commit_deletes_the_manifest_it_was_judged_by_where_the_store_keeps_it(estate: _Estate) -> None:
+    table = "lance_catalog$db$räksmörgås"
+    estate.registered(table, "räksmörgås")
+
+    merged = estate.client.post(
+        f"/v1/table/{quote(table, safe='$')}/merge_insert?on=id&when_not_matched_insert_all=true",
+        content=encode_arrow_stream(pa.table({"id": pa.array([4], pa.int64())})),
+        headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE},
+    )
+
+    assert merged.status_code == 200, merged.text
+    manifests = [key for key in estate.objects() if key.startswith("spelled/räksmörgås/_versions/")]
+    assert len(manifests) == 2, f"one manifest a version, and none left detached: {sorted(manifests)}"
+
+
 @pytest.mark.parametrize("name", _NAMES)
 def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_location(
     estate: _Estate, catalog_database: PostgresDatabase, maintenance_database: Database, name: str
@@ -185,12 +181,12 @@ def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_locati
     policy_uuid = estate.policy_uuids[table]
     policy = seeding.read_policy(catalog_database.url, "table", policy_uuid)
     assert policy is not None, "precondition: the drop kept the policy for an undrop"
-    # The cadence stamp a pass took while the table stood ([[LH-562]]).
+    # The time of the last maintenance pass, from before the drop.
     seeding.put_cadence_stamp(catalog_database.url, policy, table_uuid=policy_uuid, uri=location, at=datetime.now(UTC))
     now = datetime.now(UTC)
     aged, released = now - timedelta(days=29), now - timedelta(days=28)
     seeding.put_trash(catalog_database.url, str(dropped["object_uuid"]), name=table, dropped_at=aged - timedelta(days=7), deadline=aged, released_at=released)
-    # A table created since under the dropped table's name, which the purge of the dropped one must leave as it is.
+    # A new table under the dropped one's name, which the purge must leave alone.
     estate.made(table)
     standing = {key: size for key, size in estate.objects().items() if not key.startswith("spelled/")}
     assert standing, "precondition: the table created since holds bytes"
@@ -216,7 +212,7 @@ def test_an_expired_record_reclaims_its_table_under_every_spelling_of_its_locati
 
     assert out.refused == [], out.refused
     assert [(purged.id, purged.bytes_deleted, purged.files_deleted) for purged in out.purged] == [(table, sum(held.values()), len(held))]
-    # The purge deletes by key under the session vended for this record, so it writes no marker beside the table.
+    # The purge deletes by key, so it leaves no directory marker beside the table.
     assert [key for key in estate.objects() if key.startswith(f"spelled/{name}/")] == [], "the purge left bytes of the table it reclaimed"
     assert [row for row in seeding.trashed(catalog_database.url) if row["dropped_as"] == table] == [], "the row outlived its purge"
     assert estate.reads(table) == (3, 3), "the purge reached the table created since under the name"

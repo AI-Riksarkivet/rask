@@ -1,28 +1,9 @@
-"""The ESO manifests name an API version the operator still serves.
-
-MEASURED, not guessed. `external-secrets` 0.20.x serves `external-secrets.io/v1` and marks `v1beta1`
-`served: false`, so the chart's manifests were REJECTED by the cluster outright:
-
-    no matches for kind "ExternalSecret" in version "external-secrets.io/v1beta1"
-
-That is the estate's SANCTIONED secret-distribution path — the one thing that gets a credential to a
-pod that does not log in to the store itself. While ESO was an
-opt-in nothing exercised, the break stayed invisible until an operator turned it on in production — the
-worst possible moment to discover that secrets have no transport. It is a prerequisite now ([[XC-004]]).
-
-The gate is a STRING check on the rendered manifests rather than a live API probe, deliberately: it
-has to fail in CI, where no cluster exists. `v1beta1` is asserted absent by name because that is the
-specific version this estate shipped and the one a copy-paste from old docs reintroduces.
-"""
-
-import pathlib
+"""The External Secrets manifests name an API version the operator serves; a cluster refuses any other."""
 
 from tests.chart.chart_render import render
 
 
-REPO = pathlib.Path(__file__).resolve().parents[2]
-
-#: The version external-secrets serves today. `v1beta1` was removed from the served set in 0.17+.
+#: The operator still defines `v1beta1`, which older documentation shows, and does not serve it.
 SERVED = "external-secrets.io/v1"
 
 

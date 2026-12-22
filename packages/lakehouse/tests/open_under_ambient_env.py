@@ -1,8 +1,7 @@
-"""Open a Lance dataset on S3 through `lance_storage_options` and exit; run as a fresh process by the ambient-environment test.
+"""Open a Lance dataset on S3 through `lance_storage_options` and exit; a test runs this under the `AWS_*` environment it sets.
 
-argv: the endpoint the options name, the bucket to open, the access key, its secret and the region. Whatever ``AWS_*``
-environment the parent set is this process's ambient one. The open fails (the listener answers 403); where its requests
-went is what the parent reads.
+argv: the endpoint the options name, the bucket to open, the access key, its secret and the region. The open fails (the
+listener answers 403); where its requests went is what the test reads.
 """
 
 import sys

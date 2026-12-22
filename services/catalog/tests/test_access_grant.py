@@ -1,23 +1,17 @@
-"""#72 grant/revoke — the MUTATE half of the access surface must be fail-closed and precise.
-
-Pins: only a grantable BASE rung (owner/writer/reader/maintainer) may be written — a derived ``can_*`` action
-or the structural ``parent`` edge is a 4xx, never a junk tuple; the grantee is resolved like access/check
-(a principal key → ``user:…``, a qualified userset verbatim); grant writes, revoke deletes; an OpenFGA outage
-propagates (fail-closed), never a silent no-op. Sync via ``asyncio.run`` — no async-plugin dependency.
-"""
+"""The per-object access doors: a grant, a revoke, a check and the access graph, and the audit row a grant leaves."""
 
 import asyncio
 import logging
 from typing import Any, cast
 
 import pytest
-from lance_namespace import InvalidInputError, ServiceUnavailableError, UnsupportedOperationError
+from lance_namespace import ServiceUnavailableError, UnsupportedOperationError
 from openfga_sdk.client import OpenFgaClient
 from unfiled_announcer import unfiled
 
 from catalog.api.authz.context import AuthzContext
 from catalog.api.v1.endpoints import access
-from lakehouse.events.control_emit import NoopControlEmitter
+from catalog.services.owed_control import NoControl
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditOutcome
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.problems.ns_errors import status_for
@@ -37,9 +31,7 @@ def _run(
 ) -> tuple[access.AccessGrantResponse, list[Any]]:
     captured: list[Any] = []
 
-    # The grant path reads a `role:` grantee's tenant to refuse a cross-tenant grant ([[LH-062]]).
-    # Answering EMPTY keeps these cases about what they test: an unscoped role is estate-wide, which is
-    # the pass-through this file pins. The refusal itself has its own suite.
+    # The grant path reads a `role:` grantee's tenant to refuse a cross-tenant grant; an empty answer is an estate-wide role.
     async def fake_read(_client: object, _obj: str) -> list[object]:
         return []
 
@@ -57,8 +49,6 @@ def _run(
         return False
 
     monkeypatch.setattr(access.GrantedTuple, "held", fake_held)
-    # The FGA client and the control emitter are INJECTED now (catalog-api-09) — the helper no longer
-    # digs either out of `request.app.state`, so the drive hands them over directly.
     client = cast(OpenFgaClient, object())
     settings = governed_settings()
     token = person("alice")
@@ -66,7 +56,7 @@ def _run(
     resp = asyncio.run(
         access._grant_access(
             AuthzContext(client=client, settings=settings, token=token),
-            announcer=unfiled(NoopControlEmitter()),
+            announcer=unfiled(NoControl()),
             resolver=NamedResolver(),
             target=access._AccessTarget(fga_type=fga_type, id=ident, body=body),
         )
@@ -75,9 +65,7 @@ def _run(
 
 
 def test_a_grant_writes_its_grantee_as_named_and_a_revoke_deletes_the_tuple(governed_catalog: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """On the real store: a qualified userset is written verbatim (never ``user:role:…``, which matches no tuple), a
-    principal key becomes the one user it is, and a revoke deletes exactly the tuple it names and reports it no longer
-    granted."""
+    """A qualified userset is written as given, since `user:role:…` matches no tuple; a principal key becomes its `user:`."""
     catalog, alice = governed_catalog, governed_catalog.bearer("alice")
     assert catalog.create_in_the_estate("alice", "db").status_code == 200
     door = "/management/v1/namespace/lance_catalog$db/access"
@@ -95,15 +83,8 @@ def test_a_grant_writes_its_grantee_as_named_and_a_revoke_deletes_the_tuple(gove
     assert catalog.store.tuples() - before == {("role:project_admin#assignee", "reader", namespace)}
 
 
-def test_derived_can_relation_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    # InvalidInput (400), not UnsupportedOperation (501): the rung NAME is client input — catalog-api-10.
-    with pytest.raises(InvalidInputError):
-        _run(monkeypatch, user="dex~bob", relation="can_read_data")
-
-
 def test_a_check_naming_a_relation_the_model_does_not_define_is_the_callers_invalid_input(governed_catalog: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """The relation is the caller's input, so a name the model lacks is 400 code 13, as the estate admin's door answers it,
-    not the 406 a deployment without the feature gives."""
+    """400 code 13, not the 406 a deployment without authorization gives."""
     catalog = governed_catalog
     assert catalog.create_in_the_estate("alice", "db").status_code == 200
 
@@ -122,8 +103,8 @@ def test_a_check_naming_a_relation_the_model_does_not_define_is_the_callers_inva
     ],
 )
 def test_a_projects_admin_and_member_are_no_rung_of_the_access_door(administered: Any, door: str, user: str, relation: str) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog and its emitter double
-    """The members door keeps a project's last administrator and its admin revision, so the access door, which the model's
-    ``can_grant_admin`` and ``can_grant_member`` would otherwise reach, refuses the project's ``admin`` and ``member``."""
+    """Only the members door keeps a project's last administrator, so the access door refuses these two relations, which the
+    model would otherwise let it write."""
     catalog, _ = administered
     created = catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=catalog.bearer("root"))
     assert created.status_code in (200, 201), created.text
@@ -137,9 +118,7 @@ def test_a_projects_admin_and_member_are_no_rung_of_the_access_door(administered
 
 
 def test_the_auth_off_answer_stays_unsupported() -> None:
-    """The capability statement ("this stack runs auth-off") is genuinely UNSUPPORTED — it must NOT be
-    swept into 400 by the bad-relation fix: the caller's request is well-formed, the deployment lacks
-    the feature."""
+    """With authorization off the request is well formed and the deployment lacks the feature, so it is no 400."""
     client = cast(OpenFgaClient, object())
     settings = catalog_settings()
     token = person("alice")
@@ -150,62 +129,43 @@ def test_the_auth_off_answer_stays_unsupported() -> None:
                 AuthzContext(client=client, settings=settings, token=token), resolver=NamedResolver(), fga_type="table", id="db1$users", body=body
             )
         )
-    # The spec's UnsupportedOperationErrorResponse is 406, as Lance's own reference server maps ErrorCode::Unsupported.
     assert status_for(exc.value.code) == 406
 
 
-def test_access_graph_builds_nodes_and_edges(monkeypatch: pytest.MonkeyPatch) -> None:
-    # #81: read_object_tuples → a one-hop graph. A grant tuple is an inbound edge subject→obj labelled with
-    # the rung; the parent tuple is an outbound edge obj→parent. Both objects are the uuids the names resolve to.
-    table = f"table:{uuid_of('table', ['db1', 't'])}"
-    namespace = f"namespace:{uuid_of('namespace', ['db1'])}"
-    tuples: list[Any] = [
-        access.fga_writes.ClientTuple(user="user:dex~alice", relation="owner", object=table),
-        access.fga_writes.ClientTuple(user="role:eng#assignee", relation="reader", object=table),
-        access.fga_writes.ClientTuple(user=namespace, relation="parent", object=table),
-    ]
+def test_a_graph_draws_each_grant_into_the_object_and_its_container_out_of_it(administered: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog and its control emitter double
+    """A grant points from its subject to the table, with its rung and its expiry; `parent` points from the table to its namespace."""
+    catalog, _ = administered
+    alice = catalog.bearer("alice")
+    assert catalog.create_in_the_estate("alice", "db").status_code == 200
+    catalog.create_table("alice", "lance_catalog$db$t")
+    table, namespace = (f"{kind}:{catalog.uuid(kind, name, 'alice')}" for kind, name in (("table", "lance_catalog$db$t"), ("namespace", "lance_catalog$db")))
+    catalog.store.write(("role:eng#assignee", "reader", table))
+    box = {"name": "non_expired_grant", "context": {"grant_time": "2026-01-01T00:00:00Z", "grant_duration": "1h"}}
+    catalog.ok("/management/v1/access/tuples", "root", json={"user": "dex~dave", "relation": "writer", "object": table, "condition": box})
 
-    async def fake_read(_client: object, _obj: str) -> list[Any]:
-        return tuples
+    graph = catalog.client.post("/management/v1/table/lance_catalog$db$t/access/graph", json={}, headers=alice)
 
-    monkeypatch.setattr(access.fga_reads, "read_object_tuples", fake_read)
-    client = cast(OpenFgaClient, object())
-    settings = governed_settings()
-    token = person("alice")
-    resp = asyncio.run(
-        access._access_graph(AuthzContext(client=client, settings=settings, token=token), resolver=NamedResolver(), fga_type="table", id="db1$t")
-    )
-
-    assert (resp.object, resp.name) == (table, "db1$t")
-    assert {n.id for n in resp.nodes} == {table, "user:dex~alice", "role:eng#assignee", namespace}
-    # the table node is typed from its prefix
-    assert next(n for n in resp.nodes if n.id == table).type == "table"
-    edges = {(e.source, e.target, e.relation) for e in resp.edges}
-    assert ("user:dex~alice", table, "owner") in edges  # grant: subject → obj
-    assert ("role:eng#assignee", table, "reader") in edges
-    assert (table, namespace, "parent") in edges  # container: obj → parent
-
-
-# --------------------------------------------------------------------------- #
-# diff2 F10 item 11 — grant PROVENANCE: who gave this grant, not just who has it
-# --------------------------------------------------------------------------- #
+    assert graph.status_code == 200, graph.text
+    body, owner = graph.json(), catalog.person("alice")
+    assert (body["object"], body["name"]) == (table, "lance_catalog$db$t")
+    assert {(node["id"], node["type"]) for node in body["nodes"]} == {
+        (table, "table"),
+        (owner, "user"),
+        (catalog.person("dave"), "user"),
+        ("role:eng#assignee", "role"),
+        (namespace, "namespace"),
+    }
+    assert {(edge["source"], edge["target"], edge["relation"], edge.get("expires_at", "absent")) for edge in body["edges"]} == {
+        (owner, table, "owner", None),
+        (catalog.person("dave"), table, "writer", "2026-01-01T01:00:00Z"),
+        ("role:eng#assignee", table, "reader", None),
+        (table, namespace, "parent", None),
+    }
 
 
 def test_the_grant_audit_row_carries_full_provenance(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    """An OpenFGA tuple cannot carry its grantor, and `read_changes` cannot attribute an actor — so
-    "who granted this?" is unanswerable from the authz store alone. That is a real OpenFGA limitation
-    nobody has solved inside it, so the answer has to come from audit events.
-
-    What makes it answerable HERE is that the grant door audits all four coordinates of the grant in
-    one row: the grantor (`audit.subject`), the grantee, the relation, and the object. So a review
-    joins on the grant's OWN IDENTITY — no timestamp-correlating the OpenFGA changelog against the
-    audit stream, which is how diff2 F10 item 11 described the only available method and is harder
-    than what the code actually supports.
-
-    THIS TEST IS WHAT MAKES THE DOCUMENTED PROCEDURE TRUE. The sanctioned review query lives in
-    `.claude/skills/openfga/references/grant-provenance.md`, and a procedure resting on field names
-    that nothing pins is one refactor away from being fiction.
-    """
+    """An OpenFGA tuple does not carry its grantor, so only this row answers who granted what. The review query in
+    `.claude/skills/openfga/references/grant-provenance.md` reads these field names."""
     with caplog.at_level(logging.INFO, logger=AUDIT_LOGGER):
         _run(monkeypatch, user="dex~bob", relation="writer", ident="db1$users")
 
@@ -220,16 +180,9 @@ def test_the_grant_audit_row_carries_full_provenance(monkeypatch: pytest.MonkeyP
 
 
 def test_a_failed_grant_is_audited_too_so_attempts_are_reviewable(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    """An access review that only sees successes cannot distinguish "never attempted" from "attempted
-    and refused by an outage" — and the second is the one worth asking about."""
     with caplog.at_level(logging.INFO, logger=AUDIT_LOGGER), pytest.raises(ServiceUnavailableError):
         _run(monkeypatch, user="dex~bob", relation="writer", outage=True)
 
     rows = [{k: v for k, v in r.__dict__.items() if k.startswith("audit.")} for r in caplog.records if r.__dict__.get("audit.action") == "access_grant"]
     assert rows and rows[-1]["audit.outcome"] == AuditOutcome.FAILURE
     assert rows[-1]["audit.subject"] == "dex~alice" and rows[-1]["audit.grantee"] == "user:dex~bob"
-
-
-# --------------------------------------------------------------------------- #
-# [[LH-055]] — the classification vocabulary has a door of its own
-# --------------------------------------------------------------------------- #

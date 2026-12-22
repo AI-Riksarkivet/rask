@@ -1,20 +1,4 @@
-"""An Overwrite of an existing table is a new version of the same table ([[LH-242]]).
-
-Two doors take an Overwrite mode, and both replace every row at the tip: `create?mode=Overwrite`
-(spec.yaml `CreateTableRequest.mode`) and `insert?mode=overwrite` (`InsertIntoTableRequest.mode`).
-Measured before the fix: the lineage event called the first a `create_table` and the second an `insert`, neither
-carrying the standard `OVERWRITE` lifecycle state.
-
-The table's earlier versions stay readable by time travel either way, so the catalog serves the
-Overwrite as a new version of the same table: its record says the table was overwritten, not created, and it keeps
-the uuid the catalog minted for it ([[LH-519]]). Protection guards the table's drop, not its rows (ADR 0221): a
-protected table takes an overwrite like any other write its grants admit.
-No table came into being, so neither door announces one on the control lane: the lineage `OVERWRITE` event is
-the overwrite's announcement, as Lance records it as one more version of the same dataset ([[LH-415]], ADR 0099).
-
-Driven through the real catalog app on a real `dir` namespace, with the lineage event captured on the
-wire: the real `BusEmitter` builds it and publishes it on the bus double.
-"""
+"""Overwriting a table, by a create or an insert, adds a version to the same table and announces no new one."""
 
 import lance
 import pyarrow as pa
@@ -31,7 +15,7 @@ from tests.control_emitter_double import ControlEmitterDouble
 
 
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
-TABLE = "lance_catalog$lh242$t"
+TABLE = "lance_catalog$replaced$t"
 #: The two doors, by the query that puts each in Overwrite mode.
 DOORS = {"create": "create?mode=overwrite", "insert": "insert?mode=overwrite"}
 
@@ -42,7 +26,7 @@ def _rows(*ids: int) -> pa.Table:
 
 @pytest.fixture
 def bus(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> BusDouble:
-    """The bus the catalog publishes on, which keeps every lineage event as a follower of the topic would receive it."""
+    """The bus the catalog publishes on, which keeps every event."""
     bus = BusDouble()
     state = app_of(real_ns_client).state
     publisher = OwedPublisher(bus, state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1")
@@ -53,8 +37,8 @@ def bus(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> BusDoubl
 
 @pytest.fixture
 def protected(real_ns_client: TestClient) -> str:
-    """`lh242$t` at version 1 with three rows, protected through the catalog's own door. Returns its location."""
-    assert real_ns_client.post("/v1/namespace/lance_catalog$lh242/create", json={}).status_code == 200
+    """The location of `replaced$t`, a protected table at version 1 with three rows."""
+    assert real_ns_client.post("/v1/namespace/lance_catalog$replaced/create", json={}).status_code == 200
     created = real_ns_client.post(f"/v1/table/{TABLE}/create?mode=create", content=encode_arrow_stream(_rows(1, 2, 3)), headers=ARROW)
     assert created.status_code == 200, created.text
     armed = real_ns_client.post(f"/management/v1/table/{TABLE}/protection", json={"protected": True})
@@ -64,8 +48,7 @@ def protected(real_ns_client: TestClient) -> str:
 
 @pytest.mark.parametrize("door", list(DOORS))
 def test_protection_guards_a_tables_drop_and_not_an_overwrite_of_its_rows(real_ns_client: TestClient, protected: str, door: str) -> None:
-    """Protection keeps the table, and an overwrite keeps it: one more version, every earlier one still read. What may
-    write its rows is its grants' and its data contract's to say."""
+    """An overwrite loses nothing, since every earlier version can still be read."""
     answer = real_ns_client.post(f"/v1/table/{TABLE}/{DOORS[door]}", content=encode_arrow_stream(_rows(9)), headers=ARROW)
     dropped = real_ns_client.post(f"/v1/table/{TABLE}/drop", json={})
 
@@ -112,7 +95,7 @@ def test_an_overwrite_is_recorded_as_an_overwrite_of_the_same_table(
 
 
 def test_an_overwrite_create_of_an_absent_table_is_announced_as_a_created_table(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert real_ns_client.post("/v1/namespace/lance_catalog$lh242/create", json={}).status_code == 200
+    assert real_ns_client.post("/v1/namespace/lance_catalog$replaced/create", json={}).status_code == 200
     control = ControlEmitterDouble()
     monkeypatch.setattr(app_of(real_ns_client).state, "control_emitter", control, raising=False)
 

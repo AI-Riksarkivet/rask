@@ -1,15 +1,8 @@
-"""Maintenance reads the estate's grants and has them repaired only through the catalog's doors ([[LH-061]], [[XC-084]]).
+"""Maintenance counts the estate's grants and has lost ones written back through two of the catalog's doors.
 
-Maintenance holds no OpenFGA credential: OpenFGA has no per-tuple access control, so a client that may write one tuple
-may write any, and one able to grant itself an owner or estate rung could lift a hold through the catalog's own doors.
-Its drift report reads the store's grant census at `GET /management/v1/grants/census`, which leaves out the objects the
-deployment keeps for itself (the estate root and the default warehouse, which no registry names), and its rebuild asks
-`POST /management/v1/grants/tenancy/rebuild`, which writes the edge a warehouse's own registry record names and nothing
-for a warehouse no record names. The revoke of a ghost's grants is driven end to end by
-`tests/integration/test_drift_repair_revokes_a_ghost_and_keeps_what_an_undrop_or_a_create_needs.py`.
-
-On a real OpenFGA, each caller a person holding the `reconciler` estate role as the catalog's declaration grants it to
-maintenance's ServiceAccount.
+It holds no OpenFGA credential of its own: whoever may write one tuple there may write any, and could make itself an
+owner. The caller here holds the `reconciler` role, as maintenance does. The estate root and the default warehouse are the
+deployment's own and stand in no registry, so the census leaves them out.
 """
 
 from typing import Any
@@ -26,6 +19,8 @@ def test_the_census_counts_each_objects_grants_and_leaves_out_the_deployments_ow
         (catalog.person("mx"), "reconciler", root),
         (catalog.person("alice"), "admin", "project:acme"),
         (catalog.person("alice"), "owner", "warehouse:lance_catalog"),
+        ("project:acme", "project", "warehouse:wh-a"),
+        (catalog.person("alice"), "owner", "warehouse:wh-edgeless"),
     )
 
     census = catalog.client.get("/management/v1/grants/census", headers=catalog.bearer("mx"))
@@ -39,6 +34,7 @@ def test_the_census_counts_each_objects_grants_and_leaves_out_the_deployments_ow
         False,
         False,
     ), counts
+    assert (counts["warehouse"], census.json()["tenanted_warehouses"]) == ({"wh-a": 1, "wh-edgeless": 1}, ["wh-a"])
 
 
 def test_the_tenancy_rebuild_writes_the_edge_a_warehouses_record_names_and_none_for_a_warehouse_no_record_names(

@@ -1,16 +1,6 @@
-"""A table's data contract: set, read and deleted at its own doors (ADR 0212).
+"""The endpoints that set, read and delete a table's data contract (ADR 0212).
 
-Each door is rask's own, so it mounts at ``/management/v1`` and inherits the three rungs `api/v1/router.py` gives every
-route. Addressed by name as every governed door is, and the contract is kept under the table's uuid, a row of the
-catalog's database (`catalog.services.contracts`):
-
-- ``…/contract/describe`` is a metadata read, and the router asks ``can_get_metadata``;
-- ``…/contract/set`` and ``…/contract/delete`` decide what the table's commits may do to its schema, and the router
-  asks ``can_set_contract``, the owner's act (`catalog.api.authz`). Each change is announced as an untargeted
-  control event.
-
-The contract is checked where every commit passes (`catalog.services.contracts`), and nowhere else: these doors hold no
-version, scan no row and run no timer.
+They only keep the contract, under the table's uuid. `catalog.services.contracts` holds each commit to it.
 """
 
 from functools import partial
@@ -34,8 +24,7 @@ from lakehouse.storage.options import StorageOptions
 
 
 class Held(BaseModel):
-    """The row holding a table's location, as a door read it on the transaction it holds; ``row`` is ``None`` when no row
-    holds it."""
+    """The row holding a table's location, read inside the caller's transaction; `None` when no row holds it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -56,12 +45,18 @@ def _answer(table: DoorTable, record: contracts.ContractRecord | None) -> Contra
 
 
 def _require_described(table: DoorTable, so: StorageOptions, contract: contracts.Contract, *, held: Held | None = None) -> None:
-    """Refuse a contract the table does not meet now, on main or on a branch: every later commit would be refused for a
-    state its writer did not make. ``held`` is the caller's reading, on the transaction it holds, of the row holding the
-    table's location.
+    """Refuse a contract the table does not meet now, on main or on a branch.
+
+    Every later commit would otherwise be refused for a state its writer did not make.
+
+    Args:
+        table: The table the contract is for.
+        so: The options its store is read with.
+        contract: The contract judged.
+        held: The row of the table's location, for a caller that holds a transaction open.
 
     Raises:
-        InvalidTableStateError: A ref's schema lacks a column the contract names, or holds it at another type or looser.
+        InvalidTableStateError: A schema lacks a column the contract names, or holds it at another type or looser.
     """
     opened = table.open_unchecked if held is None else partial(table.open_within_a_transaction, now=held.row)
     main = opened(so)
@@ -74,15 +69,17 @@ def _require_described(table: DoorTable, so: StorageOptions, contract: contracts
 
 
 def _held_and_described(table: DoorTable, so: StorageOptions, contract: contracts.Contract) -> None:
-    # The row is kept under the uuid the router authorized, so the door first asks that the name still holds it.
+    # The caller was authorized on the table's uuid, so the name must still hold that table.
     table.require_held()
     _require_described(table, so, contract)
 
 
 @management_router.post("/{id}/contract/describe")
-async def describe_table_contract(id: str, table: DoorTableDep) -> ContractResponse:
-    """The data contract the table holds, as the ODCS v3 document its owner set; ``contract`` is null for a table
-    holding none. Read at ``can_get_metadata``."""
+async def describe_table_contract(id: str, table: DoorTableDep) -> ContractResponse:  # noqa: ARG001
+    """The table's data contract, an ODCS v3 document; `contract` is null when it has none.
+
+    Requires `can_get_metadata`.
+    """
     await run_in_threadpool(table.require_held)
     return _answer(table, (await table.read_governance()).contract)
 
@@ -90,7 +87,7 @@ async def describe_table_contract(id: str, table: DoorTableDep) -> ContractRespo
 @management_router.post("/{id}/contract/set")
 async def set_table_contract(
     *,
-    id: str,
+    id: str,  # noqa: ARG001
     document: Annotated[dict[str, Any], Body()],
     table: DoorTableDep,
     database: DatabaseDep,
@@ -98,23 +95,23 @@ async def set_table_contract(
     token: CurrentToken,
     control: ControlEmitterDep,
 ) -> ContractResponse:
-    """Set the table's data contract: an ODCS v3 document naming the columns its consumers rely on. Asked at
-    ``can_set_contract``, the table owner's.
+    """Set the table's data contract: an ODCS v3 document naming the columns its consumers rely on.
 
-    The document is read strictly: a quality or service-level rule is refused 406, since the catalog checks a
-    contract's schema on every commit and nothing else. The table must meet the contract now, and a contract that takes
-    back what the standing one promises carries a higher major version. From then on a commit that drops, renames,
-    retypes or loosens a contracted column is refused 409 (code 19), through every door and from a stock client alike.
+    Requires `can_set_contract`, which the table's owner and modifiers hold. From then on, any commit that drops, renames,
+    retypes or loosens a contracted column is refused with 409 (code 19).
 
-    The set is one transaction: it reads the contract the table holds, writes the new one over it while it is still the
-    one read (two sets at once: the second is answered 409, code 14, to set again), and reads the table again before it
-    commits, so a refusal leaves the contract exactly as it was.
+    A quality or service-level rule is refused with 406, because the catalog checks only the schema. The table must
+    meet the contract now, on every branch, or it is refused with 409 (code 19). A changed contract must carry a higher
+    version than the current one, and a higher major version when it takes back what the current one promises, or it is
+    refused with 400. Of two sets at once the second is refused with 409 (code 14) and can be sent again. A refusal
+    leaves the current contract as it was. Setting the contract the table already has changes nothing and is not
+    announced.
     """
     contract = contracts.parsed(document)
     await run_in_threadpool(_held_and_described, table, so, contract)
     uuid = table.resolved.require_uuid()
-    # Named before the transaction opens, since naming reads the store; owed in the set's transaction, so the contract
-    # and its announcement commit together or not at all.
+    # Named before the transaction opens, since naming reads the store. It is owed inside, so that the contract and its
+    # announcement commit together.
     event = await control.named(
         CatalogControlEvent(
             action="table_contract_set",
@@ -126,15 +123,15 @@ async def set_table_contract(
         )
     )
     async with database.writing() as session:
-        owed = await control.owe(session, event)
         seen = await contracts.held(session, uuid)
+        if seen is not None and seen.document == document:
+            return _answer(table, seen)
+        owed = await control.owe(session, event)
         record = await contracts.keep(session, uuid, contract=contract, document=document, actor=actor_of(token), seen=seen)
-        # Read again with the row written and held, so a commit that landed since the first read is seen: a refusal rolls
-        # the set back with nothing written. A commit judged by the contract standing before this set commits, landing after
-        # this read, leaves a violation no later commit is refused for (`contracts.require_kept`), which the table shows.
-        # ADR 0230 §10's exception: this read of Lance runs inside the transaction because the step's order needs it, since
-        # only a refusal made before the commit leaves nothing to take back. Only a set holds its row and one pooled
-        # connection for a read of Lance, and a second set waits on the row at most `contracts.keep`'s lock timeout.
+        # The table is read again with the row held, so a commit that landed since the first read is seen and a refusal
+        # rolls the set back. This is the exception to ADR 0230 §10's rule that no transaction waits on the store: it holds
+        # one connection for the read, and a second set waits at most the lock timeout of `contracts.keep`. A commit judged
+        # by the old contract can still land after this read; no later commit is refused for the violation it leaves.
         held = Held(row=await table_rows.at_path(session, table.location))
         await run_in_threadpool(partial(_require_described, table, so, contract, held=held))
     await control.send(owed)
@@ -142,9 +139,11 @@ async def set_table_contract(
 
 
 @management_router.post("/{id}/contract/delete")
-async def delete_table_contract(*, id: str, table: DoorTableDep, database: DatabaseDep, token: CurrentToken, control: ControlEmitterDep) -> ContractResponse:
-    """Delete the table's data contract (idempotent): its commits are held to no contract after. Asked at
-    ``can_set_contract``."""
+async def delete_table_contract(*, id: str, table: DoorTableDep, database: DatabaseDep, token: CurrentToken, control: ControlEmitterDep) -> ContractResponse:  # noqa: ARG001
+    """Delete the table's data contract, so that its commits are held to none.
+
+    Requires `can_set_contract`. A table without a contract is answered the same way.
+    """
     await run_in_threadpool(table.require_held)
     uuid = table.resolved.require_uuid()
     deleted = await control.named(

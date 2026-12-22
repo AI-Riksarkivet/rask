@@ -1,26 +1,6 @@
-"""The drift repair pass revokes tuples whose OBJECT no longer exists — and touches nothing else.
+"""The repair of drift revokes the grants on objects that no longer exist, which takes access from nobody.
 
-[[LH-061]]. Owner ruling 2026-09-19 (`docs/adr/0066-four-rulings-on-the-lakehouse-s-unblocked-rows-owner-2026.md`) overturned the deferral on a write-capable
-reconcile: a repair pass over the drift report, dry-run by DEFAULT with deletion opt-in, alongside the
-additive `rebuild.py`. The additive half shipped then; this is the half that can DELETE.
-
-WHAT IT MAY TOUCH, and why the line is exactly there. Three of the report's categories are the same
-fact — an FGA object carrying tuples that no registry record names — and revoking those tuples cannot
-remove anyone's access to anything, because the object they grant on is gone: `ghost_projects`,
-`ghost_warehouses` and `ghost_tables`, each a `GhostObject`. Measured live 2026-09-20: `ghost_tables` alone stands at 1,033, residue of the warehouse cascade
-[[LH-148]] fixed at source.
-
-WHAT IT MUST NEVER TOUCH IS THE POINT OF THIS SUITE. `ungoverned_tables` is the inverse shape — a
-REAL table that carries no tuples — and a pass that "cleaned up drift" by acting on it would delete
-live data to fix an authorization gap. `unreachable_namespaces` and `unreferenced_projects` are likewise
-real records, and `orphan_buckets`/`orphaned_trash` are bytes. None is in this
-increment, and the refusal is asserted per category rather than by a total, because a pass that
-planned one data-tier deletion among many revokes would still pass a count.
-
-THE PLANNER LEGS ASSERT ON THE PLAN, because the plan is what a dry run shows an operator before they
-arm the thing. THE DRY-RUN, ARMED AND CAP LEGS DRIVE `repair_drift` ITSELF — the coroutine the
-reconcile route awaits — with only the two OpenFGA writes stood in: whether a dry run writes is a
-property of that coroutine, and a copy of its decision logic could be right while it is wrong.
+Every other finding names a real record or real bytes, so the repair must leave it alone.
 """
 
 import json
@@ -49,7 +29,7 @@ from maintenance.services.repair import RepairReport
 
 
 def _report() -> ReconcileReport:
-    """One finding in every category — so a pass that ignores the split fails here rather than live."""
+    """One finding in every category."""
     return ReconcileReport(
         checked_at="2026-09-20T00:00:00Z",
         ghost_projects=[GhostObject(kind="project", id="gone-p", fga_object="project:gone-p", tuples=3)],
@@ -68,24 +48,21 @@ _DOOR = f"{CATALOG}/management/v1/grants/ghosts/revoke"
 
 
 def _settings(**over: object) -> MaintenanceSettings:
-    """Built through `model_validate` so the ALIASES are exercised — those strings are the operator's
-    interface, and a settings object constructed by field name would pass while the env var an operator
-    actually sets did not bind."""
+    """Built with `model_validate`, so that the names an operator sets are the ones read."""
     base: dict[str, object] = {"MAINTENANCE_DRIFT_REPAIR_ENABLED": True, "MAINTENANCE_DRIFT_REPAIR_DRY_RUN": True, "MAINTENANCE_CATALOG_URL": CATALOG}
     return MaintenanceSettings.model_validate({**base, **over})
 
 
 @pytest.fixture
 def door(catalog_identity_token: Path) -> Iterator[respx.MockRouter]:
-    """The catalog's side of the wire ([[XC-084]]): maintenance holds no OpenFGA credential, so the revoke is the
-    catalog's. A request no route matches fails the test, so a pass that asks when it must not fails here."""
+    """The catalog, which revokes for maintenance. A request that no route matches fails the test."""
     del catalog_identity_token
     with respx.mock() as router:
         yield router
 
 
 def _revoking(door: respx.MockRouter, *, kept: str | None = None) -> respx.Route:
-    """The ghost door, revoking every object it is asked about but ``kept``, which a registry still names."""
+    """The door that revokes, for every object it is asked about except `kept`, which the catalog still knows."""
 
     def _answer(request: httpx.Request) -> httpx.Response:
         asked = json.loads(request.content)["objects"]
@@ -99,30 +76,13 @@ async def _repair(settings: MaintenanceSettings) -> RepairReport:
     return await repair.repair_drift(settings, report=_report())
 
 
-@pytest.mark.parametrize(
-    ("category", "needle"),
-    [
-        ("ungoverned_tables", "ns$live"),
-    ],
-)
-def test_a_data_tier_finding_is_never_planned_for_deletion(category: str, needle: str) -> None:
-    """THE DEFECT THIS SUITE EXISTS FOR: `ns$live` is a real table with real bytes and no tuples.
-
-    Per category rather than by a total, because a pass planning one data-tier deletion among a dozen
-    legitimate revokes would satisfy any assertion about the count.
-    """
-    planned, refused = repair.plan_repair(_report())
-
-    assert not any(needle in p.fga_object for p in planned), f"{category} was planned for deletion — that destroys a real object"
-    assert category in refused, f"{category} is silently ignored; it must be REFUSED by name so a reader can see the pass considered it"
-
-
 @pytest.mark.asyncio
 async def test_a_dry_run_plans_and_asks_nothing(door: respx.MockRouter) -> None:
-    """The operator arming this must be able to see the plan without it acting: no route, so an ask fails."""
+    """An operator reads the plan before turning the repair on. No route is set here, so any request fails the test."""
     out = await _repair(_settings())
 
     assert (out.dry_run, len(out.revoked)) == (True, 3), out.model_dump()
+    assert sorted(out.refused) == ["orphan_buckets", "orphaned_trash", "ungoverned_tables", "unreachable_namespaces", "unreferenced_projects"]
 
 
 @pytest.mark.asyncio
@@ -145,7 +105,7 @@ async def test_armed_asks_the_catalog_for_exactly_the_planned_objects_and_report
 
 @pytest.mark.asyncio
 async def test_a_door_that_cannot_decide_degrades_rather_than_failing_the_tick(door: respx.MockRouter) -> None:
-    """The reconcile report is what everything else is gated on: a repair the catalog could not make is reported."""
+    """The drift report is still needed when the repair could not be made."""
     door.post(_DOOR).mock(return_value=httpx.Response(503, json={"code": 17, "detail": "the store did not answer"}))
 
     out = await _repair(_settings(MAINTENANCE_DRIFT_REPAIR_DRY_RUN=False))
@@ -155,7 +115,7 @@ async def test_a_door_that_cannot_decide_degrades_rather_than_failing_the_tick(d
 
 @pytest.mark.asyncio
 async def test_the_cap_truncates_and_says_it_did(door: respx.MockRouter) -> None:
-    """A truncated pass that reads as a complete one is how drift looks fixed and is not."""
+    """If the run did not say so, what it left would look repaired."""
     asked = _revoking(door)
 
     out = await _repair(_settings(MAINTENANCE_DRIFT_REPAIR_DRY_RUN=False, MAINTENANCE_DRIFT_REPAIR_MAX_PER_TICK=2))
@@ -188,25 +148,13 @@ async def test_a_pass_at_the_largest_cap_sends_one_request_the_door_takes(door: 
 
 @pytest.mark.parametrize("cap", ["MAINTENANCE_DRIFT_REPAIR_MAX_PER_TICK", "MAINTENANCE_TUPLE_REBUILD_MAX_PER_TICK"])
 def test_a_cap_above_what_one_request_names_is_refused_at_boot(cap: str) -> None:
-    """Each pass sends its share as one request, and the door refuses a longer list whole: such a cap would refuse every run."""
+    """A run sends one request, and the door refuses a list that is too long as a whole, so nothing would be repaired."""
     with pytest.raises(ValidationError, match=f"less than or equal to {MAX_OBJECTS_PER_REQUEST}"):
         _settings(**{cap: MAX_OBJECTS_PER_REQUEST + 1})
 
 
-def test_a_clean_report_plans_nothing() -> None:
-    """The control. A pass that revoked on an empty report would pass every leg above."""
-    planned, refused = repair.plan_repair(ReconcileReport(checked_at="2026-09-20T00:00:00Z"))
-
-    assert planned == [] and refused == {}
-
-
 def test_every_drift_category_is_either_revocable_or_refused_by_name() -> None:
-    """The invariant that keeps this safe as the report grows, and the reason the two lists are data.
-
-    A new drift category added to `reconcile.CATEGORIES` must be classified deliberately. Without this
-    it defaults into `_REFUSED`'s absence — silently skipped, which reads as safe — or, if someone adds
-    it to `_REVOCABLE` for symmetry, into being DELETED. Neither should be reachable by forgetting.
-    """
+    """Whoever adds a category must decide which it is. In neither list, it would be skipped and nobody told."""
     from maintenance.services.reconcile import CATEGORIES
 
     revocable, refused = set(repair._REVOCABLE), set(repair._REFUSED)

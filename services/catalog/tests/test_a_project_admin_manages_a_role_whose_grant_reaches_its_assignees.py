@@ -1,16 +1,11 @@
-"""A project admin manages a role end to end, and a grant to the role reaches its assignees ([[LH-557]]).
+"""A project admin manages a role end to end, and a grant to the role reaches its assignees.
 
-A project's role doors make, list, read, fill and end a role, so a project admin grants access to a persona rather than
-person by person, and what a role is granted goes through the per-object grant doors as any subject's does.
-
-On the catalog as deployed with authorization on, a real OpenFGA deciding on a store of the test's own ([[LH-235]]):
-root owns the estate and creates ``acme``, and makes alice its admin through the members door. alice owns the namespace
-``lake`` in acme's warehouse. Every outcome is what a caller reads: dave reads ``lake`` exactly while he is assigned the
-role alice granted ``reader`` on it, and the assignee door refuses alice herself (a grant may not raise its granter's own
-access, as the grant doors refuse it) and a role of another project.
+root owns the estate, alice is the admin of the project `acme`, and alice owns the namespace `lake` in its warehouse.
+Nobody may assign themself a role, since a grant may not raise its granter's own access.
 """
 
 import asyncio
+import itertools
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -24,7 +19,7 @@ from lakehouse.governed import fga_writes
 from lakehouse.problems.ns_errors import DatabaseUnansweredError
 
 
-#: The Lance Namespace spec's error codes a stock client reads (`lance_docs/ns_catalog/spec.yaml`).
+#: The Lance Namespace spec's error codes a stock client reads.
 NAMESPACE_ALREADY_EXISTS, NAMESPACE_NOT_FOUND, INVALID_INPUT, CONCURRENT_MODIFICATION, PERMISSION_DENIED = 2, 1, 13, 14, 15
 ROLES = "/management/v1/projects/acme/roles"
 
@@ -46,15 +41,19 @@ def test_a_project_admin_manages_a_role_and_its_grant_reaches_its_assignees(gove
     catalog.store.write(("project:acme", "project", "warehouse:acme-wh"))
     _status(catalog.client.post("/v1/namespace/acme-wh$lake/create", json={}, headers=alice), 200)
 
-    # A NUL is text the catalog's database cannot store, so a role naming one is refused as the input it is.
+    # Postgres cannot store a NUL.
     _status(catalog.client.post(ROLES, json={"name": "ana\u0000lysts"}, headers=alice), 400, INVALID_INPUT)
     _status(catalog.client.post(ROLES, json={"name": "analysts", "description": "reads\u0000the lake"}, headers=alice), 400, INVALID_INPUT)
+    # A role is made under a name every reader is shown as it is written, as a table is.
+    _status(catalog.client.post(ROLES, json={"name": "ana\u200blysts"}, headers=alice), 400, INVALID_INPUT)
     role = _status(catalog.client.post(ROLES, json={"name": "analysts", "description": "reads the lake"}, headers=alice), 201).json()
     assignees, member = f"{ROLES}/{role['id']}/assignees", f"role:{role['id']}#assignee"
 
     _status(catalog.client.post(ROLES, json={"name": "analysts"}, headers=alice), 409, NAMESPACE_ALREADY_EXISTS)
     assert [listed["name"] for listed in _status(catalog.client.get(ROLES, headers=alice), 200).json()["roles"]] == ["analysts"]
     _status(catalog.client.get(ROLES, headers=dave), 404, NAMESPACE_NOT_FOUND)
+    # alice may manage the role, and still finds it only under its own project.
+    _status(catalog.client.get(f"/management/v1/projects/beta/roles/{role['id']}", headers=alice), 404, NAMESPACE_NOT_FOUND)
     _status(catalog.client.put(assignees, json={"user": "dex~alice"}, headers=alice), 403, PERMISSION_DENIED)
     elsewhere = f"role:{uuid.uuid4()}"
     catalog.store.write(("project:beta", "project", elsewhere))
@@ -72,17 +71,58 @@ def test_a_project_admin_manages_a_role_and_its_grant_reaches_its_assignees(gove
     assert deleted["tuples_revoked"] == 3, deleted
     _status(catalog.client.post("/v1/namespace/acme-wh$lake/describe", json={}, headers=dave), 403, PERMISSION_DENIED)
     _status(catalog.client.get(f"{ROLES}/{role['id']}", headers=alice), 404, NAMESPACE_NOT_FOUND)
+    # The deleted role is granted nothing more, on a namespace or as a member of the project, and a revoke still names it.
+    on_lake, to_nobody = "/management/v1/namespace/acme-wh$lake/access", {"user": member, "relation": "reader"}
+    _status(catalog.client.post(f"{on_lake}/grant", json=to_nobody, headers=alice), 400, INVALID_INPUT)
+    _status(catalog.client.put("/management/v1/projects/acme/members", json={"user": member, "relation": "member"}, headers=alice), 400, INVALID_INPUT)
+    assert _status(catalog.client.post(f"{on_lake}/revoke", json=to_nobody, headers=alice), 200).json()["changed"] is False
     assert not [t for t in catalog.store.tuples() if f"role:{role['id']}" in (t[0].split("#")[0], t[2])], "a tuple of the deleted role survived"
 
 
-def test_a_role_nested_beneath_an_admin_role_is_filled_and_emptied_as_the_admin_role_is(governed_catalog: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """Who administers a project is everyone its ``admin`` reaches through its roles, however deep ([[LH-597]]).
+def test_roles_nest_only_as_deep_as_the_store_resolves_at_the_deepest_namespace(governed_catalog: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
+    """A chain of ten roles, granted on the deepest namespace a door makes, is the longest path a check walks. Past OpenFGA's
+    depth limit every check through the chain would answer 503. Each role here also holds the last one directly, which
+    shortens nothing, because a check walks every way through the roles."""
+    catalog = governed_catalog
+    root, dave = catalog.bearer("root"), catalog.bearer("dave")
+    catalog.store.write((catalog.person("root"), "admin", "estate:rask"))
+    _status(catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=root), 200)
+    catalog.serve_warehouse({"id": "acme-wh", "project": "acme"})
+    catalog.store.write(("project:acme", "project", "warehouse:acme-wh"))
+    names = ["acme-wh"]
+    for level in range(1, 8):
+        names.append(f"{names[-1]}$n{level}")
+        _status(catalog.client.post(f"/v1/namespace/{names[-1]}/create", json={}, headers=root), 200)
+    made = [_status(catalog.client.post(ROLES, json={"name": f"r{n}"}, headers=root), 201).json()["id"] for n in range(12)]
+    chain, (eleventh, twelfth) = made[:10], made[10:]
 
-    ``admins`` holds acme's ``admin`` and reaches alice through ``leads`` and ``oncall``. Filling or emptying any role
-    of that chain asks ``can_grant_admin`` as the admin role itself does, so grace, a security admin, makes and unmakes
-    no admin through it, by filling, emptying or ending a role; and no door (an unassign, a role's delete, an offboarding, the members door) takes the last
-    person the project's ``admin`` reaches, whatever other admin tuples reach nobody. A role nested beneath no admin
-    is still grace's to fill, and the project's delete ends every role and leaves no tuple of its own."""
+    def nest(inner: str, outer: str) -> httpx2.Response:
+        return catalog.client.put(f"{ROLES}/{outer}/assignees", json={"user": f"role:{inner}#assignee"}, headers=root)
+
+    for outer, inner in itertools.pairwise(chain):
+        _status(nest(inner, outer), 200)
+    for outer in chain[:-2]:
+        _status(nest(chain[-1], outer), 200)
+    _status(nest(twelfth, eleventh), 200)
+    refused = [nest(eleventh, chain[-1]), nest(chain[0], twelfth), nest(eleventh, twelfth)]
+    assert [(answer.status_code, answer.json().get("code")) for answer in refused] == [(400, INVALID_INPUT)] * 3, [answer.text for answer in refused]
+
+    _status(catalog.client.put(f"{ROLES}/{chain[-1]}/assignees", json={"user": "dex~dave"}, headers=root), 200)
+    _status(
+        catalog.client.post(
+            f"/management/v1/namespace/{names[-1]}/access/grant", json={"user": f"role:{chain[0]}#assignee", "relation": "reader"}, headers=root
+        ),
+        200,
+    )
+    _status(catalog.client.post("/management/v1/warehouse/acme-wh/access/my-permissions", headers=dave), 200)
+
+
+def test_a_role_nested_beneath_an_admin_role_is_filled_and_emptied_as_the_admin_role_is(governed_catalog: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
+    """The role `admins` holds acme's `admin` and reaches alice through `leads` and `oncall`.
+
+    Filling, emptying or ending any role of that chain makes or unmakes an admin, so grace, a security admin, may do none
+    of it. No door takes away the last person the project's `admin` reaches.
+    """
     catalog = governed_catalog
     root, alice, grace = catalog.bearer("root"), catalog.bearer("alice"), catalog.bearer("grace")
     members, offboard = "/management/v1/projects/acme/members", "/management/v1/access/principals/dex~alice"
@@ -130,10 +170,8 @@ def test_a_role_nested_beneath_an_admin_role_is_filled_and_emptied_as_the_admin_
 
 
 def test_an_unassignment_and_an_admin_revoke_at_once_leave_the_project_administered(governed_catalog: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """alice administers acme through the role ``admins`` and bob directly. Each removes the other at once, and each
-    judged a project the other still administers: both removals move the project's ``admin_revision`` in their own
-    Write, so the store commits one and the other reads again and is refused, leaving the winner administering it
-    ([[LH-597]])."""
+    """alice administers acme through the role `admins` and bob directly, and each removes the other at once. Both removals
+    move the project's `admin_revision` in their own Write, so OpenFGA commits only one."""
     catalog = governed_catalog
     root, members = catalog.bearer("root"), "/management/v1/projects/acme/members"
     catalog.store.write((catalog.person("root"), "admin", "estate:rask"))
@@ -169,10 +207,39 @@ def test_an_unassignment_and_an_admin_revoke_at_once_leave_the_project_administe
     _status(catalog.client.get(members, headers=catalog.bearer(winner)), 200)
 
 
+def test_two_assignments_at_once_never_leave_two_roles_holding_each_other(governed_catalog: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
+    """Neither assignment closes a ring by what it read. Both move the revision of the roles' project, so OpenFGA commits one,
+    and the other is judged again and refused."""
+    catalog = governed_catalog
+    root = catalog.bearer("root")
+    catalog.store.write((catalog.person("root"), "admin", "estate:rask"))
+    _status(catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=root), 200)
+    first, second = (_status(catalog.client.post(ROLES, json={"name": name}, headers=root), 201).json()["id"] for name in ("first", "second"))
+    commit, judged, meeting = fga_writes.commit_unless_changed, [], asyncio.Barrier(2)
+
+    async def commit_once_both_judged(client: Any, **change: Any) -> bool:  # noqa: ANN401 — fga_writes.commit_unless_changed's signature
+        if len(judged) < 2:
+            judged.append(change)
+            await asyncio.wait_for(meeting.wait(), timeout=10)
+        return await commit(client, **change)
+
+    monkeypatch.setattr(fga_writes, "commit_unless_changed", commit_once_both_judged)
+
+    def nest(inner: str, outer: str) -> httpx2.Response:
+        return catalog.client.put(f"{ROLES}/{outer}/assignees", json={"user": f"role:{inner}#assignee"}, headers=root)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        answers = list(pool.map(nest, (first, second), (second, first)))
+
+    assert sorted((answer.status_code, answer.json().get("code")) for answer in answers if answer.status_code != 200) == [(400, INVALID_INPUT)], [
+        answer.text for answer in answers
+    ]
+    assert len([t for t in catalog.store.tuples() if t[1] == "assignee"]) == 1
+
+
 def test_a_role_made_an_admin_while_it_is_ended_is_emptied_only_by_who_may_unmake_admins(governed_catalog: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """grace, a security admin, ends ``staff``, which administers nothing when her ending first reads it. acme's
-    ``admin`` is granted to the role after its grants are revoked and before its assignees are withdrawn, so that
-    withdrawal unmakes dave an administrator: it is judged on its own read and refused her, as an unassignment is."""
+    """grace, a security admin, ends `staff`, which administers nothing when she starts. acme's `admin` is granted to it after
+    its grants are revoked and before its assignees are withdrawn, so withdrawing dave would unmake an administrator."""
     catalog = governed_catalog
     root, grace = catalog.bearer("root"), catalog.bearer("grace")
     catalog.store.write((catalog.person("root"), "admin", "estate:rask"))
@@ -196,9 +263,8 @@ def test_a_role_made_an_admin_while_it_is_ended_is_emptied_only_by_who_may_unmak
 
 
 def test_a_role_whose_ending_failed_part_way_is_ended_by_calling_its_door_again(governed_catalog: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """An ending whose row's delete fails after its grants went leaves the role listed and deletable, holding no grant
-    (a grant missing, never one too many, ADR 0230 §6), so calling the door again ends it, and its name is free for a new
-    role, which is another uuid."""
+    """The role's grants go before its row, so a failure between them leaves a role with too few grants and never one with too
+    many."""
     catalog = governed_catalog
     root = catalog.bearer("root")
     catalog.store.write((catalog.person("root"), "admin", "estate:rask"))

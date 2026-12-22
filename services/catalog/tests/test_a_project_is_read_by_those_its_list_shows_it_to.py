@@ -1,14 +1,6 @@
-"""A project is read by the callers its list shows it to ([[LH-587]]).
+"""A project is read by the callers its list shows it to: its members and the estate's observers.
 
-`GET /management/v1/projects` answers a project to the estate admin and to each of its members.
-`GET /management/v1/projects/{project_id}` answers the same record to the same callers, so a project's member who observes
-nothing estate-wide opens the project the list shows them, and the audit trail records each read as allowed on the object
-that opened it: the project for a member, the estate for an observer. A caller the list shows nothing is answered what a
-missing project answers, so the door tells nobody which ids exist, and the trail records the refusal on each object the
-door asked about: the estate and the project.
-
-On the catalog as deployed with authorization on: a loopback Dex signs the callers in and a real OpenFGA decides
-(`governed_catalog`).
+Anybody else is answered what a missing project answers, so the door tells nobody which ids exist.
 """
 
 import logging
@@ -39,8 +31,7 @@ def estate(governed_catalog: Any) -> Any:  # noqa: ANN401 — the conftest's Gov
 
 
 def _answer(response: httpx.Response) -> tuple[int, str, int, str]:
-    """A refusal as its caller reads it: status, media type, spec code (`lance_docs/ns_catalog/namespace/operations/errors.md`)
-    and detail."""
+    """The status, media type, spec code and detail of a refusal."""
     body = response.json()
     return response.status_code, response.headers["content-type"], body["code"], body["detail"]
 
@@ -107,8 +98,7 @@ def test_a_caller_the_list_shows_nothing_is_answered_what_a_missing_project_answ
     ],
 )
 def test_the_list_is_the_callers_projects(estate: Any, caller: str, listed: list[str]) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """The list judges the registry's own candidates, never the projects the store says the caller reaches: carol's
-    membership of ``ghost``, a project no registry knows, lists nothing."""
+    """carol also holds a membership of `ghost`, a project the catalog has no record of, which must list nothing."""
     assert estate.client.post("/management/v1/projects", json={"id": "globex"}, headers=estate.bearer(OWNER)).status_code == 200
     estate.store.write((estate.person(MEMBER), "member", "project:ghost"))
 

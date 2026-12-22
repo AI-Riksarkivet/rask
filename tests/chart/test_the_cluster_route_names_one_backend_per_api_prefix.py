@@ -1,23 +1,7 @@
-"""The cluster route, not a rask process, maps each public prefix onto the service that serves it (ADR 0156, ADR 0165).
+"""The cluster's HTTPRoutes send each public prefix to the Service that answers it, and publish no path only the pod should.
 
-The table below is the lakehouse's public surface, which every client and stock Lance client addresses: a prefix, and
-the Service and port it reaches, each path forwarded as it was sent. `/` is the console's, the lakehouse's own UI, and its Service reaches the
-console's pods on their port; every `/api/*` prefix and the development Dex's `/dex` are longer and keep winning. The
-catalog strips the prefix its route forwards, named by the same template value, rather than the route rewriting it: a
-rewrite rebuilds the path from its decoded form, so the `%2B` and `%2F` its doors judge a name by would arrive as `+` and
-`/` ([[LH-526]]). A client's route is its own release's (ADR 0155, ADR 0171).
-A render that still names a gateway object keeps a second router in the request path.
-
-The route publishes each service's doors by name, never its whole root: a prefix over the root also publishes every
-route the pod answers for its own platform (the kubelet's probes), and every
-route the service mounts later. Which routes a service mounts follows the env its pod is
-rendered with, so the gate boots each app under that env and holds the published set to what it mounts less those.
-An `/api/*` path no rule names falls to the console's `/`, whose server answers it 404.
-
-A route with no hostname claims every host its Gateway's listener accepts, and Gateway API settles two such claims on
-one prefix by the oldest route, so a second release attached host-less to the same listener silently takes or loses
-`/` and `/api`. A real deployment (`rask.isRealDeployment`) therefore names the hosts its routes answer, and the render
-refuses one that names none ([[XC-146]]); a development estate's routes stay host-less.
+A path is forwarded as it was sent: a rewrite would decode it, and the `%2F` of a name would reach the catalog as `/`. The
+catalog strips the public prefix itself.
 """
 
 import subprocess
@@ -28,7 +12,7 @@ from tests.chart.chart_render import DEFAULT_ARGS, PROD_ARGS, render, render_tex
 from tests.chart.served_routes import served
 
 
-#: public prefix -> (Service, port), each rule with no filter; docs off, as by default
+#: Each public prefix and the (Service, port) it reaches; the API docs are off, as by default.
 _PRODUCT_ROUTES = {
     "/api/catalog/v1": ("rask-catalog", 2333),
     "/api/catalog/management/v1": ("rask-catalog", 2333),
@@ -93,6 +77,7 @@ def _reaches(prefix: str, path: str) -> bool:
 
 @pytest.mark.parametrize(("deployment", "module"), [pytest.param("rask-catalog", "catalog.main", id="catalog")])
 def test_the_route_publishes_each_door_the_service_mounts_and_nothing_only_its_pod_answers(deployment: str, module: str) -> None:
+    # The routes an app mounts follow its environment, so it is asked under the one its pod is rendered with.
     product = render(*DEFAULT_ARGS, "--set", "docs.enabled=true")
     [template] = [d["spec"]["template"] for d in product if d.get("kind") == "Deployment" and d["metadata"]["name"] == deployment]
     env = {e["name"]: e["value"] for e in template["spec"]["containers"][0]["env"] if "value" in e}
@@ -110,6 +95,7 @@ def test_the_route_publishes_each_door_the_service_mounts_and_nothing_only_its_p
 
 
 def test_a_real_deployment_that_names_no_hostname_is_refused() -> None:
+    """Of two releases that name no host on one listener, Gateway API gives `/` and `/api` to the older route."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_text(*PROD_ARGS, "--set-json", "route.hostnames=[]")
 

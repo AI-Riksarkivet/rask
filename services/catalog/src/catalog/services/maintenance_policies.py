@@ -1,25 +1,20 @@
-"""The catalog's side of the maintenance policies (ADR 0230): the rows of ``rask.maintenance_policies`` it writes, and the
-reads only its own doors make. What a policy is, and the read maintenance shares, is
-`lakehouse.records.maintenance_policies`'s.
+"""Writes and deletes the maintenance policies, the rows of `rask.maintenance_policies`.
 
-A set is one transaction that locks the row it merges onto, so of two sets of one object's policy the second merges onto
-the first's, and a delete landing between a set's read and its write is waited out rather than undone. A first set
-inserts the row; one that finds a concurrent first set inserted it first merges onto that one instead. The merged policy
-is validated by the door's own model before it is written (``catalog.schemas.PolicyRequest``), so a malformed policy is
-refused when it is set and never stored.
+Setting a policy locks the row it merges onto, so that of two changes at once the second merges onto the first.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any, Final
 
 from lance_namespace import ConcurrentModificationError, InternalError
 from pydantic import ValidationError
-from sqlalchemy import func
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import Text, and_, any_, func, literal, or_
+from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlmodel import col, delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.schemas import PolicyRequest
+from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.records.maintenance_policies import PolicyKind, PolicyRecord, PolicyRow, policy_record
 
 
@@ -33,7 +28,7 @@ _COLUMNS: Final = (
     col(PolicyRow.set_by),
     col(PolicyRow.set_at),
 )
-#: How many reads a set merges onto: the row it found, and the one a concurrent first set inserted first.
+#: The second round merges onto the row that another request inserted after the first round found none.
 _SET_ROUNDS: Final = 2
 
 
@@ -42,11 +37,10 @@ def _of(row: Mapping[str, Any]) -> PolicyRecord:
 
 
 def _row_values(record: PolicyRecord) -> dict[str, Any]:
-    """The columns of ``record``'s row but its author and time, its settings as the door's own model admits them.
+    """The columns of `record`'s row except its author and time.
 
     Raises:
-        InternalError: The policy is not one the door admits, which only a row written past the door can make: every other
-            setting it holds was admitted by the door that set it.
+        InternalError: The request model refuses the settings, so the stored row was not written through the door.
     """
     try:
         settings = PolicyRequest.model_validate(record.model_extra or {}).model_dump(mode="json")
@@ -56,29 +50,40 @@ def _row_values(record: PolicyRecord) -> dict[str, Any]:
 
 
 async def read_policy(session: AsyncSession, kind: PolicyKind, key: str) -> PolicyRecord | None:
-    """The ``kind`` policy kept under ``key`` (its object's uuid, a project's id), or ``None`` when none is set."""
+    """The policy kept under `key`, an object's uuid or a project's id, or `None` when none is set."""
     row = (await session.exec(select(PolicyRow).where(col(PolicyRow.kind) == kind, col(PolicyRow.key) == key))).first()
     return None if row is None else policy_record(row)
 
 
-async def list_every_policy(session: AsyncSession) -> list[PolicyRecord]:
-    """Every policy the estate holds."""
-    return [policy_record(row) for row in await session.exec(select(PolicyRow))]
+async def policies_of_project(session: AsyncSession, project: str, *, warehouse_ids: Collection[str]) -> list[PolicyRecord]:
+    """The policy of `project` itself, and those of the tables and namespaces in its warehouses `warehouse_ids`.
+
+    A project's policy is matched by its id, because the buckets it names may belong to another project. A table's or
+    namespace's is matched by the first part of its name when the policy was set, which a rename never changes.
+    """
+    warehouse_of = func.split_part(col(PolicyRow.name), CATALOG_DELIMITER, 1)
+    beneath = and_(col(PolicyRow.kind) != "project", warehouse_of == any_(literal(list(warehouse_ids), ARRAY(Text))))
+    rows = await session.exec(select(PolicyRow).where(or_(and_(col(PolicyRow.kind) == "project", col(PolicyRow.key) == project), beneath)))
+    return [policy_record(row) for row in rows]
 
 
 async def keep_policy(
     session: AsyncSession, kind: PolicyKind, *, key: str, compose: Callable[[PolicyRecord | None], PolicyRecord], actor: str | None
-) -> PolicyRecord:
-    """Write the policy ``compose`` makes of the one kept under ``key``, which this transaction holds locked, as set by
-    ``actor``; the policy written. ``compose`` may run once per round, so it is a pure function of its argument.
+) -> tuple[PolicyRecord, bool]:
+    """Write the policy that `compose` makes of the one kept under `key`, and answer it and whether it changed anything.
+
+    `compose` gets `None` when no policy is set. It may run twice, so it must have no side effects. A policy that equals
+    the one kept is not written, so the row keeps naming who set it and when.
 
     Raises:
-        InternalError: The merged policy is not one the door admits (:func:`_row_values`).
-        ConcurrentModificationError: The row kept changing between this set's reads.
+        InternalError: The merged policy holds settings the request model refuses.
+        ConcurrentModificationError: The row kept changing between the reads.
     """
     for _ in range(_SET_ROUNDS):
         standing = (await session.exec(select(PolicyRow).where(col(PolicyRow.kind) == kind, col(PolicyRow.key) == key).with_for_update())).first()
         values = _row_values(compose(None if standing is None else policy_record(standing)))
+        if standing is not None and all(getattr(standing, name) == values[name] for name in ("location", "buckets", "settings")):
+            return policy_record(standing).model_copy(update={"id": values["name"]}), False
         if standing is None:
             statement = insert(PolicyRow).values(**values, set_by=actor).on_conflict_do_nothing(index_elements=["kind", "key"]).returning(*_COLUMNS)
         else:
@@ -90,12 +95,12 @@ async def keep_policy(
                 .returning(*_COLUMNS)
             )
         if (row := (await session.exec(statement)).mappings().first()) is not None:
-            return _of(row)
+            return _of(row), True
     raise ConcurrentModificationError(f"the {kind} policy {key} kept changing while it was set; set it again")
 
 
 async def forget_policy(session: AsyncSession, kind: PolicyKind, key: str, *, set_by: str | None = None) -> bool:
-    """Delete the ``kind`` policy kept under ``key``, only where ``set_by`` set it last when it is named; whether one was."""
+    """Delete the policy kept under `key`, and answer whether there was one. With `set_by`, only if that actor set it last."""
     wanted = [col(PolicyRow.kind) == kind, col(PolicyRow.key) == key]
     if set_by is not None:
         wanted.append(col(PolicyRow.set_by) == set_by)

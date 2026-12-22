@@ -1,6 +1,4 @@
-"""A lakehouse service's fail-closed store identity ([[XC-083]], [[XC-084]], ADR 0170): a service that would hold a second
-identity, or hand its token to the wrong STS, refuses to boot, and one the chart named a secret store is handed no key
-pair to sign with."""
+"""A service signs in to the object store with its ServiceAccount token, and refuses to start with a second identity."""
 
 from collections.abc import Mapping
 
@@ -23,8 +21,7 @@ from tests.catalog_settings import DATABASE
 def test_a_service_the_chart_named_a_secret_store_is_handed_no_key_pair(
     settings: type[Settings] | type[MaintenanceSettings], required: Mapping[str, object]
 ) -> None:
-    """On the estate every service has a secret store, and its store identity is then its ServiceAccount token: a key
-    pair in its environment signs nothing, whatever acknowledgement stands beside it."""
+    """A key pair left in its environment signs nothing, even with the setting that would allow one."""
     built = settings.model_validate({**required, "s3_access_key_id": "x", "s3_secret_access_key": "x"})
 
     with pytest.raises(StoreCredentialUnavailableError, match="signs with its ServiceAccount token alone"):
@@ -52,14 +49,15 @@ def test_a_service_the_chart_named_a_secret_store_is_handed_no_key_pair(
             "key ARN",
             id="a-kms-key-no-vended-session-can-be-granted",
         ),
+        pytest.param({"vending_ttl_seconds": 899}, "greater than or equal to 900", id="a-vend-shorter-than-sts-issues"),
+        pytest.param({"vending_ttl_seconds": 43201}, "less than or equal to 43200", id="a-vend-longer-than-sts-issues"),
     ],
 )
 def test_the_catalogs_store_identity_fails_closed_at_boot(given: dict[str, object], refusal: str) -> None:
-    """A catalog boots with exactly one store identity, and on the estate that is its ServiceAccount token (ADR 0170).
+    """Each setting is refused at start, because it would fail or leak later.
 
-    Without an STS endpoint boto3 resolves the PUBLIC AWS STS endpoint and would POST the token there, and a pair beside
-    the token is a second identity. A vend encrypting with KMS names its key by ARN, since a session policy grants a key
-    only by its ARN ([[LH-262]]).
+    Without an STS endpoint boto3 sends the token to the public one of AWS. A session policy grants a KMS key only by its
+    ARN. STS refuses a credential whose lifetime is out of its bounds.
     """
     with pytest.raises(ValueError, match=refusal):
         Settings.model_validate({**DATABASE, **given})

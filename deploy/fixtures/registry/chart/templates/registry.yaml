@@ -18,7 +18,7 @@ metadata:
   labels: {{- toYaml $metadata | nindent 4 }}
 spec:
   replicas: 1
-  # One volume, mounted read-write by one pod: the old pod lets go before the new one takes it.
+  # Two pods must not write one volume.
   strategy: { type: Recreate }
   selector:
     matchLabels: {{- toYaml $labels | nindent 6 }}
@@ -37,13 +37,10 @@ spec:
         - name: registry
           image: {{ .Values.image }}
           env:
-            # A tag is deleted through the API (`make registry-gc`), which the registry refuses without this, and
-            # `registry garbage-collect` then sweeps only the blobs no manifest references: every rebuild pushes a new
-            # tag and nothing else removes the old ones.
+            # `make registry-gc` deletes tags through the API, which the registry refuses without this.
             - { name: REGISTRY_STORAGE_DELETE_ENABLED, value: "true" }
           ports:
-            # The node's port, so the host reaches it at localhost (k3s's pulls) and at the docker bridge's address
-            # (the Dagger engine's pushes) with no Service in between.
+            # k3s pulls from localhost and the Dagger engine pushes to the bridge's address, both on the node's own port.
             - { containerPort: 5000, hostPort: {{ .Values.port }}, protocol: TCP }
           readinessProbe:
             httpGet: { path: /v2/, port: 5000 }

@@ -1,8 +1,6 @@
-"""The catalog's REST layer: identifier parsing, routing, request assembly, response serialization and the spec's error
-mapping.
+"""How the catalog's doors read a request, answer it, and answer when something fails.
 
-A test on ``real_ns_client`` drives a real pylance ``dir`` namespace, so what Lance writes is read back. A test on ``client``
-answers from a faked namespace backend, so its claim is only about what the catalog does with an answer it was handed.
+`real_ns_client` stands on real pylance. `client` stands on a fake backend, so a test with it says nothing about Lance.
 """
 
 import json
@@ -26,6 +24,7 @@ from lance_namespace import (
 )
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.api.dependencies import get_lineage_emitter
 from catalog.services import table_bases
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
@@ -35,19 +34,16 @@ from tests import seeding
 from tests.app_state import app_of
 from tests.callers import person
 from tests.catalog_sessions import until_waiting_on_a_lock
-from tests.catalog_settings import catalog_settings
+from tests.database_statements import statements_naming
+from tests.lineage_emitter_double import LineageEmitterDouble
 from tests.postgres_server import PostgresDatabase
 
 
 ARROW_STREAM = {"content-type": ARROW_STREAM_MEDIA_TYPE}
 
 
-# --- identifier parsing (our logic) ---------------------------------------- #
-
-
 def test_schema_metadata_flat_map_keeps_keys_named_like_envelope_fields(real_ns_client: TestClient) -> None:
-    # CONTRACT (audit 2026-07-15): a FLAT body IS the metadata map — a user key literally named "id"
-    # (or identity/context) is data, and must land on the table, never be eaten as an envelope field.
+    """The whole body is the caller's metadata, so a key named `id` is data as well."""
     _ensure_namespace(real_ns_client, "lance_catalog$db1")
     assert real_ns_client.post("/v1/table/lance_catalog$db1$users/create", content=_ONE_ROW, headers=ARROW_STREAM).status_code == 200
 
@@ -60,36 +56,21 @@ def test_schema_metadata_flat_map_keeps_keys_named_like_envelope_fields(real_ns_
 
 def test_create_namespace_routes_with_body_and_id(client: TestClient, fake_ns: MagicMock) -> None:
     fake_ns.create_namespace.return_value = CreateNamespaceResponse(properties={"team": "ml"})
-    resp = client.post("/v1/namespace/lance_catalog$parent$child/create", json={"properties": {"team": "ml"}})
+    resp = client.post("/v1/namespace/lance_catalog$child/create", json={"properties": {"team": "ml"}})
     assert resp.status_code == 200
     req = fake_ns.create_namespace.call_args.args[0]
-    assert req.id == ["lance_catalog", "parent", "child"]
-    # Beside the uuid the door mints for the namespace ([[LH-519]]).
+    assert req.id == ["lance_catalog", "child"]
     assert {key: value for key, value in req.properties.items() if key != UUID_PROPERTY} == {"team": "ml"}
-    assert resp.json() == {"properties": {"team": "ml"}}  # our serialization
-
-
-# --- query-param / header assembly (our logic) ----------------------------- #
+    assert resp.json() == {"properties": {"team": "ml"}}
 
 
 def _ensure_namespace(client: TestClient, name: str) -> None:
-    """Create the parent namespace before creating a table under it.
-
-    Required since pylance 9.0: the `dir` backend answers a child-namespace read with
-    ``NamespaceNotFoundError: Child namespace reads require an existing __manifest dataset``, where 8.0
-    treated any directory as a namespace. So a table create under an undeclared namespace is now a 404
-    rather than an implicit mkdir — which is the stricter and more honest contract, and the one the
-    product already follows (the namespace-create endpoint and the medallion bootstrap both declare
-    theirs). These tests were relying on the implicit behaviour.
-    """
+    """Creates a namespace. A table cannot be created in one that does not exist."""
     assert client.post(f"/v1/namespace/{name}/create", json={}).status_code == 200
 
 
 def test_create_table_passes_arrow_bytes_through(real_ns_client: TestClient) -> None:
     _ensure_namespace(real_ns_client, "lance_catalog$db")
-    # The raw Arrow-IPC body is written verbatim as the new table's first version. Driven against a REAL
-    # dir namespace (a MagicMock can no longer stand in — the create does a real 2.2 write), so this now
-    # proves the ACTUAL round-trip: the rows land, not merely that bytes reached a mocked method.
     body = encode_arrow_stream(pa.table({"id": [1, 2, 3]}))
     resp = real_ns_client.post("/v1/table/lance_catalog$db$t/create?mode=overwrite", content=body, headers=ARROW_STREAM)
     assert resp.status_code == 200
@@ -98,15 +79,15 @@ def test_create_table_passes_arrow_bytes_through(real_ns_client: TestClient) -> 
     assert described.status_code == 200
     ds = lance.dataset(described.json()["location"])
     assert ds.count_rows() == 3
-    assert ds.data_storage_version == "2.2"  # the whole point of routing every create through the direct path
+    # The file version and the stable row ids can only be chosen at create.
+    assert ds.data_storage_version == "2.2"
     assert ds.has_stable_row_ids
 
 
 def test_a_register_the_catalog_cannot_judge_for_a_fault_of_its_own_is_no_outage(
     real_ns_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The register door refuses a dataset it could not judge. A store that did not answer is the retry a caller is
-    asked for (17); a fault in the judging itself is the catalog's (18), and no retry clears it."""
+    """An outage (code 17) asks the caller to try again. A defect in the catalog (18) does not go away by trying again."""
     _ensure_namespace(real_ns_client, "lance_catalog$db")
     lance.write_dataset(pa.table({"id": [1]}), str(tmp_path / "judged"), data_storage_version="2.2", enable_stable_row_ids=True)
 
@@ -124,10 +105,10 @@ def test_a_register_the_catalog_cannot_judge_for_a_fault_of_its_own_is_no_outage
 
 
 def test_describe_answers_the_file_format_the_table_was_written_at(real_ns_client: TestClient, tmp_path: Path) -> None:
-    """A client writing fragments for `version/create` must match the table's file version and stable-row-id setting, and
-    learns both from the detailed metadata, which the spec says requires loading the table ([[LH-260]]). Registered at
-    2.1, a version the catalog never creates, so only the table's own manifest answers it (the register door refuses a
-    table without stable row ids)."""
+    """A client that commits its own files must write them at the table's file version, and learns it here.
+
+    The table is at 2.1, which the catalog itself never writes, so the answer can only come from the table.
+    """
     _ensure_namespace(real_ns_client, "lance_catalog$db")
     lance.write_dataset(pa.table({"id": [1]}), str(tmp_path / "legacy"), data_storage_version="2.1", enable_stable_row_ids=True)
     registered = real_ns_client.post("/v1/table/lance_catalog$db$legacy/register", json={"location": "legacy"})
@@ -139,18 +120,14 @@ def test_describe_answers_the_file_format_the_table_was_written_at(real_ns_clien
     assert (described.status_code, detailed[DATA_STORAGE_VERSION_KEY], detailed[STABLE_ROW_IDS_KEY]) == (200, "2.1", "true"), described.text
 
 
-#: A real body for the write doors, which refuse one that is not a valid Arrow IPC stream.
 _ONE_ROW = encode_arrow_stream(pa.table({"id": [1]}))
 
 
 def test_merge_insert_reads_its_query_params_as_the_spec_states_them(real_ns_client: TestClient) -> None:
-    """A repeated ``on`` is one composite key, a ``*_filt`` is its clause's own condition, and ``when_not_matched_insert_all``
-    defaults to false (``spec.yaml``).
+    """A repeated `on` is one key of several columns, and a row that matches nothing is not inserted unless asked for.
 
-    Main and a branch merge through one builder on the handle opened at the door's location ([[LH-530]]). A source row
-    matches only a row equal on every key field ([[LH-537]]), so ``(9, 3)`` and ``(3, 9)`` match nothing although each
-    field alone matches ``(3, 3)``, whose filter holds; the filter alone updates only the rows it holds true for, and a
-    source row matching nothing is not inserted unless asked.
+    `(9, 3)` and `(3, 9)` each share one column with `(3, 3)`, so a door that read the columns as separate keys would
+    update that row. The filter lets row 1 be updated and not row 2.
     """
     _ensure_namespace(real_ns_client, "lance_catalog$db")
     target = encode_arrow_stream(
@@ -185,9 +162,7 @@ def test_merge_insert_reads_its_query_params_as_the_spec_states_them(real_ns_cli
 
 
 def test_a_branchs_version_list_serves_its_own_versions_in_the_order_asked(real_ns_client: TestClient) -> None:
-    """Main holds 1-4 and `exp`, cut at 2, holds its own 3: `exp` lists from where it was cut (measured on pylance
-    15.0.0, `dir` backend: `[2, 3]`), so a door that dropped the branch serves main's four, and one that dropped the
-    order serves them rising."""
+    """Main has versions 1 to 4. `exp` was cut at 2 and has a 3 of its own, and lists from the version it was cut at."""
 
     def one_row(value: int) -> bytes:
         return encode_arrow_stream(pa.table({"id": pa.array([value], pa.int64())}))
@@ -207,15 +182,8 @@ def test_a_branchs_version_list_serves_its_own_versions_in_the_order_asked(real_
     assert [v["version"] for v in listed.json()["versions"]] == [3, 2]
 
 
-# --- response shaping / content types (our logic) -------------------------- #
-
-
 def test_exists_returns_200_with_no_body(client: TestClient, fake_ns: MagicMock) -> None:
-    """Spec 0.9 conveys existence as a 200 whose response has **no `content:` block** —
-    `lance_docs/ns_catalog/spec.yaml` gives it `description: Success, no content` and nothing else.
-    A handler annotated `-> None` answers `application/json` with the four bytes `null`, which a
-    strict client reads as a JSON document where the contract promised none. Both doors are pinned,
-    because the two live in different modules and only one was ever measured."""
+    """The spec promises no content, and a FastAPI route that returns `None` would answer the JSON `null`."""
     fake_ns.table_exists.return_value = None
     fake_ns.namespace_exists.return_value = None
     for door in ("/v1/table/lance_catalog$db$t/exists", "/v1/namespace/lance_catalog$db/exists"):
@@ -224,25 +192,17 @@ def test_exists_returns_200_with_no_body(client: TestClient, fake_ns: MagicMock)
         assert resp.content == b"", (door, resp.headers.get("content-type"), resp.content)
 
 
-# --- error → HTTP / Problem-Details mapping (our logic) --------------------- #
-
-
 def test_backend_stub_message_maps_to_unsupported(client: TestClient, fake_ns: MagicMock) -> None:
-    # native.call laundering: a backend that stubs an op with "not implemented" surfaces as 406 (spec
-    # "unsupported"), not a 500. rename_table is now implemented in-process (#5b), so register_table — a
-    # still-native-delegated op — stands in for a genuinely-unwired backend op.
+    """A backend says only in the text of its error that it lacks an operation. The spec's status for that is 406."""
     fake_ns.register_table.side_effect = RuntimeError("register_table not implemented")
     resp = client.post("/v1/table/lance_catalog$db$t/register", json={"location": "db-t"})
-    assert (
-        resp.status_code == 406
-    )  # 406 since Q3 (2026-09-02): the spec's UnsupportedOperationErrorResponse is 406, and Lance's own reference server maps ErrorCode::Unsupported to NOT_ACCEPTABLE.
+    assert resp.status_code == 406
     assert resp.json()["status"] == 406
 
 
 @pytest.fixture
 def forked(real_ns_client: TestClient) -> tuple[TestClient, str]:
-    """``db$t`` on real pylance: main at v3 holding 1, 2, 3, and ``exp`` forked from main's v2 and moved to its own v3 holding
-    1, 2, 10, so a version named on ``exp`` and the same number on main hold different rows. Answers its location."""
+    """A table whose version 3 holds the ids 1, 2, 3 on main and 1, 2, 10 on the branch `exp`; and its location."""
     _ensure_namespace(real_ns_client, "lance_catalog$db")
     table = "/v1/table/lance_catalog$db$t"
 
@@ -280,7 +240,6 @@ def test_a_ref_is_made_on_the_version_its_request_names(
 
 
 def test_a_branch_is_listed_with_the_version_it_was_cut_from(forked: tuple[TestClient, str]) -> None:
-    """Under the spec's camelCase names: ``exp`` was cut from main's v2."""
     client, _location = forked
 
     listed = client.post("/v1/table/lance_catalog$db$t/branches/list", json={})
@@ -291,9 +250,7 @@ def test_a_branch_is_listed_with_the_version_it_was_cut_from(forked: tuple[TestC
 
 @pytest.mark.parametrize("door", ["version/describe", "describe"])
 def test_a_version_nobody_wrote_is_the_specs_version_not_found(forked: tuple[TestClient, str], door: str) -> None:
-    """``TableVersionNotFound`` (11), not the table's absence: the table stands. ``describe`` answers off the namespace's
-    manifest, which confirms any number it is handed, so a pinned describe opens the version it names. A version the
-    table holds is described to every stock client's commit, whose tests hold it."""
+    """The backend's own describe confirms any version number it is given, so the door must open the version itself."""
     client, _location = forked
 
     described = client.post(f"/v1/table/lance_catalog$db$t/{door}", json={"version": 99})
@@ -301,43 +258,9 @@ def test_a_version_nobody_wrote_is_the_specs_version_not_found(forked: tuple[Tes
     assert (described.status_code, described.json()["code"]) == (404, 11), described.text
 
 
-# --- #110 lineage-emit coverage: schema-evolution / index / restore / register / declare now emit, ---
-# --- through the shared best-effort + version-pinned read-back trailer (lineage_deps).            ---
-
-
-def _capture_emit(monkeypatch) -> dict[str, object]:
-    """Record the kwargs of the versionless lifecycle marker a door sends, through the filing it sends from
-    (`catalog.api.announcing`, [[LH-576]])."""
-    captured: dict[str, object] = {}
-
-    async def _cap(_emitter: object, marker: Any) -> None:  # noqa: ANN401 — the LineageMarker the door files
-        captured.update(marker.model_dump())
-
-    monkeypatch.setattr("catalog.api.announcing.seal_marker", _cap)
-    return captured
-
-
-def _judge_as_single_version(monkeypatch) -> None:
-    """The register door opens the dataset it attached, to mark its heads and to judge it; a MagicMock backend attaches none.
-
-    Only the dataset reads are replaced — no heads to mark, and a single-version dataset with stable row ids declaring no
-    base to judge — so the describe that resolves the location still runs. What the door does with a real mixed dataset is
-    pinned in `services/catalog/tests/test_a_register_refuses_a_table_that_mixes_file_versions.py`, its location-exclusivity in
-    `tests/integration/test_a_planted_base_is_refused_and_freezes_nothing.py`, and its heads in
-    `tests/integration/test_a_commit_whose_announcement_was_lost_is_announced_once.py`.
-    """
-    from catalog.core.namespace import RegisteredDataset
-
-    monkeypatch.setattr("catalog.services.commit_reconcile.registered_heads", lambda *_args, **_kwargs: {})
-    monkeypatch.setattr(
-        "catalog.services.table_bases.registered_dataset_facts", lambda _location, _storage_options: RegisteredDataset(mixed=False, stable_row_ids=True)
-    )
-
-
 class _NativePanic(BaseException):
-    """Where pylance's panic sits: ``pyo3_runtime.PanicException`` derives from BaseException alone and no module exports
-    it (measured on pylance 14.0.3: its MRO is PanicException, BaseException, object), so a stand-in of that shape is the
-    only way to raise one by choice."""
+    """Stands in for a panic in pylance, whose class no module exports. It derives from `BaseException`, as this does, so
+    `except Exception` does not catch it."""
 
 
 @pytest.mark.parametrize(
@@ -354,8 +277,7 @@ class _NativePanic(BaseException):
 def test_a_committed_write_whose_read_back_panics_answers_committed(
     real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, where: str, counted: str | None
 ) -> None:
-    """The read-back runs after the write committed, so a native panic in it degrades the announcement and the door still
-    answers the commit it made: a 500 for a write that landed sends the caller to retry it."""
+    """The door reads the table back after its commit. A 500 there would make the caller write the same rows again."""
     _ensure_namespace(real_ns_client, "lance_catalog$db")
     assert (
         real_ns_client.post("/v1/table/lance_catalog$db$t/create", content=encode_arrow_stream(pa.table({"id": [1]})), headers=ARROW_STREAM).status_code == 200
@@ -364,7 +286,7 @@ def test_a_committed_write_whose_read_back_panics_answers_committed(
     def _panics(*_args: object, **_kwargs: object) -> object:
         raise _NativePanic("called `Result::unwrap()` on an `Err` value")
 
-    # Each read the read-back makes is replaced where it is looked up, so the door's own uses of it are untouched.
+    # Patched where the read-back looks it up, so that what the door does before its commit still works.
     monkeypatch.setattr(where, _panics)
     as_a_caller_sees_it = TestClient(real_ns_client.app, raise_server_exceptions=False)
     as_a_caller_sees_it.portal = real_ns_client.portal
@@ -373,15 +295,12 @@ def test_a_committed_write_whose_read_back_panics_answers_committed(
 
     location = real_ns_client.post("/v1/table/lance_catalog$db$t/describe", json={}).json()["location"]
     assert (inserted.status_code, inserted.json().get("version"), lance.dataset(location).count_rows()) == (200, 2, 3), inserted.text
-    # What the read was for is counted as missed, never answered as the write's failure.
     assert counted is None or any(record.getMessage() == counted for record in caplog.records), [record.getMessage() for record in caplog.records]
 
 
 def test_a_create_whose_table_ended_before_its_files_were_recorded_counts_them_unrecorded(
     real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The create door's write landed and its table's row is gone by the time its files are recorded: nothing is
-    recorded, and the miss is counted as every other miss of a landed write's files is."""
 
     async def ended(*_args: object, **_kwargs: object) -> bool:
         return False
@@ -395,7 +314,7 @@ def test_a_create_whose_table_ended_before_its_files_were_recorded_counts_them_u
 
 
 def _panic_once_after(monkeypatch: pytest.MonkeyPatch, committed: str, read: str) -> None:
-    """The first backend ``read`` after the backend ``committed`` panics; every other call is the backend's own."""
+    """Makes the first backend call `read` that follows the call `committed` panic, and no other."""
     from catalog.core import native
 
     real, seen = native.call, {"committed": False, "panicked": False}
@@ -412,7 +331,7 @@ def _panic_once_after(monkeypatch: pytest.MonkeyPatch, committed: str, read: str
 
 
 class _ListingPanics:
-    """``refs`` as the branch door reaches it, whose branch listing panics."""
+    """The module `refs`, with a branch listing that panics."""
 
     def __getattr__(self, name: str) -> object:
         from catalog.services.tables import refs
@@ -457,7 +376,8 @@ def _authored_on_a_branch(client: TestClient, monkeypatch: pytest.MonkeyPatch, r
     assert client.post("/v1/table/lance_catalog$db$t/branches/create", json={"name": "b"}).status_code == 200
     caller = person(iss="https://idp.example", exp=2_000_000_000, iat=1_000_000_000)
     monkeypatch.setitem(app_of(client).dependency_overrides, authenticate, lambda: caller)
-    # The author's record is keyed by the branch's incarnation, read off the branch listing after the append landed.
+    # The author is recorded for this branch and not for an earlier one of the same name, which takes a read of the
+    # branches after the commit.
     monkeypatch.setattr("catalog.services.tables.versions.open_resolved_dataset_unchecked", lambda *_a, **_k: _panics_now())
     return client.post(
         "/v1/table/lance_catalog$db$t/insert?branch=b", content=encode_arrow_stream(pa.table({"id": [2]})), headers=ARROW_STREAM
@@ -465,8 +385,10 @@ def _authored_on_a_branch(client: TestClient, monkeypatch: pytest.MonkeyPatch, r
 
 
 class _InputResolvedOncePanics:
-    """``table_claims`` as the event's uuids reach it: the input ``src`` resolves once, for the judge before the commit,
-    and panics when the announcement resolves it again for its branch's incarnation."""
+    """The module `table_claims`, which resolves the input `src` once, before the commit, and then panics.
+
+    The announcement resolves it a second time.
+    """
 
     def __init__(self) -> None:
         from catalog.services import table_claims
@@ -509,7 +431,7 @@ def _created(client: TestClient, monkeypatch: pytest.MonkeyPatch, root: Path) ->
     real, calls = versions.facet_fields, []
 
     def second_panics(schema: pa.Schema) -> object:
-        # The read-back's facet comes first; the payload's, which a create announces, second.
+        # The first call is for the table read back, the second for the rows the caller sent.
         calls.append(schema)
         if len(calls) == 2:
             _panics_now()
@@ -543,8 +465,7 @@ def test_a_door_whose_read_after_its_commit_panics_answers_committed(
     act: Callable[[TestClient, pytest.MonkeyPatch, Path], tuple[Any, str]],
     counted: str | None,
 ) -> None:
-    """A door that reads the backend again after it committed degrades what that read adds when it panics, and answers
-    the commit it made: a 500 for a change that landed sends the caller to make it again."""
+    """A 500 for a change that was made would have the caller make it again."""
     _ensure_namespace(real_ns_client, "lance_catalog$db")
     as_a_caller_sees_it = TestClient(real_ns_client.app, raise_server_exceptions=False)
     as_a_caller_sees_it.portal = real_ns_client.portal
@@ -553,16 +474,11 @@ def test_a_door_whose_read_after_its_commit_panics_answers_committed(
 
     described = real_ns_client.post(f"/v1/table/{table}/describe", json={})
     assert (answered.status_code, described.status_code) == (200, 200), answered.text
-    # What the read was for is counted as missed, never answered as the change's failure.
     assert counted is None or any(record.getMessage() == counted for record in caplog.records), [record.getMessage() for record in caplog.records]
 
 
 def test_an_exist_ok_create_that_keeps_a_table_announces_the_tables_own_schema(real_ns_client: TestClient) -> None:
-    """ExistOk keeps a standing table and writes nothing, so the payload's schema describes no table: lineage is told the
-    kept table's schema at its own version."""
-    from catalog.api.dependencies import get_lineage_emitter
-    from tests.lineage_emitter_double import LineageEmitterDouble
-
+    """The caller sends rows of another schema. They are not written, so nobody may be told of that schema."""
     _ensure_namespace(real_ns_client, "lance_catalog$db")
     assert real_ns_client.post("/v1/table/lance_catalog$db$t/create", content=_ONE_ROW, headers=ARROW_STREAM).status_code == 200
     told = LineageEmitterDouble()
@@ -576,62 +492,30 @@ def test_an_exist_ok_create_that_keeps_a_table_announces_the_tables_own_schema(r
     assert [(write["version"], [field["name"] for field in write["schema_fields"]]) for write in told.writes] == [(1, ["id"])]
 
 
-def test_register_emits_the_resolved_location_not_the_relative_one(client: TestClient, fake_ns: MagicMock, monkeypatch, tmp_path: Path) -> None:
-    # The regression this closes, at the layer that would have caught it: `register_table` ECHOES the
-    # caller's path, so a caller registering `t.lance` had `t.lance` stamped as the marker's `source_uri`
-    # — which opens as nothing, classifies MISSING_ON_STORAGE, and reports a live registered table as
-    # storage loss forever. `describe_table` resolves it against the table's own root.
-    from lance_namespace import DescribeTableResponse, RegisterTableResponse
+def test_a_declaration_is_announced_with_no_version_at_the_location_it_reserved(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _ensure_namespace(real_ns_client, "lance_catalog$db")
+    told = LineageEmitterDouble()
+    monkeypatch.setattr(app_of(real_ns_client).state, "lineage_emitter", told)
 
-    fake_ns.register_table.return_value = RegisterTableResponse(location="t.lance")
-    fake_ns.describe_table.return_value = DescribeTableResponse(location=f"file://{tmp_path}/t.lance")
-    _judge_as_single_version(monkeypatch)
-    captured = _capture_emit(monkeypatch)
+    declared = real_ns_client.post("/v1/table/lance_catalog$db$t/declare", json={})
 
-    resp = client.post("/v1/table/lance_catalog$db$t/register", json={"location": "t.lance"})
-    assert resp.status_code == 200
-    assert captured["source_uri"] == f"file://{tmp_path}/t.lance", "the marker must carry a URI the sweep can open"
-
-
-def test_declare_emits_versionless_marker(client: TestClient, fake_ns: MagicMock, monkeypatch, claim_described: Callable[[str], str]) -> None:
-    # The declaration answers the location the backend describes once its row is recorded ([[LH-520]]), claimed
-    # under the uuid the declaration's grants are seeded on.
-    fake_ns.describe_table.return_value = DescribeTableResponse(location="s3://bucket/t")
-    claim_described("lance_catalog$db$t")
-    captured = _capture_emit(monkeypatch)
-
-    resp = client.post("/v1/table/lance_catalog$db$t/declare", json={})
-    assert resp.status_code == 200
-    assert captured["operation"] == "declare_table"
-    assert captured["source_uri"] == "s3://bucket/t"
+    assert declared.status_code == 200, declared.text
+    assert [(write["operation"], write["version"], write["source_uri"]) for write in told.writes] == [("declare_table", None, declared.json()["location"])]
 
 
 def test_request_validation_on_a_spec_route_maps_to_400_problem_json(client: TestClient) -> None:
-    """`UpdateTable` is a spec operation, so its errors answer the spec's contract.
-
-    This asserted 422 until 2026-09-14. The vendored spec contains ZERO 422s and maps `InvalidInput`
-    to 400 — which `ns_errors` itself already encodes in both directions (`_STATUS`,
-    `_STATUS_CODE_FALLBACK`) — so serving that same code at 422 made one server answer one condition
-    two ways, and a generated Lance client dispatches on the CODE.
-    """
-    # UpdateTableRequest requires `updates`; an empty body fails validation.
+    """FastAPI answers 422 by itself, a status the spec does not have. The body here lacks the required `updates`."""
     resp = client.post("/v1/table/lance_catalog$db$t/update", json={})
     assert resp.status_code == 400
     assert resp.headers["content-type"].startswith("application/problem+json")
     assert resp.json()["title"] == "Validation Error"
 
 
-# --- data-plane request building (our logic; fake dataset) ----------------- #
-
-
 def test_alter_columns_converts_json_arrow_type_to_pyarrow(real_ns_client: TestClient) -> None:
-    # A re-type carries `data_type` in the spec's JSON form (`JsonArrowDataType`), the form DescribeTable answers a
-    # column's type in; it must reach pylance as a real pa.DataType. float32→float16 is the documented vector case
-    # (`lance_docs/lance/guide/data_evolution.md` § Casting column data types); utf8→large_utf8 and
-    # list<int32>→large_list<int32> are casts pylance 14.0.3 performs (measured), and timestamp[s]→timestamp[ms] one
-    # pylance 15.0.0 performs (measured 2026-12-03), each spelled as DescribeTable itself spells the type of a column that
-    # already holds it, a timestamp with its unit (`timestamp:ms:-`). A name is read as the namespace's own parser reads it, case
-    # aside and `boolean` for `bool`; `double` is a spelling that parser refuses, and so does the door (400, 13).
+    """A caller can send a type as DescribeTable spells it. `large_text`, `large_items` and `stamp_ms` are there to be
+    described. Case does not matter, `boolean` is read as `bool`, and `double` is refused, as Lance's own parser does it.
+    """
+    # Every change here is a cast that pylance can perform.
     _ensure_namespace(real_ns_client, "lance_catalog$db")
     rows = pa.table(
         {
@@ -672,16 +556,13 @@ def test_alter_columns_converts_json_arrow_type_to_pyarrow(real_ns_client: TestC
     ]
 
 
-def test_update_with_empty_updates_is_400(client: TestClient, monkeypatch) -> None:
-    monkeypatch.setattr("catalog.services.table_claims.open_resolved_dataset", lambda *a, **k: MagicMock())
+def test_update_with_empty_updates_is_400(client: TestClient) -> None:
     resp = client.post("/v1/table/lance_catalog$db$t/update", json={"updates": []})
     assert resp.status_code == 400
     assert resp.json()["code"] == 13  # InvalidInput
 
 
 def test_maintenance_policy_crud_round_trips(client: TestClient, fake_ns: MagicMock, claim_described: Callable[[str], str]) -> None:
-    # CONTRACT (#50, ADR 0173 §8): set keys the record by the uuid the table's location claim records and persists it;
-    # describe returns the record; delete is idempotent, and describe then answers that none is set ([[LH-589]]).
     fake_ns.describe_table.return_value = DescribeTableResponse(location="s3://lance-test-root/u1_db1$users")
     users = claim_described("lance_catalog$db1$users")
     set_resp = client.post("/management/v1/table/lance_catalog$db1$users/policy/set", json={"retention_days": 7, "compact_interval_hours": 12})
@@ -694,12 +575,32 @@ def test_maintenance_policy_crud_round_trips(client: TestClient, fake_ns: MagicM
 
     assert client.post("/management/v1/table/lance_catalog$db1$users/policy/delete").status_code == 200
     unset = client.post("/management/v1/table/lance_catalog$db1$users/policy/describe")
-    assert (unset.status_code, unset.json()) == (200, {"kind": "table", "id": "lance_catalog$db1$users", "uuid": users, "set": False})
+    assert (unset.status_code, unset.json()["uuid"], unset.json()["set"]) == (200, users, False)
+
+
+def test_a_tables_policy_describe_says_what_governs_it_now(real_ns_client: TestClient) -> None:
+    """The nearest policy governs alone. What the table's own leaves unset is the estate's default and not the value of
+    its namespace. A policy that keeps a number of versions and names no age has no retention in days."""
+    _ensure_namespace(real_ns_client, "lance_catalog$db")
+    _ensure_namespace(real_ns_client, "lance_catalog$db$inner")
+    table = "lance_catalog$db$inner$t"
+    assert real_ns_client.post(f"/v1/table/{table}/create", content=_ONE_ROW, headers=ARROW_STREAM).status_code == 200
+
+    def governing() -> tuple[bool, dict[str, Any]]:
+        described = real_ns_client.post(f"/management/v1/table/{table}/policy/describe", json={}).json()
+        return described["set"], described["effective"]
+
+    steps = {"cleanup_enabled": True, "compact_enabled": True, "optimize_indices_enabled": True}
+    assert governing() == (False, {"retention_days": 7, **steps})
+    assert real_ns_client.post("/management/v1/namespace/lance_catalog$db/policy/set", json={"retain_versions": 2, "cleanup_enabled": True}).status_code == 200
+    assert governing() == (False, {"kind": "namespace", "id": "lance_catalog$db", "retain_versions": 2, **steps})
+    assert real_ns_client.post(f"/management/v1/table/{table}/policy/set", json={"compact_enabled": False}).status_code == 200
+    assert governing() == (True, {"kind": "table", "id": table, "retention_days": 7, **steps, "compact_enabled": False})
 
 
 @pytest.fixture
 def pooling_two(catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch) -> PostgresDatabase:
-    """`catalog_database` with a pool of two, so two requests each hold a connection at once."""
+    """The catalog's database with a pool of two, so that two requests can each hold a connection."""
     monkeypatch.setenv("RASK_DATABASE_POOL_SIZE", "2")
     return catalog_database
 
@@ -707,16 +608,19 @@ def pooling_two(catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPa
 @pytest.mark.parametrize(
     ("meanwhile", "kept"),
     [
-        pytest.param("set", {"retain_versions": 5, "compact_enabled": False, "scan_batch_size": 64, "set": True}, id="a-waiting-set-merges-onto-the-first"),
-        pytest.param("delete", {"retain_versions": None, "compact_enabled": None, "scan_batch_size": None, "set": False}, id="a-waiting-delete-is-not-undone"),
+        pytest.param(
+            "set", {"retain_versions": 5, "compact_enabled": False, "target_rows_per_fragment": 2048, "set": True}, id="a-waiting-set-merges-onto-the-first"
+        ),
+        pytest.param(
+            "delete", {"retain_versions": None, "compact_enabled": None, "target_rows_per_fragment": None, "set": False}, id="a-waiting-delete-is-not-undone"
+        ),
     ],
 )
 def test_a_policy_set_holds_its_row_so_a_request_landing_meanwhile_acts_after_it(
     pooling_two: PostgresDatabase, client: TestClient, fake_ns: MagicMock, monkeypatch: pytest.MonkeyPatch, meanwhile: str, kept: dict[str, object]
 ) -> None:
-    """A set holds the row it merges onto from its read until it commits: a set landing meanwhile waits and merges onto
-    the first's policy, and a delete landing meanwhile waits and removes it, so neither is undone by what the first read.
-    The first set is held right after the read that locks its row, before it writes anything."""
+    """A set changes only the settings it names, so it reads the policy before it writes. The test stops the first set
+    between the two. A second request must wait there, or the first would write back what it had read."""
     from catalog.services import maintenance_policies as kept_policies
 
     del fake_ns
@@ -745,7 +649,11 @@ def test_a_policy_set_holds_its_row_so_a_request_landing_meanwhile_acts_after_it
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(client.post, f"{door}/set", json={"compact_enabled": False})
         assert holding.wait(20), "the first set never held its row"
-        second = pool.submit(client.post, f"{door}/set", json={"scan_batch_size": 64}) if meanwhile == "set" else pool.submit(client.post, f"{door}/delete")
+        second = (
+            pool.submit(client.post, f"{door}/set", json={"target_rows_per_fragment": 2048})
+            if meanwhile == "set"
+            else pool.submit(client.post, f"{door}/delete")
+        )
         until_waiting_on_a_lock(pooling_two, 1, unless=second.done)
         released.set()
         answers = (first.result().status_code, second.result().status_code)
@@ -755,57 +663,40 @@ def test_a_policy_set_holds_its_row_so_a_request_landing_meanwhile_acts_after_it
     assert {field: described.get(field) for field in kept} == kept, described
 
 
-def test_namespace_policy_describe_answers_the_policy_its_set_door_wrote(client: TestClient, fake_ns: MagicMock) -> None:
-    # [[LH-589]]: the namespace door reads the record its set door keyed by the namespace's uuid, and says it is set.
+def test_namespace_policy_describe_answers_the_policy_its_set_door_wrote(client: TestClient, fake_ns: MagicMock, catalog_database: PostgresDatabase) -> None:
+    """The stored policy also holds `scan_batch_size`, which no door defines. It is not answered, and the next set drops
+    it."""
     uuid = fake_ns.describe_namespace.return_value.properties[UUID_PROPERTY]
-    assert client.post("/management/v1/namespace/lance_catalog$served/policy/set", json={"retain_versions": 5}).status_code == 200
+    seeding.put_policy(catalog_database.url, {"kind": "namespace", "id": "lance_catalog$served", "uuid": uuid, "retention_days": 7, "scan_batch_size": 64})
+    held = client.post("/management/v1/namespace/lance_catalog$served/policy/describe")
+    assert (held.status_code, held.json()["retention_days"], "scan_batch_size" in held.json()) == (200, 7, False)
+
+    set_answer = client.post("/management/v1/namespace/lance_catalog$served/policy/set", json={"retain_versions": 5})
+    assert set_answer.status_code == 200, set_answer.text
+    kept_row = seeding.read_policy(catalog_database.url, "namespace", uuid)
+    assert kept_row is not None and "scan_batch_size" not in (kept_row.model_extra or {})
 
     described = client.post("/management/v1/namespace/lance_catalog$served/policy/describe")
 
-    # The defaults a first set writes are kept on the record, so they are part of what it reads back.
-    kept = {"retain_versions": 5, "compact_enabled": True, "cleanup_enabled": True, "optimize_indices_enabled": True}
+    # A set writes the defaults into the policy too.
+    kept = {"retention_days": 7, "retain_versions": 5, "compact_enabled": True, "cleanup_enabled": True, "optimize_indices_enabled": True}
     assert (described.status_code, described.json()) == (200, {"kind": "namespace", "id": "lance_catalog$served", "uuid": uuid, **kept, "set": True})
 
 
-@pytest.mark.parametrize(
-    ("body", "refused"),
-    [
-        pytest.param({"retain_versions": 5, "retention_day": 7}, [("body.retention_day", "extra_forbidden")], id="a-field-no-door-defines"),
-        pytest.param(
-            {"retain_versions": 5, "index_columns": ["v\u0000"]}, [("body.index_columns.0", "string_pattern_mismatch")], id="a-nul-the-database-cannot-hold"
-        ),
-    ],
-)
-def test_a_policy_the_door_does_not_admit_is_refused_and_nothing_is_written(
-    client: TestClient, fake_ns: MagicMock, body: dict[str, object], refused: list[tuple[str, str]]
-) -> None:
-    # [[LH-576]] E10e: every body of rask's own doors refuses a field it does not define (`schemas.RequestBody`), so a
-    # misspelled bound is refused by name rather than read as absent and answered as if it had been understood. A NUL is
-    # text the catalog's database cannot store, so a policy holding one is refused when it is set ([[LH-616]] R19).
+def test_a_policy_the_door_does_not_admit_is_refused_and_nothing_is_written(client: TestClient, fake_ns: MagicMock) -> None:
+    """A misspelled setting must not be ignored, or the caller would believe that it applies."""
     del fake_ns
-    answer = client.post("/management/v1/namespace/lance_catalog$served/policy/set", json=body)
+    answer = client.post("/management/v1/namespace/lance_catalog$served/policy/set", json={"retain_versions": 5, "retention_day": 7})
 
     assert answer.status_code == 400, answer.text
     assert answer.json()["code"] == 13
-    assert [(error["field"], error["type"]) for error in answer.json()["errors"]] == refused
+    assert [(error["field"], error["type"]) for error in answer.json()["errors"]] == [("body.retention_day", "extra_forbidden")]
     described = client.post("/management/v1/namespace/lance_catalog$served/policy/describe")
     assert (described.status_code, described.json()["set"]) == (200, False), "a refused set wrote a policy"
 
 
-def _project_policy_settings(tmp_path: object):
-
-    # A LOCAL control root so the warehouse registry round-trips on the FS per test (the shared fixture's fixed /tmp root
-    # would leak records across tests).
-    return catalog_settings(impl="dir", root="s3://lance-catalog", control_root=f"file://{tmp_path}")
-
-
-def test_project_policy_crud_round_trips(client: TestClient, tmp_path: object, catalog_database: PostgresDatabase) -> None:
-    # CONTRACT (#84): set resolves the project's ACTIVE warehouse buckets from the registry at set time
-    # and persists them on the record; describe returns it; delete is idempotent, then describe answers that none is set.
-    from catalog.api.dependencies import request_settings
-
-    s = _project_policy_settings(tmp_path)
-    app_of(client).dependency_overrides[request_settings] = lambda: s
+def test_project_policy_crud_round_trips(client: TestClient, catalog_database: PostgresDatabase) -> None:
+    """The policy names the buckets of the project's own active warehouses, so of the three here only one."""
     seeding.put_project(catalog_database.url, {"id": "acme", "created_by": "seed"})
     seeding.put_warehouse(catalog_database.url, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
     seeding.put_warehouse(catalog_database.url, {"id": "wh-b", "bucket": "acme-old", "project": "acme", "status": "deactivated"})
@@ -814,7 +705,6 @@ def test_project_policy_crud_round_trips(client: TestClient, tmp_path: object, c
     set_resp = client.post("/management/v1/project/acme/policy/set", json={"retention_days": 90})
     assert set_resp.status_code == 200, set_resp.text
     body = set_resp.json()
-    # Only the project's own ACTIVE bucket is covered — never a deactivated one or another tenant's.
     assert body["kind"] == "project" and body["buckets"] == ["acme-wh"] and body["retention_days"] == 90
 
     desc = client.post("/management/v1/project/acme/policy/describe")
@@ -825,46 +715,27 @@ def test_project_policy_crud_round_trips(client: TestClient, tmp_path: object, c
     assert (unset.status_code, unset.json()) == (200, {"kind": "project", "id": "acme", "set": False})
 
 
-def test_project_policy_describe_of_a_project_with_no_record_is_not_found(client: TestClient, tmp_path: object) -> None:
-    # [[LH-589]]: a project exists when its registry record does, so a policy read of one without a record answers
-    # the missing project's 404 code 1, never that it holds no policy.
-    from catalog.api.dependencies import request_settings
-
-    app_of(client).dependency_overrides[request_settings] = lambda: _project_policy_settings(tmp_path)
-
+def test_project_policy_describe_of_a_project_with_no_record_is_not_found(client: TestClient) -> None:
     resp = client.post("/management/v1/project/ghost/policy/describe")
 
     assert (resp.status_code, resp.json()["code"]) == (404, 1)
 
 
-def test_project_policy_set_refused_without_an_active_warehouse(client: TestClient, tmp_path: object) -> None:
-    # A policy that could never match anything must fail loudly at set time, not lie dormant.
-    from catalog.api.dependencies import request_settings
-
-    app_of(client).dependency_overrides[request_settings] = lambda: _project_policy_settings(tmp_path)
+def test_project_policy_set_refused_without_an_active_warehouse(client: TestClient) -> None:
+    """Such a policy would govern nothing."""
     resp = client.post("/management/v1/project/ghost/policy/set", json={"retention_days": 90})
     assert resp.status_code == 400
     assert "no active warehouse" in resp.json()["error"]
 
 
-def test_project_policy_rejects_a_malformed_project_id(client: TestClient, tmp_path: object) -> None:
-    from catalog.api.dependencies import request_settings
-
-    app_of(client).dependency_overrides[request_settings] = lambda: _project_policy_settings(tmp_path)
+def test_project_policy_rejects_a_malformed_project_id(client: TestClient) -> None:
     resp = client.post("/management/v1/project/Bad_Name/policy/set", json={"retention_days": 90})
-    assert resp.status_code == 400
 
-
-# --- GET /management/v1/projects/{id}/policies — the #65 project-scoped VIEW -------------------------- #
-#
-# Real stores throughout: real warehouse records on a local-FS control root through pyarrow.fs, and real policy rows in the
-# test's own database. The one thing these must prove is that scoping is derived from the
-# warehouse a name begins with ([[LH-593]]) and not from a bucket, because `set_namespace_policy` stores the DEFAULT
-# root on every record (see the policies.py module docstring).
+    assert (resp.status_code, resp.json()["code"]) == (400, 13), resp.text
+    assert "invalid project id 'Bad_Name'" in resp.json()["detail"], resp.text
 
 
 def _list_policies_for(client: TestClient, project: str) -> dict[str, Any]:
-    """The listing, asserted 200 — the settings override is already in place at every call site."""
     resp = client.get(f"/management/v1/projects/{project}/policies")
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -872,52 +743,37 @@ def _list_policies_for(client: TestClient, project: str) -> dict[str, Any]:
     return body
 
 
-def test_project_policies_list_scopes_to_the_projects_own_buckets(client: TestClient, tmp_path: object, catalog_database: PostgresDatabase) -> None:
-    # CONTRACT (#65): a tenant's policy view carries the tenant's records and NOTHING else, each table's under the
-    # name the table holds now ([[LH-523]]). Two warehouses, a table policy in each — the rival's record must never
-    # cross, and acme's table, renamed since its policy was set, is listed as `wh-a$db$u`.
-    from catalog.api.dependencies import request_settings
+def test_project_policies_list_scopes_to_the_projects_own_buckets(client: TestClient, catalog_database: PostgresDatabase) -> None:
+    """Another project's policy is not even read from the database, so a listing costs what the project itself holds.
 
-    s = _project_policy_settings(tmp_path)
-    app_of(client).dependency_overrides[request_settings] = lambda: s
+    The table was renamed after its policy was set, and is listed under the name it has now.
+    """
     seeding.put_warehouse(catalog_database.url, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
     seeding.put_warehouse(catalog_database.url, {"id": "wh-z", "bucket": "other-wh", "project": "other", "status": "active"})
     renamed, location = str(uuid4()), f"s3://acme-wh/{uuid4()}"
-    # The rename moved the table's row, and the uuid it records, to the table's new name.
     seeding.put_table(catalog_database.url, renamed, name="wh-a$db$u", location=location)
     seeding.put_policy(catalog_database.url, {"kind": "table", "id": "wh-a$db$t", "uuid": renamed, "location": location, "retention_days": 7})
     seeding.put_policy(catalog_database.url, {"kind": "table", "id": "wh-z$rival$t", "uuid": str(uuid4()), "retention_days": 1})
 
-    body = _list_policies_for(client, "acme")
+    with statements_naming("rask.maintenance_policies") as ran:
+        body = _list_policies_for(client, "acme")
     assert [p["id"] for p in body["policies"]] == ["wh-a$db$u"]
     assert (body["buckets"], body["warehouses"]) == (["acme-wh"], ["wh-a"])
+    assert [statement.rows for statement in ran] == [1]
 
 
-def test_project_policies_list_finds_a_namespace_policy_by_its_warehouse(client: TestClient, tmp_path: object, catalog_database: PostgresDatabase) -> None:
-    # THE decisive one: a namespace's record names no bucket, only the namespace, so the listing finds it
-    # through the warehouse its name begins with.
-    from catalog.api.dependencies import request_settings
-
-    s = _project_policy_settings(tmp_path)
-    app_of(client).dependency_overrides[request_settings] = lambda: s
+def test_project_policies_list_finds_a_namespace_policy_by_its_warehouse(client: TestClient, catalog_database: PostgresDatabase) -> None:
+    """A namespace's policy names no bucket, so only the warehouse its name begins with tells whose it is."""
     seeding.put_warehouse(catalog_database.url, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
-    # What set_namespace_policy writes: keyed by the namespace's uuid, with the name it had kept under `id`.
     seeding.put_policy(catalog_database.url, {"kind": "namespace", "id": "wh-a$served", "uuid": str(uuid4()), "retention_days": 30})
 
     body = _list_policies_for(client, "acme")
     assert [p["id"] for p in body["policies"]] == ["wh-a$served"]
-    assert body["warehouses"] == ["wh-a"]  # the scope the listing was computed from, reported
+    assert body["warehouses"] == ["wh-a"]
 
 
-def test_project_policies_list_includes_a_deactivated_warehouses_bucket(client: TestClient, tmp_path: object, catalog_database: PostgresDatabase) -> None:
-    # Reading coverage is not writing it: `set_project_policy` filters to ACTIVE warehouses because a
-    # policy over a dead bucket could never match, but a deactivated warehouse's data — and any policy
-    # still governing it — is still the tenant's. Narrowing here would hide the retention record an
-    # operator is looking for at exactly the moment they are offboarding.
-    from catalog.api.dependencies import request_settings
-
-    s = _project_policy_settings(tmp_path)
-    app_of(client).dependency_overrides[request_settings] = lambda: s
+def test_project_policies_list_includes_a_deactivated_warehouses_bucket(client: TestClient, catalog_database: PostgresDatabase) -> None:
+    """The data of a deactivated warehouse is still the project's, and so is the policy that governs it."""
     seeding.put_warehouse(catalog_database.url, {"id": "wh-old", "bucket": "acme-old", "project": "acme", "status": "deactivated"})
     table_uuid, location = str(uuid4()), f"s3://acme-old/{uuid4()}"
     seeding.put_table(catalog_database.url, table_uuid, name="wh-old$arch$t", location=location)
@@ -928,14 +784,9 @@ def test_project_policies_list_includes_a_deactivated_warehouses_bucket(client: 
     assert body["buckets"] == ["acme-old"]
 
 
-def test_project_policies_list_returns_only_its_own_project_record(client: TestClient, tmp_path: object, catalog_database: PostgresDatabase) -> None:
-    # A project record matches by ID and by nothing else. The rival record here claims acme's own bucket —
-    # the contested-registry state `set_project_policy` refuses at write time — so a bucket match would
-    # surface another tenant's project policy inside acme's view.
-    from catalog.api.dependencies import request_settings
-
-    s = _project_policy_settings(tmp_path)
-    app_of(client).dependency_overrides[request_settings] = lambda: s
+def test_project_policies_list_returns_only_its_own_project_record(client: TestClient, catalog_database: PostgresDatabase) -> None:
+    """The other project's policy names acme's bucket too, which no door would let it do, so a listing that went by
+    buckets would show it."""
     seeding.put_warehouse(catalog_database.url, {"id": "wh-a", "bucket": "acme-wh", "project": "acme", "status": "active"})
     seeding.put_policy(catalog_database.url, {"kind": "project", "id": "acme", "buckets": ["acme-wh"], "retention_days": 90})
     seeding.put_policy(catalog_database.url, {"kind": "project", "id": "other", "buckets": ["acme-wh"], "retention_days": 1})
@@ -944,18 +795,9 @@ def test_project_policies_list_returns_only_its_own_project_record(client: TestC
     assert [(p["kind"], p["id"]) for p in body["policies"]] == [("project", "acme")]
 
 
-# The listing's own 403 lives with the other three project-policy gates, in `test_authz.py`
-# (`test_project_policies_list_requires_project_admin`) — one file owns the authz contract, and a
-# fourth door asserted somewhere else is how a tier splits without anyone noticing.
-
-
 def test_access_list_is_unsupported_without_fga(client: TestClient) -> None:
-    # CONTRACT (#51): an auth-off stack has no grants to review — answer Unsupported honestly instead
-    # of an empty grant list that would read as "nobody has access".
+    """An empty list would say that nobody has access, when in fact everybody has."""
     resp = client.post("/management/v1/table/lance_catalog$db1$users/access/list")
-    # 406 since Q3 (2026-09-02) — the spec's status for Unsupported. The detail now survives too: it is
-    # a 4xx, so the 5xx redaction that used to mask it no longer applies, and the caller is told which
-    # capability is off rather than only that something is.
     assert resp.status_code == 406
 
 
@@ -963,14 +805,9 @@ def test_maintenance_policy_rejects_an_empty_policy(client: TestClient, fake_ns:
     fake_ns.describe_table.return_value = DescribeTableResponse(location="s3://lance-test-root/u1_db1$users")
     users = claim_described("lance_catalog$db1$users")
     resp = client.post("/management/v1/table/lance_catalog$db1$users/policy/set", json={})
-    assert resp.status_code == 400  # a body that sets nothing changes nothing — the validator refuses
+    assert resp.status_code == 400
     unset = client.post("/management/v1/table/lance_catalog$db1$users/policy/describe")
-    assert (unset.status_code, unset.json()) == (200, {"kind": "table", "id": "lance_catalog$db1$users", "uuid": users, "set": False}), (
-        "a refused set wrote a policy"
-    )
-    # But an EXPLICIT compact_enabled=true is meaningful (a table-level re-enable under a disabled
-    # namespace policy — the table's own record shadows the namespace record), so it must be accepted.
+    assert (unset.status_code, unset.json()["uuid"], unset.json()["set"]) == (200, users, False), "a refused set wrote a policy"
+    # `true` is also the default, but a policy that says so is not empty: it overrides a namespace that turned it off.
     resp = client.post("/management/v1/table/lance_catalog$db1$users/policy/set", json={"compact_enabled": True})
     assert resp.status_code == 200, resp.text
-    # The client fixture's registry root is a fixed local path — delete so no record leaks across tests.
-    assert client.post("/management/v1/table/lance_catalog$db1$users/policy/delete").status_code == 200

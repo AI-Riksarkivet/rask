@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
-# The Dagger CLI this repository's module runs on, against the engine `make dagger-engine` starts.
+# Run the Dagger CLI at dagger.json's version, on the engine `make dagger-engine` starts.
 #
-#   scripts/dagger.sh call lint        any Dagger command, as `dagger` itself takes it
-#   scripts/dagger.sh --path           only make sure the CLI is here, and print where (CI links it onto PATH)
+#   scripts/dagger.sh call lint        any Dagger command
+#   scripts/dagger.sh --path           fetch the CLI if it is missing, and print its path
 #
-# THE CLI IS THE REPOSITORY'S, NOT THE HOST'S. A host has one `dagger` on PATH while its repositories pin different
-# releases, and a module loads only on an engine at least as new as the release it names. So this one is the release
-# dagger.json names, kept in .localbin under its version and held to the digest below. An upgrade moves dagger.json's
-# engineVersion and the two digests together (the release's checksums.txt lists them); a digest left behind fails here.
+# An upgrade moves dagger.json's engineVersion and the two digests below together (the release's checksums.txt).
 #
-# THE ENGINE IS ALWAYS NAMED. A CLI given no engine starts one of its own and removes every container called
-# `dagger-engine-*` on the host, other repositories' engines among them (engine/client/drivers/container.go, v1.0.0:
-# `collectLeftoverEngines`). Rask's is therefore named outside that prefix, and a call that finds it stopped fails.
-# DAGGER_ENGINE, Dagger's own variable, chooses another; `image://` is the CLI's own engine, for a fresh runner.
+# The engine is always named, because a CLI given none starts its own and removes every `dagger-engine-*` container on
+# the host, other repositories' too (v1.0.0). DAGGER_ENGINE chooses another; `image://` lets the CLI start its own, for a
+# fresh runner.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,7 +29,7 @@ fetch_cli() {
   if curl -fsSL -o "$work/archive" "https://dl.dagger.io/dagger/releases/$version/dagger_v${version}_linux_${arch}.tar.gz" \
     && echo "$sha256  $work/archive" | sha256sum --check --strict --status - \
     && tar -xzf "$work/archive" -C "$work" dagger; then
-    # Renamed into place, so two calls that both find it missing leave one whole file.
+    # Renamed into place, so two calls at once leave one whole file.
     chmod 0755 "$work/dagger" && mv -f "$work/dagger" "$cli" && rm -rf "$work"
     return 0
   fi

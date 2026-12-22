@@ -1,14 +1,8 @@
-"""`scripts/dagger-image.sh` builds on a host that has never run `make dagger-engine`, and names the engine it builds on.
+"""Which Dagger engine `scripts/dagger-image.sh` builds an image on.
 
-The two delivery modes need different things of the repository's engine. --push needs its CONFIG: Dagger speaks HTTPS and
-`publish` has no --insecure flag, so the plain-HTTP dev registry is unreachable without it. --out needs no config, only
-that a build does not split the BuildKit CACHE across two engines. A cache can be split only where one persists, and a CI
-runner has no engine and no state volume, so there the build goes to the engine the CLI provisions itself (`image://`).
-
-The real `dagger-image.sh` and the real `dagger.sh` it calls run in a temporary checkout, whose `dagger.json` names a
-release that exists nowhere, so the CLI they reach is the stub kept in its `.localbin`. The container listing is stubbed
-first on PATH and answers as a host with no engine running. A `dagger` on PATH fails the call, since the CLI is the
-checkout's.
+A push needs this repository's engine, whose configuration allows the plain HTTP of the development registry. A build to a
+file (`--out`) needs no engine of ours, so in CI it uses the one Dagger starts itself. The Dagger CLI and the container
+listing are stubs, in a checkout of the test's own.
 """
 
 import json
@@ -21,7 +15,7 @@ import pytest
 
 _SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
-#: Records the engine it was given and its arguments, one call a line.
+#: Writes a line for each call, with the engine and the arguments it was given.
 _CLI_STUB = """#!/usr/bin/env bash
 printf '%s %s\\n' "$DAGGER_ENGINE" "$*" >> "$STUB_LOG"
 """
@@ -44,7 +38,7 @@ def _executable(path: Path, body: str) -> None:
 
 
 def _build(tmp_path: Path, *delivery: str, cache_volume: bool = False, engine: str | None = None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Run the script for `rest-catalog`, and return how it ended with each call the CLI got."""
+    """Run the script for the image `rest-catalog`. Returns how it ended and the calls the CLI got."""
     checkout = tmp_path / "checkout"
     (checkout / "scripts").mkdir(parents=True)
     for script in ("dagger-image.sh", "dagger.sh"):
@@ -79,7 +73,7 @@ def test_an_out_build_with_no_engine_and_no_cache_volume_goes_to_the_clis_own_en
 
 
 def test_an_out_build_is_refused_when_the_stopped_engines_cache_volume_is_there(tmp_path: Path) -> None:
-    """The host `make dagger-engine` has run on: a second engine would build cold past a warm cache."""
+    """Our engine was set up on this host and is stopped. Another engine would build everything again without its cache."""
     done, calls = _build(tmp_path, "--out", str(tmp_path / "image.tar"), cache_volume=True)
 
     assert calls == []
@@ -103,7 +97,7 @@ def test_a_push_is_refused_without_the_engine_that_holds_the_registry_config(tmp
     ],
 )
 def test_the_engine_an_operator_names_is_the_one_the_build_runs_on(tmp_path: Path, delivery: tuple[str, str], handed_over: str) -> None:
-    """The cache volume is there and its engine is not, so without the operator's choice both modes are refused."""
+    """Our engine is stopped here, so without the operator's choice both builds would be refused."""
     done, calls = _build(tmp_path, *delivery, cache_volume=True, engine="tcp://chosen-by-the-operator:1234")
 
     assert [call.split()[:4] for call in calls] == [["tcp://chosen-by-the-operator:1234", "call", "image", "--name=rest-catalog"]], done.stderr

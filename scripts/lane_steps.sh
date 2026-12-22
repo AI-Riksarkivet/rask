@@ -1,11 +1,9 @@
 # shellcheck shell=bash
-# The pieces the lanes that drive a release on an ephemeral cluster share (scripts/upgrade_from_previous.sh,
-# scripts/backup_restore.sh), sourced by each. Expects WORK, the directory the lane's steps share. A sourcing script that
-# calls `forward` stops its forwards on exit (`stop_forwards`).
+# Sourced by scripts/upgrade_from_previous.sh and scripts/backup_restore.sh. Set WORK, a directory for its files, first. A
+# script that calls `forward` must call `stop_forwards` when it exits.
 
-# What a pod a lane holds to must not log: an error, at the services' format (`lakehouse.process.log_handler`) or
-# uvicorn's, and every report that a change was made with a record of it missing, at any level (both trees log the same
-# six names).
+# A log line that fails a lane: an error, in the services' format (`lakehouse.process.log_handler`) or uvicorn's, or at any
+# level a report that a change was made and the record it owed was not.
 HELD_ERROR=' (ERROR|CRITICAL) |^(ERROR|CRITICAL):| — (event_not_owed|provenance_not_recorded|event_owed_not_marked|rename_undoing_not_recorded|trash_refusal_not_recorded|drift_metric_not_recorded)( |$)'
 
 FORWARDS=()
@@ -46,9 +44,9 @@ audit_line() {
   done
 }
 
-# held_errors <RFC 3339 time> <pod>...: fail when a pod logged a HELD_ERROR line since <time>, printing each such line
-# and, of the traceback that follows it, the lines that name an exception (unindented, so the frames are left out, and
-# not the driver's bracketed statement and parameters, which carry the failing request's values).
+# held_errors <RFC 3339 time> <pod>...: fail when a pod logged a HELD_ERROR line since <time>. It prints each such line and
+# the exception names of the traceback after it, but not the database driver's statement and parameters, which hold the
+# request's values.
 held_errors() {
   local after="$1" pod found=0
   shift

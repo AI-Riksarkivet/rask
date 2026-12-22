@@ -1,44 +1,27 @@
-"""The erasure doors: an obligation recorded, a bring-your-own job's work verified, the open ones listed ([[LH-073]], [[LH-493]]).
+"""The endpoints that record an erasure obligation, verify the work done for it, and list the obligations.
 
-**AN ERASURE IS AN OBLIGATION THE CATALOG VERIFIES, NOT A REWRITE IT RUNS** (ADR 0163). The record door checks the
-predicate and records the obligation; it commits nothing. A bring-your-own job holding `writer` and `maintainer`
-deletes the subject's rows by row id, compacts the fragments that held them and rebuilds every user index on its own
-compute, each commit judged at `version/create` (ADR 0162). The verification door judges what the job left on bytes
-(`catalog.services.erasure.verify`), drops the tags pinning the subject, reclaims the history nothing pins any more, and
-releases the obligation only when every head is clean and nothing but a scheduled pin release keeps a residual
-(ADR 0138). The release waits on the catalog's own reading of storage, never on the job's word.
-
-**AND ON EVERY TABLE DERIVED FROM IT** ([[LH-332]], ADR 0178). The verification names each table the catalog's provenance
-records as derived from the erased one, by uuid, and holds the obligation open until each holds an obligation following it,
-recorded on that table's own erasure door with ``follows`` and a predicate of its own
-(:mod:`catalog.services.erasure_derived`). A reader is shown the uuid only of a derived table they may see, as the
-downstream door shows them one; the rest are counted.
-
-**THE DOORS MOUNT UNDER `/management/v1`, not `/v1`** ([[LH-021]], ADR 0156): an erasure is rask's operation, not a Lance
-namespace one, and `tests/integration/test_spec_conformance.py` fails on a rask route on a spec prefix.
-
-WHY ERASURE IS ITS OWN VERB RATHER THAN A FLAG ON DELETE. `delete_from_table` removes rows from ONE ref and is a data
-operation a writer performs routinely. An erasure removes a subject from every ref the catalog serves, drops the tags
-pinning the versions that held them, and reclaims history, a destruction of the table's past at the owner rung; and the
-two differ in what they must REPORT: a delete answers with a version, an erasure with what it could not reach.
+The catalog rewrites no data itself (ADR 0163): the caller's job deletes and compacts, and the verification judges the
+bytes it left. The obligation is released on the catalog's own reading of storage, never on the job's word.
 """
 
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Annotated
+from typing import Annotated, Final
 from uuid import uuid4
 
 import lance
 from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
+from lance_namespace import ServiceUnavailableError
 from pydantic import BaseModel
 
 from catalog.api.announcing import AnnouncerDep
 from catalog.api.authz import decisions, visible_pages
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.dependencies import ClockDep, ControlEmitterDep, DatabaseDep, DoorTableDep, FgaClientDep, SettingsDep, StorageOptionsDep
+from catalog.api.pagination import ListingTokensDep
 from catalog.api.security import CurrentToken, actor_of
 from catalog.core.config import CatalogMaintenanceSettings, Settings
 from catalog.core.identifiers import parse_identifier
@@ -64,26 +47,31 @@ from lakehouse.storage.options import StorageOptions
 log = logging.getLogger(__name__)
 
 
-#: The table-scoped doors. `/management/v1` mirrors the spec's own `/v1` versioning so a management client can be
-#: versioned independently of the catalog spec it sits beside.
 table_router = APIRouter(prefix="/management/v1/table", tags=["erasure"])
-
-#: The obligations listed across tables, as `GET /management/v1/maintenance/due` lists due work.
 obligations_router = APIRouter(prefix="/management/v1/erasures", tags=["erasure"])
 
+#: What this listing's page tokens are sealed for.
+_LISTING: Final = "erasures"
 
-#: Every ``user:`` subject holding ``owner`` on a ``table:<id>`` object.
+
+#: Answers every `user:` subject that owns the given `table:` object.
 type TableOwners = Callable[[str], Awaitable[list[str]]]
 
 
 def get_table_owners(client: FgaClientDep, settings: SettingsDep) -> TableOwners:
-    """The table's owners as the FGA model resolves them (a direct grant, a role's assignees, an owner of a
-    container above it), or nobody when authorization is off: there is then no owner to tell."""
+    """The lookup of a table's owners, through roles and the containers above it; nobody with authorization off.
+
+    A list OpenFGA stopped at its deadline raises `ServiceUnavailableError`, as an outage does: the notices go to whom it
+    names.
+    """
 
     async def _owners(object_id: str) -> list[str]:
         if (wired := decisions.wired(settings, client)) is None:
             return []
-        return await fga_reads.list_fga_users(wired, relation="owner_effective", obj=object_id)
+        listing = await fga_reads.list_fga_users(wired, relation="owner_effective", obj=object_id, deadline_seconds=settings.fga_list_deadline_seconds)
+        if listing.timed_out:
+            raise ServiceUnavailableError("OpenFGA stopped listing the table's owners at its deadline")
+        return listing.users
 
     return _owners
 
@@ -103,27 +91,25 @@ async def erase_subject(
     clock: ClockDep,
     control: ControlEmitterDep,
     token: CurrentToken = None,
-    branch: Annotated[str | None, Query(description="IGNORED: an erasure covers every ref by construction, so naming one would narrow it.")] = None,
+    branch: Annotated[str | None, Query(description="Ignored: an erasure always covers main and every branch.")] = None,  # noqa: ARG001
 ) -> ErasureObligationView:
-    """Record an erasure obligation for every row matching the predicate on every ref; 202 with the obligation.
+    """Record the obligation to erase every row that matches a predicate, on main and every branch.
 
-    Owner-gated (``can_drop``): the erasure it starts destroys history, which is a stronger claim than the drop rung
-    guards, and there is no rung above it.
+    Requires `can_drop`. No row is deleted here: run your own job, which deletes the rows, compacts the fragments that held
+    them and drops the table's indexes, then call `POST /management/v1/table/{id}/erasure/{obligation_id}/verify`, and
+    rebuild the indexes once the obligation is released. The obligation keeps a digest of the predicate and never the
+    predicate itself, so keep it: the verification needs the same text. Open obligations are listed with their deadline at
+    `GET /management/v1/erasures`.
 
-    It commits no data. The predicate is planned on main first, so one Lance refuses answers 400 and one the store
-    cannot plan answers 503, with nothing recorded. Every ref is disarmed ([[LH-245]]): `version/create` refuses a
-    commit whose manifest config arms Lance's auto-cleanup, so the job's commits on an armed ref would all be refused.
-    The obligation keeps the predicate's digest, never the predicate, and is due the chart's
-    `erasure.deadlineDays` from now; it is listed on `GET /management/v1/erasures` and released by
-    `POST /management/v1/table/{id}/erasure/{obligation_id}/verify`.
+    Two things change at once. Every `lance.auto_cleanup.*` config key is removed from every branch, because the job's
+    commits would be refused with one set. Every deleted branch that could still be restored is deleted for good, because
+    its files may hold the rows.
 
-    ``follows`` names the obligation, on a table this one was derived from, that this one follows ([[LH-332]]), which its
-    verification holds open until every table derived from its table holds one; one naming no recorded obligation answers
-    400 with nothing recorded.
+    `follows` names an obligation on a table this one was derived from, which stays open until every derived table has an
+    obligation following it.
 
-    ``branch`` is accepted and IGNORED rather than refused, and the description says so on the wire. Refusing would
-    suggest a per-ref erasure exists; honouring it would let a caller believe they had erased a subject when they had
-    narrowed the obligation to one ref.
+    A predicate Lance cannot parse, and a `follows` that names no obligation, are refused with 400. If the store cannot be
+    read the answer is 503. Either way no obligation is recorded.
     """
     segments = parse_identifier(id)
     canonical = fga_ids.canonical_object_id(segments)
@@ -158,8 +144,7 @@ async def erase_subject(
         obligation=obligation.obligation_id,
         deadline=obligation.deadline.isoformat(),
     )
-    # One record per ref the obligation covers, at the head it was recorded against: "was this subject's erasure
-    # owed on that branch" is answered from the trail alone, as each ref is a surface the verification judges apart.
+    # One audit record per branch, so that the trail alone tells whether the erasure was owed on it.
     for ref, head in obligation.refs.items():
         audit(
             AuditAction.ERASURE_REF_OBLIGED,
@@ -172,18 +157,19 @@ async def erase_subject(
         )
     try:
         telling = await hidden_branches.telling(control, table_uuid=table_uuid, table_name=canonical, actor=actor_of(token))
-        await _purge_hidden_branches(settings, database, so, table_uuid=table_uuid, subject=caller_subject(token), telling=telling)
+        await _purge_hidden_branches(database, so, table_uuid=table_uuid, subject=caller_subject(token), telling=telling)
     except Exception as exc:  # noqa: BLE001 — the obligation stands and its trail is written; the verification purges again and settles only once it has
-        log.warning("erasure_hidden_branches_not_purged", extra={"obligation": obligation.obligation_id, "table_uuid": table_uuid, "error": str(exc)[:300]})
+        log.warning(
+            "erasure_hidden_branches_not_purged", extra={"obligation": obligation.obligation_id, "table_uuid": table_uuid, "error_type": type(exc).__name__}
+        )
     return obligation.view(now, table=canonical, hidden=())
 
 
-async def _purge_hidden_branches(
-    settings: Settings, database: Database, so: StorageOptions, *, table_uuid: str, subject: str | None, telling: hidden_branches.Telling
-) -> None:
-    """Delete for good every branch of the table a recoverable delete keeps hidden ([[LH-429]]): its bytes may hold the
-    subject, no ref names them for the job or the verification to judge, and a restore would bring them back. A hide a
-    stopped delete left owed is completed first and announced as ``telling`` says.
+async def _purge_hidden_branches(database: Database, so: StorageOptions, *, table_uuid: str, subject: str | None, telling: hidden_branches.Telling) -> None:
+    """Delete for good every deleted branch the trash still keeps.
+
+    Its files may hold the erased rows, neither the job nor the verification can see them, and a restore would bring them
+    back. A delete that stopped part-way is completed first and announced as `telling` says.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -209,33 +195,26 @@ async def verify_erasure(
     database: DatabaseDep,
     clock: ClockDep,
 ) -> ErasureVerification:
-    """Verify what the bring-your-own job left, and release the obligation when nothing but a scheduled release remains.
+    """Check the table's stored files for the erased rows, and release the obligation when they are gone.
 
-    Maintainer-gated (``can_maintain``): the job that rewrites holds it, and so does the table's owner. The caller
-    supplies nothing the verification trusts but the predicate, and only once its digest matches the obligation's:
-    a predicate nothing matches would verify clean, so one other than the requester's is refused 400. An obligation
-    of another table, or one already released, answers 409.
+    Requires `can_maintain`. Send the predicate the obligation was recorded with; another one is refused with 400. An
+    obligation of another table, or one already released, is refused with 409.
 
-    **THE RESPONSE IS THE POINT, and a 200 is not the answer.** `report.settled` is True only when every ref's head
-    is clean on bytes (no row that answers, none behind a deletion vector, no index segment the catalog cannot prove:
-    one committed since the obligation was recorded never proves itself, so the job drops its indexes and rebuilds
-    them after the release) and every residual left is held by the refs `report.pinned_by` names and nothing else. The obligation
-    is then released and, when anything pins a residual, the release of it is scheduled (ADR 0138): the requester and
-    each table owner receive a targeted `erasure_release_scheduled` event. Otherwise the obligation stays open and
-    `obligation.open_surfaces` names every surface the job still owes or the catalog could not settle.
+    A 200 does not mean the erasure is done: read `report.settled`. It is true when no branch's current version holds the
+    rows, deleted rows and indexes included, and whatever is left in older versions is held only by the tags and branches
+    `report.pinned_by` names. The obligation is then released. If anything is still held, the release of what holds it is
+    scheduled, and the requester and each owner of the table are named in an `erasure_release_scheduled` event.
+    Otherwise the obligation stays open and `obligation.open_surfaces` names what is still owed. An index built after the
+    obligation was recorded always keeps it open, so drop the table's indexes and rebuild them after the release.
 
-    Each tag it drops is announced as the tag door announces a deletion, a `table_tag_deleted` control event naming the
-    tag, the ref it pinned and this obligation, and `report.untagged` lists them.
+    The call deletes the tags that hold the rows, lists them in `report.untagged` and announces each as deleted. It also
+    deletes the old versions nothing holds any more.
 
-    Every table the catalog's provenance records as derived from this one is a `derived:<uuid>` surface, open until an
-    obligation recorded on it follows this one ([[LH-332]]): this predicate cannot judge another table's columns. A derived
-    table the caller may not see (``can_get_metadata``) is left out of both the report and the obligation they are shown,
-    and those of them holding it open are counted in one `derived` surface.
+    Each table derived from this one is a surface `derived:<uuid>`, open until an obligation recorded on that table
+    follows this one. Derived tables the caller may not see are not named, only counted in one surface `derived`.
 
-    `report.complete` is evidence about every retained version of every ref, and about nothing else: a data file no
-    version references that is younger than 7 days, an aborted write's residue, is neither reclaimed nor probed,
-    because Lance keeps it as possibly an in-flight write's (`lance_docs/lance/guide/read_and_write.md` cleanup_old_versions
-    `delete_unverified`).
+    `report.complete` covers every version kept on every branch. A data file that no version names and that is younger
+    than 7 days is not checked, because it may belong to a write still running.
     """
     segments = parse_identifier(id)
     canonical = fga_ids.canonical_object_id(segments)
@@ -244,15 +223,11 @@ async def verify_erasure(
     table_uuid = table.resolved.require_uuid()
     dataset = await run_in_threadpool(table.open, so)
     erasure_obligations.require_verifiable(obligation, table_uuid=table_uuid, location=str(dataset.uri), predicate=body.predicate)
-    # Only for a verification admitted above: one hidden since the record raced the record's own purge.
+    # A branch deleted while the obligation was being recorded may have missed that purge.
     telling = await hidden_branches.telling(control, table_uuid=table_uuid, table_name=fga_ids.canonical_object_id(segments), actor=actor_of(context.token))
-    await _purge_hidden_branches(context.settings, database, so, table_uuid=table_uuid, subject=caller_subject(context.token), telling=telling)
-    # Each tag the verification may drop is announced as the tag door announces a deletion ([[LH-332]]): untargeted,
-    # naming the tag and the ref it pinned, beside the obligation whose verification dropped it. FILED BEFORE THE DROPS
-    # (ADR 0205), one per tag standing, landed once that tag is gone from the table's refs (`RefAt`); the door sends those
-    # the report names, a tag it kept is never announced gone, a verification refused before it touched anything (a
-    # predicate Lance refuses) withdraws them, and one that stops part-way leaves its filings for the catalog's relay to
-    # judge against the refs.
+    await _purge_hidden_branches(database, so, table_uuid=table_uuid, subject=caller_subject(context.token), telling=telling)
+    # An announcement is filed for every tag before any is dropped (ADR 0205). Those the report names are sent. If the
+    # verification stops part-way, the relay judges the rest by whether each tag is gone.
     untagging = await _untag_filings(
         dataset, so, segments, untagging=_Untagging(table_uuid=table_uuid, canonical=canonical, actor=actor_of(context.token), obligation_id=obligation_id)
     )
@@ -273,8 +248,7 @@ async def verify_erasure(
         for dropped in report.untagged:
             if (announcement := untagging.get(dropped.tag)) is not None:
                 await filing.send(announcement)
-    # The events name the table as it is named now, which a rename since the request changed; its owners are found on
-    # its uuid, which no rename changes.
+    # The table may have been renamed since the request.
     current = obligation.model_copy(update={"table": canonical})
     standing = await _settled(report, current, settings=context.settings, database=database, control=control, owners=owners, now=clock())
     audit(
@@ -292,7 +266,7 @@ async def verify_erasure(
 
 
 class _Untagging(BaseModel):
-    """What a verification's tag deletions are announced as: the table's uuid and name, who asked, under which obligation."""
+    """What the announcements of a verification's tag deletions share."""
 
     table_uuid: str
     canonical: str
@@ -301,8 +275,10 @@ class _Untagging(BaseModel):
 
 
 async def _untag_filings(dataset: lance.LanceDataset, so: StorageOptions, segments: list[str], *, untagging: _Untagging) -> dict[str, Announcement]:
-    """Each tag standing on ``dataset``, by name, as its deletion is announced: a ``table_tag_deleted`` naming the tag and
-    the ref it pins (as the tag door's delete names it), landed once no tag of that name and incarnation stands at the table's location."""
+    """The `table_tag_deleted` announcement of each tag on the dataset, by tag name.
+
+    Each counts as true once that very tag is gone; a tag made again under the same name does not count.
+    """
     return await run_in_threadpool(_untag_announcements, dataset, so, segments, untagging=untagging)
 
 
@@ -333,28 +309,30 @@ async def list_erasure_obligations(
     context: AuthzContextDep,
     database: DatabaseDep,
     clock: ClockDep,
+    tokens: ListingTokensDep,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
-    page_token: Annotated[str | None, Query(description="Continue after this obligation (the previous page's `page_token`).")] = None,
+    page_token: Annotated[str | None, Query(description="Continue where the previous page ended (its `page_token`).")] = None,
 ) -> ErasureObligations:
-    """The erasure obligations, open and released, listed to a caller holding ``can_maintain`` on each one's table, the
-    earliest deadline first: what each still owes, whether it is overdue, and the release it scheduled. Each names its
-    table as the table is named now, which a rename since the request changed; one whose table is gone, its bytes with
-    it, is listed to nobody. A derived table the caller may not see is counted, never named, as the verification shows it."""
+    """The erasure obligations, open and released, a page at a time, the earliest deadline first.
 
-    async def fetch(after: str | None, size: int) -> list[tuple[str, ErasureObligation]]:
+    Each says what is still owed, whether it is overdue, and the release it scheduled. An obligation is listed when the
+    caller holds `can_maintain` on its table, under the table's current name; one whose table is gone is not listed.
+    Derived tables the caller may not see are counted, not named. A page may be short, or empty, while more obligations
+    follow: read on while the answer has a `page_token`.
+    """
+
+    async def fetch(after: ListingKey | None, size: int) -> list[tuple[ListingKey, ErasureObligation]]:
         async with database.reading() as session:
-            found = await erasure_obligations.page(session, after=ListingKey.parsed(after) if after else None, size=size)
-        return [(ListingKey.of(obligation).token(), obligation) for obligation in found]
+            found = await erasure_obligations.page(session, after=after, size=size)
+        return [(ListingKey.of(obligation), obligation) for obligation in found]
 
-    # Read a page's worth at a time in the listing's order, and named and judged on the uuid each obligation records
-    # ([[LH-524]]) only as the page fills, so a page costs about the obligations it serves or passes over.
-    listed, next_token = await visible_pages.named_record_page(
+    listed, last = await visible_pages.named_record_page(
         decisions.authorization(context),
         database,
         relation="can_maintain",
         fetch=fetch,
         kept_by=lambda obligation: table_claims.TableRecord(location=obligation.location, uuid=obligation.table_uuid),
-        page_token=page_token,
+        after=tokens.read(_LISTING, page_token, ListingKey),
         limit=limit,
     )
     now = clock()
@@ -363,13 +341,13 @@ async def list_erasure_obligations(
         context=context,
         late=[key for _, obligation in listed for key in obligation.late_derived],
     )
-    return ErasureObligations(obligations=[obligation.view(now, table=name, hidden=hidden) for name, obligation in listed], page_token=next_token)
+    return ErasureObligations(
+        obligations=[obligation.view(now, table=name, hidden=hidden) for name, obligation in listed], page_token=tokens.seal(_LISTING, last)
+    )
 
 
 async def _hidden_derived(surfaces: Sequence[SurfaceResult], *, late: Sequence[str], context: AuthzContext) -> frozenset[str]:
-    """The derived tables ``surfaces`` and the ``late`` derived tables name that the caller may not see: none with
-    authorization off, else every one the caller holds no ``can_get_metadata`` on, the rung the downstream door asks to
-    show one."""
+    """The derived tables the surfaces and `late` name on which the caller lacks `can_get_metadata`."""
     keys = {key for surface in surfaces if (key := erasure.derived_key(surface.surface)) is not None} | set(late)
     if not keys:
         return frozenset()
@@ -389,12 +367,10 @@ async def _settled(
     owners: TableOwners,
     now: datetime,
 ) -> ErasureObligation:
-    """Record what ``report`` found on ``obligation`` and answer it as it then stands, ``report.release`` set to the
-    release it holds.
+    """Record what the report found, and answer the obligation as it then stands. Sets `report.release`.
 
-    Released when it settled, with the release of what pins its residual written and each person's notice owed in the
-    same transaction, so the obligation is released with its release recorded and its people told, or none of it is. A
-    verification that found the obligation released by another answers the release that one scheduled.
+    The obligation's release, the scheduled release of what still holds the rows, and the notices are one transaction.
+    When another verification released the obligation first, the answer holds the release that one scheduled.
     """
     scheduling = (
         await _scheduling(report, obligation, settings=settings, control=control, owners=owners, now=now) if report.settled and report.pinned_by else None
@@ -412,7 +388,7 @@ async def _settled(
 
 
 class _Scheduling(BaseModel):
-    """The release a verification schedules, and the notice each person it tells is owed."""
+    """The release a verification schedules, and the notices of it."""
 
     release: ReleaseRecord
     notices: list[CatalogControlEvent]
@@ -427,21 +403,17 @@ async def _scheduling(
     owners: TableOwners,
     now: datetime,
 ) -> _Scheduling:
-    """ADR 0138: the release of what ``pinned_by`` names under the obligation's id, and the notice to its requester and
-    each of the table's owners, named before the verification's transaction opens.
+    """The release of what `report.pinned_by` names, and a notice for the requester and each owner of the table.
 
-    Owners that cannot be read are a failed `notice` surface, and the requester is still told.
+    Owners that cannot be read are added to the report as a failed `notice` surface; the requester is told either way.
     """
     try:
         holders = [subject for subject in await owners(obligation.object_id) if subject.startswith("user:")]
     except Exception as exc:  # noqa: BLE001 — the requester is told whether or not the owners can be read
-        # The failure's own text goes to the log only: the report is answered and stored for every maintainer of the table.
-        log.warning("erasure_owners_unread", extra={"table": report.table, "error": str(exc)})
+        log.warning("erasure_owners_unread", extra={"table": report.table, "error_type": type(exc).__name__})
         report.surfaces.append(SurfaceResult(surface="notice", outcome="failed", detail="the table's owners could not be read, so only the requester is told"))
         holders = []
     requester = obligation.requested_by
-    # `requested_by` is the requester's OpenFGA user, the form the owners are listed in and a notice names its subject in,
-    # so the requester is told as recorded and named once when they also own the table ([[LH-608]]).
     told = [requester] if requester else []
     notified = list(dict.fromkeys([*told, *sorted(holders)]))
     release = erasure_release.new_release(
@@ -481,7 +453,8 @@ def _pin_release(record: ReleaseRecord, settings: CatalogMaintenanceSettings) ->
 
 
 def _open_cold(location: str, storage_options: StorageOptions) -> lance.LanceDataset:
-    """The verification's handle: the LOCATION the obligation was recorded on, not the id resolved again, so the
-    evidence cannot come from anywhere else; on a session no request has read through, because the shared one can
-    answer a version whose files the reclaim just deleted (see `erasure.verify`)."""
+    """Open the location the obligation was recorded on, in a Lance session of its own.
+
+    The shared session's cache can answer a version whose files the verification just deleted.
+    """
     return open_dataset(location, storage_options=storage_options.in_clear(), session=fresh_session())

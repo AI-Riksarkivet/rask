@@ -1,12 +1,7 @@
-"""A stream of signed events naming key ids their signer's list does not hold costs one read of the list per interval,
-and each key id is judged on a read that began after it was first met (`lakehouse.events.published_keys`).
+"""Signed events naming key ids their signer does not publish cost one read of its key list per interval.
 
-A key id is the event's own text, unverified, so a forger choosing a fresh one per event would otherwise buy a read of
-the secret store per event. The reads an unknown key id forces are paced as the OIDC verifier paces its refetch for an
-unknown `kid` (`lakehouse.process.paced_refetch`); a key id the pace declines is judged again on its redelivery, on any
-read that began since it was first met, whichever event caused that read. A read that fails counts toward the pace,
-so a store that stops answering is not asked again for every forged key id met after it. Driven on the real reader over a clock the
-test moves, its fetch counting the reads.
+A key id is the event's own unverified text, so a forger choosing a fresh one per event would otherwise buy a read of the
+secret store each time. A key id the pace declines is judged when its event is redelivered, on any read begun since.
 """
 
 from collections.abc import Sequence
@@ -50,8 +45,7 @@ def test_unknown_key_ids_force_one_read_per_interval_and_each_is_judged_on_a_rea
     unknown("forged-2", 2.0)
     unknown("forged-1", 3.0)
     unknown("forged-2", 1.0 + KEY_REFRESH_INTERVAL_SECONDS)
-    # A good read of the list at 100, then the store stops answering: a read that fails counts toward the pace as one
-    # that succeeds does, so the forged key ids met after it buy no read of their own.
+    # A good read at 100, then the store stops answering: the read that fails at 101 counts toward the pace too.
     clock.now = 100.0
     keys.for_event(None).published(SIGNER)
     store_down[0] = True

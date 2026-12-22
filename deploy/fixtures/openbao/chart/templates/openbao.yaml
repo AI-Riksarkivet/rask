@@ -21,8 +21,8 @@ subjects:
     name: {{ .Values.serviceAccount }}
     namespace: {{ .Release.Namespace }}
 ---
-# The id of the store's administrator token, generated in-cluster once: the seed mints that token in every server it
-# initializes, so a surge's new pod reads the outgoing one with it. Only the seed container mounts it.
+# The id of the administrator token, the same in every pod, so that a new pod's seed can read the outgoing pod's store. Only
+# the seed container mounts it.
 apiVersion: generators.external-secrets.io/v1alpha1
 kind: Password
 metadata:
@@ -53,8 +53,8 @@ spec:
           kind: Password
           name: {{ .Values.name }}-root
 ---
-# Not `server -dev`: a dev server prints its root token and unseal key to its log (openbao 2.2.0 command/server.go:2720,
-# 2732). This one starts uninitialized and the seed initializes it, so neither leaves the seed container.
+# A `server -dev` would print its root token and unseal key to its log (openbao 2.2.0). This server starts uninitialized and
+# the seed initializes it.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -87,8 +87,8 @@ metadata:
   labels: {{- toYaml $labels | nindent 4 }}
 spec:
   replicas: 1
-  # The store is in memory: the outgoing pod serves until its replacement is seeded, so the replacement can carry the
-  # signing keys and the bus trust root from it through the Service.
+  # The store is in memory: the outgoing pod must serve until its replacement has copied the signing keys and the bus trust
+  # root from it.
   strategy: { type: RollingUpdate, rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } }
   selector:
     matchLabels: {{- toYaml .Values.selector | nindent 6 }}
@@ -97,7 +97,7 @@ spec:
       labels: {{- toYaml $labels | nindent 8 }}
     spec:
       serviceAccountName: {{ .Values.serviceAccount }}
-      # The server reviews ESO's Kubernetes login with its own token.
+      # The server reviews Kubernetes logins with its own token.
       automountServiceAccountToken: true
       initContainers:
         - name: mint
@@ -117,13 +117,12 @@ spec:
       containers:
         - name: openbao
           image: {{ .Values.image }}
-          # The image's entrypoint runs `bao server -config=/openbao/config`; its dev flags are ignored outside -dev.
+          # The image's entrypoint adds `-config=/openbao/config`.
           args: ["server"]
           env:
             - { name: BAO_ADDR, value: "http://127.0.0.1:8200" }
           ports:
             - { name: http, containerPort: 8200 }
-          # 200 once the seed has initialized and unsealed it; the seed's own probe holds the pod until it is seeded.
           readinessProbe:
             httpGet: { path: /v1/sys/health, port: 8200 }
             periodSeconds: 3
@@ -131,8 +130,7 @@ spec:
             - { name: config, mountPath: /openbao/config, readOnly: true }
             - { name: client-cas, mountPath: {{ .Values.clientCasPath }}, readOnly: true }
           resources: {{- toYaml .Values.resources | nindent 12 }}
-        # The seed writes only to the server beside it (127.0.0.1): through the Service it would reach whichever pod the
-        # Service picks, during a rollout the outgoing one, whose store goes with it.
+        # The seed writes to 127.0.0.1: through the Service it could reach the outgoing pod during a rollout.
         - name: seed
           image: {{ .Values.image }}
           securityContext: {{- toYaml $rootless | nindent 12 }}
@@ -162,8 +160,7 @@ spec:
             - { name: DEV_CREDENTIALS, value: /dev-credentials }
             - { name: SIGNING_DIR, value: /signing }
             - { name: NATS_TOOLS, value: /nats-tools }
-          # Ready only once this pod's store holds the key the seed writes last; `bao` reads the administrator token the
-          # seed links into $HOME/.vault-token.
+          # The seed writes this key last.
           readinessProbe:
             exec:
               command: ["bao", "kv", "get", "-field=pod", "secret/openbao-seeded"]
@@ -173,16 +170,13 @@ spec:
         - { name: tmp, emptyDir: { sizeLimit: "2Gi" } }
         - { name: config, configMap: { name: {{ .Values.name }}-config, defaultMode: 0444 } }
         - { name: root-token, secret: { secretName: {{ .Values.name }}-root, defaultMode: 0444 } }
-        # The unseal key and the init answer never reach node disk, and outlive a restart of the seed container.
+        # The unseal key must not reach the node's disk, and must outlive a restart of the seed container.
         - { name: store-keys, emptyDir: { medium: Memory, sizeLimit: 1Mi } }
         - { name: seed-scripts, configMap: { name: {{ .Values.seedScripts }}, defaultMode: 0444 } }
         - { name: store-identities, configMap: { name: {{ .Values.storeIdentities }}, defaultMode: 0444 } }
-        # What the clients declare (`clients`) and the converge rask's seed runs over it; a changed entry reaches the
-        # mounted files with no rollout, and the seed converges again.
+        # No checksum annotation: a changed entry reaches the mounted files, and the seed converges again, with no rollout.
         - { name: clients, configMap: { name: {{ .Values.clientsConfig }}, defaultMode: 0444 } }
-        # The clients' database CAs, one Secret per client ESO copies them into (`<clientCas>-<id>`), each optional so a
-        # client whose copy has not arrived holds up no other; a changed CA reaches the mounted files with no rollout, and
-        # the engine reads its file on each connection it opens.
+        # Each client's CAs are optional, so a copy that has not arrived holds up no other client.
         {{- $copies := list }}
         {{- range $id, $client := .Values.clients | default dict }}
         {{- range $_, $db := (kindIs "map" $client | ternary $client dict).databases | default dict }}
@@ -207,6 +201,6 @@ spec:
               {{- range .Values.devCredentials }}
               - secret: { name: {{ . }} }
               {{- end }}
-        # Signing seeds never reach node disk.
+        # Signing seeds must not reach the node's disk.
         - { name: signing, emptyDir: { medium: Memory, sizeLimit: 1Mi } }
         - { name: nats-tools, emptyDir: { sizeLimit: 64Mi } }

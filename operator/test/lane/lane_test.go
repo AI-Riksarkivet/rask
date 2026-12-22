@@ -1,9 +1,7 @@
 //go:build lane
 
-// Package lane drives the operator against real collaborators, as `dagger call operator-lane` stands them up: a real
-// Kubernetes API server, and a real catalog that verifies the operator's ServiceAccount token against it. A resource
-// goes in through the Kubernetes API and its outcome is read where a user reads it: the catalog's doors, the resource's
-// status, and the audit trail as the catalog exports it.
+// Package lane drives the operator against a real Kubernetes API server and a real catalog, which
+// `dagger call operator-lane` starts.
 package lane
 
 import (
@@ -44,11 +42,10 @@ import (
 // elsewhere is a namespace the operator does not watch.
 const elsewhere = "elsewhere"
 
-// neighbour is a second namespace the operator watches, where another team declares its own tenants: only the ids
-// its list names.
+// neighbour is a second namespace the operator watches, another team's.
 const neighbour = "neighbour"
 
-// neighbours is what neighbour may declare: a prefix, and exact ids the tests that race a team for an id name.
+// neighbours is what neighbour may declare.
 var neighbours = controller.Declarable{
 	Projects:   []string{"lane-wh-*", "lane-retained"},
 	Warehouses: []string{"lane-wh-retained"},
@@ -57,12 +54,11 @@ var neighbours = controller.Declarable{
 // operatorAccount is the operator's ServiceAccount, and the name of the Role and binding its chart renders for it.
 const operatorAccount = "rask-operator"
 
-// settle bounds how long a declared outcome may take: the catalog's estate converge grants the operator its role a few
-// seconds after the catalog boots, and the operator reads each resource again on a short recheck here.
+// settle bounds how long a declared outcome may take. The catalog grants the operator its role a few seconds after it
+// boots, so the first resources are refused until then.
 const settle = 3 * time.Minute
 
-// recheck is how long after a reconcile the operator reads a resource against the catalog again, short here so a test
-// sees several rechecks.
+// recheck is short so a test sees several.
 const recheck = 3 * time.Second
 
 var (
@@ -108,8 +104,7 @@ func run(m *testing.M) int {
 	return code
 }
 
-// start lays out the cluster, takes each identity's token, and starts the operator's manager as its own account,
-// presenting a token minted for the catalog's audience.
+// start lays out the cluster, takes each identity's token, and starts the operator's manager as its own account.
 func start(ctx context.Context) (<-chan error, error) {
 	pki = os.Getenv("LANE_PKI")
 	kubeURL = os.Getenv("LANE_KUBE_URL")
@@ -152,8 +147,8 @@ func start(ctx context.Context) (<-chan error, error) {
 	return done, nil
 }
 
-// layOut installs the resource definitions and makes the two namespaces and the operator's ServiceAccount with the Role
-// its chart renders, as the cluster's administrator; it returns that administrator's typed client.
+// layOut installs the resource definitions, the namespaces and the operator's ServiceAccount with its Role, and returns
+// the cluster administrator's client.
 func layOut(ctx context.Context) (*kubernetes.Clientset, error) {
 	adminConfig := &rest.Config{Host: kubeURL, TLSClientConfig: rest.TLSClientConfig{
 		CAFile:   filepath.Join(pki, "ca.crt"),
@@ -199,8 +194,8 @@ func layOut(ctx context.Context) (*kubernetes.Clientset, error) {
 	return core, grantChartRole(ctx)
 }
 
-// takeTokens mints the operator's token for the API server and, into a mode-600 file as the kubelet projects it, its
-// token for the catalog's audience, and signs the auditor and a member in; it returns the first token and the file's path.
+// takeTokens mints the operator's token for the API server and, into a file, its token for the catalog's audience, and
+// signs the auditor and a member in. It returns the first token and the file's path.
 func takeTokens(ctx context.Context, core *kubernetes.Clientset) (string, string, error) {
 	apiToken, err := mint(ctx, core, operatorAccount, nil)
 	if err != nil {
@@ -227,9 +222,8 @@ func takeTokens(ctx context.Context, core *kubernetes.Clientset) (string, string
 	return apiToken, tokenFile, nil
 }
 
-// grantChartRole binds the operator's account, in each namespace it watches, to every rule controller-gen writes
-// (charts/rask-operator/files/role.yaml), as its chart renders a Role in every watched namespace; in its own namespace
-// that Role and the election's together hold these rules.
+// grantChartRole binds the operator's account, in each namespace it watches, to the generated rules its chart renders a
+// Role from, so a missing kubebuilder marker fails here.
 func grantChartRole(ctx context.Context) error {
 	raw, err := os.ReadFile("../../charts/rask-operator/files/role.yaml")
 	if err != nil {
@@ -259,7 +253,7 @@ func grantChartRole(ctx context.Context) error {
 	return nil
 }
 
-// mint is a token of account for audiences (nil is the API server's own), as the kubelet projects one.
+// mint is a token of account for audiences (nil is the API server's own).
 func mint(ctx context.Context, core *kubernetes.Clientset, account string, audiences []string) (string, error) {
 	answer, err := core.CoreV1().ServiceAccounts(namespace).CreateToken(ctx, account, &authenticationv1.TokenRequest{
 		Spec: authenticationv1.TokenRequestSpec{Audiences: audiences, ExpirationSeconds: ptr.To[int64](3600)},
@@ -271,8 +265,7 @@ func mint(ctx context.Context, core *kubernetes.Clientset, account string, audie
 	return answer.Status.Token, nil
 }
 
-// signIn is the id_token the stack's Dex issues a person for the catalog's audience, through the password grant of its
-// sign-in client, as the governance suite signs in.
+// signIn is the id_token the stack's Dex issues a person for the catalog's audience, through the password grant.
 func signIn(ctx context.Context, email string) (string, error) {
 	form := url.Values{
 		"grant_type":    {"password"},
@@ -283,7 +276,6 @@ func signIn(ctx context.Context, email string) (string, error) {
 		"scope":         {"openid email federated:id audience:server:client_id:rask-lakehouse"},
 	}
 
-	// security: the address is the lane's own Dex, bound by the Dagger function that runs this test, never a caller's.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, os.Getenv("LANE_DEX_URL")+"/token", strings.NewReader(form.Encode())) //nolint:gosec // G704: the lane's own Dex
 	if err != nil {
 		return "", err
@@ -525,8 +517,7 @@ func TestTheOperatorReconcilesOnlyTheNamespacesItWatchesAndOnlyTheIdsEachMayDecl
 	}
 }
 
-// audits counts the audit records in the collector's file that carry every attribute of want (audit.action,
-// audit.subject, audit.resource, ...).
+// audits counts the audit records in the collector's file that carry every attribute of want.
 func audits(t *testing.T, want map[string]string) int {
 	t.Helper()
 
@@ -572,7 +563,6 @@ func audits(t *testing.T, want map[string]string) int {
 	return count
 }
 
-// closeBody closes what the test read to its end; an error closing a read stream changes no reading the test made.
 func closeBody(body io.Closer) {
 	_ = body.Close()
 }

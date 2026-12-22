@@ -1,27 +1,8 @@
-"""`POST /v1/table/{id}/register` must not bring a dataset carrying reader flag 256 into governance.
+"""The register door refuses a dataset maintenance or readers cannot work with, above all one mixing data file versions.
 
-Flag 256 (mixed data file versions) is sticky. Measured on pylance 12.0.0: a 2.1 table with stable row
-ids that takes one append at ``data_storage_version="2.2"`` carries reader/writer flags (258, 258), and
-no operation removes the bit. Maintenance then refuses the table on every tick, and pylance 11 and
-lancedb 0.34 (lance core 8) cannot open it. The register door is how a dataset written outside rask
-enters governance, so it answers 400 and leaves the namespace exactly as it found it.
-
-The dir backend registers a location without opening it (measured on 12.0.0: a mixed table, an absent
-location and a nested path are all accepted), so the door judges the dataset itself, off the location
-the backend resolved, and deregisters what it attached when it refuses.
-
-A dataset created without stable row ids is refused the same way: its `_rowid` is an address compaction
-rewrites, Lance tracks no row versions for it, and its change feed would answer empty windows.
-
-Only bit 256 is judged among the feature flags. An ingest-style dataset with an external base carries flag 16 and flags
-(18, 18); a generic unsupported-features gate would refuse every externally based bronze registration.
-
-The catalog's own re-registers (table undrop, namespace undrop) restore a table rask already governed.
-Refusing there would strand it in the trash, so they register it and log a WARN instead.
-
-Driven through the real app over a real ``dir`` namespace. Stubbed only where a test says so: the
-pylance-11 open refusal the installed pylance cannot produce, the seed and emit spies that pin ordering,
-and the failing deregister that forces the partial-apply path.
+Lance marks mixed file versions with reader flag 256, which no operation removes and which pylance 11 cannot open. Lance's
+`dir` backend registers a location without opening it, so the door judges the dataset and detaches it when it refuses. An
+undrop restores such a table all the same, since refusing would strand it in the trash.
 """
 
 import json
@@ -34,6 +15,7 @@ import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
 
+from lakehouse.lancekit import manifest_wire
 from lakehouse.lancekit.features import manifest_feature_flags
 from tests.app_state import app_of
 
@@ -67,7 +49,7 @@ def catalog(root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iter
 
     with TestClient(app) as client:
         yield client
-    # The app is the process's one catalog app: an override a test here sets would answer the next test's requests.
+    # The process has one catalog app, so an override set here would answer the next test's requests.
     app.dependency_overrides.clear()
     get_settings.cache_clear()
 
@@ -86,7 +68,7 @@ def _write(uri: Path, ids: list[int], *, version: _FileVersion, initial_bases: l
 
 
 def _mix(uri: Path) -> None:
-    """Append at 2.2 onto a 2.1 table — the one commit pylance 12 accepts and stamps with flag 256."""
+    """Append at file version 2.2 onto a 2.1 table, which pylance commits and stamps with flag 256."""
     lance.write_dataset(pa.table({"id": pa.array([99], pa.int64())}), str(uri), mode="append", data_storage_version="2.2")
     assert manifest_feature_flags(lance.dataset(str(uri))) == (258, 258), "precondition: the append must have mixed the table"
 
@@ -112,29 +94,46 @@ def _opted_into_managed_blobs(uri: Path) -> None:
 
 
 def _carrying_a_mem_wal(uri: Path) -> None:
-    """A MemWAL initialised: its shards would write under a MemWAL directory (`_<dir id>_mem_wal/` on pylance 15.0.0),
-    which no credential the catalog vends may write."""
+    """Initialise a MemWAL, whose shards write under a directory no credential the catalog vends may write."""
     _write(uri, [1, 2], version="2.2")
     lance.dataset(str(uri)).initialize_mem_wal(unsharded=True)
 
 
 def _indexed_twice_on_one_fragment(uri: Path) -> None:
-    """Two segments of one index covering fragment 0, which Lance commits (measured on pylance 13.0.0), though each
-    segment covers a disjoint subset of fragments (`lance_docs/lance/format/index/index.md:54`)."""
+    """Two segments of one index covering fragment 0. Lance commits it, though its format says segments cover disjoint
+    fragments.
+    """
     _write(uri, [1, 2], version="2.2")
     dataset = lance.dataset(str(uri))
     overlapping = [dataset.create_index_uncommitted("id", index_type="BTREE", name="id_idx", fragment_ids=[0]) for _ in range(2)]
     lance.LanceDataset.commit(str(uri), lance.LanceOperation.CreateIndex(new_indices=overlapping, removed_indices=[]), read_version=dataset.version)
 
 
+def _carrying_a_flag_lance_does_not_know(uri: Path) -> None:
+    """Set bit 30 in the manifest's reader and writer flags, which pylance refuses to open.
+
+    The fields are appended to the message, whose length is in its first four bytes, because a protobuf reader keeps the
+    last of a field written twice.
+    """
+    _write(uri, [1, 2], version="2.2")
+    (manifest,) = (uri / "_versions").glob("*.manifest")
+    raw = manifest.read_bytes()
+    start = int.from_bytes(raw[-16:-8], "little") + 4
+    end = start + int.from_bytes(raw[start - 4 : start], "little")
+    flags = manifest_wire.encode_varint(2 | 1 << 30)
+    flagged = raw[start:end] + bytes([9 << 3]) + flags + bytes([10 << 3]) + flags
+    manifest.write_bytes(raw[: start - 4] + len(flagged).to_bytes(4, "little") + flagged + raw[end:])
+
+
 class TestThePublicDoor:
     @pytest.mark.parametrize(
         ("written", "status", "code", "named"),
         [
-            # The spec's InvalidInput code, naming the flag and the only measured remedy.
+            # The spec's InvalidInput code, naming the flag and the remedy.
             pytest.param(_mixed, 400, 13, ("256", "recreate"), id="mixed-file-versions"),
             # The spec's Unsupported code: a feature the catalog does not serve.
             pytest.param(_carrying_a_mem_wal, 406, 0, ("MemWAL", "MemWAL directory"), id="a-mem-wal"),
+            pytest.param(_carrying_a_flag_lance_does_not_know, 406, 0, ("1073741824 (unknown)",), id="a-flag-lance-does-not-know"),
             pytest.param(_opted_into_managed_blobs, 400, 13, ("lance.blob.managed", "no later commit"), id="a-flag-locking-key"),
             pytest.param(_indexed_twice_on_one_fragment, 400, 13, ("'id_idx'", "more than one of its segments"), id="overlapping-index-segments"),
         ],
@@ -157,7 +156,7 @@ class TestThePublicDoor:
     def test_an_older_pylance_that_refuses_the_open_over_flag_256_is_the_same_400(
         self, catalog: TestClient, root: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """pylance 11 cannot open a flag-256 table at all. Its refusal names the flags, and that is the same fact."""
+        """pylance 11 cannot open a table with flag 256. Its refusal is stubbed, since the installed one opens it."""
         from catalog.core import namespace as core_namespace
 
         _create_namespace(catalog, "lance_catalog$db")
@@ -182,13 +181,11 @@ class TestThePublicDoor:
     def test_a_refused_dataset_keeps_no_owner_and_gains_no_lineage_node_or_event(
         self, catalog: TestClient, root: Path, monkeypatch: pytest.MonkeyPatch, case: str, status: int
     ) -> None:
-        """The judgement runs before both emits, and a refusal takes back the seed written once the row records the uuid and
-        before the backend call ([[LH-588]]); the clean case proves the spies are wired.
+        """The owner's grant is written before the backend call, so a refusal has to take it back.
 
-        ``unstable`` is a dataset created without stable row ids: its `_rowid` is an address compaction
-        rewrites and its change feed answers empty windows (`lance_docs/lance/format/table/row_id_lineage.md:73-83`).
-        ``compaction-config`` carries a ``lance.compaction.*`` key, which Lance would plan a compaction from in place of the
-        table's maintenance policy ([[LH-538]]).
+        `unstable` was created without stable row ids, so compaction would change its `_rowid`s and its change feed answers
+        empty windows. `compaction-config` carries a `lance.compaction.*` key, which Lance would obey in place of the table's
+        maintenance policy.
         """
         from catalog.api import announcing
         from catalog.api.authz import object_grants
@@ -232,8 +229,8 @@ class TestThePublicDoor:
         resp = catalog.post("/v1/table/lance_catalog$db$t/register", json={"location": "t"})
 
         assert resp.status_code == status, resp.text
-        # A dataset the door cannot read is refused at its clone sources' read, before any seed: its bytes are there and
-        # are no dataset, which no retry clears, so the answer is the spec's Internal and not a store that did not answer.
+        # A dataset the door cannot read is refused before any grant is written. Its bytes are there and are no dataset,
+        # which no retry clears, so the answer is an internal error and no outage.
         seeded = {"clean": ["control", "lineage", "seed"], "unreadable": []}
         assert sorted(called) == seeded.get(case, ["seed", "taken back"]), called
         assert _is_registered(catalog, "lance_catalog$db$t") is (case == "clean"), "a refused registration must leave nothing attached"
@@ -242,8 +239,7 @@ class TestThePublicDoor:
     def test_a_re_register_never_converges_a_base_record_onto_a_mixed_dataset(
         self, catalog: TestClient, root: Path, monkeypatch: pytest.MonkeyPatch, mix: bool, converged: bool
     ) -> None:
-        """The 409 path is where a retried, un-detached refusal lands: a clean dataset's base record still converges
-        there, and a mixed dataset's never does."""
+        """The retry of a refusal that was never detached answers 409, where a clean dataset's base record is written again."""
         from lakehouse.records import base_registry
 
         _create_namespace(catalog, "lance_catalog$db")
@@ -265,7 +261,7 @@ class TestThePublicDoor:
         assert bool(recorded) is converged
 
     def test_a_refusal_whose_detach_fails_is_a_503_not_a_clean_400(self, catalog: TestClient, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A 400 says nothing was attached; when the detach failed, the dataset IS attached, so the caller must hear it."""
+        """A 400 says nothing was attached, and here the dataset still is."""
         from catalog.api.v1.endpoints import tables
 
         _create_namespace(catalog, "lance_catalog$db")
@@ -286,7 +282,7 @@ class TestThePublicDoor:
         assert resp.json()["attached"] is True and "the catalog detaches it" in resp.json()["remedy"]
 
     def test_a_registered_table_is_announced_at_its_resolved_location(self, catalog: TestClient, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The caller sends a relative location; the lineage edge and the control event must carry the absolute one."""
+        """The caller sends a relative location, which no reader of an event could resolve."""
         from catalog.api import announcing
         from catalog.api.dependencies import get_control_emitter
         from lakehouse.events.control_events import CatalogControlEvent
@@ -319,11 +315,8 @@ class TestThePublicDoor:
     def test_a_table_whose_only_unusual_flag_is_initial_bases_registers(
         self, catalog: TestClient, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Flag 16 is what ingest's create_empty(external_base=...) writes, and it is not this door's business.
-
-        The base is an APPROVED external base, as ingest's is (`approved_external_base`): a base nothing
-        sanctions is refused for its own reason ([[LH-279]]), which is not the flag's.
-        """
+        """Flag 16 marks a table that keeps data under another base. The base here is an approved one, since the door refuses
+        any other whatever the flags."""
         from catalog.core.config import get_settings
 
         external = tmp_path / "source"
@@ -339,7 +332,6 @@ class TestThePublicDoor:
         assert resp.status_code == 200, resp.text
 
     def test_a_location_holding_no_dataset_still_registers(self, catalog: TestClient) -> None:
-        """The backend accepts an absent location, and there are no data files there to judge."""
         _create_namespace(catalog, "lance_catalog$db")
 
         resp = catalog.post("/v1/table/lance_catalog$db$t/register", json={"location": "nothing-here"})

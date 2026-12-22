@@ -1,14 +1,7 @@
-"""[[LH-286]] A table's data base is part of its storage: every door reaches it under the catalog's own identity, as the root.
+"""Every door serves a table whose fragments sit on a data base, under the catalog's own identity.
 
-Lance opens every base a manifest declares under the dataset's own options unless a base is given options of its own
-(``lance_docs/lance/guide/object_store.md`` § Per-Base Configuration: "every base inherits the unscoped options"), and a data base on the
-estate's store is its tables' storage, so the catalog holds no credential for one (owner, 2026-10-24). The pylance doors,
-the native doors and the vend each serve a table whose fragments sit on a data base as they serve any other: rows, a
-count and a direct credential, never a refusal and never a second identity.
-
-Driven on the two-store estate (``conftest.two_store_catalog``), the catalog's session under a role allowed both buckets
-as the deployed catalog's canned policy allows its whole store: the table's root on ``estate``, its fragments on
-``second/data``. Rows are compared, not counted.
+Lance opens every base a manifest declares with the dataset's own options, so a data base has no credential of its own. The
+table's root is in the bucket `estate` and its fragments in `second/data`; the catalog's role is allowed both.
 """
 
 import uuid
@@ -63,7 +56,7 @@ def test_every_door_serves_a_table_whose_fragments_sit_on_a_data_base(
     assert created.status_code == 200, created.text
     replaced = two_store_catalog.post(f"/v1/table/{table}/create?mode=overwrite&data_base={second_base}", content=encode_arrow_stream(REPLACED), headers=ARROW)
     assert replaced.status_code == 200, replaced.text
-    # The one call that would reach the store: a vend that minted answers `direct` with these.
+    # The one call that would reach the store's STS.
     app_of(two_store_catalog).state.vendor._exchange = lambda *_a, **_kw: IssuedSession(  # noqa: SLF001
         key_pair=S3KeyPair(access_key_id="AK", secret_access_key=SecretStr("SK"), session_token=SecretStr("ST")), expiration=datetime(2030, 1, 1, tzinfo=UTC)
     )

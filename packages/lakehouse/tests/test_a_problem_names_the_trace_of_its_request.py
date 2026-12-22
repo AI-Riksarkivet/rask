@@ -1,9 +1,6 @@
-"""[[LH-485]] A problem body names its occurrence: ``instance`` is the W3C trace id of the request it answers.
+"""An error body's `instance` is the W3C trace id of the request it answers.
 
-A 5xx detail is redacted to "Internal Server Error", so without an id the caller has nothing to give an operator. The
-spec's ``ErrorResponse.instance`` is that id (`lance_docs/ns_catalog/spec.yaml`), and the request's own trace is where the
-redacted error's log line sits. Driven through `install_problem_handlers` on an app the FastAPI instrumentor wraps, as
-`opentelemetry-instrument` wraps every lakehouse service, with the caller's ``traceparent`` naming the trace.
+A 5xx detail is redacted to "Internal Server Error", so the trace id is all a caller can give an operator to find the fault.
 """
 
 import logging
@@ -11,7 +8,7 @@ import logging
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from lance_namespace import TableNotFoundError
+from lance_namespace import ErrorCode, TableNotFoundError
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.sdk.trace import TracerProvider
 
@@ -40,11 +37,15 @@ def _app(*, traced: bool) -> FastAPI:
     return app
 
 
-@pytest.mark.parametrize(("path", "status"), [pytest.param("/missing", 404, id="a-domain-error"), pytest.param("/crash", 500, id="a-redacted-fault")])
-def test_a_problem_names_the_trace_of_its_request(path: str, status: int) -> None:
+@pytest.mark.parametrize(
+    ("path", "status", "code"),
+    [pytest.param("/missing", 404, ErrorCode.TABLE_NOT_FOUND, id="a-domain-error"), pytest.param("/crash", 500, ErrorCode.INTERNAL, id="a-redacted-fault")],
+)
+def test_a_problem_names_its_code_and_the_trace_of_its_request(path: str, status: int, code: ErrorCode) -> None:
     response = TestClient(_app(traced=True), raise_server_exceptions=False).get(path, headers=TRACEPARENT)
 
-    assert (response.status_code, response.json().get("instance")) == (status, TRACE_ID), response.text
+    body = response.json()
+    assert (response.status_code, body.get("code"), body.get("instance")) == (status, code, TRACE_ID), response.text
 
 
 def test_a_problem_names_no_occurrence_when_nothing_traces_the_request() -> None:

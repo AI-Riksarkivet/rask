@@ -1,11 +1,6 @@
-"""A principal's name and email are served at ``POST /management/v1/principals/names`` only where the caller can already
-see that principal's key (#900; owner, 2026-12-13, "Name where key is visible"): the person themself, the estate admin, a
-role's assignee to a caller who lists the project's roles, and a member to a caller who lists the project's members.
+"""A principal's name and email are served only where the caller can already see that principal's key.
 
-The console holds principal keys (a grant's holder, a commit's author, an event's actor) and asks for the names behind
-them. Every key asked is answered, a hidden one exactly as one with no profile, so the answer tells no caller whether a
-principal it may not see exists. Driven through the catalog as deployed, a loopback Dex signing callers in, a real
-OpenFGA deciding on a store of the test's own and the catalog's own database holding the profiles each sign-in wrote.
+A hidden key is answered exactly as one with no profile, so the answer tells nobody whether that principal exists.
 """
 
 import logging
@@ -15,6 +10,7 @@ import psycopg
 import pytest
 from lance_namespace import ServiceUnavailableError
 
+from catalog.core.config import get_settings
 from lakehouse.governed import fga_reads
 from lakehouse.governed.audit import AUDIT_LOGGER
 from tests.control_emitter_double import ControlEmitterDouble
@@ -25,7 +21,7 @@ NAMES = "/management/v1/principals/names"
 #: The Lance Namespace spec's error codes a stock client reads (`spec.yaml`): a request it cannot serve as sent, and an
 #: outage a retry may heal.
 INVALID_INPUT, SERVICE_UNAVAILABLE = 13, 17
-#: A role of ``acme``, whose assignees are members of the project through it.
+#: A role of `acme`, whose assignees are members of the project through it.
 ROLE_ID = "3c0e2a4f-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
 ROLE = f"role:{ROLE_ID}"
 #: A service account's key: a machine's token gives no name.
@@ -36,7 +32,7 @@ SIGNING_IN = {"alice": "Alice Andersson", "bob": "Bob Berg", "rolf": "Rolf Ros",
 
 
 def _entry(key: str, *, shown: bool) -> dict[str, str | None]:
-    """The answer for ``key``: its name and email when ``shown``, else none of either."""
+    """The answer for `key`: its name and email when `shown`, else neither."""
     user = key.removeprefix("dex~")
     if not shown:
         return {"key": key, "display_name": None, "email": None}
@@ -49,16 +45,9 @@ def test_a_principals_name_is_shown_to_itself_the_estate_admin_and_its_co_member
     catalog_database: PostgresDatabase,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """alice, bob and olle are direct members of ``acme`` and rolf is through its role; gina is its security admin, carol
-    a member of another project, and dana the security admin of eleven others. alice, a plain member, lists acme's roles
-    and their assignees and not its members, so she is answered rolf's name and email and her own and not bob's; gina,
-    who lists acme's members, is answered bob's, rolf's and alice's; carol, who shares no project with them, is answered
-    none of theirs and her own, asking her own key alone too; the estate admin is answered every person's. olle, offboarded, a key nobody signed in as and a service account's key are answered with none to
-    everyone. Every key asked is answered, in the order asked. Past the bound of membership checks the caller's later
-    projects are not asked and the answer says so, the same whether a hidden key asked has a profile or not, and counted over the distinct keys asked; and an
-    OpenFGA that does not answer is 503 for a hidden key and an unknown one alike, a caller asking its own key alone being
-    answered without it. A key that is no principal key and a request past 100 keys are refused 400. Each answer is
-    audited with how many keys were asked and named, never a name."""
+    """alice, bob and olle are direct members of `acme`, and rolf is one through its role. alice, a plain member, may list the
+    project's roles and so sees rolf, but not its members. gina, its security admin, may list those too. carol is in
+    another project, dana is the security admin of eleven others, and olle has been offboarded."""
     catalog, _ = administered
     for user, name in SIGNING_IN.items():
         assert catalog.client.get("/management/v1/me", headers=catalog.bearer(user, name=name)).status_code == 200
@@ -72,6 +61,7 @@ def test_a_principals_name_is_shown_to_itself_the_estate_admin_and_its_co_member
     )
     with psycopg.connect(catalog_database.url) as connection:
         connection.execute("INSERT INTO rask.principals (principal, kind, deleted_by) VALUES ('dex~olle', 'person', 'dex~root')")
+        connection.execute("INSERT INTO rask.projects (id) VALUES ('acme')")
         connection.execute("INSERT INTO rask.roles (id, project, name, created_by) VALUES (%s, 'acme', 'stewards', 'dex~root')", (ROLE_ID,))
 
     def names(caller: str, keys: list[str]) -> Any:  # noqa: ANN401 — the door's answer
@@ -106,8 +96,8 @@ def test_a_principals_name_is_shown_to_itself_the_estate_admin_and_its_co_member
         {"audit.subject": "dex~carol", "audit.asked": 1, "audit.named": 1},
     ]
 
-    # 100 keys leave room for ten of the eleven projects whose members dana lists: the answer is not complete, whether a
-    # key asked has a profile or not.
+    # The membership checks of one request are bounded: 100 keys leave room for ten of dana's eleven projects. The answer
+    # says it is not complete, whether or not a key asked has a profile.
     unknown = [f"dex~unknown{i:02}" for i in range(100)]
     for keys in (["dex~bob", *unknown[:99]], unknown):
         cut = answered("dana", keys)
@@ -116,6 +106,11 @@ def test_a_principals_name_is_shown_to_itself_the_estate_admin_and_its_co_member
     # The bound counts the distinct keys asked: 90 keys sent with 10 of them twice leave room for all eleven projects.
     repeated = unknown[:90] + unknown[:10]
     assert answered("dana", repeated) == {"names": [_entry(key, shown=False) for key in repeated], "complete": True}
+
+    # A list cut at the deadline may lack some of dana's projects.
+    with monkeypatch.context() as past_the_deadline:
+        past_the_deadline.setattr(get_settings(), "fga_list_deadline_seconds", 1e-6)
+        assert answered("dana", repeated)["complete"] is False
 
     def unanswered(*_: object, **__: object) -> bool:
         raise ServiceUnavailableError("openfga down")

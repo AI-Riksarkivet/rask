@@ -1,16 +1,8 @@
-"""How a role is ended, in OpenFGA and in the catalog's database, by the one path both doors that end a role take
-([[LH-557]]): the role delete door and the project delete door, each of which files what the ending announces before it
-(``catalog.api.announcing.role_ending``, [[LH-576]]).
+"""Ends a role in OpenFGA and in the catalog's database.
 
-A role's tuples are of two kinds: those NAMING it, where ``role:<uuid>#assignee`` is the subject (a rung on an object,
-another role's assignee, a project's ``admin``), and those ON it (its assignees and its ``project`` edge). Ending a role
-removes both, so nothing a role was granted survives it, and a role made later under its name is another uuid.
-
-The order keeps a failure to a grant missing, never one too many (ADR 0230 §6): the grants naming the role and its
-assignees go first, then its row is deleted in a transaction of its own, and the ``project`` edge goes last. Until the
-row is deleted the role is listed and its ``can_delete`` still resolves through the edge, so the door can be called
-again; once it is deleted, an edge whose removal failed names an object that grants nothing, which no door reaches. A
-delete whose commit outcome is unknown removes nothing after it: the role may stand, and its edge is what governs it.
+The order matters. The tuples that name the role and its assignees go first, then its row, and its `project` tuple last. A
+failure can therefore leave a grant missing but never one too many. Until the row is gone the `project` tuple still decides
+who may delete the role, so the delete can be repeated. A `project` tuple left after the row grants nothing.
 """
 
 import logging
@@ -44,15 +36,24 @@ async def end_role(
     permit: project_admins.Permit | None = None,
     owe: Callable[[AsyncSession], Awaitable[OwedEvent | None]] | None = None,
 ) -> tuple[list[fga_writes.ClientTuple], OwedEvent | None]:
-    """End ``role``: every tuple naming it and on it, and its row; the tuples removed, and what ``owe`` wrote in the
-    transaction that deletes the row (the role's end, announced with it). With ``client`` ``None`` (authorization off)
-    only the row is deleted. ``permit`` is asked with the projects whose ``admin`` reaches the role, since ending it
-    unmakes those administrators, before anything is revoked and again on the read each removal is judged by.
+    """Delete the role's row and every tuple that names it or is on it.
+
+    Args:
+        client: The OpenFGA client, or `None` where authorization is off and only the row is deleted.
+        role: The role to end.
+        database: The catalog's database.
+        actor: Who ends it, for the audit trail.
+        permit: Called with the projects whose `admin` reaches the role, since they lose those administrators. It is called
+            before anything is revoked and again before each removal.
+        owe: Records the event to announce, in the transaction that deletes the row.
+
+    Returns:
+        The tuples removed, and what `owe` recorded.
 
     Raises:
-        ConcurrentModificationError: Ending it would leave a project nobody administers; nothing was changed.
-        ServiceUnavailableError: OpenFGA or the catalog's database did not answer; what was revoked stays revoked.
-        CommitOutcomeUnknownError: The row's delete may have applied; the ``project`` edge is left as it was.
+        ConcurrentModificationError: A project would be left with nobody to administer it.
+        ServiceUnavailableError: OpenFGA or the database did not answer. What was revoked stays revoked.
+        CommitOutcomeUnknownError: The row may be deleted. Its `project` tuple is kept, since the role may still stand.
     """
     if client is None:
         async with database.writing() as session:

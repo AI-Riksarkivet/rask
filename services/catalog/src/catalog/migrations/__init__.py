@@ -1,2 +1,4 @@
-"""The catalog's database revisions, applied by :func:`catalog.core.schema.migrate` (Alembic, ``script_location``
-``catalog:migrations``). A revision file is named ``r<NNNN>_<what>.py`` and its id is ``<NNNN>``; none downgrades."""
+"""The revisions of the catalog's database schema, run by `catalog.core.schema.migrate` with Alembic.
+
+A revision's file is named `r<NNNN>_<what>.py` and its id is `<NNNN>`. None can be undone.
+"""

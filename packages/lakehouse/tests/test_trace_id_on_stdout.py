@@ -1,31 +1,4 @@
-"""The stdout tier is the copy an operator reads first, and it carried no trace id.
-
-open_fastapi-audit — "`setup_otel` passes `logger_provider=` to `LoggingInstrumentor`, which the
-installed 0.65b0 ignores — and `set_logging_format=True` is a no-op, so fleet stdout carries no trace
-id".
-
-THREE LEGS WERE FILED AND ONLY THE MIDDLE ONE IS A DEFECT, which the finding says itself. Read in the
-installed `LoggingInstrumentor._instrument`:
-
-* **`logger_provider=` really is dropped** — the method calls `get_logger_provider()` and never reads
-  that kwarg. But `set_logger_provider(logger_provider)` runs two lines above the instrument call, so
-  the global IS the provider we built. The bug is a FALSE COMMENT claiming a race protection that does
-  not exist, not a behavioural fault. Fixed by deleting the sentence and asserting the binding.
-* **`set_logging_format=True` is the real defect.** It reaches `logging.basicConfig(format=...)`,
-  which NO-OPS when the root logger already has a handler — and `setup_logging` installed the named
-  `rask-stdout` handler long before. So the record factory attaches `otelTraceID` to every record and
-  the one formatter that exists never prints it.
-* **The `OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED` leg is refuted by a recorded decision** and
-  is not touched here.
-
-Blast radius is narrow and the finding is careful about it: the OTLP copy of every log already carries
-trace/span context, so only the raw `kubectl logs` tier was blind.
-
-THE FORMATTER MUST NOT DEPEND ON OTEL BEING ON. A formatter naming `%(otelTraceID)s` raises on any
-record that lacks the attribute — which is every record in dev, in tests, and in any process that runs
-without `opentelemetry-instrument`. That would turn a correlation aid into a crash, so the attribute is
-guaranteed by the filter, which reads it off the active span (ADR 0209).
-"""
+"""What a service's log line on stdout carries, which is what an operator reads with `kubectl logs`."""
 
 import io
 import logging
@@ -38,19 +11,13 @@ from lakehouse.process.log_handler import setup_logging
 
 @pytest.fixture
 def stdout_lines() -> Iterator[io.StringIO]:
-    """The real `rask-stdout` handler, redirected so the FORMATTED line can be read.
-
-    Asserted on the formatted output rather than on the record, because the whole defect is that the
-    attribute was present on the record and absent from the line.
-    """
+    """What the real `rask-stdout` handler writes. A record can carry a field that its line does not print."""
     root = logging.getLogger()
     previous = list(root.handlers)
     for handler in previous:
         root.removeHandler(handler)
     setup_logging()
     handler = next(h for h in root.handlers if h.get_name() == "rask-stdout")
-    # Narrowed, not asserted away: `setup_logging` builds a StreamHandler, and this fixture only works
-    # because it is one — swapping the stream is how the FORMATTED line becomes readable.
     assert isinstance(handler, logging.StreamHandler)
     buffer = io.StringIO()
     original_stream = handler.stream
@@ -82,7 +49,6 @@ def instrumented() -> Iterator[None]:
 
 
 def test_a_record_written_inside_a_span_prints_its_trace_id(stdout_lines: io.StringIO, instrumented: None) -> None:
-    """The finding: the id rides on the record and never reaches the line an operator greps."""
     from opentelemetry.sdk.trace import TracerProvider
 
     tracer = TracerProvider().get_tracer(__name__)
@@ -95,8 +61,7 @@ def test_a_record_written_inside_a_span_prints_its_trace_id(stdout_lines: io.Str
 
 
 def test_a_record_written_outside_a_span_still_formats(stdout_lines: io.StringIO, instrumented: None) -> None:
-    """Outside a span the instrumentor sets the id to '0'. Printing `[0]` on every line is noise; the
-    line must render a visible placeholder instead."""
+    """Outside a span OpenTelemetry sets the id to `0`, and the line must not show that as an id."""
     logging.getLogger("catalog.api.v1.endpoints.tables").warning("no span here")
 
     line = stdout_lines.getvalue()
@@ -105,12 +70,8 @@ def test_a_record_written_outside_a_span_still_formats(stdout_lines: io.StringIO
 
 
 def test_the_formatter_survives_otel_never_having_run(stdout_lines: io.StringIO) -> None:
-    """No `instrumented` fixture — no `otelTraceID` on the record at all.
-
-    This is the failure mode a naive `%(otelTraceID)s` introduces: `logging` raises on a missing
-    attribute and the handler prints a traceback instead of the line. Dev, tests, and every process
-    run without `opentelemetry-instrument` are all in this state.
-    """
+    """Without OpenTelemetry a record has no `otelTraceID`. A format that names a missing field prints a traceback in place of
+    the line."""
     logging.getLogger("catalog.api.events_relay").info("otel is off")
 
     line = stdout_lines.getvalue()
@@ -119,18 +80,7 @@ def test_the_formatter_survives_otel_never_having_run(stdout_lines: io.StringIO)
 
 
 def test_a_record_prints_the_diagnostics_it_carries_in_extra(stdout_lines: io.StringIO) -> None:
-    """The estate records causes in `extra=` — 626 call sites — and the stdout line printed none of them.
-
-    Measured 2026-09-10 while chasing `lineage_outbox_event_stranded`: the handler that strands an
-    outbox event logs the cause in `extra`, the OTLP copy carries it to GreptimeDB, and `kubectl logs`
-    showed the event NAME and nothing else. Three warnings that night (`cascade_lag_edge_unreadable`,
-    `ingest_run_mutation_denied`, `lineage_outbox_event_stranded`) each had their cause recorded and
-    each had to be reverse-engineered from source instead of read.
-
-    This is the same class as the trace id above and worse: a trace id can be recovered from the OTLP
-    copy, while an operator reading a crash loop has only this tier and the diagnostic was written
-    FOR them.
-    """
+    """The services log an event's cause in `extra`. An operator who reads a crash loop has nothing but this line."""
     logging.getLogger("maintenance.core.lineage_emit").warning(
         "maintenance_publish_failed",
         extra={"reason": "graph write refused", "checked": 350},
@@ -142,14 +92,7 @@ def test_a_record_prints_the_diagnostics_it_carries_in_extra(stdout_lines: io.St
 
 
 def test_a_record_carrying_nothing_extra_gains_no_trailing_noise(stdout_lines: io.StringIO, instrumented: None) -> None:
-    """The `instrumented` fixture is the point: `LoggingInstrumentor` stamps `otelTraceID`,
-    `otelSpanID`, `otelServiceName` and `otelTraceSampled` on EVERY record in a live service.
-
-    Those are record attributes exactly like an `extra` is, so a formatter that renders "whatever is
-    not standard" appends four fields to every line in the fleet — one of them a second copy of the
-    trace id the format string already prints. The correlation fields have their own slots; the
-    diagnostics tail is for what a caller deliberately recorded.
-    """
+    """OpenTelemetry puts four fields of its own on every record, and they look just like a caller's `extra`."""
     logging.getLogger(f"{__name__}.bare").info("plain line")
 
     line = stdout_lines.getvalue().rstrip("\n")
@@ -157,15 +100,10 @@ def test_a_record_carrying_nothing_extra_gains_no_trailing_noise(stdout_lines: i
 
 
 def test_a_librarys_ambient_record_field_is_not_a_diagnostic(stdout_lines: io.StringIO) -> None:
-    """uvicorn stamps its own field on records, and it is not a diagnostic.
+    """uvicorn's records carry `color_message`, a second copy of the message with colour codes for its own formatter.
 
-    `color_message` is an ANSI-escaped copy of the same message, for uvicorn's own formatter to substitute
-    (`uvicorn/logging.py:61`). Rendering it prints every startup line in the fleet twice, the second time
-    full of escape codes.
-
-    Logged to a logger this test owns rather than to `uvicorn.error`: uvicorn's shipped config gives the
-    `uvicorn` tree `propagate: False` (`uvicorn/config.py:108`), so any test in the run that applies it
-    detaches that name from the root handler and this assertion stops measuring the formatter at all.
+    The test logs to a logger of its own. uvicorn's configuration detaches the `uvicorn` loggers from the root handler, so
+    another test that applies it would leave nothing here to read.
     """
     logging.getLogger(f"{__name__}.ambient").info(
         "Started server process [%d]",

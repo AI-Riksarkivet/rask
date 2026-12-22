@@ -1,21 +1,7 @@
-"""An erasure's verification judges, reclaims and verifies EVERY ref's history, and names what is left per ref ([[LH-263]]).
+"""An erasure's verification judges and reclaims every ref's history, and names what keeps the rest.
 
-The bring-your-own job rewrites every ref (the conftest's ``ErasureJob``, [[LH-493]]); the claims here are the
-catalog's: what it judges, what it reclaims, and what the report says keeps the rest.
-
-A branch keeps its own history under ``tree/<name>/`` (``lance_docs/lance/format/table/branch_tag.md`` "Branch Dataset
-Layout"), numbered in its own line (``lance_docs/lance/guide/tags_and_branches.md`` Branches: "version numbers may overlap across
-branches"). So a subject written ON a branch lives in versions that main's cleanup never lists and main's
-verification never probes: after the erasure, ``checkout_version(("work", 3))`` still returns it.
-
-The oracle here, ``_surviving``, reads every ref's every version itself rather than trusting the report,
-because the claim under test is that the report and the table agree.
-
-``pinned_by`` is only actionable if following it succeeds, and only honest if it names nothing that holds
-nothing: a branch is named only when its head stands on a residual's files. Measured on pylance 12.0.0,
-Lance refuses to delete a branch while another branch is cut from it ("Branch work is referenced by
-[("deeper", 3)] versions, can not delete") or while a tag names it ("Branch work is referenced by tags
-[("t", 2)]"), so a branch that must go brings those first.
+A branch keeps its own history, which main's cleanup never lists, so a subject written on one would outlive an erasure of
+main. Lance refuses to delete a branch another branch is cut from or a tag names, so `pinned_by` puts those first.
 """
 
 from collections.abc import Callable
@@ -31,7 +17,7 @@ from catalog.services.erasure import ErasureReport
 
 
 def _surviving(uri: str) -> set[str]:
-    """Every ``<ref>@<version>`` that still answers the predicate, read from the table rather than the report."""
+    """Every `<ref>@<version>` that still answers the predicate, read from the table so the report can be held to it."""
     root = lance.dataset(uri)
     found: set[str] = set()
     for ref in [None, *root.branches.list()]:
@@ -44,7 +30,7 @@ def _surviving(uri: str) -> set[str]:
 
 
 def _follow(uri: str, report: ErasureReport) -> None:
-    """Delete every ref ``pinned_by`` names, in the order it names them."""
+    """Delete every ref `pinned_by` names, in the order it names them."""
     dataset = lance.dataset(uri)
     for pin in report.pinned_by:
         kind, name = pin.ref.split(":", 1)
@@ -52,7 +38,7 @@ def _follow(uri: str, report: ErasureReport) -> None:
 
 
 def _subject_on_a_branch(tmp_path: Path) -> str:
-    """main v1 bob, v2 carol; ``work`` cut from main v2 gains the subject at v3 and dan at v4."""
+    """A table whose main never held the subject. `work`, cut from main v2, gains it at v3 and dan at v4."""
     uri = str(tmp_path / "subjects")
     lance.write_dataset(rows("bob"), uri)
     lance.write_dataset(rows("carol"), uri, mode="append")
@@ -72,46 +58,35 @@ def test_no_version_of_any_ref_answers_after_the_erasure(tmp_path: Path, erase: 
     assert (report.complete, report.settled) == (True, True)
 
 
-@pytest.mark.parametrize("retention", [timedelta(days=1)], ids=["inside-the-window"])
-def test_the_report_names_exactly_what_survives_on_every_ref(tmp_path: Path, retention: timedelta, erase: Erase) -> None:
-    """Inside the retention window work v3 and v4 legitimately survive; the report must say so, per ref."""
+def test_the_report_names_exactly_what_survives_on_every_ref(tmp_path: Path, erase: Erase) -> None:
+    """The retention window rightly keeps v3 and v4 of `work`, and the report must say so."""
     uri = _subject_on_a_branch(tmp_path)
 
-    report = erase(uri, retention)
+    report = erase(uri, timedelta(days=1))
 
-    surviving = _surviving(uri)
-    assert set(report.residual_versions) == surviving
-    assert report.complete is (not surviving)
+    assert _surviving(uri) == {"work@3", "work@4"}, "the window must keep both for this to be the right test"
+    assert (set(report.residual_versions), report.complete) == ({"work@3", "work@4"}, False)
 
 
-@pytest.mark.parametrize("ref", ["work"], ids=["branch"])
-def test_a_write_staged_while_the_erasure_runs_still_commits_readable(tmp_path: Path, ref: str | None, erase: Erase) -> None:
-    """Every ref's reclaim leaves another writer's uncommitted files alone.
+def test_a_write_staged_while_the_erasure_runs_still_commits_readable(tmp_path: Path, erase: Erase) -> None:
+    """A branch's reclaim leaves another writer's uncommitted files alone.
 
-    Lance keeps an unreferenced file younger than 7 days because such files "are indistinguishable from files being
-    written by an in-progress operation" (``lance_docs/lance/guide/read_and_write.md`` cleanup_old_versions), and says
-    of ``delete_unverified=True``: "Any concurrent write may have its files deleted out from under it, leaving the
-    dataset corrupted" (``lance_docs/lance/guide/read_and_write.md`` Cleanup). Measured on pylance 12.0.0 with the flag: the
-    staged file is deleted, the writer's commit still succeeds, and the ref's head no longer reads.
+    With Lance's `delete_unverified=True` the staged file would go, the writer's commit would still succeed, and the
+    branch's head would be unreadable.
     """
     uri = _subject_on_a_branch(tmp_path)
-    writer = lance.dataset(uri) if ref is None else lance.dataset(uri).checkout_version((ref, None))
+    writer = lance.dataset(uri).checkout_version(("work", None))
     staged = lance.fragment.write_fragments(rows("zed"), writer)
 
     erase(uri)
     lance.LanceDataset.commit(writer, lance.LanceOperation.Append(staged), read_version=writer.version)
 
-    head = lance.dataset(uri) if ref is None else lance.dataset(uri).checkout_version((ref, None))
+    head = lance.dataset(uri).checkout_version(("work", None))
     assert "zed" in head.to_table().column("pii").to_pylist()
 
 
 def test_the_subjects_bytes_leave_the_branchs_own_data_files(tmp_path: Path, erase: Erase) -> None:
-    """A delete leaves the subject's bytes in the branch's live data file behind a deletion vector.
-
-    Measured on pylance 12.0.0: after the delete and the branch's own cleanup the file under
-    ``tree/work/data`` still holds them; once the job has compacted through the branch handle, the
-    verification's reclaim of the branch removes the original.
-    """
+    """A delete leaves the bytes in the branch's live data file, behind a deletion vector, until a compaction rewrites it."""
     uri = str(tmp_path / "bytes")
     lance.write_dataset(rows("bob"), uri)
     work = lance.dataset(uri).create_branch("work", 1)
@@ -128,13 +103,13 @@ def test_the_subjects_bytes_leave_the_branchs_own_data_files(tmp_path: Path, era
     assert holding() == []
 
 
-#: A parent and the branch cut from it. Both orders, because the reclaim and `pinned_by` must run a child
-#: before its parent by DEPTH: with `work`/`deeper` plain name order happens to be deepest first too.
+#: A parent and the branch cut from it, in both name orders: a child must come before its parent by depth, and sorting
+#: `work` and `deeper` by name happens to give that order too.
 _NAMES = pytest.mark.parametrize("names", [("work", "deeper"), ("alpha", "zulu")], ids=["child-sorts-first", "child-sorts-last"])
 
 
 def _chain(tmp_path: Path, names: tuple[str, str]) -> str:
-    """main v2 holds the subject; ``parent`` cut from main v2 gains eve at v3; ``child`` is cut from (parent, 3)."""
+    """A table whose main v2 holds the subject, a parent branch cut from main v2, and a child cut from the parent's v3."""
     parent, child = names
     uri = str(tmp_path / "chain")
     lance.write_dataset(rows("bob"), uri)
@@ -146,11 +121,9 @@ def _chain(tmp_path: Path, names: tuple[str, str]) -> str:
 
 @_NAMES
 def test_a_chain_every_ref_rewrites_is_erased_without_deleting_a_branch(tmp_path: Path, names: tuple[str, str], erase: Erase) -> None:
-    """A fork pin lasts while a retained branch version references the fork version's files.
+    """The child must be reclaimed before its parent, and the parent before main.
 
-    Every fragment here is small enough to be rewritten, so once the child, then the parent, have been
-    compacted and reclaimed, nothing references main v2 or the parent's v3 and main's cleanup takes them.
-    Reclaiming a parent before its child keeps both, holding the subject (measured on pylance 12.0.0).
+    A version stays while a branch cut from it still references its files, so the other order keeps the subject.
     """
     uri = _chain(tmp_path, names)
 
@@ -162,8 +135,7 @@ def test_a_chain_every_ref_rewrites_is_erased_without_deleting_a_branch(tmp_path
 
 
 def _pinned_chain(tmp_path: Path, names: tuple[str, str]) -> str:
-    """The chain, plus a clean tag on the child's v4 — a retained version that still stands on the
-    parent's v3 and main v2."""
+    """The chain, plus a clean tag on the child's v4, which stands on the parent's v3 and main v2."""
     uri = _chain(tmp_path, names)
     lance.dataset(uri).checkout_version((names[1], None)).delete(PREDICATE)
     lance.dataset(uri).tags.create("trained", (names[1], 4))
@@ -172,7 +144,7 @@ def _pinned_chain(tmp_path: Path, names: tuple[str, str]) -> str:
 
 
 def _tagged_branch(tmp_path: Path, names: tuple[str, str]) -> str:
-    """main v2 holds the subject; ``parent`` cut from it drops the subject at v3, which a clean tag names."""
+    """A table whose main v2 holds the subject, and a branch cut from it that drops the subject at v3, under a clean tag."""
     uri = str(tmp_path / "tagged")
     lance.write_dataset(rows("bob"), uri)
     lance.write_dataset(rows(SUBJECT, "carol"), uri, mode="append")
@@ -183,7 +155,7 @@ def _tagged_branch(tmp_path: Path, names: tuple[str, str]) -> str:
 
 
 def _clean_descendant(tmp_path: Path, names: tuple[str, str]) -> str:
-    """``_tagged_branch`` plus ``child`` cut from the clean parent v3: it holds nothing."""
+    """`_tagged_branch` plus a child cut from its clean v3, which holds nothing."""
     uri = _tagged_branch(tmp_path, names)
     lance.dataset(uri).create_branch(names[1], (names[0], 3))
     return uri
@@ -191,12 +163,10 @@ def _clean_descendant(tmp_path: Path, names: tuple[str, str]) -> str:
 
 @_NAMES
 def test_a_tag_on_a_descendant_is_named_and_no_branch_is(tmp_path: Path, names: tuple[str, str], erase: Erase) -> None:
-    """``trained`` keeps the child's v4, which stands on the parent's v3 and main v2, both holding the subject.
+    """The tagged child v4 stands on the parent's v3 and main v2, which hold the subject.
 
-    The branches' heads were rewritten, so neither stands on those files: deleting the tag alone lets
-    the next erasure reclaim both. Naming a branch would send someone to destroy a working ref for
-    nothing ([[LH-178]]). The tagged child v4 is a residual too: the subject's row sits behind its
-    deletion vector.
+    The branches' heads were rewritten and stand on neither, so deleting the tag is enough, and naming a branch would have
+    somebody destroy it for nothing.
     """
     uri = _pinned_chain(tmp_path, names)
 
@@ -241,8 +211,7 @@ def test_following_pinned_by_finishes_the_erasure_and_keeps_every_branch(
 
 @pytest.mark.parametrize("names", [("work", "deeper")], ids=["child-sorts-first"])
 def test_inside_the_retention_window_no_ref_is_named(tmp_path: Path, names: tuple[str, str], erase: Erase) -> None:
-    """Every version here is minutes old, so a 1-day window keeps them all — the branches hold nothing
-    the window does not. The report says so, and an erasure at retention 0 finishes with both intact."""
+    """A window of a day keeps every version here, so deleting a branch would free nothing."""
     uri = _chain(tmp_path, names)
 
     report = erase(uri, timedelta(days=1))
@@ -254,8 +223,7 @@ def test_inside_the_retention_window_no_ref_is_named(tmp_path: Path, names: tupl
 
 
 def test_a_residual_whose_reclaim_failed_names_no_ref(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> None:
-    """``trained`` stands on main v2's files, and would be named had the reclaim run. It did not, so
-    deleting the tag cannot finish the erasure: the report says the reclaim is what is missing."""
+    """The tag `trained` stands on main v2's files, but deleting it cannot finish an erasure whose reclaim did not run."""
     uri = _tagged_branch(tmp_path, ("work", "deeper"))
 
     def _boom(*_: object, **__: object) -> None:
@@ -273,9 +241,11 @@ def test_a_residual_whose_reclaim_failed_names_no_ref(tmp_path: Path, monkeypatc
 
 
 def _heads_on_the_subjects_file(tmp_path: Path, names: tuple[str, str]) -> str:
-    """The subject is 1 row of a 20,001-row fragment of 152 KB that ``parent`` and ``child`` both stand on;
-    the child dropped the subject itself and a clean tag keeps that version. ``<child>-rewrite``, cut from
-    it, overwrote everything, so it stands on nothing — it only blocks deleting the child."""
+    """A table whose subject is 1 row of a 20,001-row fragment that a parent branch and its child both stand on.
+
+    The child dropped the subject, and a clean tag keeps that version. `<child>-rewrite`, cut from it, overwrote
+    everything: it stands on nothing and only blocks deleting the child.
+    """
     parent, child = names
     uri = str(tmp_path / "heads")
     lance.write_dataset(rows(SUBJECT, *(f"x-{i}" for i in range(20_000))), uri)
@@ -288,9 +258,7 @@ def _heads_on_the_subjects_file(tmp_path: Path, names: tuple[str, str]) -> str:
 
 @_NAMES
 def test_pinned_by_names_what_stands_on_the_residual(tmp_path: Path, names: tuple[str, str], erase: Erase) -> None:
-    """Every head is rewritten off main v1's file, so ``parent``'s fork version is reclaimed and the tag on
-    ``child``'s version, which still reads main v1's file, is the one thing keeping it: the obligation settles
-    on that pin, and following it finishes the erasure."""
+    """Every head is rewritten off main v1's file, so only the tag on the child's old version still keeps it."""
     _, child = names
     uri = _heads_on_the_subjects_file(tmp_path, names)
 
@@ -330,9 +298,10 @@ def test_an_unlistable_ref_set_is_not_verified_clean(
     answered: int,
     surface: str,
 ) -> None:
-    """Verification covers the refs it can list, so a table whose branches or tags cannot be listed is not proved clean:
-    an unread tag may pin a version holding the subject, exactly as an unread branch may. ``answered`` is how many
-    listings are answered before they fail: the tags are listed once to judge them and once more to verify."""
+    """An unread tag or branch may pin a version holding the subject.
+
+    `answered` is how many listings succeed before they fail: tags are listed once to judge them and again to verify.
+    """
     uri = str(tmp_path / "unlisted")
     dataset = lance.write_dataset(rows(SUBJECT, "bob"), uri)
     job = erasure_job(uri, PREDICATE)
@@ -354,7 +323,7 @@ def test_an_unlistable_ref_set_is_not_verified_clean(
 
 
 def test_an_unreadable_fork_point_is_named_when_something_survives(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> None:
-    """What keeps a residual is walked through fork points, so one that cannot be read may hide a holder."""
+    """What keeps a residual is found through fork points, so an unreadable one may hide a holder."""
     uri = _tagged_branch(tmp_path, ("work", "deeper"))
     monkeypatch.setattr(type(lance.dataset(uri).branches), "list", lambda self: {"work": {}})
 
@@ -365,11 +334,11 @@ def test_an_unreadable_fork_point_is_named_when_something_survives(tmp_path: Pat
 
 
 def test_a_branch_cut_while_the_verification_runs_is_verified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> None:
-    """Branches are listed again for the verification: one cut from a pre-delete version after step 1
-    listed them holds the subject at its head, and the report must say so rather than miss it. Its head is
-    a residual the job never reached, so the job and a verification after it take it and release main v2 with
-    it: the branch is not named in ``pinned_by``, since that would send its owners a notice to lose a working
-    ref for nothing ([[LH-178]])."""
+    """A branch cut from an old version after the first listing holds the subject at its head.
+
+    Another run of the job and a verification clean it, so `pinned_by` does not name it: its owners would lose a working
+    branch for nothing.
+    """
     uri = str(tmp_path / "late")
     lance.write_dataset(rows("bob"), uri)
     lance.write_dataset(rows(SUBJECT), uri, mode="append")
@@ -392,10 +361,10 @@ def test_a_branch_cut_while_the_verification_runs_is_verified(tmp_path: Path, mo
 
 
 def test_a_ref_the_job_leaves_keeps_its_tags_and_history_and_names_no_branch(tmp_path: Path, erasure_job: Any) -> None:  # noqa: ANN401 — conftest.ErasureJob
-    """``work`` is cut from main v1, which a reproducibility tag names. The job erases ``work`` and not main, so
-    main v1 is main's own head: no cleanup takes it and deleting ``work`` frees nothing, so the report must name
-    main's head rather than the branch. Dropping the tag or reclaiming main's history would each destroy something
-    while the subject stays ([[LH-210]])."""
+    """The job erases `work` and leaves main, whose head v1 a tag names and `work` is cut from.
+
+    Dropping the tag, reclaiming main's history or deleting `work` would each destroy something while the subject stays.
+    """
     uri = str(tmp_path / "head")
     lance.write_dataset(rows(SUBJECT, *(f"x-{i}" for i in range(20_000))), uri)
     lance.dataset(uri).create_branch("work", 1)
@@ -427,9 +396,10 @@ _NESTED: dict[str, tuple[str | None, int]] = {f"b{depth:02}": (f"b{depth - 1:02}
     ],
 )
 def test_the_holder_walk_asks_each_version_once(start: tuple[str | None, int], forks: dict[str, tuple[str | None, int]], branches: set[str]) -> None:
-    """A malformed ``_refs`` whose fork points loop must not recurse until the interpreter gives up, which would escape
-    the erasure after every destructive step had run; and a version reached through several branches of a nest is asked
-    once, since asking it once per path doubles the store reads with every level."""
+    """Fork points that loop in a malformed `_refs` must not recurse without end, after every destructive step has run.
+
+    Asking a version once per path to it would double the store reads with every level of branches.
+    """
     import catalog.services.erasure as module
 
     class _Everywhere:
@@ -459,7 +429,7 @@ def test_the_holder_walk_asks_each_version_once(start: tuple[str | None, int], f
 
 
 def test_a_child_sorts_before_a_parent_whose_fork_point_cannot_be_read() -> None:
-    """``x``'s own fork point is unreadable; ``y`` is cut from it and must still be reclaimed first."""
+    """`y` is cut from `x`, whose own fork point is unreadable."""
     import catalog.services.erasure as module
 
     forks: dict[str, tuple[str | None, int] | None] = {"work": (None, 2), "x": None, "y": ("x", 4)}
@@ -471,7 +441,7 @@ def test_a_child_sorts_before_a_parent_whose_fork_point_cannot_be_read() -> None
 
 @pytest.mark.timeout(10)
 def test_the_depth_walk_ends_on_a_cyclic_fork_map() -> None:
-    """Lance's fork points form a tree; a malformed ``_refs`` that loops must not hang the erasure door."""
+    """Lance's fork points form a tree, but a malformed `_refs` that loops must not hang the erasure door."""
     import catalog.services.erasure as module
 
     assert module._depth("a", {"a": ("b", 1), "b": ("a", 1)}) >= 1

@@ -1,5 +1,4 @@
-"""The authorization model and its writer: `model.fga`, the `model.json` every service loads, `model.fga.yaml`'s tests,
-and `write_model`, which the chart's hook runs to write the model the image carries.
+"""The authorization model (`model.fga`, and the `model.json` compiled from it that services load) and its writer.
 
-A regular package, so the import graph `.importlinter` judges holds `write_model` too. Nothing is exported here.
+This file must stay: `.importlinter` sees `write_model` only inside a regular package.
 """

@@ -1,11 +1,7 @@
-"""Load-shed middleware — caps the bulk table writes reading their bodies at once, shedding the overflow with 429 (P5).
+"""The cap on bulk table writes reading their bodies at once: a write over it is answered 429.
 
-A bulk write is known by its ROUTE, `POST /v1/table/<id>/{create,insert,merge_insert}`, never by its Content-Type: the
-handlers buffer the body whatever the header says, so a write that names another media type, or none, buffers as much.
-A write takes its seat when its body is first read, so one the catalog judges or refuses from its headers holds none.
-
-Driven at the ASGI layer (not via TestClient, which is synchronous) so overlap is deterministic: one write is
-held in flight while a second is issued, proving the cap sheds the second BEFORE its body is read.
+A bulk write is known by its route, since the handlers buffer the body whatever its Content-Type says. The tests call
+the middleware as an ASGI app, so one write can be held in flight while a second is sent.
 """
 
 import asyncio
@@ -44,12 +40,12 @@ def _scope(method: str, path: str, content_type: bytes | None = None) -> Scope:
 
 
 def _write(path: str = "/v1/table/t/insert") -> Scope:
-    """A bulk Arrow-IPC write — the thing the cap gates (POST + write suffix + Arrow content-type)."""
+    """The scope of a bulk write sending an Arrow body."""
     return _scope("POST", path, _ARROW)
 
 
 async def _drive(mw: WriteConcurrencyLimitMiddleware, scope: Scope) -> tuple[int, int]:
-    """Run one request through the middleware: the HTTP status answered, and how many times its body was read."""
+    """Send one request through the middleware, and answer its status and how many times its body was read."""
     status = 0
     reads = 0
 
@@ -73,7 +69,7 @@ async def _answer(send: Send, status: int) -> None:
 
 
 def _reading_app(release: asyncio.Event, entered: asyncio.Event) -> ASGIApp:
-    """An app that reads its body first, as every write handler does, and holds an insert until ``release`` is set."""
+    """An app that reads its body first, as every write handler does, and holds an insert until `release` is set."""
 
     async def app(scope: Scope, receive: Receive, send: Send) -> None:
         await receive()
@@ -86,7 +82,7 @@ def _reading_app(release: asyncio.Event, entered: asyncio.Event) -> ASGIApp:
 
 
 def _counted(reader: InMemoryMetricReader) -> dict[str, int]:
-    """Each of the middleware's instruments' value, as the reader exports it."""
+    """The exported value of each of the middleware's instruments."""
     data = reader.get_metrics_data()
     return {
         metric.name: int(point.value)
@@ -99,8 +95,7 @@ def _counted(reader: InMemoryMetricReader) -> dict[str, int]:
 
 
 def test_a_write_over_the_cap_is_shed_with_429_before_its_body_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The seated write and the shed one are counted too, on series that exist at 0 from the middleware's start: the
-    writes in flight are the saturation the cap acts on, and the first shed write is an increase an alert reads."""
+    """Both counters exist at 0 from the start, so an alert sees the first shed write as an increase."""
     reader = InMemoryMetricReader()
     meter = MeterProvider(metric_readers=[reader]).get_meter("lance.catalog")
     monkeypatch.setattr(load_shed, "_writes_shed", meter.create_counter("catalog.writes.shed"))
@@ -127,8 +122,7 @@ def test_a_write_over_the_cap_is_shed_with_429_before_its_body_is_read(monkeypat
 
 
 def test_a_write_not_yet_reading_its_body_holds_no_seat() -> None:
-    """A write the catalog is still judging from its headers, here one it then refuses, has read no body, so a write
-    behind it is served rather than shed."""
+    """The first write is refused from its headers, and the one behind it is served."""
 
     async def scenario() -> tuple[tuple[int, int], tuple[int, int]]:
         judging, judged = asyncio.Event(), asyncio.Event()
@@ -153,8 +147,7 @@ def test_a_write_not_yet_reading_its_body_holds_no_seat() -> None:
 
 
 def test_a_write_whose_declared_body_fastapi_reads_is_shed_429() -> None:
-    """The catalog's writes declare their Arrow body, which FastAPI reads before the handler and answers its own 400 when
-    the read raises: a shed decided in that read is still answered 429."""
+    """FastAPI reads a declared body before the handler, and answers its own 400 when that read raises."""
 
     async def scenario() -> tuple[tuple[int, int], tuple[int, int]]:
         release, entered = asyncio.Event(), asyncio.Event()
@@ -178,9 +171,7 @@ def test_a_write_whose_declared_body_fastapi_reads_is_shed_429() -> None:
 
 
 def test_metadata_creates_are_not_shed_even_at_capacity() -> None:
-    # The `/create` suffix also ends CHEAP metadata endpoints (namespace / tags / version / materialized_view
-    # create) that send JSON and buffer no Arrow body. They must pass through even while the cap is full: the route
-    # is the bulk table write's alone, `/v1/table/<one id segment>/<action>`. (audit: loadshed-create-suffix)
+    # Creates of a namespace, tag, version or materialized view also end in `/create`, but send a small JSON body.
     async def scenario() -> list[tuple[int, int]]:
         release, entered = asyncio.Event(), asyncio.Event()
         mw = WriteConcurrencyLimitMiddleware(_reading_app(release, entered), max_concurrent=1)
@@ -207,7 +198,6 @@ def test_metadata_creates_are_not_shed_even_at_capacity() -> None:
     ],
 )
 def test_table_create_is_shed_whatever_its_content_type(content_type: bytes | None) -> None:
-    # The counterpart: a table create buffers its body whatever its header names, so it IS gated by the cap.
     async def scenario() -> tuple[int, int]:
         release, entered = asyncio.Event(), asyncio.Event()
         mw = WriteConcurrencyLimitMiddleware(_reading_app(release, entered), max_concurrent=1)

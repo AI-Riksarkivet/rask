@@ -1,10 +1,4 @@
-"""#3-A — warehouse registry, runtime bucket provisioning, and the admin FGA gate (unit).
-
-The registry round-trips against a LOCAL filesystem root (``lakehouse.storage.objectfs.fs_and_base`` falls back to
-the local FS for a non-``s3://`` uri), so no object storage is needed here. A warehouse's bucket is created and purged
-against moto, which answers a create, a refused create and a delete as S3 does.
-The gate is driven through the real ``require_can_create_warehouse`` resolver.
-"""
+"""A warehouse's bucket, the project it is made in, and the buckets no warehouse may use."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
@@ -31,6 +25,7 @@ from catalog.core.vending import ModeBVendor
 from catalog.services import warehouses
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_provision, fga_reads
+from lakehouse.storage import stored_objects
 from lakehouse.storage.errors import StoreRefusedError
 from lakehouse.storage.options import StorageOptions
 from tests import seeding
@@ -45,18 +40,8 @@ def _root(tmp_path: Any) -> str:
     return f"file://{tmp_path}"
 
 
-# --------------------------------------------------------------------------- #
-# registry round-trip
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
-# the warehouse's bucket: provisioned (an owned bucket is a no-op) and purged
-# --------------------------------------------------------------------------- #
-
-_SO = StorageOptions.from_flat({"endpoint": "http://rf:9000", "access_key_id": "k", "secret_access_key": "s", "region": "us-east-1"})
-#: The catalog's options against moto, outside us-east-1: where S3 refuses a create naming no LocationConstraint and
-#: answers a second create of one's own bucket ``BucketAlreadyOwnedByYou`` (us-east-1 answers that one 200).
+#: Outside us-east-1 S3 refuses a create that names no `LocationConstraint`, and answers a second create of one's own
+#: bucket `BucketAlreadyOwnedByYou`. us-east-1 answers that one 200.
 _WEST = StorageOptions.from_flat({"access_key_id": "k", "secret_access_key": "s", "region": "eu-west-1"})
 
 
@@ -74,8 +59,8 @@ def test_provisioning_creates_the_bucket_in_the_stores_region_under_its_warehous
     [
         # A retry of a create finds the bucket under the mark it wrote.
         pytest.param("wh-a", warehouses.BucketClaim.MARKED, id="its-own-mark"),
-        # The warehouse's row holds the bucket, so a mark another create left on it (two creates raced to make it) is
-        # put right, and a bucket made before marks existed gets one.
+        # The warehouse's row holds the bucket, so a wrong mark, left by a create that raced this one, is corrected and a
+        # missing mark is written.
         pytest.param("wh-other", warehouses.BucketClaim.HELD, id="held-by-its-row-under-another-mark"),
         pytest.param(None, warehouses.BucketClaim.HELD, id="held-by-its-row-unmarked"),
     ],
@@ -106,8 +91,9 @@ def test_provisioning_a_bucket_its_warehouse_holds_keeps_its_bytes_and_leaves_it
 )
 @mock_aws
 def test_a_bucket_another_create_made_and_marked_after_the_read_is_refused_and_left_as_it_stands(region: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A create racing this one makes the bucket and marks it for its own warehouse between this create's HeadBucket and
-    its CreateBucket: the mark is read again before any is written, so the bucket keeps its mark and bytes."""
+    """The other create runs between this one's HeadBucket and its CreateBucket, so the mark is read again before one is
+    written.
+    """
     options = StorageOptions.from_flat({"access_key_id": "k", "secret_access_key": "s", "region": region})
     warehouses.provision_bucket("bkt-a", options, warehouse_id="wh-other", claim=warehouses.BucketClaim.MARKED)
     client = boto3.client("s3", region_name=region)
@@ -127,9 +113,9 @@ def test_a_bucket_another_create_made_and_marked_after_the_read_is_refused_and_l
 @pytest.mark.parametrize(
     ("marked_meanwhile", "left"),
     [
-        # Left, it would be a bucket standing unmarked that every later create refuses.
+        # Left there without a mark, the bucket would be refused by every later create.
         pytest.param(None, ([], None), id="unmarked-it-is-removed"),
-        # A create that took this one's claim over past its lease adopted it meanwhile: the bucket is that create's.
+        # Meanwhile another create took over this one's expired claim, so the bucket is that create's.
         pytest.param("wh-a", (["bkt-a"], "wh-a"), id="marked-meanwhile-it-is-left"),
     ],
 )
@@ -162,33 +148,38 @@ def test_a_create_the_store_refuses_is_the_stores_refusal() -> None:
 
 
 @pytest.mark.parametrize(
-    ("held", "removed"),
+    ("held", "versioned", "removed"),
     [
-        pytest.param(["top", "table/data/0.lance", "table/_versions/1.manifest"], 3, id="a-bucket-holding-objects"),
-        pytest.param(None, 0, id="a-bucket-already-gone"),
+        pytest.param(["top", "table/data/0.lance", "table/_versions/1.manifest"], False, 3, id="a-bucket-holding-objects"),
+        # A platform store keeps versions, and S3 deletes no bucket holding one, nor one holding a delete marker.
+        pytest.param(["top", "table/data/0.lance", "table/_versions/1.manifest"], True, 6, id="a-bucket-holding-versions-and-delete-markers"),
+        pytest.param(None, False, 0, id="a-bucket-already-gone"),
     ],
 )
 @mock_aws
-def test_a_purge_deletes_every_object_and_then_the_bucket_and_counts_the_objects(held: list[str] | None, removed: int) -> None:
-    """A re-issued delete, after a purge that finished or that another request finished, finds no bucket and converges."""
+def test_a_purge_deletes_every_object_and_then_the_bucket_and_counts_the_objects(
+    held: list[str] | None, versioned: bool, removed: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A purge sent again finds no bucket and succeeds. It deletes two entries per request here, so it must read on."""
+    monkeypatch.setattr(stored_objects, "DELETE_BATCH", 2)
     client = boto3.client("s3", region_name="eu-west-1")
     if held is not None:
         client.create_bucket(Bucket="bkt-a", CreateBucketConfiguration={"LocationConstraint": "eu-west-1"})
+    if versioned:
+        client.put_bucket_versioning(Bucket="bkt-a", VersioningConfiguration={"Status": "Enabled"})
     for key in held or []:
         client.put_object(Bucket="bkt-a", Key=key, Body=b"x")
+        if versioned:
+            client.delete_object(Bucket="bkt-a", Key=key)
+            client.put_object(Bucket="bkt-a", Key=key, Body=b"put again")
 
     purged = warehouses.purge_bucket("bkt-a", _WEST, before_each_delete=lambda: None)
 
     assert (purged, [bucket["Name"] for bucket in client.list_buckets()["Buckets"]]) == (removed, [])
 
 
-# --------------------------------------------------------------------------- #
-# the admin gate — driven through the REAL resolver
-# --------------------------------------------------------------------------- #
-
-
 def test_gate_fails_closed_on_outage(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An OpenFGA outage is a 503, never a fall-through: no decision is not a denial."""
+    """When OpenFGA is away nobody has decided, so the answer is 503 and neither admits nor denies."""
 
     async def outage(_c: object, *, user: str, relation: str, obj: str, **_kw: object) -> bool:
         raise ServiceUnavailableError("openfga down")
@@ -201,16 +192,8 @@ def test_gate_fails_closed_on_outage(monkeypatch: pytest.MonkeyPatch) -> None:
 _TOKEN = person("alice")
 
 
-# --------------------------------------------------------------------------- #
-# tenant minting (Decision 1) — a tenant is born at POST /management/v1/projects: the estate door
-# writes the registry record + the creator's project#admin tuple in ONE operation, and
-# warehouse-create keeps a single door (the project's own rung, no bootstrap exception).
-# --------------------------------------------------------------------------- #
-
-
 class _BucketCatalogs:
-    """The catalog's connections, answering each warehouse bucket's root with a directory catalog on local disk, so the
-    create door gives the warehouse its own row there without reaching a store."""
+    """The catalog's connections, answering each warehouse's root with a namespace on local disk."""
 
     def __init__(self, base: Path) -> None:
         self._base = base
@@ -221,18 +204,16 @@ class _BucketCatalogs:
 
 
 def _request(settings: Settings) -> Request:
-    """A request carrying the one piece of app state the create touches: the catalog's connections."""
+    """A request with the one piece of app state the create reads."""
     return request_on(connections=_BucketCatalogs(Path(settings.registry_root.removeprefix("file://"))))
 
 
-#: The ESTATE ROOT every estate-admin gate (/management/v1/events, /management/v1/access, project creation) checks against,
-#: read from the setting: a literal that falls behind `fga_root_object` would seed a grant on an object no gate asks about.
-_ROOT_OBJECT = str(Settings.model_fields["fga_root_object"].default)
+#: The estate, on which every estate-admin door asks. Read from `Settings`, so that a grant seeded here is one they see.
+_ROOT_OBJECT = Settings.fga_root_object
 
 
 def _on(store: Any, call: Callable[[OpenFgaClient, Database], Awaitable[Any]]) -> Any:  # noqa: ANN401 — the root conftest's OpenFgaStore and the door's answer
-    """Run ``call`` with an OpenFGA client on ``store``, the test's own store on the pinned server, and the catalog's
-    database, as the catalog holds them."""
+    """Run `call` with an OpenFGA client on `store` and the catalog's database."""
 
     async def _run() -> Any:  # noqa: ANN401 — the door's answer
         async with fga_provision.make_client(store.url, store.store_id, store.model_id, token_file=None) as client, opened_catalog_database() as database:
@@ -271,9 +252,7 @@ def _create_project_as(settings: Settings, token: Caller, body: Any, store: Any)
 
 
 def test_require_project_exists_refuses_an_unknown_tenant(catalog_database: PostgresDatabase) -> None:
-    """The guard that REPLACED the bootstrap exception: an unknown project is a 404 (spec code 1,
-    problem body) whose detail names the fix — POST /management/v1/projects. Existence comes from the project's row,
-    identically for every caller, which is why it runs before authz."""
+    """The refusal names the door that makes a project. It is the same for every caller, so it comes before authorization."""
 
     async def required(project: str) -> None:
         async with opened_catalog_database() as database:
@@ -282,7 +261,6 @@ def test_require_project_exists_refuses_an_unknown_tenant(catalog_database: Post
     with pytest.raises(ProjectNotFoundError) as exc:
         asyncio.run(required("ghost"))
     assert "POST /management/v1/projects" in str(exc.value)
-    # …and an existing project passes untouched.
     seeding.put_project(catalog_database.url, {"id": "acme", "created_by": "x"})
     asyncio.run(required("acme"))
 
@@ -290,10 +268,9 @@ def test_require_project_exists_refuses_an_unknown_tenant(catalog_database: Post
 def test_estate_admin_creates_a_project_and_the_project_then_governs_itself(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, catalog_database: PostgresDatabase
 ) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
-    """Decision 1 end to end, on the real model: the estate admin mints the TENANT at POST /management/v1/projects (the
-    estate door, ``can_create_project`` on the root), its record and her ``project#admin`` tuple in one operation, and every
-    warehouse after that passes on the project's OWN rung: with her estate standing withdrawn she still creates them, and a
-    member of the project, the rung below its admin, is refused."""
+    """alice's estate grant is withdrawn once the project is made. She still creates warehouses in it as its admin, and a
+    member of the project may not.
+    """
     from catalog.api.v1.endpoints import projects as proj_ep
     from catalog.schemas import CreateWarehouseRequest
 
@@ -306,8 +283,7 @@ def test_estate_admin_creates_a_project_and_the_project_then_governs_itself(
         _create_project_as(settings, person("bob"), proj_ep.CreateProjectRequest(id="acme"), openfga_store)
     minted = _create_project_as(settings, person("alice"), proj_ep.CreateProjectRequest(id="acme"), openfga_store)
     assert ("user:dex~alice", "admin", "project:acme") in openfga_store.tuples()
-    assert minted.admins == ["dex~alice"]  # existence and permission born together, and the response shows it
-
+    assert minted.admins == ["dex~alice"]
     openfga_store.delete(estate_admin)
     openfga_store.write(("user:dex~carol", "member", "project:acme"))
     for warehouse_id in ("acme-wh", "acme-two"):
@@ -319,9 +295,9 @@ def test_estate_admin_creates_a_project_and_the_project_then_governs_itself(
 
 
 def test_a_machine_that_mints_a_project_names_its_person_admin_and_holds_nothing(tmp_path: Any, openfga_store: Any, catalog_database: PostgresDatabase) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
-    """LH-433: a machine never becomes a tenant's admin. A provisioning identity (ADR 0143's operator) that
-    creates a project must name the person who administers it; it is refused 400 before anything is written
-    when it names nobody or a service account's subject, and when it names a person only that person is seeded."""
+    """A machine never administers a project. One that names nobody, or another machine, is refused before anything is
+    written.
+    """
     from catalog.api.v1.endpoints import projects as proj_ep
     from lakehouse.governed.machine_identity import ServicePrincipal
 
@@ -330,13 +306,13 @@ def test_a_machine_that_mints_a_project_names_its_person_admin_and_holds_nothing
     settings = governed_settings(control_root=_root(tmp_path))
     machine = ServicePrincipal.for_account("system:serviceaccount:ops:provisioner")
 
-    # A service account's subject, the provisioner's own or another release's, is a machine whatever its namespace.
+    # A service account is a machine whichever Kubernetes namespace it is in.
     for unnamed in (None, "kubernetes~system:serviceaccount:rask:rask-sa-web", "kubernetes~system:serviceaccount:ops:provisioner"):
         with pytest.raises(InvalidInputError):
             _create_project_as(settings, machine, proj_ep.CreateProjectRequest(id="acme", admin=unnamed), openfga_store)
         assert seeding.read_project(catalog_database.url, "acme") is None, f"a refused create ({unnamed!r}) wrote the tenant anyway"
-    # The admin's issuer is judged after the door's gate: a machine the door refuses is refused alike whichever issuer
-    # it names, so it learns nothing of which the deployment names; one the door admits is refused the unnamed issuer.
+    # The admin's issuer is judged only after the caller is authorized, so a caller the door refuses does not learn which
+    # issuers the deployment knows.
     stranger = ServicePrincipal.for_account("system:serviceaccount:ops:stranger")
     with pytest.raises(PermissionDeniedError):
         _create_project_as(settings, stranger, proj_ep.CreateProjectRequest(id="acme", admin="okta~alice"), openfga_store)
@@ -354,9 +330,6 @@ def test_a_machine_that_mints_a_project_names_its_person_admin_and_holds_nothing
 def test_an_ordinary_user_cannot_mint_a_tenant_through_any_door(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, catalog_database: PostgresDatabase
 ) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
-    # Fail-closed at BOTH doors, before ANY side effect: the project door 403s a non-estate-admin, and
-    # the warehouse door 404s the unknown tenant (there is no side door left that would mint it). No
-    # bucket, no registry record, no tuple either way.
     from catalog.api.v1.endpoints import projects as proj_ep
     from catalog.schemas import CreateWarehouseRequest
 
@@ -374,15 +347,8 @@ def test_an_ordinary_user_cannot_mint_a_tenant_through_any_door(
     assert openfga_store.tuples() == {("user:dex~alice", "admin", _ROOT_OBJECT)}
 
 
-# --------------------------------------------------------------------------- #
-# reserved buckets: EVERY platform-owned bucket, regardless of zoning
-# --------------------------------------------------------------------------- #
-
-
 def test_reserved_bucket_set_folds_in_the_control_and_multibase_buckets() -> None:
-    # The set must cover the shared root, the registry/control bucket and every approved multi-base data
-    # bucket, plus the named medallion zone buckets. A warehouse over any of them would hand one project
-    # governance of platform (or every tenant's) data there.
+    # A warehouse on any of these buckets would give one project's admins the platform's, or every tenant's, data there.
     s = catalog_settings(
         root="s3://lance-catalog",
         control_root="s3://lance-control/registry",
@@ -393,8 +359,7 @@ def test_reserved_bucket_set_folds_in_the_control_and_multibase_buckets() -> Non
 
 
 def test_reserved_bucket_set_defaults_collapse_to_the_root_bucket() -> None:
-    # Defaults: the control root is the catalog root and multibase is off, so nothing extra is reserved,
-    # byte-identical to the single-bucket posture. file:// roots contribute no bucket at all.
+    # By default the control root is the catalog's root and there are no data bases. A `file://` root has no bucket.
     s = catalog_settings()
     assert s.reserved_bucket_set == frozenset({"lance-catalog"})
     local = catalog_settings(root="file:///tmp/cat")

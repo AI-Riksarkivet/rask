@@ -1,10 +1,8 @@
-"""A lakehouse process commits nothing to a table from a read (`lakehouse.service_app.factory.build_service_app`).
+"""A lakehouse process commits nothing to a table from a read.
 
-Lance migrates a dataset whose index segments overlap by a commit from whichever read notices: measured on pylance
-13.0.0, two segments covering one fragment commit, and a read of the index's statistics then committed 472 migrations
-before the process crashed. Every lakehouse process boots through the app factory, which forbids it. The read runs in a
-process of its own that boots the factory as a service does, so a crash is an exit status the test reads rather than the
-end of the test run, and its environment holds no switch the test run's own processes may have set.
+Lance migrates a dataset whose index segments overlap by a commit from whichever read notices, and on pylance 13.0.0 one
+read of the index's statistics committed until the process crashed. The app factory turns that off. The read runs in a
+process of its own, where a crash is an exit status, without the variable the root conftest sets.
 """
 
 import os

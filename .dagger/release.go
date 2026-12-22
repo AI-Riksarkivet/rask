@@ -17,13 +17,10 @@ import (
 	"dagger/rask/internal/dagger"
 )
 
-// A lakehouse release ([[XC-187]], decided by the owner 2026-11-03): the git tag `lakehouse-vX.Y.Z` publishes the
-// catalog image, the console image and the operator image, each as one amd64+arm64 index, and three charts as OCI
-// artifacts on GHCR: the product chart, pinned to the catalog's and the console's indexes' digests, and the operator's two
-// (ADR 0235), its resource definitions and the operator itself, pinned to the operator index's digest. A client names the
-// whole lakehouse, the operator included, by that one version. Every image passes a scan gate before it is pushed; every
-// index and every chart are signed as the release workflow, and each platform's manifest carries its CycloneDX SBOM as an
-// attestation signed the same way ([[XC-202]]).
+// The git tag `lakehouse-vX.Y.Z` releases the catalog, console and operator images, each as one amd64 and arm64 index,
+// and three OCI charts pinned to those indexes' digests: the product chart and the operator's two. Every image passes a
+// scan gate before it is pushed. Indexes and charts are signed as the release workflow, and each platform's manifest
+// carries a signed SBOM attestation.
 const (
 	// catalogImageName is the image the product chart names `image.catalog.repository`.
 	catalogImageName = "lance-rest-catalog"
@@ -60,8 +57,7 @@ type releaseChart struct {
 	pin  func(ctx context.Context, c *dagger.Container, chart releaseChart, version, registry string, indexes map[string]string) (*dagger.Container, error)
 }
 
-// releaseCharts are published in this order: the operator's resource definitions are installed before the operator, and
-// a release whose product chart fails to publish publishes no operator chart naming it.
+// releaseCharts are the charts of a release, in the order they are published.
 var releaseCharts = []releaseChart{
 	{name: productChart, dir: "chart", pin: pinProductChart},
 	{name: operatorCRDsChart, dir: "operator/charts/rask-operator-crds", pin: pinChartVersion},
@@ -79,34 +75,28 @@ func releaseChartNamed(name string) (releaseChart, error) {
 }
 
 const (
-	// cosignImage signs and verifies a release's images and chart. Pinned by digest: on the release path it is a trust
-	// root, and a tag can be moved.
+	// cosignImage signs and verifies a release, so it is pinned by digest: a tag can be moved.
 	cosignImage = "ghcr.io/sigstore/cosign/cosign:v3.1.4@sha256:0f06154836d2de34f887a5c273506d52ca43edaa1d9e53e6510fa78a48f69c2d"
-	// releaseIssuer is the OIDC issuer of the identity a release signs as: GitHub Actions'.
+	// releaseIssuer is GitHub Actions' OIDC issuer, which a release's signing certificate names.
 	releaseIssuer = "https://token.actions.githubusercontent.com"
-	// releaseScanSeverity is the scan gate a release image passes, the nightly image scan's: no finding a fixed release
-	// exists for that is HIGH, CRITICAL or UNKNOWN. Trivy rates a Debian LTS advisory (DLA) UNKNOWN, so without it an image
-	// passes with four fixable ones (measured 2026-12-21 on the operator's Debian 12 base).
+	// releaseScanSeverity are the severities no fixable finding in a release image may have. Trivy rates a Debian LTS
+	// advisory UNKNOWN.
 	releaseScanSeverity = "UNKNOWN,HIGH,CRITICAL"
-	// secretOwner owns each secret a release mounts for cosign and crane: both images run as distroless's nonroot user
-	// (65532, read off the pinned digests 2026-11-12), to whom a secret mounted as root's, Dagger's default, is unreadable.
+	// secretOwner is the user cosign's and crane's images run as, who cannot read a secret Dagger mounts as root's, its
+	// default.
 	secretOwner = "65532:65532"
-	// identityTokenPath is where Publish mounts the release workflow's OIDC token, which cosign reads as a file.
+	// identityTokenPath is where Publish mounts the release workflow's OIDC token for cosign.
 	identityTokenPath = "/run/sigstore/token"
 )
 
-// releaseIdentity is the identity a release's signatures carry: the release workflow of `repository` (`<owner>/<name>`
-// on GitHub, the workflow's own `GITHUB_REPOSITORY`), run at the release's tag. A signature from anything else, another
-// repository, another workflow or another tag included, does not verify as the release. The repository is an input, not
-// a constant, so the code names no owner: whoever cuts or verifies a release names the repository it trusts.
+// releaseIdentity is the identity a release's signatures carry: the release workflow of `repository` (`<owner>/<name>`),
+// run at the release's tag. A signature from another repository, workflow or tag does not verify.
 func releaseIdentity(repository, version string) string {
 	return "https://github.com/" + repository + "/.github/workflows/release.yml@refs/tags/lakehouse-v" + version
 }
 
-// releasePlatforms are the architectures a release's image index holds: a client's CI on amd64 and a developer's
-// arm64 host pull the same pinned digest. Each is built natively on a runner of its own (PublishImage): under the
-// engine's emulation the amd64 image's import gate dies of SIGILL in a native wheel (measured on an arm64 host,
-// 2026-11-03, exit 132), so an emulated build is no release.
+// releasePlatforms are the platforms a release's image index holds. Each is built on a runner of its own architecture:
+// under the engine's emulation on arm64, the amd64 image's import gate dies of SIGILL in a native wheel.
 var releasePlatforms = []dagger.Platform{"linux/amd64", "linux/arm64"}
 
 var (
@@ -114,13 +104,11 @@ var (
 	pushedDigest   = regexp.MustCompile(`(?m)^Digest: (sha256:[0-9a-f]{64})$`)
 	imageDigest    = regexp.MustCompile(`sha256:[0-9a-f]{64}`)
 	onlyDigest     = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	// githubRepository is a GitHub repository's `<owner>/<name>`, the only shape releaseIdentity is built from: a value
-	// holding another `/`, a space or an `@` would name another identity than the one a reader expects.
+	// githubRepository is `<owner>/<name>`. Another `/` or an `@` in it would make releaseIdentity name another identity.
 	githubRepository = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
 )
 
-// releaseBuild is what every image of one release is built with: the source, the labels each image is stamped with (when
-// it was built, from which commit, at which version) and the platform it is built for.
+// releaseBuild is what every image of one release is built with.
 type releaseBuild struct {
 	src      *dagger.Directory
 	built    string
@@ -129,10 +117,10 @@ type releaseBuild struct {
 	platform dagger.Platform
 }
 
-// PublishImage builds each release image for the engine's own platform, holds it to the scan gate (a HIGH or CRITICAL
-// finding a fixed release exists for refuses the release before anything is pushed), and pushes it as
-// `<registry>/<image>:<version>-<arch>`, returning those references by digest, one a line. The release workflow runs it once per
-// release platform, each on a runner of that architecture; Publish then joins them. Never cached: a call is a push.
+// PublishImage builds each release image for the engine's own platform, scans it, and pushes it as
+// `<registry>/<image>:<version>-<arch>`. An image with a fixable finding of releaseScanSeverity is not pushed and fails
+// the call. It returns the references by digest, one a line. The release workflow runs it on a runner of each platform,
+// and Publish joins the results.
 //
 // +cache="never"
 func (m *Rask) PublishImage(
@@ -180,12 +168,11 @@ func (m *Rask) PublishImage(
 		}
 		pushed = append(pushed, scanned)
 	}
-	// Each reference ends its line, so the release workflow joins the runners' answers by concatenating them.
+	// The release workflow concatenates the runners' answers, so the last line ends too.
 	return strings.Join(pushed, "\n") + "\n", nil
 }
 
-// scannedImage builds `image` as `build` says and holds it to the scan gate: trivy over the built image, refusing a HIGH
-// or CRITICAL finding a fixed release exists for. An unfixed one does not gate, since no rebuild can act on it.
+// scannedImage builds `image` as `build` says and fails where trivy reports a fixable finding of releaseScanSeverity.
 func (m *Rask) scannedImage(ctx context.Context, build releaseBuild, image releaseImage) (*dagger.Container, error) {
 	container := m.Image(build.src, image.stem, build.built, build.vcsRef, build.version, nil, build.platform)
 	if _, err := m.scanContainer(ctx, container, releaseScanSeverity, true); err != nil {
@@ -194,16 +181,14 @@ func (m *Rask) scannedImage(ctx context.Context, build releaseBuild, image relea
 	return container, nil
 }
 
-// Publish releases the lakehouse at `version`: it joins each image's per-architecture variants PublishImage pushed into
-// one index, `<registry>/<image>:<version>`, signs each index and every manifest in it as the release workflow, attests
-// each manifest's CycloneDX SBOM to it the same way, pushes each release chart pinned to the digests of the images it
-// names as `oci://<registry>/charts/<chart>:<version>` (releaseCharts), and signs each chart. Signing is keyless: cosign exchanges `identityToken`,
-// the release workflow's GitHub OIDC token for the audience `sigstore`, for a short-lived certificate naming that workflow
-// at the release's tag, and records each signature in Sigstore's public transparency log, so no signing key exists to
-// steal or rotate, and `cosign verify` with releaseIdentity proves an artifact is the release's. Each signature and
-// attestation is verified that way as soon as it is made, so a release whose signing went wrong fails rather than
-// reporting success, and an image's fails before any chart is pushed. Nothing is built or run here, so any runner joins
-// any architecture. Returns what was published, as a client pins it. Never cached: a call is a push.
+// Publish releases the lakehouse at `version`. It joins the images PublishImage pushed into one index each,
+// `<registry>/<image>:<version>`, signs every index and manifest, attests each manifest's SBOM, and then pushes and signs
+// each chart as `oci://<registry>/charts/<chart>:<version>`, pinned to the digests of its images. It returns what was
+// published, by digest.
+//
+// Signing is keyless: cosign exchanges `identityToken` for a short-lived certificate naming the release workflow at the
+// release's tag, and records each signature in Sigstore's public transparency log. Each signature is verified as soon as
+// it is made, an image's before any chart is pushed.
 //
 // +cache="never"
 func (m *Rask) Publish(
@@ -223,7 +208,7 @@ func (m *Rask) Publish(
 	// The release workflow's GitHub OIDC token for the audience `sigstore` (its job holds `id-token: write`).
 	identityToken *dagger.Secret,
 	// The references PublishImage printed on each release runner, `<registry>/<image>@sha256:<hex>` separated by white
-	// space: each index is built from exactly these, the images that passed the scan gate.
+	// space.
 	pushed *dagger.File,
 	// The registry path a release publishes under, `<host>/<owner>`, as PublishImage was given it.
 	registry string,
@@ -241,7 +226,7 @@ func (m *Rask) Publish(
 	if err != nil {
 		return "", err
 	}
-	// cosign sends the token file's bytes as its Authorization header, which no line end may ride in.
+	// cosign sends the file's bytes as its Authorization header, which may hold no line end.
 	token, err := identityToken.Plaintext(ctx)
 	if err != nil {
 		return "", fmt.Errorf("reading the identity token: %w", err)
@@ -274,8 +259,8 @@ func (m *Rask) Publish(
 	return published.report() + fmt.Sprintf("signed as %s (issuer %s)\n", releaseIdentity(repository, version), releaseIssuer), nil
 }
 
-// scannedReference is `published`, the reference a push answered (`<registry>/<image>:<tag>@sha256:<hex>`), by its
-// digest alone, as PublishImage prints it and releaseChildren takes it: the tag is what may move.
+// scannedReference is the reference a push answered, `<registry>/<image>:<tag>@sha256:<hex>`, without its tag, which can
+// be moved.
 func scannedReference(published string) (string, error) {
 	name, digest, found := strings.Cut(published, "@")
 	if !found || !onlyDigest.MatchString(digest) {
@@ -290,10 +275,9 @@ func scannedReference(published string) (string, error) {
 // pushedReference is a reference PublishImage returns: `<registry>/<image>@sha256:<hex>`.
 var pushedReference = regexp.MustCompile(`^(.+)/([a-z0-9][a-z0-9-]*)@(sha256:[0-9a-f]{64})$`)
 
-// releaseChildren binds `pushed`, the references PublishImage returned on each release runner, to the release image and
-// platform each holds, reading the platform off the image's own config: every release image under `registry` needs
-// exactly one image manifest per release platform, and a reference naming anything else refuses the release. A release's
-// indexes are built from these alone, so what is signed is what passed the scan gate, whatever a tag names by then.
+// releaseChildren sorts `pushed`, the references PublishImage returned, by release image and platform. It fails unless
+// every release image has exactly one manifest per release platform and nothing else is named. A release's indexes are
+// built from these digests alone, so only what passed the scan gate is signed, whatever a tag names by then.
 func (s releaseSigner) releaseChildren(ctx context.Context, registry string, pushed []string) (map[string]map[dagger.Platform]string, error) {
 	children := make(map[string]map[dagger.Platform]string, len(releaseImages))
 	for _, image := range releaseImages {
@@ -326,8 +310,7 @@ func (s releaseSigner) releaseChildren(ctx context.Context, registry string, pus
 	return children, nil
 }
 
-// platformOf is the platform the image manifest `ref` names was built for, read off its config; an index is refused, since
-// a release's children are images.
+// platformOf is the platform `ref`'s image config names. It refuses an index.
 func (s releaseSigner) platformOf(ctx context.Context, ref string) (dagger.Platform, error) {
 	held, err := s.indexChildren(ctx, ref)
 	if err != nil {
@@ -353,8 +336,7 @@ func (s releaseSigner) platformOf(ctx context.Context, ref string) (dagger.Platf
 	return dagger.Platform(built.OS + "/" + built.Architecture), nil
 }
 
-// publishedRelease is what publishRelease pushed: each release image's index digest and each release chart's digest,
-// under its name.
+// publishedRelease is what publishRelease pushed: the digest of each index and chart, under its name.
 type publishedRelease struct {
 	registry string
 	version  string
@@ -373,8 +355,7 @@ func (p publishedRelease) report() string {
 	return report.String()
 }
 
-// chartIndexes are the indexes among `indexes` (each release image's digest, under its name) that the release chart
-// `chart` pins.
+// chartIndexes are the entries of `indexes`, digests by image name, that the release chart `chart` pins.
 func chartIndexes(chart string, indexes map[string]string) map[string]string {
 	pinned := make(map[string]string)
 	for _, image := range releaseImages {
@@ -385,10 +366,8 @@ func chartIndexes(chart string, indexes map[string]string) map[string]string {
 	return pinned
 }
 
-// publishRelease joins each release image's `children` (releaseChildren) into one index, `<registry>/<image>:<version>`,
-// refusing an index the registry then holds with any other child, signs it, and attests to each child its SBOM (`sboms`,
-// by the child's reference); then publishes every release chart from `chartPusher` pinned to the indexes' digests
-// (publishCharts). Publish and ReleaseHandoff differ only in what they hand it.
+// publishRelease joins each image's `children` (releaseChildren) into one index, signs it and attests each child's SBOM
+// (`sboms`, by the child's reference), then publishes every chart from `chartPusher`.
 func (s releaseSigner) publishRelease(
 	ctx context.Context,
 	chartPusher *dagger.Container,
@@ -421,9 +400,7 @@ func (s releaseSigner) publishRelease(
 	return published, nil
 }
 
-// publishCharts pins a copy of each release chart in `pusher` to `version` and to the digests in `indexes` (each release
-// image's index, under its name) of the images it names, pushes it with `pushFlags` and signs it, returning each chart's
-// digest under its name.
+// publishCharts pushes each release chart (pushChart) and signs it, returning the charts' digests by name.
 func (s releaseSigner) publishCharts(ctx context.Context, pusher *dagger.Container, registry, version string, indexes map[string]string, pushFlags ...string) (map[string]string, error) {
 	charts := make(map[string]string, len(releaseCharts))
 	for _, chart := range releaseCharts {
@@ -439,9 +416,8 @@ func (s releaseSigner) publishCharts(ctx context.Context, pusher *dagger.Contain
 	return charts, nil
 }
 
-// joinIndex pushes the index `tag` from `children` (one image manifest by digest per platform) and returns its digest,
-// once the index the registry holds under that digest lists exactly those children. crane joins them by digest, so no
-// tag is resolved on the way.
+// joinIndex pushes the index `tag` from `children`, one manifest by digest per platform, and returns its digest. It fails
+// where the index the registry then holds lists anything else.
 func (s releaseSigner) joinIndex(ctx context.Context, tag string, children map[dagger.Platform]string) (string, error) {
 	join := slices.Concat([]string{"index", "append"}, s.read)
 	for _, platform := range slices.Sorted(maps.Keys(children)) {
@@ -455,7 +431,7 @@ func (s releaseSigner) joinIndex(ctx context.Context, tag string, children map[d
 	if digest == "" {
 		return "", fmt.Errorf("crane printed no digest for %s:\n%s", tag, out)
 	}
-	// The tag is the last `:`'s: a registry's own may carry a port.
+	// The last `:`, since the registry may name a port.
 	repository := tag[:strings.LastIndex(tag, ":")]
 	held, err := s.indexChildren(ctx, repository+"@"+digest)
 	if err != nil {
@@ -472,9 +448,8 @@ func (s releaseSigner) joinIndex(ctx context.Context, tag string, children map[d
 	return digest, nil
 }
 
-// pushChart pins a copy of `chart` in `pusher` (a container holding the source at its workdir, able to reach `registry`)
-// to `version` and to `indexes` (each release image's index digest, under its name), packages it and pushes it to
-// `oci://<registry>/charts` with `pushFlags`, returning the chart's digest.
+// pushChart pins a copy of `chart` in `pusher`, a container holding the source at its workdir, to `version` and to
+// `indexes`, digests by image name. It pushes the package to `oci://<registry>/charts` and returns its digest.
 func pushChart(ctx context.Context, pusher *dagger.Container, chart releaseChart, version, registry string, indexes map[string]string, pushFlags ...string) (string, error) {
 	pinned, err := chart.pin(ctx, pusher, chart, version, registry, chartIndexes(chart.name, indexes))
 	if err != nil {
@@ -494,8 +469,7 @@ func pushChart(ctx context.Context, pusher *dagger.Container, chart releaseChart
 	return chartDigest[1], nil
 }
 
-// pinProductChart pins the product chart with scripts/pin_chart_release.py: its version, the registry, and `indexes`
-// under the images' names as its `image.digests`.
+// pinProductChart pins the product chart's version, registry and `image.digests` with scripts/pin_chart_release.py.
 func pinProductChart(_ context.Context, c *dagger.Container, chart releaseChart, version, registry string, indexes map[string]string) (*dagger.Container, error) {
 	pin := []string{"uv", "run", "python", "scripts/pin_chart_release.py", chart.dir, "--version", version, "--repository", registry}
 	for _, name := range slices.Sorted(maps.Keys(indexes)) {
@@ -504,17 +478,15 @@ func pinProductChart(_ context.Context, c *dagger.Container, chart releaseChart,
 	return c.WithExec(pin), nil
 }
 
-// pinChartVersion writes `version` into the chart's Chart.yaml as its `version` and `appVersion`, so the operator's
-// charts carry the release's one version as the product chart does.
+// pinChartVersion writes `version` into the chart's Chart.yaml as its `version` and `appVersion`.
 func pinChartVersion(ctx context.Context, c *dagger.Container, chart releaseChart, version, _ string, _ map[string]string) (*dagger.Container, error) {
 	return editOnce(ctx, c, chart.dir+"/Chart.yaml",
 		lineEdit{`^version: .*$`, "version: " + version},
 		lineEdit{`^appVersion: .*$`, fmt.Sprintf("appVersion: %q", version)})
 }
 
-// pinOperatorChart pins the operator chart to the release: its version (pinChartVersion), and its image to
-// `<registry>/lance-operator` at the operator index's digest, with the version as its tag, which labels the pods. The
-// pinned copy is rendered once, and a render naming any other image refuses the release.
+// pinOperatorChart pins the operator chart's version and image, and fails where the pinned chart renders another image.
+// The digest names the image; the tag only labels the pods.
 func pinOperatorChart(ctx context.Context, c *dagger.Container, chart releaseChart, version, registry string, indexes map[string]string) (*dagger.Container, error) {
 	digest := indexes[operatorImageName]
 	if !onlyDigest.MatchString(digest) {
@@ -531,7 +503,7 @@ func pinOperatorChart(ctx context.Context, c *dagger.Container, chart releaseCha
 	if err != nil {
 		return nil, err
 	}
-	// catalog.url is the one value the chart requires that a release cannot know; any address renders the image line.
+	// The chart requires catalog.url; any address renders the image line.
 	want := fmt.Sprintf(`          image: "%s/%s@%s"`, registry, operatorImageName, digest)
 	return pinned.WithExec([]string{"bash", "-c", `set -euo pipefail
 held="$(helm template rask-operator "$0" --set-string catalog.url=http://rask-catalog:2333 | grep -E '^ +image: ')"
@@ -544,8 +516,8 @@ type lineEdit struct {
 	line    string
 }
 
-// editOnce applies `edits` to the file at `path` in `c`'s workdir, refusing an edit whose pattern matches no line or
-// several, so a pin never lands on the wrong key or on none; the file is written only once every edit applied.
+// editOnce applies `edits` to the file at `path` in `c`'s workdir, and fails where a pattern does not match exactly one
+// line.
 func editOnce(ctx context.Context, c *dagger.Container, path string, edits ...lineEdit) (*dagger.Container, error) {
 	text, err := c.File(path).Contents(ctx)
 	if err != nil {
@@ -561,27 +533,26 @@ func editOnce(ctx context.Context, c *dagger.Container, path string, edits ...li
 	return c.WithNewFile(path, text), nil
 }
 
-// withRegistryLogin logs helm in `c` in to `host` as `username` with `password`, read on stdin from a mounted file, so it
-// reaches neither an argv nor the environment.
+// withRegistryLogin logs helm in `c` in to `host`. The password goes through a mounted file and stdin, never an argument
+// or the environment.
 func withRegistryLogin(c *dagger.Container, host, username string, password *dagger.Secret) *dagger.Container {
 	return c.WithMountedSecret("/run/registry/password", password).
 		WithExec([]string{"bash", "-c", `helm registry login "$0" -u "$1" --password-stdin < /run/registry/password`, host, username})
 }
 
-// cosign is the pinned cosign, holding a registry's credential (registryCredential) when one is given.
+// cosign is the pinned cosign with `credential` (registryCredential), which may be nil.
 func cosign(credential *dagger.Secret) *dagger.Container {
 	return withRegistryCredential(dag.Container().From(cosignImage), credential)
 }
 
-// crane is the pinned crane, holding a registry's credential (registryCredential) when one is given. Its image's
-// entrypoint is the binary, so its commands run with UseEntrypoint.
+// crane is the pinned crane with `credential` (registryCredential), which may be nil. The binary is the image's
+// entrypoint, so its commands run with UseEntrypoint.
 func crane(credential *dagger.Secret) *dagger.Container {
 	return withRegistryCredential(dag.Container().From(craneImage), credential)
 }
 
-// withRegistryCredential hands `c` a registry's credential, a docker config, as the file go-containerregistry's keychain
-// reads, owned by the user cosign's and crane's images run as, so no token reaches an argv, the environment or the trace.
-// A nil credential mounts nothing.
+// withRegistryCredential mounts `credential`, a docker config, where cosign and crane read it, so the token reaches no
+// argument, environment variable or trace. A nil credential mounts nothing.
 func withRegistryCredential(c *dagger.Container, credential *dagger.Secret) *dagger.Container {
 	if credential == nil {
 		return c
@@ -590,8 +561,7 @@ func withRegistryCredential(c *dagger.Container, credential *dagger.Secret) *dag
 		WithMountedSecret("/run/registry/config.json", credential, dagger.ContainerWithMountedSecretOpts{Owner: secretOwner})
 }
 
-// registryCredential is a docker config logging in to `host` as `username` with `password`, as a secret: cosign and crane
-// read their registry credential from such a file.
+// registryCredential is a docker config that logs in to `host` as `username`.
 func registryCredential(ctx context.Context, host, username string, password *dagger.Secret) (*dagger.Secret, error) {
 	token, err := password.Plaintext(ctx)
 	if err != nil {
@@ -604,10 +574,9 @@ func registryCredential(ctx context.Context, host, username string, password *da
 	return dag.SetSecret("release-registry-credential", string(config)), nil
 }
 
-// releaseSigner signs, attests and verifies a release's artifacts: cosign holding what it signs with and the registry's
-// credential, the flags `cosign sign` and `cosign attest` take, the flags `cosign verify` and `cosign verify-attestation`
-// hold an artifact to, and crane, which reads the manifests an index holds, with the flags it reads the registry with.
-// Publish and ReleaseDryRun differ only in what they put here.
+// releaseSigner signs, attests and verifies a release's artifacts. `sign` holds the flags of `cosign sign` and `attest`,
+// `verify` those of `cosign verify` and `verify-attestation`, and `read` those crane reads the registry with. Publish and
+// the dry runs differ only in what they put here.
 type releaseSigner struct {
 	cosign *dagger.Container
 	sign   []string
@@ -624,8 +593,8 @@ func (s releaseSigner) signArtifact(ctx context.Context, ref string) error {
 	return verify(ctx, s.cosign, ref, s.verify...)
 }
 
-// signImage signs the image pushed as `ref` (an index, or one image's manifest) with signArtifact, then attests to the
-// manifest `ref` holds for each platform in `sboms` that platform's CycloneDX SBOM, verifying each attestation.
+// signImage signs `ref`, an index or one image's manifest, then attests each platform's SBOM in `sboms` to that platform's
+// manifest and verifies the attestation.
 func (s releaseSigner) signImage(ctx context.Context, ref string, sboms map[dagger.Platform]*dagger.File) error {
 	if err := s.signArtifact(ctx, ref); err != nil {
 		return err
@@ -648,8 +617,7 @@ func (s releaseSigner) signImage(ctx context.Context, ref string, sboms map[dagg
 	return nil
 }
 
-// platformDigest is the digest of the manifest `ref` holds for `platform`: the entry an index lists for that operating
-// system and architecture, or `ref`'s own digest when it names one image's manifest.
+// platformDigest is the digest the index `ref` lists for `platform`, or `ref`'s own when it names one image's manifest.
 func (s releaseSigner) platformDigest(ctx context.Context, ref string, platform dagger.Platform) (string, error) {
 	held, err := s.indexChildren(ctx, ref)
 	if err != nil {
@@ -666,8 +634,7 @@ func (s releaseSigner) platformDigest(ctx context.Context, ref string, platform 
 }
 
 // indexChildren is the manifest digest the index `ref` lists for each `<os>/<architecture>`, or nil when `ref` names one
-// image's manifest. An index listing one platform twice is refused, since which of the two a client pulls is not the
-// release's choice.
+// image's manifest. It refuses an index that lists a platform twice.
 func (s releaseSigner) indexChildren(ctx context.Context, ref string) (map[dagger.Platform]string, error) {
 	out, err := s.crane.WithExec(slices.Concat([]string{"manifest"}, s.read, []string{ref}), dagger.ContainerWithExecOpts{UseEntrypoint: true}).Stdout(ctx)
 	if err != nil {
@@ -699,17 +666,12 @@ func (s releaseSigner) indexChildren(ctx context.Context, ref string) (map[dagge
 	return held, nil
 }
 
-// dryRunRegistry is the registry path a dry run publishes under: the session's own registry, bound as `rask-registry`.
+// dryRunRegistry is the registry path a dry run publishes under, in the session's own registry.
 const dryRunRegistry = "rask-registry:5000/rask"
 
-// ReleaseDryRun runs a release of `version` end to end and publishes nothing ([[XC-202]]): each release image is built
-// for the engine's own platform, held to the scan gate PublishImage holds it to, pushed into a registry that lives only
-// in this session, signed, its SBOM attested, and both verified, and every release chart is pinned to the digests of the
-// images it names, pushed there, signed and verified too. Signing, attesting, verifying and reading the registry run the code Publish runs, with
-// a registry credential mounted as Publish mounts one (the session registry asks for none). A dry run has no release
-// workflow to sign as, so it signs with a key pair generated in the session and uploads nothing to a transparency log:
-// only where the signing identity comes from differs from Publish. Returns each artifact by digest with its verification.
-// No git tag is involved and nothing reaches a registry outside the session.
+// ReleaseDryRun runs a release of `version` and publishes nothing: it builds, scans, signs, attests and verifies the
+// images for the engine's own platform, and the charts, in a registry that lives only in this session. It signs with a
+// key pair made for the run and uploads nothing to a transparency log. It returns each artifact by digest.
 //
 // +cache="never"
 func (m *Rask) ReleaseDryRun(
@@ -778,9 +740,8 @@ func (m *Rask) ReleaseDryRun(
 	return report.String(), nil
 }
 
-// sessionSigner is a releaseSigner on `registry`, one that lives only in this session, bound as `rask-registry`: it signs
-// with a key pair generated in the session for `keys` and uploads nothing to a transparency log, and holds a registry
-// credential mounted as Publish mounts one (the session registry asks for none).
+// sessionSigner is a releaseSigner on the session's `registry`, signing with the key pair made for `keys` and uploading
+// nothing to a transparency log. The registry asks for no credential; one is mounted so a dry run runs Publish's code.
 func sessionSigner(ctx context.Context, registry *dagger.Service, keys string) (releaseSigner, error) {
 	keyPassword, err := sessionSecret("release-session-key-password")
 	if err != nil {
@@ -806,15 +767,11 @@ func sessionSigner(ctx context.Context, registry *dagger.Service, keys string) (
 	}, nil
 }
 
-// ReleaseHandoff proves a release signs only what passed its scan gate ([[XC-215]]). In a registry that lives only in this
-// session it pushes, for each release image and platform, an image standing for the one PublishImage scanned (A), then
-// moves that image's `<version>-<arch>` tag to another (B), as anything able to push could between the release's two
-// jobs. Publishing from the references the scan returned must build each index from exactly the A images, and each chart
-// that pins an image, fetched as Lakehouse fetches one (verifiedChart), must pin exactly those indexes. A handover that misses an image, names
-// one twice, names another repository or names another image's digest is refused; and once the same version's chart tag
-// is moved to a chart granting a workload cluster-admin, that chart is refused whether nobody signed it or another key did
-// ([[XC-216]]). Nothing is built or scanned: each image is one file on an empty filesystem for its platform, so both architectures run
-// on any runner.
+// ReleaseHandoff checks that a release signs only what passed its scan gate, in a registry that lives only in this
+// session. After an image is scanned it moves the image's tag to another image, as anyone able to push could, and
+// publishes: the indexes and charts must still name the scanned images. It also checks that Publish refuses a wrong list
+// of references, and that verifiedChart refuses a chart nobody signed or another key signed. The images are one-file
+// stand-ins, so any runner makes them for every platform.
 //
 // +cache="never"
 func (m *Rask) ReleaseHandoff(
@@ -866,7 +823,6 @@ func (m *Rask) ReleaseHandoff(
 			if a == b || strings.TrimSpace(now) != b {
 				return "", fmt.Errorf("%s was not moved off the scanned %s (it names %s)", tag, a, strings.TrimSpace(now))
 			}
-			// What a push answers names the tag too; PublishImage prints it by its digest alone.
 			ref, err := scannedReference(fmt.Sprintf("%s@%s", tag, a))
 			if err != nil {
 				return "", err
@@ -877,8 +833,8 @@ func (m *Rask) ReleaseHandoff(
 		}
 	}
 
-	// Each handover is refused for its own reason: an image's digest is held only by the repository it was pushed to, so
-	// naming it under another release image's repository is refused when that repository cannot read it.
+	// A digest is held only by the repository it was pushed to, so one named under another image's repository fails on
+	// reading it.
 	refused := map[string]struct {
 		pushed []string
 		reason string
@@ -952,8 +908,6 @@ func (m *Rask) ReleaseHandoff(
 	if err != nil {
 		return "", err
 	}
-	// The same version's tag moved to a chart that grants a workload cluster-admin, as anything able to push could: the
-	// chart is refused whether nobody signed it or another key did.
 	tampered, err := pushChart(ctx, fetcher.WithNewFile("/src/chart/templates/zz-handoff.yaml", handoffBinding), product, version, dryRunRegistry, published.indexes, "--plain-http")
 	if err != nil {
 		return "", err
@@ -992,8 +946,7 @@ subjects:
     namespace: default
 `
 
-// handoffImage is an image for `platform` holding one file that says `what`: an image of that platform, built without
-// running anything, so any runner makes one for every release platform.
+// handoffImage is an image for `platform` holding one file that says `what`.
 func handoffImage(platform dagger.Platform, what string) *dagger.Container {
 	return dag.Container(dagger.ContainerOpts{Platform: platform}).WithNewFile("/release", what+" "+string(platform)+"\n")
 }
@@ -1006,15 +959,14 @@ func withCrane(c *dagger.Container) *dagger.Container {
 	return c.WithFile("/usr/local/bin/crane", dag.Container().From(craneImage).File("/ko-app/crane"), dagger.ContainerWithFileOpts{Permissions: 0o755})
 }
 
-// verifiedChart is release `version` of the chart `chart` (`<registry>/charts/<name>`, no scheme), fetched in `fetcher`
-// (withCrane's, able to reach the registry) once `s` has verified the signature on the digest the version names. The
-// archive is fetched by that digest, and its own digest is checked against the manifest's, so what is installed is what
-// was verified, whatever the tag names by then.
+// verifiedChart is the archive of `chart` (`<registry>/charts/<name>`, no scheme) at `version`, fetched in `fetcher`
+// (withCrane) once `s` has verified the signature on the digest the version names. The archive is read through that digest
+// and its own digest checked, so what is installed is what was verified, whatever the tag names by then.
 func (s releaseSigner) verifiedChart(ctx context.Context, fetcher *dagger.Container, chart, version string) (*dagger.File, error) {
 	read := func(args ...string) (string, error) {
 		return fetcher.WithExec(slices.Concat([]string{"crane"}, args[:1], s.read, args[1:])).Stdout(ctx)
 	}
-	// The tag is resolved afresh on every call: Dagger reuses an exec whose inputs it has seen, and a tag is what moves.
+	// Without a fresh value Dagger answers from its cache, and the tag may have moved.
 	out, err := fetcher.WithEnvVariable("RESOLVED_AT", time.Now().UTC().Format(time.RFC3339Nano)).
 		WithExec(slices.Concat([]string{"crane", "digest"}, s.read, []string{chart + ":" + version})).Stdout(ctx)
 	if err != nil {
@@ -1073,7 +1025,7 @@ func chartPins(ctx context.Context, reader *dagger.Container, chart *dagger.File
 }
 
 // operatorImage is the image the operator chart archive `chart` pins, `<repository>@sha256:<hex>`, read in `reader` (a
-// container with helm and uv); a chart that pins no digest is refused, since a tag names no bytes a signature covers.
+// container with helm and uv). It refuses a chart that pins no digest.
 func operatorImage(ctx context.Context, reader *dagger.Container, chart *dagger.File) (string, error) {
 	out, err := reader.WithMountedFile("/tmp/operator.tgz", chart).
 		WithExec([]string{"bash", "-c", "set -euo pipefail; helm show values /tmp/operator.tgz | uv run --no-project --with pyyaml python -c " +
@@ -1089,8 +1041,7 @@ func operatorImage(ctx context.Context, reader *dagger.Container, chart *dagger.
 	return ref, nil
 }
 
-// sessionSecret is a random secret that exists only in this session, named `name` and a random suffix that shares no
-// byte with it.
+// sessionSecret is a random secret for this session, named `name` and a random suffix that shares no byte with it.
 func sessionSecret(name string) (*dagger.Secret, error) {
 	raw := make([]byte, 40)
 	if _, err := rand.Read(raw); err != nil {
@@ -1099,14 +1050,12 @@ func sessionSecret(name string) (*dagger.Secret, error) {
 	return dag.SetSecret(name+"-"+hex.EncodeToString(raw[32:]), base64.RawURLEncoding.EncodeToString(raw[:32])), nil
 }
 
-// dryRunKeys generates a dry run's signing key pair in the session, the private key encrypted under `password`, beside a
-// signing config that names no certificate authority, transparency log or timestamp authority, so a signature made with
-// it is recorded nowhere outside the session (cosign v3 takes that in place of the deprecated `--tlog-upload=false`).
-// Nothing leaves the session: the pair and the config are a directory in the engine and the password a secret.
+// dryRunKeys makes a dry run's signing key pair, the private key encrypted under `password`, and a signing config that
+// names no transparency log, which cosign v3 takes in place of `--tlog-upload=false`.
 func dryRunKeys(run string, password *dagger.Secret) *dagger.Directory {
 	return dag.Container().From(cosignImage).
 		WithSecretVariable("COSIGN_PASSWORD", password).
-		// The run's own key pair: `run` keys the exec, so the engine never answers it from another run's cache.
+		// Without it Dagger returns another run's key pair from its cache.
 		WithEnvVariable("RUN", run).
 		WithWorkdir("/keys").
 		WithExec([]string{"cosign", "generate-key-pair"}).
@@ -1114,9 +1063,8 @@ func dryRunKeys(run string, password *dagger.Secret) *dagger.Directory {
 		Directory("/keys")
 }
 
-// pushTarball pushes `container`'s image, as the OCI tarball it exports, with `pusher` (crane, bound to the session's
-// plain-HTTP registry) to `ref`, returning its digest. crane pushes it, because the engine pushes only over HTTPS to a
-// registry its own configuration does not mark insecure.
+// pushTarball pushes `container`'s image to `ref` in the session's registry and returns its digest. It uses `pusher`,
+// crane, because the engine itself pushes only over HTTPS.
 func pushTarball(ctx context.Context, pusher *dagger.Container, container *dagger.Container, ref string) (string, error) {
 	out, err := pusher.
 		WithMountedFile("/image.tar", container.AsTarball(), dagger.ContainerWithMountedFileOpts{Owner: secretOwner}).
@@ -1141,7 +1089,7 @@ func verify(ctx context.Context, verifier *dagger.Container, ref string, flags .
 	return nil
 }
 
-// requireReleaseVersion refuses a version that is not semver, before anything is built or pushed.
+// requireReleaseVersion refuses a version that is not semver.
 func requireReleaseVersion(version string) error {
 	if !releaseVersion.MatchString(version) {
 		return fmt.Errorf("version %q is not semver (the tag is lakehouse-v<version>)", version)
@@ -1160,27 +1108,14 @@ func registryHost(registry string) string {
 	return strings.SplitN(registry, "/", 2)[0]
 }
 
-// Lakehouse stands a published lakehouse release up for another repository's e2e: an empty k3s, the development
-// prerequisites and stand-ins from this module's deploy/fixtures, and the release's chart (`chart`, `oci://<registry>/charts/rask`)
-// at `version`, until every workload is Ready (scripts/install_from_empty.sh). The release's catalog image is verified as
-// signed by the release workflow at that version's tag (releaseIdentity, [[XC-202]]), then copied by the digest its chart
-// pins into a registry inside the session, which the cluster mirrors, so the cluster runs the published bytes as the
-// local estate it is (image.localImages); nothing is built. The release's operator charts, published beside `chart`
-// (`<registry>/charts/rask-operator-crds` and `<registry>/charts/rask-operator`), and the operator image its chart pins
-// are verified the same way, so a release whose operator artifacts the workflow did not sign stands nothing up; the
-// session installs no operator, since a client's e2e declares no tenant resource.
+// Lakehouse starts a published lakehouse release for another repository's e2e: an empty k3s, the development fixtures, and
+// the release's chart at `version`, until every workload is Ready. The charts and the images they pin must be signed by
+// the release workflow of `repository` at that version's tag, the operator's too, though no operator is installed.
 //
-// A client integrates as its production release does ([[XC-189]]): `values` is the chart values that release sets
-// (`networkPolicy.objectStoreExtraFrom`), `dexClient` registers the client's own sign-in client with Dex, trusted by
-// the lakehouse's audience, and the client's roles are granted to its own identity at the catalog's access doors
-// ([[LH-563]]), as the estate admin. A key the stack sets with `--set`
-// (scripts/stack_values.sh) is the stack's, because Helm applies `--set` over every values file: `route.enabled` among
-// them, since the session's cluster runs no Gateway. A client outside the cluster asks the result for its
-// ServiceAccount's token (ServiceAccountToken).
+// Grant the client's own identity its roles at the catalog's access doors, as the estate admin. A client outside the
+// cluster gets its ServiceAccount's token from the result (ServiceAccountToken).
 //
-// Cached per session: the services it starts live as long as the session, so a result cached across sessions would
-// name a cluster nobody installed (measured on engine v0.21.8: by default a second `dagger call` returns the first
-// call's result).
+// The cluster lives as long as the session, so the result is cached no longer than that.
 //
 // +cache="session"
 func (m *Rask) Lakehouse(
@@ -1193,12 +1128,11 @@ func (m *Rask) Lakehouse(
 	src *dagger.Directory,
 	// The release's version, semver without the tag's `lakehouse-v` prefix.
 	version string,
-	// The release's chart, `oci://<registry>/charts/rask`, under the registry the release was published to.
+	// The release's chart, `oci://<registry>/charts/rask`.
 	chart string,
-	// The repository whose release workflow signed the release, `<owner>/<name>`: the identity its catalog image is
-	// verified against.
+	// The repository whose release workflow signed the release, `<owner>/<name>`.
 	repository string,
-	// The chart values the client's own release sets; a key the stack sets with --set stays the stack's.
+	// Chart values for the client. A key scripts/stack_values.sh sets with `--set`, such as `route.enabled`, wins over them.
 	// +optional
 	values *dagger.File,
 	// The client's own Dex sign-in client, which the lakehouse's audience trusts; empty registers none.
@@ -1231,8 +1165,6 @@ func (m *Rask) Lakehouse(
 		return nil, fmt.Errorf("chart %q is not an oci:// reference", chart)
 	}
 	run := time.Now().UTC().Format(time.RFC3339Nano)
-	// The chart is installed only if the release workflow signed it at this version's tag, and as the archive whose digest
-	// that signature covers, so a tag moved after the release installs nothing else.
 	release := releaseSigner{cosign: cosign(nil), verify: []string{"--certificate-identity", releaseIdentity(repository, version), "--certificate-oidc-issuer", releaseIssuer}}
 	fetcher := withCrane(withRenderableChart(m.tools(src)))
 	archive, err := release.verifiedChart(ctx, fetcher, chartRef, version)
@@ -1248,8 +1180,6 @@ func (m *Rask) Lakehouse(
 		return nil, fmt.Errorf("reading the image release %s pins: %w", version, err)
 	}
 	image := strings.TrimSpace(pinned)
-	// The image runs only if the release workflow signed it at this version's tag: a chart naming another image, or an
-	// image another identity pushed, stands nothing up.
 	if err := verify(ctx, cosign(nil), image, release.verify...); err != nil {
 		return nil, fmt.Errorf("release %s's catalog image carries no signature from %s: %w", version, releaseIdentity(repository, version), err)
 	}
@@ -1273,7 +1203,7 @@ func (m *Rask) Lakehouse(
 		return nil, fmt.Errorf("starting the cluster: %w", err)
 	}
 	cluster := installer(tool, k3s, kubeconfig, run)
-	// A client's e2e drives the doors, not the console, so the session's registry holds the catalog image alone.
+	// The session's registry holds the catalog image alone, so the console is off.
 	install := cluster.WithEnvVariable("CHART", lakehouseChart).WithEnvVariable("CONSOLE_ENABLED", "false")
 	if values != nil {
 		install = install.WithMountedFile("/client/values.yaml", values).WithEnvVariable("VALUES", "/client/values.yaml")
@@ -1307,8 +1237,8 @@ func (m *Rask) Lakehouse(
 	return &Lakehouse{Service: service, Cluster: cluster}, nil
 }
 
-// verifyOperator verifies release `version`'s two operator charts under `charts` (`<registry>/charts`, no scheme) and the
-// operator image its chart pins as signed by the release (verifiedChart, then the image's own signature), in `fetcher`.
+// verifyOperator verifies the signatures of release `version`'s two operator charts under `charts` (`<registry>/charts`,
+// no scheme) and of the operator image they pin.
 func (s releaseSigner) verifyOperator(ctx context.Context, fetcher *dagger.Container, charts, version string) error {
 	if _, err := s.verifiedChart(ctx, fetcher, charts+"/"+operatorCRDsChart, version); err != nil {
 		return err
@@ -1333,29 +1263,27 @@ var (
 	doorAudience = map[string]bool{"rask-catalog": true}
 )
 
-// lakehouseChart is where Lakehouse mounts the release's verified chart archive, which it installs.
+// lakehouseChart is where Lakehouse mounts the release's verified chart archive.
 const lakehouseChart = "/release/rask.tgz"
 
-// clientAccountLabel marks a ServiceAccount ServiceAccountToken created for a client, the only kind it mints for.
+// clientAccountLabel marks a ServiceAccount that ServiceAccountToken created, the only kind it mints a token for.
 const clientAccountLabel = "rask.dev/client-account"
 
 // Lakehouse is a published release the Lakehouse function stood up, for the life of the session.
 type Lakehouse struct {
-	// The lakehouse as one service: the catalog on 2333, Dex on 5556 and the object store on 9000. Bind it under the
-	// in-cluster names, `rask-catalog`, `rask-dex` and `rask-rustfs`, so a token's issuer (http://rask-dex:5556/dex) and a
-	// vended endpoint resolve as the catalog names them. The estate admin is alice@example.com (password `password`),
-	// whom the Dex fixture serves.
+	// The lakehouse as one service: the catalog on 2333, Dex on 5556 and the object store on 9000. Bind it as
+	// `rask-catalog`, `rask-dex` and `rask-rustfs`, the names a token's issuer (http://rask-dex:5556/dex) and a vended
+	// endpoint carry. The estate admin is alice@example.com, password `password`.
 	Service *dagger.Service
 	// The installer bound to the session's cluster, which ServiceAccountToken asks.
 	// +private
 	Cluster *dagger.Container
 }
 
-// ServiceAccountToken is a token for the ServiceAccount `account` (`<namespace>:<name>`) with the audience of one
-// lakehouse door, `rask-catalog` (the decision door included): what the
-// account's pod would project, for a client running outside the cluster. The account is created as the client's own
-// release would render it, labelled as a client's, and holds only what the catalog's doors grant it ([[LH-563]]); an
-// account the release or a fixture renders is refused, so a client cannot act as a lakehouse service. The token lives `duration`: 10m at the least, the API server's floor, and an hour at the most, the longest a door admits.
+// ServiceAccountToken is a token for the ServiceAccount `account` (`<namespace>:<name>`), for a client running outside the
+// cluster. The only `audience` is `rask-catalog`. The account is created if absent and holds only what the catalog's
+// access doors grant it. An account of the release or a fixture is refused, so a client cannot act as a lakehouse
+// service. `duration` is from 10m, the API server's minimum, to 1h, the longest the catalog accepts.
 //
 // +cache="session"
 func (l *Lakehouse) ServiceAccountToken(
@@ -1377,8 +1305,8 @@ func (l *Lakehouse) ServiceAccountToken(
 	if err != nil {
 		return nil, fmt.Errorf("duration %q: %w", duration, err)
 	}
-	// A door refuses a token minted for longer than the chart's `auth.serviceAccountMaxTokenSeconds` (an hour), and
-	// tells the caller only that the token is invalid, so a longer one is refused here, where the reason can be said.
+	// The catalog refuses a token minted for longer than the chart's `auth.serviceAccountMaxTokenSeconds` and says only
+	// that it is invalid, so the reason is given here.
 	if lifetime > time.Hour {
 		return nil, fmt.Errorf("duration %s is longer than the hour a lakehouse door admits a token minted for", duration)
 	}

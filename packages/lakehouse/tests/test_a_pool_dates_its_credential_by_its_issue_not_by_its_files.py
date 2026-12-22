@@ -1,10 +1,7 @@
-"""A pool on the catalog's database exports when its credential was issued and how often git renews it ([[LH-614]]).
+"""A database pool exports when its credential was issued and how often it should be renewed, which an alert compares.
 
-The credential reaches a pod as files the kubelet writes from the Secret the chart's ExternalSecret makes, which stamps
-each credential with the time ESO issued it (`lakehouse.database.CREDENTIAL_ISSUED_FILE`). A pod started later is written
-the same credential's files anew, so their own times are its mount, not the issue: the pool exports the stamp, and the
-refresh git declares, which `DatabaseCredentialNotRenewed` compares (a credential older than two refreshes pages). What
-a pool exports is read from its files and settings alone, so the pool here is never asked for a connection.
+A pod started later gets the same credential in new files, so the issue time is read from the stamp among them and never
+from the files' own times.
 """
 
 import time
@@ -24,7 +21,7 @@ _APPLICATION_NAME = "rask-test"
 
 
 def _issued(username: str, at: datetime) -> database_credentials.IssuedCredential:
-    """A credential issued ``at``, as the store's engine and ESO deliver it, which no login here uses."""
+    """A credential issued `at`; no login uses it, because the pool is never asked for a connection."""
     return database_credentials.IssuedCredential(username=username, password="unused", base="rask_catalog", valid_until=at + timedelta(hours=1), issued_at=at)
 
 
@@ -32,8 +29,7 @@ def _issued(username: str, at: datetime) -> database_credentials.IssuedCredentia
 async def test_a_pool_exports_its_credentials_issue_time_whenever_its_files_were_written_and_the_refresh_git_declares(
     pool_metrics: InMemoryMetricReader, tmp_path: Path
 ) -> None:
-    # Issued 2000 s ago, past two of the 600 s refreshes git declares here, and written into the files now, as a pod
-    # started now is written it.
+    # Issued 2000 s ago and written into the files now, as for a pod started now.
     stale = _issued("v-test-stale", datetime.now(UTC) - timedelta(seconds=2000))
     database_credentials.render(tmp_path, stale)
     settings = DatabaseSettings.model_validate(

@@ -1,10 +1,4 @@
-"""The routing a request's first segment decides ([[LH-593]], ADR 0206): a real app, real directory catalogs, the resolver
-not overridden.
-
-A warehouse is the first segment of every identifier, so ``wh-a$raw$clips`` is served from warehouse ``wh-a``'s own root,
-its bucket's, and its own directory catalog there; the estate's own root is a directory of the test's. The control-plane
-doors (create, list, get) are ``test_warehouses.py``'s.
-"""
+"""The first part of a name is its warehouse, so `wh-a$raw$clips` is a table in the bucket of warehouse `wh-a`."""
 
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -32,7 +26,7 @@ ARROW_STREAM = {"content-type": ARROW_STREAM_MEDIA_TYPE}
 
 
 class Routing(BaseModel):
-    """The real app, the estate's own root, and the catalog's database a warehouse's row is put in."""
+    """The catalog, the root it was started with, and its database."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -41,8 +35,7 @@ class Routing(BaseModel):
     database_url: str
 
     def warehouse(self, warehouse_id: str = "wh-a") -> WarehouseRecord:
-        """Warehouse ``warehouse_id`` of acme as its create door provisions one, holding a namespace ``raw`` as
-        CreateNamespace makes one."""
+        """Make a warehouse of project `acme` with a namespace `raw` in it, without going through the catalog's doors."""
         from catalog.core.config import get_settings
 
         settings = get_settings()
@@ -54,19 +47,19 @@ class Routing(BaseModel):
 
 @pytest.fixture
 def routing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moto_url: str, catalog_database: PostgresDatabase) -> Iterator[Routing]:
-    """A real app over a real estate root and a local control root, its warehouses' buckets on a moto server."""
+    """A catalog with its own root on disk and its warehouses' buckets on moto. A drop destroys at once."""
     yield from _routing_app(tmp_path, monkeypatch, moto_url, catalog_database)
 
 
 @pytest.fixture
 def routing_recoverable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moto_url: str, catalog_database: PostgresDatabase) -> Iterator[Routing]:
-    """`routing` with a GRACE PERIOD, so a cascade DETACHES instead of destroying (#96)."""
+    """`routing`, where a drop can be undone for a week."""
     monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7")
     yield from _routing_app(tmp_path, monkeypatch, moto_url, catalog_database)
 
 
 def _routing_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moto_url: str, catalog_database: PostgresDatabase) -> Iterator[Routing]:
-    """The fixtures' body, shared so a variant sets its own environment before the one app build."""
+    """Start the catalog. A fixture sets its own environment variables before it calls this."""
     estate_root, registry = tmp_path / "default", tmp_path / "registry"
     for directory in (estate_root, registry):
         directory.mkdir()
@@ -99,7 +92,7 @@ def _declared(client: TestClient) -> int:
 
 
 def _directories(root: str) -> list[str]:
-    """The directories ``root`` holds beside its ``__manifest``: one per table the catalog laid out there."""
+    """The directories in `root` without Lance's own `__manifest`: one for each table made there."""
     from catalog.core.config import get_settings
 
     fs, base = fs_and_base(root, get_settings().storage_options())
@@ -108,7 +101,7 @@ def _directories(root: str) -> list[str]:
 
 
 def _rows(location: str) -> int:
-    """The rows the table at ``location`` holds, opened on the catalog's own store options."""
+    """The number of rows of the table at `location`."""
     from catalog.core.config import get_settings
 
     return lance.dataset(location, storage_options=get_settings().storage_options().in_clear()).count_rows()
@@ -116,12 +109,7 @@ def _rows(location: str) -> int:
 
 @pytest.mark.parametrize("make", [pytest.param(_created, id="create"), pytest.param(_declared, id="declare")])
 def test_a_table_the_catalog_makes_lives_in_its_warehouse_root_under_its_uuid(routing: Routing, make: Callable[[TestClient], int]) -> None:
-    """[[LH-520]] A table the catalog creates or declares lives at ``<warehouse root>/<table uuid>`` (ADR 0173 §5).
-
-    Through the real resolver, which routes the identifier's first segment to that warehouse's root and never to the
-    estate's own. The directory is the uuid the table's describe answers and nothing else: no part of the table's name
-    reaches the store.
-    """
+    """The directory is the table's uuid and nothing else, so no part of its name reaches the store."""
     warehouse = routing.warehouse()
     assert make(routing.client) == 200
 
@@ -134,7 +122,6 @@ def test_a_table_the_catalog_makes_lives_in_its_warehouse_root_under_its_uuid(ro
 
 
 def test_two_warehouses_each_hold_the_same_names_in_their_own_roots(routing: Routing) -> None:
-    """[[LH-593]] A name belongs to its warehouse: ``wh-a$raw$t`` and ``wh-b$raw$t`` are two tables in two roots."""
     roots = {warehouse_id: routing.warehouse(warehouse_id).root_uri for warehouse_id in ("wh-a", "wh-b")}
     for warehouse_id, rows in (("wh-a", [1]), ("wh-b", [1, 2])):
         made = routing.client.post(f"/v1/table/{warehouse_id}$raw$t/create", content=encode_arrow_stream(pa.table({"id": rows})), headers=ARROW_STREAM)
@@ -157,10 +144,8 @@ def test_deactivate_quarantines_then_activate_restores(routing: Routing) -> None
             headers=ARROW_STREAM,
         ).status_code
 
-    # Active → a create routes and succeeds.
     assert _create("t_before") == 200
 
-    # Deactivate → the resolver quarantines EVERY op under the warehouse (403), so no new table lands.
     d = client.post("/management/v1/warehouses/wh-a/deactivate")
     assert d.status_code == 200, d.text
     assert d.json()["status"] == "deactivated"
@@ -172,15 +157,13 @@ def test_deactivate_quarantines_then_activate_restores(routing: Routing) -> None
     assert blocked.status_code == 403, blocked.text
     assert "deactivated" in blocked.text.lower()
 
-    # Activate → routing is restored; a create succeeds again (status is read live).
     a = client.post("/management/v1/warehouses/wh-a/activate")
     assert a.status_code == 200 and a.json()["status"] == "active"
     assert _create("t_after") == 200
 
 
 def test_an_undropped_namespace_is_rebuilt_in_its_own_warehouse(routing_recoverable: Routing) -> None:
-    """A recoverable cascade's undrop rebuilds the subtree in the warehouse its name routes to, never in the estate's
-    own root: rebuilding there would be a tenant-isolation break with no error, so it is asserted physically."""
+    """Rebuilt in the catalog's own root, a tenant's tables would leave its bucket with no error to tell anybody."""
     client = routing_recoverable.client
     warehouse = routing_recoverable.warehouse()
     created = client.post("/v1/table/wh-a$raw$clips/create?mode=overwrite", content=encode_arrow_stream(pa.table({"id": [1, 2, 3]})), headers=ARROW_STREAM)
@@ -199,7 +182,6 @@ def test_an_undropped_namespace_is_rebuilt_in_its_own_warehouse(routing_recovera
 
 
 def test_a_table_registered_in_a_warehouse_is_then_described(routing: Routing) -> None:
-    """[[LH-463]] `RegisterTable` answers for the table it registered: describe and list find it afterwards."""
     client = routing.client
     routing.warehouse()
     registered = client.post("/v1/table/wh-a$raw$events/register", json={"location": "medallion/raw"})
@@ -211,9 +193,7 @@ def test_a_table_registered_in_a_warehouse_is_then_described(routing: Routing) -
 
 
 def test_a_listing_reads_its_warehouse_row_once(routing: Routing) -> None:
-    """[[LH-576]] E10h: a request resolves its warehouse once, so a listing judging each of its tables through that
-    warehouse reads the warehouse's row once, where it read it once per listed table. Counted at the database driver; the
-    row is still read on every request, so a deactivation is in force from the next one."""
+    """Once for the request, however many tables it lists. The next request reads it again, so a deactivation counts at once."""
     client = routing.client
     routing.warehouse()
     for name in ("a", "b", "c", "d"):
@@ -227,9 +207,10 @@ def test_a_listing_reads_its_warehouse_row_once(routing: Routing) -> None:
 
 
 def test_a_name_whose_first_segment_is_no_warehouse_reaches_nothing_the_estate_root_holds(routing: Routing) -> None:
-    """A first segment naming no warehouse is served from no catalog at all. The estate's own root may hold a row under
-    that segment (a namespace made before names began with a warehouse, or planted past the doors), and a name routed
-    there would reach it and every table beneath it."""
+    """The catalog's own root holds a namespace that somebody wrote there past the doors.
+
+    A name that starts with it must not fall back to that root, or the caller reaches everything beneath it.
+    """
     estate = connect("dir", {"root": str(routing.estate_root)})
     estate.create_namespace(CreateNamespaceRequest(id=["stray"], properties=with_minted_uuid(None)))
     estate.create_namespace(CreateNamespaceRequest(id=["stray", "sales"], properties=with_minted_uuid(None)))
@@ -244,10 +225,10 @@ def test_a_name_whose_first_segment_is_no_warehouse_reaches_nothing_the_estate_r
 
 
 def test_a_dataset_directory_no_row_names_is_no_table(routing: Routing) -> None:
-    """A table is a row of its root's catalog. The `dir` backend also reads any `<name>.lance` directory at a root as a
-    table of the root namespace unless told not to (`lance_docs/ns_catalog/namespace/supported-catalogs/lance-dir.md`
-    § ListTables, compatibility mode; measured on pylance 13.0.0, 2026-11-17), which would have the root listing name
-    bytes the catalog holds no record, claim or grant for ([[LH-295]])."""
+    """Lance's directory backend lists every `<name>.lance` directory in a root as a table, unless told not to.
+
+    The catalog has no row and no grant for such a directory.
+    """
     lance.write_dataset(pa.table({"id": pa.array([1], pa.int64())}), str(routing.estate_root / "stray.lance"))
 
     listed = routing.client.get("/v1/namespace/$/table/list")

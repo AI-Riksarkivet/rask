@@ -1,12 +1,7 @@
-"""Every live pod of the release runs the image git pins: fail on a first-party container at another tag, or a pinned
-image no pod runs.
+"""Fail when a live pod runs another tag than `deploy/values-live-pins.yaml` pins, or no pod runs a pinned image.
 
-A converge that exits 0 is not the deploy it was asked for: a pod can keep an image the upgrade did not move, a stem can
-be rolled by hand, and a value can be dropped by the composition (docs/agents/lessons.md, "A converge that exits 0 is
-not your deploy"). So `make k3s-up` ends by reading back what runs: the pods labelled with the release
-(`app.kubernetes.io/instance`), read as JSON from stdin, every container and init container of each pod still running,
-judged against `deploy/values-live-pins.yaml` for each image stem the file pins (`image.tags`, or `image.digests`, which
-the chart renders in place of a tag). Images the file does not name (a fixture's, a subchart's) are not judged.
+`make k3s-up` ends with this, because `helm upgrade` can exit 0 and leave a pod on its old image. The pods come as JSON on
+standard input. An image the file does not name, a fixture's for one, is not judged.
 """
 
 import argparse
@@ -19,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class Pins(BaseModel):
-    """The image tags and digests the pins file declares, by stem."""
+    """The pinned tags and digests, by image name."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -27,7 +22,7 @@ class Pins(BaseModel):
     digests: dict[str, str] = Field(default_factory=dict)
 
     def expected(self, stem: str) -> str:
-        """What a reference to `stem` must end with: `@<digest>` where one is pinned, else `:<tag>`."""
+        """What a reference to `stem` must end with. A digest wins over a tag, as in the chart."""
         return f"@{self.digests[stem]}" if stem in self.digests else f":{self.tags[stem]}"
 
 
@@ -37,13 +32,13 @@ def read_pins(text: str) -> Pins:
 
 
 def stem_of(reference: str) -> str:
-    """The image's name with neither registry, tag nor digest: `localhost:5000/lance-rest-catalog:abc` is `lance-rest-catalog`."""
+    """The image's bare name: `localhost:5000/lance-rest-catalog:abc` is `lance-rest-catalog`."""
     name = reference.rsplit("/", 1)[-1]
     return name.split("@", 1)[0].split(":", 1)[0]
 
 
 class Container(BaseModel):
-    """A container of a pod's spec, as `kubectl get pods -o json` lists it: its name and image."""
+    """A container of a pod."""
 
     name: str
     image: str
@@ -57,7 +52,7 @@ class PodSpec(BaseModel):
 
 
 class PodMeta(BaseModel):
-    """A pod's name, and when its deletion began (absent while it lives)."""
+    """A pod's name, and when its deletion began."""
 
     name: str
     deletion_timestamp: str | None = Field(default=None, alias="deletionTimestamp")
@@ -78,7 +73,7 @@ class Pod(BaseModel):
 
     @property
     def live(self) -> bool:
-        """Neither being deleted nor ended: a completed Job's pod keeps the image it ran with."""
+        """Whether the pod still runs. A finished Job's pod stays listed with its old image."""
         return self.metadata.deletion_timestamp is None and self.status.phase not in {"Succeeded", "Failed"}
 
 
@@ -89,7 +84,7 @@ class PodList(BaseModel):
 
 
 def findings(pods: PodList, pins: Pins) -> list[str]:
-    """Each container at another reference than its stem's pin, and each pinned stem no live pod runs."""
+    """Each container that differs from its pin, and each pinned image no live pod runs."""
     pinned = set(pins.tags) | set(pins.digests)
     seen: set[str] = set()
     problems: list[str] = []

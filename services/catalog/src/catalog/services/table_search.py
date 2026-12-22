@@ -1,48 +1,48 @@
-"""The tables the catalog's own rows hold, found by name, uuid, place and label, and counted beneath a warehouse.
+"""Finds the tables in `rask.governed_objects` by name, uuid, place and label, and counts them beneath a warehouse.
 
-Every table has a row in ``rask.governed_objects`` from the door that makes it until its ending, holding the name
-``__manifest`` holds it under (`lakehouse.records.table_rows`), so the catalog finds and counts tables in its database
-and never walks a warehouse's directory catalog for it. A table STANDS here while its row is not dropped and owes no step
-but a rename's: a create, register or deregister under way is a table that may not be, or may not stay, and a rename
-moves only the name the row will hold. A standing row is one the partial index of revision 0034 holds, so a page of a
-search and a warehouse's count read that index.
+A search finds every row that is not dropped. A row owing a create, a register or a deregister may be of a table that opens,
+or of one that never comes to be, which only its name's lookup in the store tells: such a row is found as not `settled`, for
+the caller to look up. A count looks nothing up and leaves those rows out. Both queries read a partial index over the rows
+not dropped (revision 0034).
 
-Names are compared by code point (``COLLATE "C"``, revision 0006), so the tables beneath a name are one range of the index:
-from ``<name>$`` up to the same name followed by the character after ``$``. A range is a plan's index condition under
-a generic plan as under a custom one, which a ``LIKE`` with a bound pattern is not.
+Names compare by code point (`COLLATE "C"`), so the tables beneath a name are one range of the index, from `<name>$` up to
+the name followed by the character after `$`. Postgres uses the index for a range under a generic plan too, which it does
+not for a `LIKE` with a bound pattern.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection
 from typing import Final
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, field_validator
-from sqlalchemy import Text, and_, bindparam, exists, func, literal, literal_column, or_, text, tuple_
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import Text, Uuid, and_, any_, bindparam, exists, func, literal, literal_column, or_, text, tuple_
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from catalog.core.pagination import refuse_nul
 from catalog.core.rows import LabelDefinitionRow, LabelRow
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.records.governed_objects import GovernedObjectRow
 
 
-__all__ = ["MAX_QUERY_LENGTH", "Beneath", "FoundTable", "SearchKey", "TableSearch", "count_beneath", "search_page"]
+__all__ = ["MAX_QUERY_LENGTH", "Among", "Beneath", "FoundTable", "SearchKey", "TableSearch", "count_beneath", "search_page", "settled_by_name"]
 
-#: The longest text a search matches: a name's segment is at most 255 characters (``identifiers.require_names``), so a
-#: longer text spans segments, which a caller narrows with ``warehouse`` and ``namespace`` instead.
+#: The longest text a search takes, in characters: the longest one segment of a name can be.
 MAX_QUERY_LENGTH: Final = 255
 
-#: The character after the delimiter in code point order: ``<name>$`` up to ``<name>%`` is every name beneath ``<name>``.
+#: The character after the delimiter by code point: `<name>$` up to `<name>%` is every name beneath `<name>`.
 _PAST_THE_DELIMITER: Final = chr(ord(CATALOG_DELIMITER) + 1)
 
 
 class TableSearch(BaseModel):
-    """What a search matches: each given filter narrows it, and none given matches every standing table.
+    """What a search matches: each filter given narrows it, and with none every table not dropped matches.
 
-    ``text`` matches a name holding it, whatever the case, or the uuid it spells; ``warehouse`` and ``namespace`` are
-    names a table lies beneath; ``label`` the name of a label the table carries, in its project's vocabulary.
+    Attributes:
+        text: Matches a name holding it, in any case, or the uuid it spells.
+        warehouse: A name the table lies beneath.
+        namespace: A name the table lies beneath.
+        label: The name of a label the table carries, as its project defines it.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -53,49 +53,56 @@ class TableSearch(BaseModel):
     label: str | None = None
 
 
+class Among(BaseModel):
+    """What a search is narrowed to before each table is judged; `None` does not narrow."""
+
+    model_config = ConfigDict(frozen=True)
+
+    uuids: frozenset[UUID] | None = None
+    warehouses: frozenset[str] | None = None
+
+
 class SearchKey(BaseModel):
-    """Where a page of found tables resumes: after the table named ``name`` with uuid ``uuid``, its keyset order."""
+    """The table a page of a search resumes after."""
 
     model_config = ConfigDict(frozen=True)
 
     name: str
     uuid: UUID
-
-    @field_validator("name")
-    @classmethod
-    def _holds_no_nul(cls, value: str) -> str:
-        return refuse_nul(value)
 
 
 class FoundTable(BaseModel):
-    """A standing table a search found: the name its row holds it under, and the uuid its grants are held by."""
+    """A table a search found. Its grants are held by the uuid.
+
+    Attributes:
+        settled: Whether the row alone says the table opens: it owes no step but a rename.
+        location: Where the row places the table, as `<bucket>/<key>`.
+    """
 
     model_config = ConfigDict(frozen=True)
 
     name: str
     uuid: UUID
+    settled: bool
+    location: str | None
 
     @property
     def key(self) -> SearchKey:
-        """The key a page after this table resumes from."""
+        """The key of the page after this table."""
         return SearchKey(name=self.name, uuid=self.uuid)
 
 
-def _standing() -> ColumnElement[bool]:
-    """A standing table's row, in the words of the index's own predicate plus the step a rename may owe.
+def _not_dropped() -> ColumnElement[bool]:
+    """The row of a table that is not dropped.
 
-    Every constant is written into the statement, never bound: under a generic plan, which psycopg prepares after five
-    executions, a bound ``kind`` is a parameter Postgres cannot prove the partial index's predicate from.
+    The constant is written into the statement. psycopg prepares a statement after five executions, and under the generic
+    plan Postgres cannot match a bound `kind` to the partial index's predicate.
     """
-    return and_(
-        col(GovernedObjectRow.kind) == literal_column("'table'"),
-        col(GovernedObjectRow.dropped_at).is_(None),
-        or_(col(GovernedObjectRow.owed_step).is_(None), col(GovernedObjectRow.owed_step) == literal_column("'rename'")),
-    )
+    return and_(col(GovernedObjectRow.kind) == literal_column("'table'"), col(GovernedObjectRow.dropped_at).is_(None))
 
 
 def _beneath(name: str) -> ColumnElement[bool]:
-    """Every name beneath ``name``: one range of the index, by code point."""
+    """Every name beneath `name`."""
     named = col(GovernedObjectRow.name)
     return and_(named >= f"{name}{CATALOG_DELIMITER}", named < f"{name}{_PAST_THE_DELIMITER}")
 
@@ -108,14 +115,11 @@ def _uuid_spelled(value: str) -> UUID | None:
 
 
 def _matching(wanted: TableSearch) -> list[ColumnElement[bool]]:
-    """The conditions a standing table meets to be found by ``wanted``."""
-    conditions = [_standing()]
-    for place in (wanted.warehouse, wanted.namespace):
-        if place is not None:
-            conditions.append(_beneath(place))
+    """The conditions a row meets to be found by `wanted`."""
+    conditions = [_not_dropped()]
+    conditions.extend(_beneath(place) for place in (wanted.warehouse, wanted.namespace) if place is not None)
     if wanted.text is not None:
-        # Folded in the database's own collation, as the people who name tables read case: the name column compares by
-        # code point, whose `lower` folds ASCII alone (measured on Postgres 19.0: `lower('RÄK' COLLATE "C")` is `rÄk`).
+        # Folded in the database's collation: under the column's `COLLATE "C"`, `lower` folds ASCII only.
         folded = func.lower(col(GovernedObjectRow.name).collate("default"))
         held = func.strpos(folded, func.lower(bindparam("text", wanted.text, type_=Text))) > 0
         spelled = _uuid_spelled(wanted.text)
@@ -131,22 +135,47 @@ def _matching(wanted: TableSearch) -> list[ColumnElement[bool]]:
     return conditions
 
 
-async def search_page(session: AsyncSession, wanted: TableSearch, *, after: SearchKey | None, limit: int) -> list[FoundTable]:
-    """Up to ``limit`` standing tables ``wanted`` finds after ``after``, in the order of their names, then their uuids.
+def _narrowed(among: Among) -> list[ColumnElement[bool]]:
+    """The conditions a row meets to lie in `among`. Each list is one array, which binds one parameter whatever its length."""
+    conditions: list[ColumnElement[bool]] = []
+    if among.uuids is not None:
+        conditions.append(col(GovernedObjectRow.object_uuid) == any_(literal(sorted(among.uuids), ARRAY(Uuid))))
+    if among.warehouses is not None:
+        conditions.append(func.split_part(col(GovernedObjectRow.name), CATALOG_DELIMITER, 1) == any_(literal(sorted(among.warehouses), ARRAY(Text))))
+    return conditions
 
-    One statement. The order is the index's, so a page of a text most names hold reads about the rows it answers, and
-    one of a text few hold reads the index's entries past ``after`` until the page fills (measured on Postgres 19.0 at
-    200,000 tables: 54 buffers and 0.1 ms for the first, 1,656 buffers and 24 ms for a text 20 names hold, index only).
+
+async def search_page(session: AsyncSession, wanted: TableSearch, *, after: SearchKey | None, limit: int, among: Among) -> list[FoundTable]:
+    """Up to `limit` tables not dropped, matching `wanted` in `among`, after `after`, by name and then uuid.
+
+    A text few names hold is slow: the index is read past `after` until the page fills.
     """
-    statement = select(col(GovernedObjectRow.name), col(GovernedObjectRow.object_uuid)).where(*_matching(wanted))
+    statement = select(
+        col(GovernedObjectRow.name), col(GovernedObjectRow.object_uuid), col(GovernedObjectRow.owed_step), col(GovernedObjectRow.claimed_path)
+    ).where(*_matching(wanted), *_narrowed(among))
     if after is not None:
         statement = statement.where(tuple_(col(GovernedObjectRow.name), col(GovernedObjectRow.object_uuid)) > tuple_(after.name, after.uuid))
     rows = await session.exec(statement.order_by(col(GovernedObjectRow.name), col(GovernedObjectRow.object_uuid)).limit(limit))
-    return [FoundTable(name=str(name), uuid=object_uuid) for name, object_uuid in rows]
+    return [FoundTable(name=str(name), uuid=object_uuid, settled=owed in (None, "rename"), location=location) for name, object_uuid, owed, location in rows]
+
+
+async def settled_by_name(session: AsyncSession, names: Collection[str]) -> dict[str, str]:
+    """The uuid of the table each of `names` names, by name, where exactly one standing row holds it and owes no step."""
+    rows = await session.exec(
+        select(col(GovernedObjectRow.name), col(GovernedObjectRow.object_uuid), col(GovernedObjectRow.owed_step)).where(
+            col(GovernedObjectRow.kind) == literal_column("'table'"),
+            col(GovernedObjectRow.dropped_at).is_(None),
+            col(GovernedObjectRow.name) == any_(literal(sorted(names), ARRAY(Text(collation="C")))),
+        )
+    )
+    held: dict[str, list[UUID | None]] = {}
+    for name, object_uuid, owed in rows:
+        held.setdefault(str(name), []).append(object_uuid if owed is None else None)
+    return {name: str(found[0]) for name, found in held.items() if len(found) == 1 and found[0] is not None}
 
 
 class Beneath(BaseModel):
-    """The standing tables beneath a name: those directly in it, and those beneath each namespace directly in it."""
+    """How many tables lie directly in a name, and beneath each namespace directly in it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -155,12 +184,11 @@ class Beneath(BaseModel):
 
     @property
     def total(self) -> int:
-        """Every standing table beneath the name, at any depth."""
+        """The tables beneath the name at any depth."""
         return self.direct + sum(self.by_child.values())
 
 
-#: The standing tables beneath a name, grouped by the segment after it: a table's own name where it lies directly in the
-#: name (``child`` NULL), else the namespace directly in the name that it lies beneath. One range of the index.
+#: The tables beneath a name whose row owes no step but a rename, by the namespace directly in it; `child` is NULL for the tables directly in it.
 _COUNT_BENEATH: Final = text(
     "SELECT CASE WHEN strpos(rest, :delimiter) > 0 THEN split_part(rest, :delimiter, 1) END AS child, count(*) AS tables "
     "FROM (SELECT substr(name, :start) AS rest FROM rask.governed_objects "
@@ -170,10 +198,9 @@ _COUNT_BENEATH: Final = text(
 
 
 async def count_beneath(session: AsyncSession, name: str) -> Beneath:
-    """The standing tables beneath ``name``, in one statement (measured on Postgres 19.0: 10,000 of 200,000 tables in 3 ms,
-    439 buffers, a bitmap scan of the index)."""
+    """Count the tables beneath `name`, but those whose create, register or deregister is unfinished."""
     low = f"{name}{CATALOG_DELIMITER}"
     params = {"delimiter": CATALOG_DELIMITER, "start": len(low) + 1, "low": low, "high": f"{name}{_PAST_THE_DELIMITER}"}
-    rows: Sequence[tuple[str | None, int]] = list(await (await session.connection()).execute(_COUNT_BENEATH, params))
-    direct = sum(count for child, count in rows if child is None)
-    return Beneath(direct=direct, by_child={child: count for child, count in rows if child is not None})
+    answered = await (await session.connection()).execute(_COUNT_BENEATH, params)
+    counts = {row.child: int(row.tables) for row in answered}
+    return Beneath(direct=counts.pop(None, 0), by_child=counts)

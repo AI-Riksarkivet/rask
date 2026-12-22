@@ -1,11 +1,7 @@
 """An erasure never drops a registered clone's tag on its source, and stays open while the tag holds the subject.
 
-A shallow clone reads its source's data files where they are (``lance_docs/lance/format/table/layout.md`` "Shallow
-Clone"), and the catalog keeps the version a registered clone reads by a tag it takes on the source (ADR 0198 §1,
-:mod:`lakehouse.records.clone_sources`). Dropping that tag would let a cleanup take files the clone has no other copy of, so the
-verification keeps it, names it ``held``, and the obligation stays open until the clone ends: the clone holds the
-subject too, which is its own surface ([[LH-263]]). The job here rewrites the source (the conftest's ``ErasureJob``); the
-tag keeps the version the clone reads while the source's own history is reclaimed.
+A shallow clone reads its source's data files in place, so without the tag a cleanup would take files the clone has no
+other copy of.
 """
 
 from collections.abc import Iterator
@@ -32,7 +28,7 @@ from tests.door_tables import judged
 
 @pytest.fixture
 def namespace(tmp_path: Path, catalog_pool: Database) -> LanceNamespace:
-    """A table and, beside it, a shallow clone that resolves its files through the table's."""
+    """A table and, beside it, a shallow clone of it."""
     ns = lance_namespace.connect("dir", {"root": str(tmp_path / "data")})
     ns.create_namespace(CreateNamespaceRequest(id=["db"], properties=with_minted_uuid(None)))
     create_table(

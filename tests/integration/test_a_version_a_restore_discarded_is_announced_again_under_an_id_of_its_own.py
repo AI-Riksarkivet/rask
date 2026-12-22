@@ -1,14 +1,7 @@
-"""A commit's announcement is identified by the commit, not by the version number it landed at
-(docs/runbooks/RUNBOOK-restore.md, docs/COMMIT-EVENTS.md § A restore).
+"""After a backup is restored, a new commit takes a version number that a lost commit had, and gets an event id of its own.
 
-A restore brings the catalog's database and its store back to a point before some commits, and the next commit takes a
-version number one of them held. A follower acts on each event id once, and the bus drops an id it took inside its
-duplicate window, so that commit must be announced under an id of its own; and a commit the reconcile announces again,
-because the catalog holds no record of its announcement, keeps the id its door announced it under.
-
-Driven over real sockets against the real catalog app on a real ``dir`` namespace and its database. The restore is the
-runbook's: the store's files copied back, the database's rows put back as they were, the catalog started again on both.
-What stands in is the bus (:class:`CatalogBus`), which keeps every publish it took.
+A follower acts on each event id once and the bus drops a repeated one, so the new commit would otherwise go unseen. A
+commit announced twice keeps its id. The restore follows docs/runbooks/RUNBOOK-restore.md.
 """
 
 import shutil
@@ -33,7 +26,6 @@ _KEPT: Final = "restore_point"
 _ENV: Final = {
     "LANCE_COMMIT_RECONCILE_GRACE_SECONDS": "0",
     "LANCE_COMMIT_RECONCILE_PERIOD_SECONDS": "86400",
-    "LANCE_EVENTS_RELAY_GRACE_SECONDS": "0",
 }
 
 
@@ -42,7 +34,7 @@ def _rows(start: int, stop: int) -> bytes:
 
 
 def _inserts(bus: CatalogBus) -> list[tuple[str, str]]:
-    """``(event id, run id)`` of each announcement of an insert into the table, in the order the bus took them."""
+    """The event id and run id of each announced insert into the table, in order."""
     return [
         (sent.message_id, sent.event["run"]["runId"])
         for sent in bus.sent
@@ -56,7 +48,7 @@ def _tables(connection: psycopg.Connection[Any]) -> list[str]:
 
 
 def _keep_the_database(database: PostgresDatabase) -> None:
-    """Copy every table of the catalog's schema aside, as the restore point's dump holds it."""
+    """Copy every table of the catalog's schema aside, as a backup would hold it."""
     with psycopg.connect(database.url, autocommit=True) as superuser:
         superuser.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(_KEPT)))
         for table in _tables(superuser):
@@ -64,7 +56,7 @@ def _keep_the_database(database: PostgresDatabase) -> None:
 
 
 def _restore_the_database(database: PostgresDatabase) -> None:
-    """Put every table of the catalog's schema back as :func:`_keep_the_database` copied it, in one transaction."""
+    """Put every table back as `_keep_the_database` copied it."""
     with psycopg.connect(database.url) as superuser, superuser.transaction():
         superuser.execute("SET LOCAL session_replication_role = replica")
         tables = _tables(superuser)
@@ -87,8 +79,7 @@ def _restore_the_database(database: PostgresDatabase) -> None:
     "branch",
     [
         pytest.param(None, id="main"),
-        # A branch's door reads its transaction on a handle checked out to the branch, and the reconcile on its own
-        # per-branch handle: both must read the one uuid.
+        # The door and the reconcile each open the branch in their own way, and must read the same commit id.
         pytest.param("work", id="a-branch"),
     ],
 )
@@ -122,8 +113,7 @@ def test_a_commit_at_a_version_a_restore_discarded_is_announced_under_an_id_of_i
         assert discarded.json()["version"] == again.json()["version"]
         (first, second) = _inserts(bus)
 
-        # The catalog's record of the second commit's announcement is lost: the reconcile announces it again from the
-        # version log, under the id its door announced it under.
+        # The record of the second commit's announcement is lost, so the reconcile announces it again under the same id.
         with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
             superuser.execute("DELETE FROM rask.provenance WHERE event_id = %s", (second[0],))
             superuser.execute("DELETE FROM rask.events_owed WHERE event_id = %s", (second[0],))
@@ -145,8 +135,7 @@ def test_a_commit_at_a_version_a_restore_discarded_is_announced_under_an_id_of_i
 def test_a_restore_older_than_the_horizon_announces_no_recorded_commit_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase, branch: str | None
 ) -> None:
-    """A store restored with every manifest stamped at the restore, beside rows recorded hours before it: each version
-    reads as young, and its row as older than the horizon, yet the catalog recorded every one of them."""
+    """The restored files all look new, while the records of their announcements are hours old."""
     from catalog.api import commit_reconcile
 
     bus = catalog_bus(monkeypatch)
@@ -162,7 +151,7 @@ def test_a_restore_older_than_the_horizon_announces_no_recorded_commit_again(
     shutil.copytree(root, kept)
     _keep_the_database(catalog_database)
 
-    # The restore writes every object anew, so the store stamps each at the restore; the rows keep their own times.
+    # A restore writes every file anew, so the store dates it at the restore. The rows keep their own times.
     shutil.rmtree(root)
     shutil.copytree(kept, root, copy_function=shutil.copy)
     _restore_the_database(catalog_database)

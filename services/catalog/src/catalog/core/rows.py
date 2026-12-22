@@ -1,11 +1,27 @@
-"""The catalog's rows in its own database, schema ``rask`` (ADR 0230): one table model a table, shaped as its migration
-in ``catalog.migrations`` creates it."""
+"""The rows of the catalog's own database, schema `rask` (ADR 0230).
+
+A model does not create its table: each must match what the revisions in `catalog.migrations` create.
+"""
 
 import uuid
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, Text, UniqueConstraint, Uuid, func, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlmodel import Field, SQLModel
 
@@ -32,27 +48,27 @@ __all__ = [
     "RoleRow",
     "TimerWindowRow",
 ]
-#: The constraint holding a role's name unique in its project.
+#: The constraint that keeps a role's name unique in its project.
 ROLE_NAME_IN_PROJECT: Final = "roles_project_name"
+
+_GOVERNED_OBJECT: Final = f"{SCHEMA}.governed_objects.object_uuid"
 
 
 class PrincipalRow(SQLModel, table=True):
-    """A principal the estate admin offboarded: written once by the offboarding door, never updated or deleted, so it
-    carries no ``updated_at``. ``deleted_at`` is the database's clock (``DEFAULT now()``), read back with the insert."""
+    """A principal the estate admin offboarded. It is written once, and never updated or deleted."""
 
     __tablename__ = "principals"
     __table_args__ = ({"schema": SCHEMA},)
 
-    principal: str = Field(sa_column=Column(Text, primary_key=True))
-    #: Held to these two by the table's CHECK as well.
+    principal: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
+    #: The table's CHECK names the same two.
     kind: Literal["person", "service"] = Field(sa_column=Column(Text, nullable=False))
     deleted_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
     deleted_by: str = Field(sa_column=Column(Text, nullable=False))
 
 
 class PrincipalProfileRow(SQLModel, table=True):
-    """What a principal's own verified token said of it, written at ``GET /management/v1/me`` and nowhere else (revision
-    0035). ``kind`` is derived from the principal's idp id; ``first_seen`` and ``last_seen`` are the database's clock."""
+    """What a principal's own verified token said of it. Only `GET /management/v1/me` writes it."""
 
     __tablename__ = "principal_profiles"
     __table_args__ = ({"schema": SCHEMA},)
@@ -60,77 +76,79 @@ class PrincipalProfileRow(SQLModel, table=True):
     principal: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
     display_name: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     email: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    #: Held to these two by the table's CHECK as well.
+    #: Derived from the principal's identity provider. The table's CHECK names the same two.
     kind: Literal["person", "machine"] = Field(sa_column=Column(Text, nullable=False))
     first_seen: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
     last_seen: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
 
 
 class RoleRow(SQLModel, table=True):
-    """A project's standing role: inserted by the role door and deleted by the role's ending; only who owns its
-    declaration, and the description a declaration gives it, are updated. Its uuid is its OpenFGA object
-    (``role:<uuid>``); its name is unique in its project (:data:`ROLE_NAME_IN_PROJECT`), so of two creates of one name
-    the database admits one. ``created_at`` is the database's clock, read back with the insert."""
+    """A project's role. Its uuid names its OpenFGA object, `role:<uuid>`."""
 
     __tablename__ = "roles"
     __table_args__ = (UniqueConstraint("project", "name", name=ROLE_NAME_IN_PROJECT), {"schema": SCHEMA})
 
     id: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
-    project: str = Field(sa_column=Column(Text, nullable=False))
-    name: str = Field(sa_column=Column(Text, nullable=False))
+    #: With no cascade. A role's grants are revoked before its row goes, which deleting the row with the project would skip.
+    project: str = Field(sa_column=Column(Text(collation="C"), ForeignKey(f"{SCHEMA}.projects.id", name="roles_project_fkey"), nullable=False))
+    name: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
     description: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     created_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
     created_by: str = Field(sa_column=Column(Text, nullable=False))
-    #: Who owns the role's declaration (``git``, ADR 0235); ``None``, its project's role doors do.
+    #: `git` for a role declared in git, or `None` for one managed at the catalog's doors.
     managed_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
 
 
 class ContractRow(SQLModel, table=True):
-    """The data contract a table holds (ADR 0212): its ODCS document as its owner set it, inserted by the first set,
-    replaced by each later one, deleted by the contract's delete door and by the table's ending. ``version`` is the
-    row's own compare: a set reads it and replaces the row only while it is still the one it read, so of two sets at once
-    one lands (it is no part of the document, whose own ``version`` is the contract's semver)."""
+    """A table's data contract, as its owner set it."""
 
     __tablename__ = "contracts"
     __table_args__ = ({"schema": SCHEMA},)
 
-    table_uuid: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    table_uuid: uuid.UUID = Field(sa_column=Column(Uuid, ForeignKey(_GOVERNED_OBJECT, ondelete="CASCADE"), primary_key=True))
     document: dict[str, Any] = Field(sa_column=Column(JSONB, nullable=False))
+    #: Counts the row's changes, so that of two writes made at once only one lands. The contract's own version is in
+    #: `document`.
     version: int = Field(sa_column=Column(BigInteger, nullable=False))
     set_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     set_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
 
 
 class DeclaredGrantRow(SQLModel, table=True):
-    """A tuple git declares, recorded before it was written and removed once it was revoked (ADR 0206, ADR 0235).
-    ``source`` names its writer, the catalog's converge (``converge``) or the declaring identity at a grant door
-    (``identity``); the tuple and its writer are the row's key, so each writer keeps one record of a tuple and takes back
-    only its own. ``written`` says whether the writer wrote the tuple: the identity also records a rung it asked for that
-    the store already held, granted at a door, with ``written`` false, and its revoke drops that record and leaves the
-    tuple. A tuple of the same shape somebody else made at a door that no writer asked for has no row."""
+    """A tuple git declares, recorded before it is written and deleted once it is revoked (ADR 0235).
+
+    Each writer has a row of its own for a tuple and takes back only what it wrote.
+    """
 
     __tablename__ = "declared_grants"
     __table_args__ = ({"schema": SCHEMA},)
 
-    object: str = Field(sa_column=Column(Text, primary_key=True))
-    relation: str = Field(sa_column=Column(Text, primary_key=True))
-    grantee: str = Field(sa_column=Column(Text, primary_key=True))
-    source: str = Field(sa_column=Column(Text, primary_key=True))
+    object: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
+    relation: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
+    grantee: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
+    #: The writer: `converge` for the catalog's own declaration, `identity` for the declaring identity at a grant door.
+    source: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
+    #: False when the tuple already existed, granted by somebody else. Revoking it then deletes this row and leaves the
+    #: tuple.
     written: bool = Field(sa_column=Column(Boolean, nullable=False))
 
 
 class ProvenanceRow(SQLModel, table=True):
-    """One commit a catalog door or the commit reconcile announced (ADR 0231): the run, job and author behind it, the
-    table, ref and version it wrote, and each input table at its version. Written once, with the event the commit owes,
-    and never changed (`catalog.services.provenance`)."""
+    """One announced commit: the version it wrote, the run and author behind it, and its inputs (ADR 0231).
+
+    It is written once, with the event the commit owes, and never changed.
+    """
 
     __tablename__ = "provenance"
-    __table_args__ = ({"schema": SCHEMA},)
+    __table_args__ = (
+        Index("provenance_by_table_recorded", "table_uuid", "recorded_at", postgresql_include=["ref", "incarnation", "version"]),
+        {"schema": SCHEMA},
+    )
 
     table_uuid: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
-    #: ``''`` is main, else the branch's name.
+    #: The branch's name, or `''` for main.
     ref: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
-    #: ``''`` on main, else the branch's identifier: a branch created again under its name numbers its versions again.
+    #: The branch's identifier, or `''` for main. A branch created again under the same name repeats version numbers.
     incarnation: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
     version: int = Field(sa_column=Column(BigInteger, primary_key=True))
     operation: str = Field(sa_column=Column(Text, nullable=False))
@@ -140,40 +158,45 @@ class ProvenanceRow(SQLModel, table=True):
     job: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     committed_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
     event_id: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
-    #: ``[{uuid, version, branch?}]``, at most `catalog.core.run_context.MAX_INPUTS`.
+    #: `[{uuid, version, branch?}]`, at most `catalog.core.run_context.MAX_INPUTS`.
     inputs: list[dict[str, Any]] = Field(sa_column=Column(JSONB, nullable=False))
     recorded_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
 
 
 class ProvenanceTableRow(SQLModel, table=True):
-    """Where a table named in provenance was last seen: its location, whose claim answers its name now, and the name it
-    was last recorded under, which a table that no longer stands is answered by."""
+    """Where a table named in provenance was last seen."""
 
     __tablename__ = "provenance_tables"
     __table_args__ = ({"schema": SCHEMA},)
 
     table_uuid: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
     location: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    #: The last recorded name, answered only for a table that no longer exists. A standing table's name is read from its
+    #: row.
     name: str = Field(sa_column=Column(Text, nullable=False))
     seen_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
 
 
-#: The step a request owes a hidden branch's row: written before the store is touched, cleared or the row deleted after.
+#: The step a request owes a hidden branch. It is written before the store is touched and cleared after, so a step a
+#: stopped request left can be finished.
 type HiddenStep = Literal["hide", "restore", "purge"]
 
 
 class HiddenBranchRow(SQLModel, table=True):
-    """A branch a recoverable delete keeps hidden until its deadline, a child of its table's row in
-    ``rask.governed_objects`` ([[LH-619]]): the table's ending deletes it with that row."""
+    """A deleted branch that can be restored until its deadline."""
 
     __tablename__ = "hidden_branches"
-    __table_args__ = ({"schema": SCHEMA},)
+    __table_args__ = (
+        Index("hidden_branches_due", "deadline", postgresql_where=text("owed_step IS NULL")),
+        Index("hidden_branches_owed", "owed_since", postgresql_where=text("owed_step IS NOT NULL")),
+        {"schema": SCHEMA},
+    )
 
-    table_uuid: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    table_uuid: uuid.UUID = Field(sa_column=Column(Uuid, ForeignKey(_GOVERNED_OBJECT, ondelete="CASCADE"), primary_key=True))
     name: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
-    #: The table's own location, which the deadline's delete opens: a rename moves a name and never a location.
+    #: The table's location, which a rename does not change.
     location: str = Field(sa_column=Column(Text, nullable=False))
-    #: The reference file's own text, which a restore writes back unchanged.
+    #: The text of the branch's reference file, which a restore writes back unchanged.
     reference: str = Field(sa_column=Column(Text, nullable=False))
     parent_branch: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     parent_version: int = Field(sa_column=Column(BigInteger, nullable=False))
@@ -188,19 +211,21 @@ class HiddenBranchRow(SQLModel, table=True):
 
 
 class CloneEndingRow(SQLModel, table=True):
-    """The end of a registered clone, written by the door that ends it before the clone goes and deleted once its tags on
-    its sources are released (ADR 0198 §1): one a door left is finished by the finish door, which takes it over first
-    (``finishing_by``, ``finishing_since``) and deletes it last. ``filed_at`` is the database's clock at the filing."""
+    """A registered clone that is being ended, whose tags on its source tables must be released.
+
+    It is written before the clone goes and deleted once the tags are released. The finish door completes one that a
+    stopped request left, and takes it over first (`finishing_by`, `finishing_since`).
+    """
 
     __tablename__ = "clone_endings"
     __table_args__ = ({"schema": SCHEMA},)
 
-    #: The SHA-256 of the clone's decoded location, under which its tags and claim are named.
+    #: The SHA-256 of the clone's decoded location, which names its tags.
     digest: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
-    #: The filing request's token.
+    #: The token of the request that wrote the row.
     filing: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
     location: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
-    #: The clone's canonical table id when its door ended it.
+    #: The clone's canonical table id when it was ended.
     holder: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
     table_uuid: uuid.UUID | None = Field(default=None, sa_column=Column(Uuid, nullable=True))
     sources: list[str] = Field(sa_column=Column(ARRAY(Text(collation="C")), nullable=False))
@@ -212,14 +237,20 @@ class CloneEndingRow(SQLModel, table=True):
 
 
 class LabelDefinitionRow(SQLModel, table=True):
-    """One label a project defines (ADR 0211), deleted with its project's row. Its id is minted at the first definition and
-    kept while the name stands; a name defined again is another definition, which no label attached before carries."""
+    """One label a project defines.
+
+    A name that is deleted and defined again gets a new id, so labels attached before do not come back.
+    """
 
     __tablename__ = "label_definitions"
-    __table_args__ = ({"schema": SCHEMA},)
+    __table_args__ = (
+        UniqueConstraint("project", "name", name="label_definitions_name"),
+        UniqueConstraint("id", "project", name="label_definitions_of_project"),
+        {"schema": SCHEMA},
+    )
 
     id: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
-    project: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
+    project: str = Field(sa_column=Column(Text(collation="C"), ForeignKey(f"{SCHEMA}.projects.id", ondelete="CASCADE"), nullable=False))
     name: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
     description: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     scope: list[str] = Field(sa_column=Column(ARRAY(Text(collation="C")), nullable=False))
@@ -230,44 +261,62 @@ class LabelDefinitionRow(SQLModel, table=True):
 
 
 class LabelRow(SQLModel, table=True):
-    """A label one table or namespace carries, under its object's row and its definition's: either's end deletes it."""
+    """A label one table or namespace carries."""
 
     __tablename__ = "labels"
-    __table_args__ = ({"schema": SCHEMA},)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["definition", "project"],
+            [f"{SCHEMA}.label_definitions.id", f"{SCHEMA}.label_definitions.project"],
+            name="labels_definition",
+            ondelete="CASCADE",
+        ),
+        Index("labels_by_definition", "definition"),
+        Index("labels_listing", "project", "kind", "object_uuid"),
+        {"schema": SCHEMA},
+    )
 
-    object_uuid: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    object_uuid: uuid.UUID = Field(sa_column=Column(Uuid, ForeignKey(_GOVERNED_OBJECT, ondelete="CASCADE"), primary_key=True))
     definition: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
-    #: The definition's project, which the listing reads a project's labels by.
+    #: The project of the definition.
     project: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
     kind: str = Field(sa_column=Column(Text, nullable=False))
-    #: ``None`` for a marker.
+    #: `None` for a marker label.
     value: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    #: The object's name when the label was set: a namespace is named by it, a table by its own row's name now.
+    #: The object's name when the label was set. A listing uses it for a namespace, and reads a table's current name from
+    #: the table's own row.
     object_name: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
     set_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     set_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")))
 
 
 class ErasureObligationRow(SQLModel, table=True):
-    """An erasure the catalog accepted for one table (ADR 0163), kept past the table's end as the record of a request:
-    no row is its parent, and nothing deletes it."""
+    """An erasure the catalog accepted for one table (ADR 0163).
+
+    It is the record of the request, so it outlives the table and nothing deletes it.
+    """
 
     __tablename__ = "erasure_obligations"
-    __table_args__ = ({"schema": SCHEMA},)
+    __table_args__ = (
+        Index("erasure_obligations_open_on", "table_uuid", postgresql_where=text("state = 'open'")),
+        Index("erasure_obligations_following", "follows", postgresql_where=text("follows IS NOT NULL")),
+        Index("erasure_obligations_listing", "deadline", "id"),
+        {"schema": SCHEMA},
+    )
 
     id: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
     table_uuid: uuid.UUID = Field(sa_column=Column(Uuid, nullable=False))
-    #: The table's name and dataset root when the erasure was asked of it.
+    #: The table's name and location when the erasure was requested.
     table_name: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
     location: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
-    #: ``None`` once released.
+    #: `None` once released.
     predicate_digest: str | None = Field(default=None, sa_column=Column(Text(collation="C"), nullable=True))
     retain_days: int = Field(sa_column=Column(Integer, nullable=False))
     refs: dict[str, int] = Field(sa_column=Column(JSONB, nullable=False))
     requested_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     requested_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
     deadline: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
-    follows: uuid.UUID | None = Field(default=None, sa_column=Column(Uuid, nullable=True))
+    follows: uuid.UUID | None = Field(default=None, sa_column=Column(Uuid, ForeignKey(f"{SCHEMA}.erasure_obligations.id"), nullable=True))
     state: Literal["open", "released"] = Field(sa_column=Column(Text, nullable=False))
     verified_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     open_surfaces: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSONB, nullable=False))
@@ -277,14 +326,20 @@ class ErasureObligationRow(SQLModel, table=True):
 
 
 class ErasureReleaseRow(SQLModel, table=True):
-    """The release of what pins an erasure's residual (ADR 0138), under its obligation's row, written in the transaction
-    that releases the obligation and deleted once its refs are released. A tick takes it over (``claimed_by``,
-    ``claimed_since``, the database's clock) before it acts."""
+    """The scheduled release of the tags and branches that still pin erased data.
+
+    It is written in the transaction that releases its obligation and deleted once its refs are released. A replica
+    claims it (`claimed_by`, `claimed_since`) before it acts.
+    """
 
     __tablename__ = "erasure_releases"
-    __table_args__ = ({"schema": SCHEMA},)
+    __table_args__ = (
+        Index("erasure_releases_due", "due_at", "obligation"),
+        Index("erasure_releases_of_table", "table_uuid"),
+        {"schema": SCHEMA},
+    )
 
-    obligation: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))
+    obligation: uuid.UUID = Field(sa_column=Column(Uuid, ForeignKey(f"{SCHEMA}.erasure_obligations.id", ondelete="CASCADE"), primary_key=True))
     table_uuid: uuid.UUID = Field(sa_column=Column(Uuid, nullable=False))
     table_name: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
     location: str = Field(sa_column=Column(Text(collation="C"), nullable=False))
@@ -298,10 +353,11 @@ class ErasureReleaseRow(SQLModel, table=True):
     last_error: str = Field(default="", sa_column=Column(Text, nullable=False))
     claimed_by: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     claimed_since: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    attempted_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
 
 class TimerWindowRow(SQLModel, table=True):
-    """The window a fixed timer last claimed, and which replica claimed it (`catalog.services.timer_windows`)."""
+    """The last window of a timer that a replica claimed (`catalog.services.timer_windows`)."""
 
     __tablename__ = "timer_windows"
     __table_args__ = ({"schema": SCHEMA},)
@@ -312,15 +368,15 @@ class TimerWindowRow(SQLModel, table=True):
     claimed_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
 
 
-#: Where an attempt left an `Idempotency-Key`: held, given back by a refusal, or answered.
+#: `released` is a key a refused request gave back, and `done` one that keeps its answer.
 type IdempotencyState = Literal["in_progress", "released", "done"]
 
 
 class IdempotencyKeyRow(SQLModel, table=True):
-    """An `Idempotency-Key`, its binding, the attempt that holds it or the answer it keeps (`catalog.services.idempotency_records`)."""
+    """An `Idempotency-Key`, with the attempt that holds it or the answer it keeps (`catalog.services.idempotency_records`)."""
 
     __tablename__ = "idempotency_keys"
-    __table_args__ = ({"schema": SCHEMA},)
+    __table_args__ = (Index("idempotency_keys_expiry", "expires_at"), {"schema": SCHEMA})
 
     scope: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
     key: uuid.UUID = Field(sa_column=Column(Uuid, primary_key=True))

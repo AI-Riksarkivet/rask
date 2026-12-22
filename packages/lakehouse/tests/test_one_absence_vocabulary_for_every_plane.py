@@ -1,19 +1,7 @@
-"""ONE answer to "is this Lance target ABSENT, or did we merely fail to look?", for every lakehouse plane.
+"""Whether a pylance error says that a table is absent, or only that it could not be looked for.
 
-Four seams ask this question and each carried its own marker list, which is the estate's recurring
-shape: a convention one path holds and another does not. Measured on pylance 11.0.0 against a stub S3
-endpoint returning each error verbatim, the four disagreed on the SAME failure — a 404 from the object
-store:
-
-    catalog  `dataplane._ABSENCE_MARKERS`  -> ABSENT  (matched "not found" AND "does not exist")
-    ingest   `_reads_as_absent`            -> ABSENT  (matched "not found")
-    lineage  `read_table_version`          -> unreadable, correctly, and says why in its own comment
-    catalog  `plan_compaction`             -> ABSENT, and it does not use its own module's markers
-
-`"not found"` is the trap: it matches the HTTP STATUS LINE (`404 Not Found`) that pylance embeds in
-every non-2xx object-store error, so it proves nothing about the dataset. `"does not exist"` matches
-S3's `NoSuchBucket` body verbatim. Both make "the bucket is gone" indistinguishable from "this table
-was never written".
+"not found" proves nothing, since pylance puts the HTTP status line (`404 Not Found`) in its store errors, and "does not
+exist" is in S3's body for a missing bucket.
 """
 
 import pytest
@@ -21,9 +9,7 @@ import pytest
 from lakehouse.lancekit.absence import reads_as_absent
 
 
-#: Verbatim pylance 11.0.0 wording, captured from a stub S3 endpoint answering each status. The
-#: bodies are S3's own; the `LanceError(IO): Generic S3 error` wrapper and the trailing Rust source
-#: location are pylance's.
+#: pylance 11.0.0's own wording, taken from a stub S3 endpoint.
 _S3 = (
     "LanceError(IO): Generic S3 error: Error performing list request: Error performing GET "
     "http://s/b?list-type=2&prefix=live-table%2F_versions%2F in 787.404µs - Server returned non-2xx "
@@ -67,5 +53,4 @@ def test_a_message_that_proves_only_that_we_could_not_look_does_not(message: str
 
 
 def test_FileNotFoundError_is_definitive_whatever_it_says() -> None:
-    """The one typed signal pylance passes through. Message-independent, so it needs no vocabulary."""
     assert reads_as_absent(FileNotFoundError("anything at all"))

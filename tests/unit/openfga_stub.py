@@ -1,17 +1,8 @@
-"""A stub OpenFGA that validates each tuple against the model a request names, the way OpenFGA does ([[LH-201]]).
+"""A stub OpenFGA whose newest model is an older image's, without the type `estate`.
 
-A tuple request that names no `authorization_model_id` is validated against the store's NEWEST model. The
-history served here is [a legacy body without `estate` (newest), this checkout's `model.json`], one model per
-page: the shape the LH-201 review reproduced on OpenFGA v1.18.3, where an image that still provisions its own
-narrower model is the newest and every `estate:rask` request naming no model, or naming the newest, is refused
-`type 'estate' not found`. A reader that stops at page one never sees this checkout's model.
-
-`STORE` is the one a caller must use; every other listed store answers 404. By name it is the newest
-`lance-catalog`; pinned, it is named otherwise and a NEWER `lance-catalog` exists beside it.
-
-Every request must carry ``Authorization: Bearer <the token file's content at that moment>``, or it answers 401
-as an OpenFGA with OIDC authn does ([[XC-077]]): a client that sends no credential, or keeps the token it read
-before the file was rotated, is refused.
+It checks each tuple against the model the request names, and against the newest when it names none, as OpenFGA does. A
+client that names no model is therefore refused `type 'estate' not found`. Models come one to a page, so a client that
+reads only the first page does not find this checkout's. Only the store `STORE` answers, and any other is a 404.
 """
 
 import json
@@ -45,14 +36,14 @@ PINNED: Final = [
 
 
 def legacy_body() -> dict[str, Any]:
-    """The checkout's model without its `estate` type: what an older image that still provisions writes."""
+    """This checkout's model without the type `estate`."""
     body = model_document()
     body["type_definitions"] = [t for t in body["type_definitions"] if t["type"] != "estate"]
     return body
 
 
 class Recorded(BaseModel):
-    """What the stub saw: every check and write request body, the tuples the store holds, and how many requests it refused 401."""
+    """The bodies of the checks and writes it was sent, the tuples it holds, and how many requests it answered 401."""
 
     requests: list[dict[str, Any]] = Field(default_factory=list)
     written: set[tuple[str, str, str]] = Field(default_factory=set)
@@ -98,8 +89,7 @@ def _handler(stores: list[dict[str, str]], recorded: Recorded, token_file: Path)
                 return self._send(404, {"code": "store_id_not_found"})
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
             if verb == "read":
-                # Read takes no model: it returns the stored tuples on an object, under the relation when one is named,
-                # whatever validated them.
+                # OpenFGA's read takes no model and returns every stored tuple on the object.
                 asked = body["tuple_key"]
                 held = [
                     {"key": {"user": u, "relation": r, "object": o}}
@@ -124,7 +114,7 @@ def _handler(stores: list[dict[str, str]], recorded: Recorded, token_file: Path)
             if verb == "check":
                 return self._send(200, {"allowed": triples <= recorded.written})
             if held := sorted(triples & recorded.written):
-                # A write naming a stored tuple fails whole (`test_fga_resilience.py`'s `_TransactionalStore`).
+                # OpenFGA refuses the whole write when it already holds one of the tuples.
                 user, relation, obj = held[0]
                 message = f"cannot write a tuple which already exists: user: '{user}', relation: '{relation}', object: '{obj}': invalid write input"
                 return self._send(400, {"code": "write_failed_due_to_invalid_input", "message": message})
@@ -139,7 +129,11 @@ def _handler(stores: list[dict[str, str]], recorded: Recorded, token_file: Path)
 
 @contextmanager
 def openfga(stores: list[dict[str, str]], recorded: Recorded, *, token_file: Path) -> Generator[str]:
-    """Serve the stub on a free local port for the block, admitting the bearer ``token_file`` holds; yields its base URL."""
+    """Serve the stub on a free local port and give its base URL.
+
+    A request must carry the token that `token_file` holds at that moment, or it is a 401. A client that keeps an old
+    token after the file changed is refused.
+    """
     server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(stores, recorded, token_file))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:

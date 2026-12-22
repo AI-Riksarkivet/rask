@@ -1,11 +1,7 @@
-"""The policy builder refuses a table prefix holding IAM policy syntax rather than widen or redirect the grant (CAT-CORE-02).
+"""The builder of a vended credential's policy refuses a table prefix that holds IAM policy syntax.
 
-A table's prefix is interpolated into the STS inline session policy that vends per-table credentials
-(`core.vending.build_session_policy`). `*` and `?` are IAM wildcards inside both a Resource ARN and an `s3:prefix`
-StringLike condition, so a prefix `foo*` would scope credentials to every sibling object under it (`bucket/foo*/*`
-matches `foobar`), and `${` opens a policy variable IAM substitutes as it evaluates ([[LH-526]]). No prefix the catalog
-vends holds either: a table the catalog makes lives under its uuid, and the register door refuses a location holding
-them. The refusal here is the builder's own, should a prefix ever arrive holding one.
+`*` and `?` are wildcards there, so a prefix `foo*` would also grant `foobar`, and IAM substitutes a variable for `${`.
+The doors let no such location in, so this is the last check before the credential.
 """
 
 import pytest
@@ -14,8 +10,6 @@ from catalog.core.vending import build_session_policy
 
 
 def test_policy_builder_refuses_a_prefix_holding_iam_policy_syntax() -> None:
-    # Today this returns a policy whose object Resource is `arn:aws:s3:::b/ns/foo*/*` — a wildcard that
-    # matches every sibling under `foo`, exactly the widening the vendor must never emit.
     with pytest.raises(ValueError, match=r"[*?]"):
         build_session_policy("b", "ns/foo*", "read")
 

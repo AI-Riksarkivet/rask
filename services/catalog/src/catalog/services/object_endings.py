@@ -1,12 +1,8 @@
-"""What the catalog keeps for a governed object under its uuid (ADR 0173 §8, ADR 0230), ended with the object: its rows
-in the catalog's database, its own row (`rask.governed_objects`, which holds its protection), a table's data contract and
-maintenance policy and a namespace's maintenance policy, and a table's base record. What hangs from the object's row (a
-table's commit turns, history holds, commit records and committed files) goes with that row, by its foreign key's
-cascade.
+"""Deletes what the catalog's database keeps for an object that has ended.
 
-Every door that ends an object ends them here, under the uuid it read before the object went, so a kind that changes
-where it is kept changes this module and no door. What an ending missed governs nothing, since no other object holds its
-uuid.
+A table's contract, commit turns, history holds and commit records go with its row, through their foreign keys. A
+maintenance policy has no foreign key, so it is deleted here, after the row and in the same transaction: a request that is
+setting a policy holds the row until it commits, and this order makes the delete wait for it and then find the policy.
 """
 
 from functools import partial
@@ -14,8 +10,9 @@ from typing import TYPE_CHECKING, Literal
 
 from fastapi.concurrency import run_in_threadpool
 
-from catalog.services import contracts, namespace_judgements, protections
 from catalog.services import maintenance_policies as kept_policies
+from catalog.services import namespace_judgements, protections
+from lakehouse.events.owed_rows import owe_event
 from lakehouse.records import trash
 from lakehouse.records.base_registry import forget_base_record
 
@@ -25,13 +22,13 @@ if TYPE_CHECKING:
 
     from catalog.core.config import CatalogStore
     from lakehouse.database import Database
+    from lakehouse.events.cloud_events import CloudEvent
 
 
 async def end_what_it_keeps(database: Database, kind: Literal["table", "namespace"], *, uuid: str) -> None:
-    """End what the catalog keeps for the ``kind`` object ``uuid``: its rows, in a transaction of their own. A table's
-    commit turns and history holds go with its row, so a caller ending the table may hold its history until the row is
-    gone, and no take of either is admitted after (:mod:`lakehouse.records.history_holds`,
-    :mod:`catalog.services.commit_turns`).
+    """Delete the object's rows, in a transaction of their own.
+
+    A caller that holds the table's history may keep holding it: the hold goes with the table's row.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer; no row was deleted.
@@ -41,10 +38,10 @@ async def end_what_it_keeps(database: Database, kind: Literal["table", "namespac
 
 
 async def end_judged_namespace(database: Database, *, uuid: str, by: str) -> bool:
-    """End what the catalog keeps for the namespace ``uuid`` the drift repair's request ``by`` judged a ghost under its
-    claim, only while that claim still holds its row; whether it did. Its row goes, with its labels and its maintenance
-    policy, in one transaction that deletes the row only where the claim holds it (``namespace_judgements.end_claimed``):
-    a claim the catalog's timer withdrew, after which a door may have moved the namespace, ends nothing.
+    """Delete the rows of a namespace the drift repair found gone, while the repair's claim on it still holds.
+
+    Returns:
+        False where the claim of `by` was withdrawn, and nothing was deleted. The namespace may have been renamed since.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer; nothing was deleted.
@@ -53,38 +50,41 @@ async def end_judged_namespace(database: Database, *, uuid: str, by: str) -> boo
     async with database.writing() as session:
         if not await namespace_judgements.end_claimed(session, uuid, by=by):
             return False
-        await _end_what_it_governs(session, "namespace", uuid=uuid)
+        await kept_policies.forget_policy(session, "namespace", uuid)
     return True
 
 
-async def end_trashed(settings: CatalogStore, database: Database, record: trash.TrashRecord, *, kind: trash.TrashKind, uuid: str) -> None:
-    """End what the trashed object ``uuid`` kept for an undrop besides its grants: its data contract and maintenance
-    policy, a table's base record, then its own row, which holds its location and data directories, and with it what
-    hangs from that row.
+async def end_trashed(
+    settings: CatalogStore, database: Database, record: trash.TrashRecord, *, kind: trash.TrashKind, uuid: str, announced: CloudEvent | None = None
+) -> None:
+    """Delete a trashed object's base record and then its rows. It may be called again after a failure.
 
-    The row goes last: it is all that still names what the object holds, so a failure before it is deleted leaves it for
-    the next attempt to end. Every step is idempotent. The base record is forgotten before the row
-    (:func:`lakehouse.records.base_registry.forget_base_record`): a caller that deletes the bytes deletes the directories
-    before this.
+    `announced` is owed to the bus in the transaction that deletes the rows, so the two happen together or not at all.
+
+    A caller that deletes the object's bytes does so before this call, since the rows name the directories.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer; the row stands.
         CommitOutcomeUnknownError: A delete of rows may have applied.
         StorageError: The store refused a read or a write, or did not answer it.
     """
-    async with database.writing() as session:
-        await _end_what_it_governs(session, kind, uuid=uuid)
     if record.location:
-        # Before the row: forgetting the record deletes the tag a clone holds on each source, and one the store will not
-        # delete must leave the location held, or a clone registered there next would hold a tag of the same name.
+        # Before the row, which keeps the location taken. This deletes the tag a clone holds on each source table, and if
+        # that fails, a clone registered at the same location would share the old tag's name.
         await run_in_threadpool(partial(forget_base_record, database, record.location, uuid=uuid, storage_options=settings.storage_options()))
+    await _end_rows(database, kind, uuid=uuid, announced=announced)
+
+
+async def _end_rows(database: Database, kind: Literal["table", "namespace"], *, uuid: str, announced: CloudEvent | None = None) -> None:
     async with database.writing() as session:
-        await protections.forget(session, uuid, kind=kind)
+        ended = await _end_its_rows(session, kind=kind, uuid=uuid)
+        # Of two endings of one object only the one that deletes its row tells of it.
+        if ended and announced is not None:
+            await owe_event(session, announced, topic="control")
 
 
 def end_a_destroyed_table(database: Database, *, uuid: str) -> None:
-    """:func:`end_what_it_keeps` for the table ``uuid`` a destroying drop left marked with its bytes gone, on a thread of
-    the caller's own: the finish of a clone's ending runs in the threadpool.
+    """Delete the rows of a table whose bytes are already gone. It blocks, so call it from a worker thread.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer; no row was deleted.
@@ -93,17 +93,7 @@ def end_a_destroyed_table(database: Database, *, uuid: str) -> None:
     database.write_blocking(partial(_end_its_rows, kind="table", uuid=uuid))
 
 
-async def _end_rows(database: Database, kind: Literal["table", "namespace"], *, uuid: str) -> None:
-    async with database.writing() as session:
-        await _end_its_rows(session, kind=kind, uuid=uuid)
-
-
-async def _end_its_rows(session: AsyncSession, *, kind: Literal["table", "namespace"], uuid: str) -> None:
-    await protections.forget(session, uuid, kind=kind)
-    await _end_what_it_governs(session, kind, uuid=uuid)
-
-
-async def _end_what_it_governs(session: AsyncSession, kind: Literal["table", "namespace"], *, uuid: str) -> None:
+async def _end_its_rows(session: AsyncSession, *, kind: Literal["table", "namespace"], uuid: str) -> bool:
+    ended = await protections.forget(session, uuid, kind=kind)
     await kept_policies.forget_policy(session, kind, uuid)
-    if kind == "table":
-        await contracts.forget(session, uuid)
+    return ended

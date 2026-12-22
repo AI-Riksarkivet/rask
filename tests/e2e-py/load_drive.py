@@ -1,14 +1,7 @@
-"""A load drive of the lakehouse: many clients of the catalog's public doors at once, through the edge, and what each
-request was answered (XC-244).
+"""Many clients calling the catalog at once, and what each request was answered.
 
-Every client is a stock caller: plain HTTP for the JSON and Arrow doors, stock pylance on the namespace for an append,
-which commits through `version/create` on the credential the catalog vends. The drive goes through the cluster's Gateway
-rather than the catalog's Service, whose `sessionAffinity: ClientIP` pins one host to one replica (measured 2026-11-16:
-at 2 and 4 replicas the others sat at 0.01 CPU), so every replica takes its share.
-
-A request is one :class:`Sample`: the door, when it started, how long it took and what it was answered. A stock append
-is several requests inside pylance's own client, which this process cannot see one by one, so it is sampled as one
-operation, `append`, answered 200 or the error pylance raised.
+The catalog's address must be the cluster's Gateway. The catalog's Service sends every request from one host to one
+replica, and the others would stand idle.
 """
 
 import json
@@ -35,40 +28,40 @@ from pydantic import BaseModel, Field
 from lakehouse.arrow_ipc import encode_arrow_stream
 
 
-#: Rows each create seeds and each append adds: small, so a request's cost is the door's and not the bytes'.
+#: Rows per create and per append: few, so that the time measured is the catalog's.
 ROWS_PER_WRITE = 100
-#: The status a stock append is sampled with when pylance raised: no HTTP status reaches this process.
+#: The status of a sample that has no HTTP status: pylance raised, or no answer arrived.
 STOCK_CLIENT_FAILED = 0
-#: What pylance raises when Lance's commit retries run out (`TooMuchWriteContention`). Lance checks its retry deadline before
-#: each commit and never cancels one under way (`rust/lance-table-runtime/src/commit/retry.rs`, pylance 15.0.0), so an append
-#: that raised it committed nothing: under load it is a refusal like a 429, and the leg holds it to having landed nothing.
+#: What pylance raises when Lance's commit retries run out. Lance checks its deadline before each commit and never cancels
+#: one under way (pylance 15.0.0), so such an append committed nothing.
 GAVE_UP = "Too many concurrent writers"
-#: Each door's share of the mixed workload, by weight. Reads outnumber writes, and every write declares its run and an
-#: input, so provenance is written under load too.
+#: Each door's weight in the mixed workload.
 MIX: dict[str, int] = {"describe": 20, "list": 10, "vend": 15, "feed": 10, "upstream": 5, "downstream": 5, "append": 25, "create": 10}
 
 
 class Sample(BaseModel):
-    """What one request was answered."""
+    """What one request was answered.
+
+    A stock append is several requests inside pylance, and counts as one.
+    """
 
     door: str
     #: Seconds since the drive started.
     started: float
     seconds: float
     status: int
-    #: The problem body's `code`, when the answer carried one.
+    #: The error body's `code`.
     code: int | None = None
     retry_after: bool = False
     table: str | None = None
-    #: What a failed request said, kept short.
+    #: The start of what a failed request said.
     detail: str | None = None
-    #: A stock append whose commit Lance gave up on after its retry budget (:data:`GAVE_UP`), which commits nothing.
+    #: Whether pylance raised `GAVE_UP`.
     gave_up: bool = False
 
 
 class Commit(BaseModel):
-    """One write the drive was answered 200 for: the table, the version it committed, the run it declared and how many
-    inputs that run named (an append names the namespace's first table, a create none)."""
+    """One write that was answered 200: the version it committed, its run, and how many inputs the run named."""
 
     table: str
     version: int
@@ -96,18 +89,18 @@ class Drive(BaseModel):
     samples: list[Sample]
     #: The appends answered 200.
     commits: list[Commit]
-    #: The creates answered 200, each committing its table's version 1 with rows, so announced as a write (LH-492).
+    #: The creates answered 200.
     created: list[Commit]
-    #: Tables a create was refused for: each must not exist after the drive.
+    #: Tables whose create was refused. None may exist afterwards.
     refused_creates: list[str]
-    #: Tables a create's answer never reached the client for: each may exist, holding the create's rows and no more.
+    #: Tables whose create got no answer. Each may exist, with the create's rows and no more.
     unanswered_creates: list[str]
-    #: Tables an append was given up on (:data:`GAVE_UP`), once per append: each must show no version it was not answered.
+    #: The table of each append that raised `GAVE_UP`. None may hold a version that no answer named.
     abandoned: list[str]
 
 
 def percentile(ordered: Sequence[float], q: float) -> float:
-    """The ``q`` quantile (0 to 1) of the ascending ``ordered`` by the nearest-rank method; 0 for no values."""
+    """The `q` quantile (0 to 1) of the ascending `ordered` by the nearest-rank method; 0 for no values."""
     if not ordered:
         return 0.0
     rank = max(1, -(-round(q * 1000) * len(ordered) // 1000))
@@ -115,7 +108,7 @@ def percentile(ordered: Sequence[float], q: float) -> float:
 
 
 def stats(samples: Iterable[Sample], seconds: float) -> dict[str, DoorStats]:
-    """Each door's numbers over ``samples`` taken in a drive of ``seconds``."""
+    """Each door's numbers over `samples`, taken in a drive of `seconds`."""
     by_door: dict[str, list[Sample]] = {}
     for sample in samples:
         by_door.setdefault(sample.door, []).append(sample)
@@ -143,7 +136,7 @@ def table_id(name: str) -> list[str]:
 
 
 class Client:
-    """One worker's caller of the doors, under one person's bearer, against the catalog behind the edge."""
+    """One worker's client of the catalog, with one person's bearer."""
 
     def __init__(self, catalog: str, bearer: str, principal: str) -> None:
         self.catalog = catalog
@@ -154,7 +147,7 @@ class Client:
         self.http.headers["connection"] = CLOSE_EACH_REQUEST
 
     def stock(self) -> lance_namespace.LanceNamespace:
-        """The stock namespace client an outside pipeline gets, against the same edge."""
+        """A stock namespace client with the same bearer."""
         return lance_namespace.connect(
             "rest", {"uri": self.catalog, "headers.Authorization": f"Bearer {self.bearer}", "headers.Connection": CLOSE_EACH_REQUEST}
         )
@@ -185,9 +178,9 @@ def _answered(door: str, started: float, clock: float, answer: requests.Response
 
 
 class Workload:
-    """The mixed workload over one namespace's tables: the doors a worker may call, and what the drive committed.
+    """The mixed workload over one namespace's tables, and what it committed.
 
-    Every table it starts with holds :data:`ROWS_PER_WRITE` rows at version 1, which each append names as its input.
+    Each table given must hold `ROWS_PER_WRITE` rows at version 1. An append names the first of them as its run's input.
     """
 
     def __init__(self, namespace: str, tables: Sequence[str], *, mix: dict[str, int] | None = None) -> None:
@@ -202,8 +195,10 @@ class Workload:
         self._lock = threading.Lock()
 
     def call(self, door: str, client: Client, chosen: random.Random, started: float) -> Sample:
-        """Send one request to ``door`` about a table ``chosen`` picks; one whose answer never arrived (a timeout, a
-        dropped connection) is sampled with :data:`STOCK_CLIENT_FAILED`, which the leg's checks count as unexpected."""
+        """Send one request to `door` about a table that `chosen` picks.
+
+        A request whose answer never arrived is a sample with the status `STOCK_CLIENT_FAILED`.
+        """
         clock = time.monotonic()
         with self._lock:
             table = chosen.choice(self.tables)
@@ -297,7 +292,7 @@ class Workload:
 
 
 def drive(workload: Workload, clients: Sequence[Client], *, seconds: float, seed: int = 909) -> Drive:
-    """Run ``workload`` with one thread per client for ``seconds``, each choosing its next door by the mix's weights."""
+    """Run `workload` for `seconds` with one thread per client, each choosing its next door by the mix's weights."""
     doors, weights = zip(*workload.mix.items(), strict=True)
     samples: list[Sample] = []
     lock = threading.Lock()
@@ -312,7 +307,7 @@ def drive(workload: Workload, clients: Sequence[Client], *, seconds: float, seed
             with lock:
                 samples.append(sample)
 
-    # A workload may be driven more than once (the saturation leg's steps): each drive reports only what it did.
+    # A workload may be driven more than once, and each drive reports only what it did itself.
     already = (len(workload.commits), len(workload.created), len(workload.refused_creates), len(workload.unanswered_creates), len(workload.abandoned))
     with ThreadPoolExecutor(max_workers=len(clients)) as pool:
         for future in [pool.submit(work, index, client) for index, client in enumerate(clients)]:
@@ -330,7 +325,7 @@ def drive(workload: Workload, clients: Sequence[Client], *, seconds: float, seed
 
 
 def merged(drives: Sequence[Drive]) -> Drive:
-    """The drives of one workload taken one after another, as one drive to judge."""
+    """Several drives of one workload, one after another, as a single drive."""
     return Drive(
         workers=max(d.workers for d in drives),
         seconds=sum(d.seconds for d in drives),
@@ -344,30 +339,32 @@ def merged(drives: Sequence[Drive]) -> Drive:
 
 
 def unexpected(samples: Iterable[Sample]) -> list[Sample]:
-    """The answers the lakehouse must never give under load: any failure but a refusal of load, which is a 429 or a 503
-    carrying `Retry-After` (the commit feed's seats, the write shed) or a stock append Lance gave up on (:data:`GAVE_UP`)."""
+    """The samples that failed for another reason than load.
+
+    Under load the catalog may answer 429 or 503 with `Retry-After`, and Lance may give up on an append.
+    """
     return [s for s in samples if s.status != 200 and not s.gave_up and not (s.status in (429, 503) and s.retry_after)]
 
 
 class PodCpu(BaseModel):
-    """One pod's CPU over a window, from its cgroup's cumulative counter; ``None`` where the pod was gone at the end."""
+    """One pod's CPU over a window; `None` when it could not be read at the start or the end."""
 
     pod: str
     cores: float | None
 
 
 def catalog_pods() -> list[str]:
-    """The release's catalog pods now."""
+    """The names of the release's catalog pods."""
     selector = f"app.kubernetes.io/instance={RELEASE},app.kubernetes.io/component=catalog"
     return kubectl("get", "pods", "-l", selector, "-o", "jsonpath={.items[*].metadata.name}").split()
 
 
-#: The restart count :func:`restarts` reads for a pod that no longer exists, so a pod replaced under load is a change.
+#: The restart count given for a pod that no longer exists, so that a pod replaced under load shows as a change.
 GONE = -1
 
 
 def restarts(pods: Iterable[str]) -> dict[str, int]:
-    """Each pod's containers' restart count, summed, or :data:`GONE` for a pod that no longer exists."""
+    """How often each pod's containers have restarted, or `GONE`."""
     counted: dict[str, int] = {}
     for pod in pods:
         name, *restarted = kubectl(
@@ -378,18 +375,15 @@ def restarts(pods: Iterable[str]) -> dict[str, int]:
 
 
 def helm_revision() -> str:
-    """The release's deployed revision, read off Helm's own record of it."""
+    """The release's deployed Helm revision."""
     return kubectl("get", "secret", "-l", f"owner=helm,name={RELEASE},status=deployed", "-o", "jsonpath={.items[0].metadata.labels.version}")
 
 
 @contextmanager
 def catalog_scaled_to(replicas: int) -> Generator[list[str]]:
-    """The catalog at ``replicas`` for the block, every pod Ready, and its replica count put back as it was afterwards.
+    """Run the catalog at `replicas` ready pods for the block, and put the count back afterwards.
 
-    Where the catalog's autoscaler owns the count, its floor and ceiling are both pinned to ``replicas`` and put back,
-    since it would undo a scale of the Deployment within its next pass. The owner allowed this one change to the live
-    estate for the load run (XC-244, 2026-12-19); the next reconcile of the release would put it back too, since the chart
-    declares it.
+    An autoscaler would undo a scale of the Deployment, so where there is one its bounds are changed and put back.
     """
     deployment = f"deployment/{CATALOG}"
     autoscaler = f"horizontalpodautoscaler/{CATALOG}"
@@ -404,8 +398,8 @@ def catalog_scaled_to(replicas: int) -> Generator[list[str]]:
             bounded(replicas, replicas)
         else:
             kubectl("scale", deployment, f"--replicas={replicas}")
-        # The autoscaler applies its new bounds on its next pass, after `rollout status` may already have returned, and a
-        # pod the last scale-down is still ending is listed until it has gone: wait for exactly `replicas`, each Ready.
+        # `rollout status` would not do: the autoscaler acts on its new bounds only at its next pass, and a pod that is
+        # still ending is listed until it has gone.
         deadline = time.monotonic() + 300
         while True:
             pods = catalog_pods()
@@ -425,8 +419,7 @@ def catalog_scaled_to(replicas: int) -> Generator[list[str]]:
 
 
 def cpu_usage_usec(pod: str, container: str = "catalog") -> int | None:
-    """The cgroup's cumulative CPU time of ``pod``'s container, in microseconds (`cpu.stat`'s `usage_usec`); ``None`` for a
-    pod kubectl could not exec into, which a pod that ended answers (exit 1).
+    """The CPU time the container has used since it started, in microseconds; `None` for a pod that has ended.
 
     Raises:
         ValueError: `cpu.stat` names no `usage_usec`.
@@ -442,7 +435,7 @@ def cpu_usage_usec(pod: str, container: str = "catalog") -> int | None:
 
 
 class CpuWindow:
-    """Each catalog pod's CPU between :meth:`start` and :meth:`stop`."""
+    """Each catalog pod's CPU between `start` and `stop`."""
 
     def __init__(self, pods: Sequence[str]) -> None:
         self.pods = list(pods)
@@ -452,8 +445,7 @@ class CpuWindow:
         self._began = {pod: (time.monotonic(), cpu_usage_usec(pod)) for pod in self.pods}
 
     def stop(self) -> list[PodCpu]:
-        """Each pod's cores over the window; a pod that ended inside it is reported with none, and the leg's restart
-        reading names it."""
+        """Each pod's cores over the window."""
         read: list[PodCpu] = []
         for pod, (at, used) in self._began.items():
             now = cpu_usage_usec(pod)
@@ -463,7 +455,7 @@ class CpuWindow:
 
 
 class Telemetry(BaseModel):
-    """The catalog's own instruments over the drive's window, read from the telemetry store."""
+    """The catalog's own metrics over a drive, read from the telemetry store."""
 
     pool_wait_p99_seconds: float | None = None
     pool_timeouts: float | None = None
@@ -472,11 +464,11 @@ class Telemetry(BaseModel):
     relay_oldest_age_max_seconds: float | None = None
     writes_shed: float | None = None
     feed_shed: float | None = None
-    #: Each reading the store did not answer, and why: never guessed.
+    #: Each metric the store did not answer, and why.
     unread: list[str] = Field(default_factory=list)
 
 
-#: Each telemetry reading as a PromQL query over the drive's window (`{w}` is the window, as `600s`).
+#: The PromQL query for each field of `Telemetry`, where `{w}` is the window, such as `600s`.
 QUERIES: dict[str, str] = {
     "pool_wait_p99_seconds": 'histogram_quantile(0.99, sum by (le) (increase(db_client_connection_wait_time_seconds_bucket{{service_name="catalog"}}[{w}])))',
     "pool_timeouts": 'sum(increase(db_client_connection_timeouts_total{{service_name="catalog"}}[{w}]))',
@@ -491,7 +483,7 @@ type PromQuery = Callable[[str, str, float], list[dict[str, Any]]]
 
 
 def telemetry(greptime: str, *, ended: datetime, seconds: float, query: PromQuery | None = None) -> Telemetry:
-    """The catalog's instruments over the ``seconds`` before ``ended``."""
+    """The catalog's metrics over the `seconds` before `ended`, or over 60 seconds if that is longer."""
     ask = query or _promql
     window = f"{max(60, round(seconds))}s"
     read: dict[str, float] = {}
@@ -518,7 +510,7 @@ def _promql(greptime: str, query: str, at: float) -> list[dict[str, Any]]:
 
 
 def report(title: str, done: Drive, cpu: Sequence[PodCpu], read: Telemetry, *, revision: str) -> str:
-    """The drive's numbers as the Markdown section `docs/load/` keeps."""
+    """The drive's numbers as a Markdown section for `docs/load/`."""
     lines = [
         f"## {title}",
         "",

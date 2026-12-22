@@ -1,13 +1,8 @@
-"""The author of a version Lance committed itself, recorded just after it lands (ADR 0187).
+"""Records the author of an insert without an idempotency key, which Lance writes and commits in one call.
 
-Every commit of an operation the doors announce records the caller its door authenticated
-(:mod:`catalog.services.commit_rows`), and the commit reconciler signs a re-announcement only for that record. A
-detached commit (``tables.commits.commit_stamped``) and a stock commit through ``version/create`` record before their
-finalize. The create door's ``write_dataset`` and an unkeyed ``/insert`` let Lance commit in one call, and Lance mints the
-transaction's uuid inside it, so the author is recorded just after the version lands, under the transaction its files
-were recorded under (:func:`catalog.services.committed_files.record_landed`): a crash or a store failure in between leaves
-the version unrecorded, so a lost announcement of it is counted unauthored and pages rather than being signed for anyone
-(owner, 2026-11-01).
+Lance mints the transaction's uuid inside that call and asks the catalog nothing before it commits, so the author can be
+recorded only once the version has landed. A crash in between leaves the version without an author. The commit reconciler
+counts such a version as unauthored and signs no announcement of it.
 """
 
 import logging
@@ -21,29 +16,32 @@ from lakehouse.process.supervision import is_fault
 
 log = logging.getLogger(__name__)
 
-#: Versions Lance committed itself whose author the catalog could not record. Added to at every such commit, zero
-#: included, so the series exists before the first miss.
+#: Every such commit adds to it, 0 when the author was recorded, so the series exists before the first miss.
 _unrecorded = metrics.get_meter("lance.catalog").create_counter(
     "catalog.commit_authors.unrecorded",
     unit="{commit}",
-    description="Versions Lance committed itself whose author the catalog could not record once they landed (ADR 0187): a "
-    "lost announcement of one is counted unauthored rather than signed for anyone.",
+    description="Versions Lance committed itself whose author the catalog could not record once they landed. A lost "
+    "announcement of one is counted as unauthored and is signed for nobody.",
 )
 
 
 def record_landed(record: Callable[[str, int], object], transaction: Transaction | None, *, version: int, table_location: str) -> None:
-    """Record, through ``record`` (a transaction's uuid and the version it landed at), the author of ``version``, which
-    Lance committed itself as ``transaction``; ``None`` for a version whose transaction could not be read.
+    """Record the author of `version`, which has landed.
 
-    After the version lands, since the write and its commit are one call: a failure here is logged at ERROR and counted,
-    and the door still answers its version, because the write landed and an error would have its caller retry it.
+    A failure is logged and counted, never raised: the write landed, and an error would make the caller send it again.
+
+    Args:
+        record: Takes the transaction's uuid and the version, and records the author.
+        transaction: The version's transaction, or `None` when it could not be read.
+        version: The version that landed.
+        table_location: The table's location, for the log.
     """
     if transaction is None:
         _count_unrecorded(table_location, version, "the version names no readable transaction")
         return
     try:
         record(transaction.uuid, version)
-    except BaseException as exc:  # noqa: BLE001 — the version landed; a failed record must not fail the door that wrote it, a native panic too
+    except BaseException as exc:  # a native panic is a `BaseException`
         if not is_fault(exc):
             raise
         _count_unrecorded(table_location, version, f"{type(exc).__name__}: {exc}")

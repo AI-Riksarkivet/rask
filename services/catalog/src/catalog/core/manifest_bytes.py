@@ -1,11 +1,7 @@
-"""Read and edit a Lance manifest file's bytes (Lance ``protos/table.proto`` and ``protos/transaction.proto`` at v13.0.0).
+"""Reads and edits the bytes of a Lance manifest file, for the fields pylance does not expose.
 
-pylance exposes neither a manifest's own ``version`` field, its ``next_row_id``, its ``max_fragment_id`` nor the
-operation of a transaction it models no class for, and a manifest copied into another version slot must say that
-slot's version, so the catalog reads and writes those fields itself. Every other byte is kept as it was.
-
-The message is parsed by `lakehouse.lancekit.manifest_wire`, which `lakehouse.lancekit.features` reads the feature flags through, and a
-message that does not parse is refused here as the bytes a caller handed the catalog.
+The field numbers are those of Lance's `protos/table.proto` and `protos/transaction.proto` (v13.0.0). A manifest that does
+not parse is refused as the caller's input, since the bytes come from a client's staged commit.
 """
 
 import secrets
@@ -17,68 +13,62 @@ from typing import TYPE_CHECKING, Final
 from lance_namespace import InvalidInputError
 
 from lakehouse.lancekit import manifest_wire
+from lakehouse.naming import is_canonical_uuid
 
 
 if TYPE_CHECKING:
     from collections.abc import Generator
 
 
-#: A detached version id has the top bit set, as Lance's own detached commits do (``_versions/d<id>.manifest``).
+#: Lance's own detached commits have the top bit set too (`_versions/d<id>.manifest`).
 _DETACHED_BIT: Final = 1 << 63
 
 
 def detached_id() -> int:
-    """A fresh detached version id, never one on the table's version line."""
+    """A fresh detached version id, which is never one of the table's version numbers."""
     return _DETACHED_BIT | secrets.randbits(62)
 
 
-#: A manifest file ends ``<u64 offset of the Manifest message> <u16 major> <u16 minor> LANC``, and the message at that
-#: offset is ``<u32 length> <protobuf>`` (pylance 13.0.0 manifests).
+#: A manifest file ends `<u64 offset of the Manifest message> <u16 major> <u16 minor> LANC`, and the message at that
+#: offset is `<u32 length> <protobuf>`.
 _MAGIC: Final = b"LANC"
 _FOOTER: Final = struct.Struct("<QHH4s")
 _LENGTH: Final = struct.Struct("<I")
 
 
-#: ``uint64 version = 3`` of ``message Manifest`` (Lance ``protos/table.proto`` at v13.0.0): a varint, wire type 0.
+#: `uint64 version` of `message Manifest`.
 VERSION_FIELD: Final = 3
 
-#: ``optional uint32 max_fragment_id = 11`` of ``message Manifest``: measured on pylance 13.0.0, 3 after three appends,
-#: 4 after a one-fragment ``ReserveFragments``, and 4 still after the ``Rewrite`` that used it.
+#: `string transaction_file` of `message Manifest`: the name of the version's file under `_transactions/`. The number is
+#: measured on pylance 15.0.0; `lance_docs/` does not give it.
+TRANSACTION_FILE_FIELD: Final = 12
+
+#: `optional uint32 max_fragment_id` of `message Manifest`.
 MAX_FRAGMENT_ID_FIELD: Final = 11
 
-#: ``uint64 next_row_id = 14`` of ``message Manifest``: the first stable row id the table has not assigned. Measured on
-#: pylance 13.0.0, no operation of Lance's own lowers it, a restore and an overwrite included.
+#: `uint64 next_row_id` of `message Manifest`: the first stable row id not yet assigned. No Lance operation lowers it.
 NEXT_ROW_ID_FIELD: Final = 14
 
-#: ``optional uint64 transaction_section = 23`` of ``message Manifest`` (Lance ``protos/table.proto`` at the commit
-#: ``lance_docs/PROVENANCE.md`` pins): the file offset of the version's transaction, stored inline as
-#: ``<u32 length><Transaction>`` (``lance_docs/lance/format/table/transaction.md`` § Inline Transaction Sections). Its
-#: presence is tracked, so a section at offset 0 is written as 0, never left absent. Measured on pylance 14.0.3, it is
-#: written on every manifest (beside the ``_transactions/`` file field 12 names): 0 on an Append's, 151 on a
-#: CreateIndex's (its index section comes first), with :data:`DEPRECATED_TRANSACTION_SECTION_FIELD` absent.
+#: `optional uint64 transaction_section` of `message Manifest`: the file offset of the inline transaction, stored as
+#: `<u32 length><Transaction>`. An offset of 0 is written, so only an absent field means there is none.
 TRANSACTION_SECTION_FIELD: Final = 23
 
-#: ``transaction_section_deprecated = 21``, the legacy inline position, read only where field 23 is absent (the same
-#: section): pylance 13.0.0 wrote it in field 23's place, so a manifest a 13 writer committed, or a stock client of that
-#: release stages, carries it.
+#: The older field for the same offset, which pylance 13 writes in place of field 23.
 DEPRECATED_TRANSACTION_SECTION_FIELD: Final = 21
 
-#: The ``Transaction.operation`` oneof's field numbers pylance models no class for, by operation name. Measured on
-#: pylance 13.0.0 transaction files: ``Append`` 100, ``Overwrite`` 102, ``CreateIndex`` 103, ``Rewrite`` 104 and
-#: ``ReserveFragments`` 107; ``read_transaction`` answers the last with ``LanceOperation.BaseOperation``.
+#: The operations of a `Transaction` pylance models no class for, by field number.
 UNMODELLED_OPERATIONS: Final = frozendict({107: "ReserveFragments"})
 
-#: The oneof's field numbers lie in this range; the transaction's own fields (``read_version``, ``uuid``, ``tag``,
-#: ``transaction_properties``) are below it.
+#: The field numbers of a transaction's operation; its other fields lie below.
 _OPERATION_FIELDS: Final = range(100, 200)
 
 
 @contextmanager
 def _parsed() -> Generator[None]:
-    """Refuse a message :mod:`lakehouse.lancekit.manifest_wire` cannot parse as the caller's input.
+    """Refuse a message that does not parse as the caller's input.
 
     Raises:
-        InvalidInputError: The message ends inside a field or carries a wire type proto3 does not.
+        InvalidInputError: The message ends inside a field or holds an unknown wire type.
     """
     try:
         yield
@@ -87,10 +77,10 @@ def _parsed() -> Generator[None]:
 
 
 def _with_version_field(message: bytes, version: int) -> bytes:
-    """``message`` with its top-level field 3 (a varint) replaced by ``version``, every other field kept byte for byte.
+    """`message` with its version field set to `version` and every other field kept byte for byte.
 
     Raises:
-        InvalidInputError: ``message`` does not parse.
+        InvalidInputError: `message` does not parse.
     """
     out, at, written = bytearray(), 0, False
     while at < len(message):
@@ -108,13 +98,12 @@ def _with_version_field(message: bytes, version: int) -> bytes:
 
 
 def with_manifest_version(manifest: bytes, version: int) -> bytes:
-    """``manifest`` with its ``version`` field set to ``version`` and every other byte's meaning unchanged.
+    """The manifest file `manifest` with its version set to `version`.
 
-    The sections before the Manifest message (index and transaction sections, addressed by absolute offsets) are kept
-    byte for byte; only the message and the footer's offset to it are written again.
+    The sections before the Manifest message keep their bytes, because the message addresses them by absolute offset.
 
     Raises:
-        InvalidInputError: ``manifest`` does not end in a Lance manifest footer.
+        InvalidInputError: `manifest` is not a Lance manifest.
     """
     if len(manifest) < _FOOTER.size or manifest[-4:] != _MAGIC:
         raise InvalidInputError("the staged manifest is not a Lance manifest (no LANC footer)")
@@ -124,32 +113,31 @@ def with_manifest_version(manifest: bytes, version: int) -> bytes:
 
 
 def _fields(message: bytes) -> list[tuple[int, int | bytes]]:
-    """Every top-level varint and length-delimited field of ``message`` in order, with its value.
+    """The top-level varint and length-delimited fields of `message`, in order.
 
     Raises:
-        InvalidInputError: ``message`` does not parse.
+        InvalidInputError: `message` does not parse.
     """
     with _parsed():
         return manifest_wire.fields(message)
 
 
 def varint_field(message: bytes, number: int) -> int | None:
-    """The value of top-level varint field ``number`` in ``message``, or ``None`` when it is absent (proto3's zero).
+    """The value of top-level varint field `number`, or `None` when it is absent, which in proto3 may mean zero.
 
     Raises:
-        InvalidInputError: ``message`` does not parse.
+        InvalidInputError: `message` does not parse.
     """
     with _parsed():
         return manifest_wire.varint_field(message, number)
 
 
-#: ``google.protobuf.Timestamp timestamp = 7`` of ``message Manifest``: when the version was committed, as ``seconds = 1``
-#: and ``nanos = 2``. Measured on pylance 13.0.0: equal to ``LanceDataset.versions()``'s ``timestamp`` for the version.
+#: `google.protobuf.Timestamp timestamp` of `message Manifest`: when the version was committed.
 TIMESTAMP_FIELD: Final = 7
 
 
 def commit_time(message: bytes) -> datetime | None:
-    """When the version whose ``Manifest`` message is ``message`` was committed, in UTC; ``None`` when it records no time."""
+    """When the version of this `Manifest` message was committed, in UTC; `None` when it records no time."""
     stamp = next((value for field, value in _fields(message) if field == TIMESTAMP_FIELD and isinstance(value, bytes)), None)
     if stamp is None:
         return None
@@ -157,14 +145,27 @@ def commit_time(message: bytes) -> datetime | None:
     return datetime.fromtimestamp(parts.get(1, 0), tz=UTC) + timedelta(microseconds=parts.get(2, 0) // 1000)
 
 
-def transaction_section(manifest: bytes) -> bytes | None:
-    """The ``Transaction`` message ``manifest`` carries inline, or ``None`` when it carries none.
+def transaction_uuid(manifest: bytes) -> str:
+    """The uuid of the transaction that made the version `manifest` describes.
 
-    Read at :data:`TRANSACTION_SECTION_FIELD`, else at :data:`DEPRECATED_TRANSACTION_SECTION_FIELD`, as the format lets a
-    reader take it from an old manifest.
+    It is read from the name of the transaction's file, `{read_version}-{uuid}.txn`
+    (`lance_docs/lance/format/table/layout.md`, Transaction Files).
 
     Raises:
-        InvalidInputError: ``manifest`` is not a Lance manifest, or its section lies outside it.
+        InvalidInputError: `manifest` is not a Lance manifest, or names no such file.
+    """
+    named = next((value for field, value in _fields(manifest_message(manifest)) if field == TRANSACTION_FILE_FIELD and isinstance(value, bytes)), b"")
+    found = named.decode(errors="replace").removesuffix(".txn").partition("-")[2]
+    if not is_canonical_uuid(found):
+        raise InvalidInputError("the manifest names no transaction file")
+    return found
+
+
+def transaction_section(manifest: bytes) -> bytes | None:
+    """The `Transaction` message `manifest` carries inline, or `None` when it carries none.
+
+    Raises:
+        InvalidInputError: `manifest` is not a Lance manifest, or the section lies outside it.
     """
     message = manifest_message(manifest)
     offset = varint_field(message, TRANSACTION_SECTION_FIELD)
@@ -176,7 +177,7 @@ def transaction_section(manifest: bytes) -> bytes | None:
 
 
 def operation_name(transaction: bytes) -> str | None:
-    """The operation a ``Transaction`` message carries when it is one pylance models no class for, else ``None``."""
+    """The name of the operation in a `Transaction` message when pylance models no class for it, else `None`."""
     numbers = {field for field, _ in _fields(transaction) if field in _OPERATION_FIELDS}
     if len(numbers) != 1:
         return None
@@ -185,10 +186,10 @@ def operation_name(transaction: bytes) -> str | None:
 
 
 def manifest_message(manifest: bytes) -> bytes:
-    """The ``Manifest`` protobuf message ``manifest`` carries.
+    """The `Manifest` protobuf message in the manifest file `manifest`.
 
     Raises:
-        InvalidInputError: ``manifest`` does not end in a Lance manifest footer, or the footer points outside it.
+        InvalidInputError: `manifest` is not a Lance manifest, or its footer points outside it.
     """
     if len(manifest) < _FOOTER.size or manifest[-4:] != _MAGIC:
         raise InvalidInputError("not a Lance manifest (no LANC footer)")
@@ -196,7 +197,7 @@ def manifest_message(manifest: bytes) -> bytes:
 
 
 def _length_prefixed(manifest: bytes, offset: int, *, section: str) -> bytes:
-    """The ``<u32 length><bytes>`` section of ``manifest`` at ``offset``, every byte of it before the footer.
+    """The bytes of the `<u32 length><bytes>` section at `offset`.
 
     Raises:
         InvalidInputError: The section begins or ends past the file's footer.

@@ -20,10 +20,10 @@ import (
 // pipeline is a machine identity, whose principal carries colons the catalog stores percent-encoded.
 const pipeline = "kubernetes~system:serviceaccount:lane:pipeline"
 
-// carol is a principal nobody declares, put in a role behind the declaration.
+// carol is a principal no resource declares.
 const carol = "dex~carol"
 
-// role is the catalog's read of a role, as the lane's estate admin reads it.
+// role is the catalog's record of a role.
 type role struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
@@ -33,7 +33,7 @@ type role struct {
 	Assignees   []string `json:"assignees"`
 }
 
-// roleOf is the catalog's record of role id of project as the estate admin reads it, or nil where it holds none.
+// roleOf is the catalog's record of role id of project, or nil where it holds none.
 func roleOf(t *testing.T, project, id string) *role {
 	t.Helper()
 
@@ -53,7 +53,6 @@ func roleOf(t *testing.T, project, id string) *role {
 	}
 }
 
-// applyRole creates a LakehouseRole of spec in ns and returns its key.
 func applyRole(t *testing.T, ns, name string, spec raskv1alpha1.LakehouseRoleSpec) client.ObjectKey {
 	t.Helper()
 
@@ -65,7 +64,6 @@ func applyRole(t *testing.T, ns, name string, spec raskv1alpha1.LakehouseRoleSpe
 	return client.ObjectKeyFromObject(resource)
 }
 
-// editRole changes a role resource's spec as a team's next commit does.
 func editRole(t *testing.T, key client.ObjectKey, change func(*raskv1alpha1.LakehouseRoleSpec)) {
 	t.Helper()
 
@@ -90,7 +88,6 @@ func roleReady(t *testing.T, key client.ObjectKey) string {
 	return resource.Status.ID
 }
 
-// inProject is a role resource's spec of the role name in the project resource named project.
 func inProject(project, name string, members ...string) raskv1alpha1.LakehouseRoleSpec {
 	return raskv1alpha1.LakehouseRoleSpec{ProjectRef: raskv1alpha1.ProjectReference{Name: project}, Name: name, Members: members}
 }
@@ -120,8 +117,7 @@ func holds(t *testing.T, project, id string, principals ...string) {
 	t.Fatalf("the catalog holds %+v, want role %s of %s git's with %v", held, id, project, want)
 }
 
-// assignBehind puts user in role id through the estate admin's raw tuple door, which no declaration lock refuses: a
-// change made behind the declaration.
+// assignBehind writes a tuple through the estate admin's raw tuple door, which changes also what git declares.
 func assignBehind(t *testing.T, user, relation, object string) {
 	t.Helper()
 
@@ -131,7 +127,6 @@ func assignBehind(t *testing.T, user, relation, object string) {
 	}
 }
 
-// relationKey names the rung in a door's body and in a grant event.
 const relationKey = "relation"
 
 // tuple is one relationship as the raw tuple door answers it.
@@ -141,7 +136,7 @@ type tuple struct {
 	Object   string `json:"object,omitempty"`
 }
 
-// tuplesOn are the relationships the catalog holds on object, as the estate admin's tuple listing answers them.
+// tuplesOn are the relationships the catalog holds on object.
 func tuplesOn(t *testing.T, object string) []tuple {
 	t.Helper()
 
@@ -173,8 +168,7 @@ func TestADeclaredRoleIsMadeWithItsMembersAndReady(t *testing.T) {
 		t.Fatalf("the catalog holds %+v, want stewards git's, described, with %v", held, want)
 	}
 
-	// Rechecked several times over, a role holding exactly its members is found as declared each time: the machine
-	// member is read back under the catalog's spelling of it.
+	// Several rechecks find no drift, though the catalog answers the machine member under another spelling.
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(time.Second) {
 		if note, found := driftNoted(t, key); found {
 			t.Fatalf("a role holding exactly its members was reported drifted: %s", note)
@@ -200,7 +194,7 @@ func TestAMemberChangeInTheResourceOrBehindItIsMadeOrCorrected(t *testing.T) {
 		t.Errorf("Drifted says %q, which does not name %s", drifted.Message, carol)
 	}
 
-	if note, found := driftNoted(t, key); !found || !strings.Contains(note, catalog.UserOf(carol)) {
+	if note := driftRecorded(t, key); !strings.Contains(note, catalog.UserOf(carol)) {
 		t.Errorf("the Drifted event says %q, want it naming %s", note, carol)
 	}
 

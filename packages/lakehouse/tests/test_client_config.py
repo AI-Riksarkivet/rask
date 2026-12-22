@@ -1,4 +1,4 @@
-"""S3 client construction: retry config (PS-01), per-client region, the credential it signs with, the endpoint env chain."""
+"""What an S3 client is built with: its retries, its region, the credential it signs with and the endpoint it calls."""
 
 import os
 from collections.abc import Callable, Iterator
@@ -13,14 +13,7 @@ from lakehouse.storage.credential import S3KeyPair
 
 
 def test_s3_client_retries_transient_errors_to_the_configured_attempts(monkeypatch):
-    """Behavioural pin for PS-01: the retry policy must actually fire, not merely sit in Config.
-
-    The textual pin above cannot catch the wrongPrescription PS-01 warned about — an
-    unregister that PASSES the handler (or its `retry-config-s3` unique_id) really does
-    strip botocore's retry handler, silently disabling the adaptive retries the Config
-    block asks for. So this observes the behaviour: a transient 500 is retried to the
-    configured 4 total attempts; a stripped handler drops that to 1 and fails here.
-    """
+    """A client whose botocore retry handler was unregistered keeps the retry config and asks once, so attempts are counted."""
     import pytest
     from botocore.awsrequest import AWSResponse
     from botocore.compat import HTTPHeaders
@@ -28,7 +21,7 @@ def test_s3_client_retries_transient_errors_to_the_configured_attempts(monkeypat
 
     from lakehouse.storage.client import s3_client
 
-    # Retry backoff sleeps between attempts (botocore.endpoint); the delay is not under test.
+    # botocore sleeps between attempts.
     monkeypatch.setattr("time.sleep", lambda _s: None)
 
     client = s3_client("http://s3.invalid", key_pair=_PASSED)
@@ -43,8 +36,7 @@ def test_s3_client_retries_transient_errors_to_the_configured_attempts(monkeypat
         attempts += 1
         return AWSResponse(request.url, 500, HTTPHeaders(), _EmptyBody())
 
-    # Short-circuits the wire: botocore takes a non-None before-send response as THE
-    # http response, so the retry loop runs for real with no network.
+    # botocore takes a before-send handler's return value as the HTTP response, so the retry loop runs with no network.
     client.meta.events.register("before-send.s3.HeadBucket", respond_500)
     with pytest.raises(ClientError):
         client.head_bucket(Bucket="smoke")
@@ -52,15 +44,11 @@ def test_s3_client_retries_transient_errors_to_the_configured_attempts(monkeypat
     assert attempts == 4  # 1 + the 3 retries Config(retries={"max_attempts": 3}) configures
 
 
-def test_s3_client_region_overrides_the_env_for_this_client_only(monkeypatch):
-    """A per-store region must reach the client, or every backend is pinned to `AWS_REGION`.
-
-    A caller holding a region of its own (`lakehouse.storage.options.object_client`, whose
-    `storage_options` carry one per warehouse) passes it through this seam. Omitted still resolves from the env.
-    """
+def test_s3_client_signs_for_the_region_its_caller_names_and_never_the_environments(monkeypatch):
+    """Each warehouse's store may be in a region of its own; a caller that names none gets the default region."""
     from lakehouse.storage.client import s3_client
 
-    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    monkeypatch.setenv("AWS_REGION", "eu-west-1")
 
     assert s3_client(key_pair=_PASSED, region="eu-north-1").meta.region_name == "eu-north-1"
     assert s3_client(key_pair=_PASSED).meta.region_name == "us-east-1"
@@ -81,8 +69,7 @@ def _a_profile_nobody_wrote(_tmp: Path) -> dict[str, str]:
 
 
 def _a_config_file(tmp: Path) -> dict[str, str]:
-    """A shared config file whose settings would move the region's endpoint (measured on botocore 1.43.58: with the
-    file read, the AWS client addresses ``s3-fips.dualstack.us-east-1.amazonaws.com``)."""
+    """A shared config file which, if read, sends the client to `s3-fips.dualstack.us-east-1.amazonaws.com`."""
     (tmp / "config").write_text(f"[default]\n{_KEYS}use_dualstack_endpoint = true\nuse_fips_endpoint = true\n")
     return {"AWS_CONFIG_FILE": str(tmp / "config")}
 
@@ -98,10 +85,7 @@ def _a_config_file(tmp: Path) -> dict[str, str]:
 def test_a_store_client_signs_with_the_pair_it_is_given_and_no_other(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, environment: Callable[[Path], dict[str, str]], endpoint: str, addressed: str
 ) -> None:
-    """Every boto3 client the lakehouse builds signs with the key pair it was handed and reads neither a profile nor a
-    shared file the environment names, and one handed no pair is refused: botocore's default chain would sign with
-    whatever it finds, which in a pod is a credential nobody scoped ([[XC-219]]). A shared credentials file can name only
-    a pair, which the handed one beats, so no case reads one."""
+    """botocore's default chain signs with whatever the environment holds, which in a pod is a credential nobody scoped."""
     from botocore.awsrequest import AWSResponse
     from botocore.compat import HTTPHeaders
 
@@ -113,7 +97,7 @@ def test_a_store_client_signs_with_the_pair_it_is_given_and_no_other(
     monkeypatch.setenv("HOME", str(tmp_path))
     for name, value in environment(tmp_path).items():
         monkeypatch.setenv(name, value)
-    # The session is built once per process: a fresh one here reads this environment, so the case proves the pin.
+    # The boto3 session is built once per process, so a fresh one is needed to read this environment.
     client_module.aws_session.cache_clear()
     options = {"aws_endpoint": endpoint} if endpoint else {}
     signed: list[tuple[str, dict[str, str]]] = []
@@ -141,19 +125,18 @@ def test_a_store_client_signs_with_the_pair_it_is_given_and_no_other(
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [pytest.param("http://rask", "http://rask", id="set"), pytest.param("", None, id="empty-is-unset")],
+    [pytest.param("http://rask", "http://rask", id="set"), pytest.param("", "https://s3.eu-north-1.amazonaws.com", id="empty-is-unset")],
 )
-def test_configured_endpoint_reads_its_one_name_and_takes_empty_as_unset(monkeypatch: pytest.MonkeyPatch, value: str, expected: str | None) -> None:
-    from lakehouse.storage.client import configured_endpoint
+def test_a_client_given_no_endpoint_reads_the_deployments_one_name_and_takes_empty_as_unset(monkeypatch: pytest.MonkeyPatch, value: str, expected: str) -> None:
+    from lakehouse.storage.client import s3_client
 
     monkeypatch.setenv("RASK_S3_ENDPOINT_URL", value)
 
-    assert configured_endpoint() == expected
+    assert s3_client(key_pair=_PASSED, region="eu-north-1").meta.endpoint_url == expected
 
 
 def test_a_store_client_is_built_from_a_key_pair_holding_both_halves_and_from_nothing_else() -> None:
-    """The seam's own refusals: a credential of another shape, and a pair naming no key id while it carries a token,
-    which botocore would otherwise complete from its default chain."""
+    """botocore would complete a pair that names no key id from its default chain."""
     from lakehouse.storage.client import s3_client
     from lakehouse.storage.errors import MissingStoreCredentialError
 

@@ -1,10 +1,7 @@
-"""A table's recorded commits are read by the time they were recorded (ADR 0231): the commit reconcile's one query a table.
+"""An index on a table's commits by when they were recorded, for `catalog.services.provenance.recorded_since`.
 
-`catalog.services.provenance.recorded_since` reads every ``(ref, incarnation, version)`` of one table recorded since a
-time, once a pass for every table a door filed a commit for. The key leads with the table but orders its rows by ref,
-incarnation and version, so the time bounds nothing there: measured on 100,000 versions of one table, that read went
-through all 100,000 rows to answer 6,525. This index orders a table's rows by when they were recorded and carries the
-three columns the read answers, so the window is one range of the index and the heap is not read for its columns.
+The primary key does not order by time, so without it the query reads every commit of the table. Building it blocks
+writes to `provenance`.
 
 Revision ID: 0010
 """

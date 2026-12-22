@@ -1,4 +1,4 @@
-"""A project's or a warehouse's delete runs alone: its mark names the attempt that runs it, since when (ADR 0230 §1).
+"""A project or warehouse names the one attempt that is deleting it and when that attempt began.
 
 Revision ID: 0014
 """
@@ -19,7 +19,6 @@ def upgrade() -> None:
     for table in ("projects", "warehouses"):
         op.add_column(table, sa.Column("deleting_attempt", sa.Text, nullable=True), schema=SCHEMA)
         op.add_column(table, sa.Column("deleting_since", sa.DateTime(timezone=True), nullable=True), schema=SCHEMA)
-        # An attempt runs since one instant, and only a delete that has started runs one.
         op.create_check_constraint(
             f"{table}_deleting_attempt",
             table,

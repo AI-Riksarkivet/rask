@@ -1,12 +1,6 @@
-"""The hourly audit asks the store about each governed bucket's event configuration and reports the buckets that send no
-store event for their object writes (ADR 0198 §3 and §4).
+"""The hourly audit reports each warehouse bucket whose store sends no event when an object is written.
 
-Over a moto server, which serves S3's notification API: a configured bucket, one whose only rule sends deletes, and a
-warehouse's bucket the store cannot answer about (it does not exist), which is unknown and never counted as configured.
-The deletes-only bucket holds two warehouses, one rooted at a key prefix of it: the store is asked about the bucket,
-once.
-The reconciler is stubbed, as the audit's wiring test stubs it: this pins what the audit asks the store, not the drift
-report. The same store on RustFS 1.0.3 answers as moto does (measured 2026-11-10, ADR 0198's amendment of that day).
+One bucket is configured, one sends events for deletes alone and holds two warehouses, and one does not exist.
 """
 
 import logging
@@ -24,6 +18,7 @@ from tests.postgres_server import PostgresDatabase
 from tests.store_answers import answered
 
 from lakehouse.database import Database
+from lakehouse.events.control_emit import NoopControlEmitter
 from maintenance.core import metrics
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import audit, bucket_events
@@ -45,8 +40,7 @@ async def _reconcile(
 
 
 class _RefusingStore:
-    """The store's client as one whose policy holds no ``s3:GetBucketNotification``: every bucket's read refused 403, as
-    maintenance's canned policy without it was refused on the dev estate (ADR 0198's amendment of 2026-11-10)."""
+    """The client of an identity whose policy lacks `s3:GetBucketNotification`: every read is refused 403."""
 
     def __init__(self, inner: Any, closed: list[str]) -> None:  # noqa: ANN401 — the S3 client, which is built dynamically
         self._inner = inner
@@ -81,9 +75,7 @@ def test_the_audit_counts_each_governed_bucket_by_what_the_store_says_of_its_eve
     expected: bool,
     refused: bool,
 ) -> None:
-    """Each governed bucket is counted once per audit by outcome: configured, without a rule for every object write, or
-    unknown when the store refuses or fails the read. A store refusing every read counts every bucket unknown, never
-    configured, and none without."""
+    """A bucket the store will not answer about is unknown, and is counted neither as configured nor as without events."""
     suffix = f"{'expected' if expected else 'unexpected'}{'-refused' if refused else ''}"
     configured, deletes_only, missing = (f"events-{suffix}", f"deletes-{suffix}", f"missing-{suffix}")
     store = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
@@ -119,7 +111,7 @@ def test_the_audit_counts_each_governed_bucket_by_what_the_store_says_of_its_eve
     monkeypatch.setattr(metrics, "_store_event_buckets_checked", counter)
 
     with caplog.at_level(logging.WARNING, logger="maintenance.services.bucket_events"):
-        out = opened_maintenance_pool.run(audit.run_audit, settings, queue=None)
+        out = opened_maintenance_pool.run(audit.run_audit, settings, queue=None, control=NoopControlEmitter())
 
     warned = sorted((record.getMessage(), getattr(record, "bucket", "")) for record in caplog.records if record.name == "maintenance.services.bucket_events")
     data = reader.get_metrics_data()
@@ -132,7 +124,7 @@ def test_the_audit_counts_each_governed_bucket_by_what_the_store_says_of_its_eve
     if refused:
         assert out["store_events"] == {"without": [], "unknown": sorted([configured, deletes_only, missing])}
         assert counted == {"unknown": 3}
-        # The client is the run's own, built each hour, so the run closes it whatever the store answered.
+        # Every hourly run builds a client, so each must close its own.
         assert closed == ["closed"]
         return
     assert out["store_events"] == {"without": [deletes_only], "unknown": [missing]}

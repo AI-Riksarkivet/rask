@@ -1,14 +1,7 @@
-"""The NATS stream Job edits a stream that already exists to the config the chart declares, or fails naming why ([[XC-164]]).
+"""The NATS stream Job edits a stream that already exists to the config the chart declares, or fails with the server's reason.
 
-A stream created once keeps its creation config while the chart moves on, so a changed max age, replica count or
-retention would reach no running bus. The Job therefore edits each declared stream in place on every run, and where JetStream refuses an
-edit (storage, a mirror, retention to or from workqueue) it fails with the server's reason rather than leaving a stream the
-chart does not describe.
-
-RUN, not read: the Job's rendered script runs under `sh` against a stand-in `nats` CLI on `PATH`, which records the config
-each edit submits and answers as natscli 0.5.1 (nats-box 0.20.2) did against nats-server 2.15.2, measured 2026-11-09 (an
-accepted edit exits 0; a refused one exits 1, `nats: error: could not edit Stream <name>: <reason> (10052)`). The live bus is the GitOps lane's (`dagger call
-gitops-from-empty`), which changes the max age on a running estate and reads the stream back.
+The rendered script runs here under `sh` against a stand-in `nats` CLI, which records each config it is handed and answers
+as natscli 0.5.1 does.
 """
 
 import json
@@ -21,11 +14,9 @@ import pytest
 from tests.chart.chart_render import DEFAULT_ARGS, bus_jobs, render
 
 
-#: The stand-in CLI: it answers only a call presenting the token in `token` as the connection `admin`, as the signer
-#: admits the stream Job; `stream info` finds the streams named in `exists/`, `stream edit` records the config it is handed and
-#: refuses it when `refuse` holds a reason, a stream's info request answers the config it was last added or edited with, a
-#: consumer the bus holds is the one `held/<stream>-<consumer>.json` describes (none otherwise), and a consumer add or edit
-#: records the config it is handed.
+#: The stand-in CLI. It admits only the token in `token` on a connection named `admin`. The streams it holds are named in
+#: `exists/`, its consumers in `held/<stream>-<consumer>.json`; it records each config it is handed, and refuses a stream
+#: edit when `refuse` holds a reason.
 _NATS = r"""#!/bin/sh
 server=$2
 [ "$1 $3 $4" = "--server --connection-name admin" ] && shift 4 || { echo "nats: error: Authorization Violation" >&2; exit 1; }
@@ -79,7 +70,7 @@ REFUSAL = "stream configuration update can not change retention policy to/from w
 
 
 def _run_declare(tmp_path: Path, *render_args: str) -> tuple[subprocess.CompletedProcess[str], Path]:
-    """The declare phase's rendered script run against the stand-in, on a bus holding what ``tmp_path / "nats"`` lays out."""
+    """Run the declare phase's script on a bus holding what `tmp_path / "nats"` lays out."""
     script = bus_jobs(render(*DEFAULT_ARGS, *render_args))["declare"]
     bin_dir, state = tmp_path / "bin", tmp_path / "nats"
     (state / "exists").mkdir(parents=True, exist_ok=True)

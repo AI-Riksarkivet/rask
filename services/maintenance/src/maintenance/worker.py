@@ -1,29 +1,10 @@
-"""Table maintenance's worker: a process of its own that runs the tasks on the NATS JetStream work queue (ADR 0198).
+"""The maintenance worker process: runs the tasks of the work queue, one at a time per replica.
 
-Every replica runs one worker (:mod:`maintenance.services.tasks`) that takes one task at a time off the queue, so no
-table is passed twice at once:
+It serves no API, only `/livez` and `/readyz` for the kubelet. They run on a thread of their own, since uvicorn on the
+main thread would take SIGTERM and stop answering while the last task still runs. `/livez` therefore follows a beat that
+the worker's own event loop marks, and fails when that loop stops turning.
 
-* a **table's pass** expires its superseded versions (``cleanup_old_versions`` behind the refusal ladder that guards
-  reclamation), writes its due record when a bring-your-own job should compact or reindex it, and schedules its next
-  pass; the catalog's announcements queue one when a table is made and when a commit lands, and its schedule when it
-  comes due;
-* a **trash record's release** at its deadline;
-* the **audit**, once an hour on one replica: it reads OpenFGA's grant census (through the catalog), the control-root
-  registries and object storage, REPORTS where they disagree, and queues each table and trash record nothing holds;
-* the **scan**, once a day: the audit with the orphan scan, which opens every table, then, ONLY if that report ran
-  clean, the purge of expired trash records, off by default.
-
-The worker also pulls the commit lane, the announcements that hold a written table's pass, and the store's change
-events (:mod:`maintenance.services.arrival`, :mod:`maintenance.services.store_events`). It is owned by this process,
-the service's only one: a pass that hangs ends this replica and nothing else. Blocking Lance and S3 IO runs in
-the threadpool so the heartbeats stay on the event loop.
-
-The process serves no API. It answers ``/livez`` and ``/readyz`` on ``MAINTENANCE_WORKER_PORT``, for the kubelet. They
-are served from a thread of their own: uvicorn takes SIGTERM for itself on the main thread and would stop answering at
-the moment the drain begins. Served from another loop, ``/livez`` would say nothing of the worker's, so the worker's
-loop marks a beat each second and ``/livez`` fails once the last one is stale (`lakehouse.process.probe_server.LoopBeat`).
-
-Run: ``python -m maintenance.worker``.
+Run it with `python -m maintenance.worker`.
 """
 
 import asyncio
@@ -47,28 +28,21 @@ from maintenance.services.tasks import running_worker
 
 log = logging.getLogger(__name__)
 
-#: How often the worker's loop marks that it turns, and how old its last mark may be before ``/livez`` fails. A pass
-#: runs in the threadpool, so a loop that has not turned for this long is wedged and its heartbeats have stopped.
-#: How long the worker may take to start before its process ends, to be started again: a start that waits on the bus or
-#: the store for ever is a pod that is alive and never ready. Inside the kubelet's startup allowance (300 s).
+#: How long a start may take before the process ends, to be started again. Keep it under the kubelet's startup allowance
+#: (300 s).
 START_SECONDS = 240.0
-#: The exit code of a worker that did not start within its bound: `EX_SOFTWARE`, as a worker that ends itself uses.
 EXIT_UNSTARTED = 70
 
 
 @asynccontextmanager
 async def _serves_no_lifespan(_app: FastAPI) -> AsyncGenerator[None]:
-    """The probes' app holds nothing of its own: the process around it builds and stops what the worker uses."""
+    """The probes' app starts nothing: the process around it does."""
     yield
 
 
-#: The worker's loop's beat, which ``/livez`` follows.
 _beat = probe_server.LoopBeat()
 
 
-#: The probes, and nothing else: liveness follows the worker's loop, and readiness the lifecycle flags this process sets,
-#: its signing key, and the bus and secret store it reports. A probe carries no body and answers from memory, so the two
-#: bounds every lakehouse app is built with are a probe's own.
 _PROBE_MAX_BODY_BYTES = 64 * 1024
 _PROBE_DEADLINE_SECONDS = 30.0
 app = build_service_app(
@@ -86,7 +60,7 @@ app = build_service_app(
 
 @contextmanager
 def serving_probes(port: int) -> Generator[None]:
-    """Serve :data:`app` on ``port`` from a thread until the block ends.
+    """Serve the probes on `port` from a thread until the block ends.
 
     Raises:
         RuntimeError: The server did not start, as when the port is taken.
@@ -97,15 +71,12 @@ def serving_probes(port: int) -> Generator[None]:
 
 
 async def _work(settings: MaintenanceSettings, stop: asyncio.Event, started: asyncio.Event) -> None:
-    """Start what the worker stands on and the worker, run it until ``stop``, then let its running task finish; through
-    a read-only window, hold instead (:func:`_held`)."""
+    """Start the worker, run it until `stop`, then let its running task finish. In read-only mode, only wait."""
     if settings.read_only:
         await _held(stop, started)
         return
     async with (
-        # The background loops what the worker stands on runs (its store login, its store session, its signing key),
-        # each of which ending unasked ends the process (ADR 0203), and the process's own threads their blocking calls run
-        # on, ended once everything below has stopped; the worker's own loops have a supervisor of their own.
+        # Entered first, so its threads outlive everything below that runs blocking calls on them.
         Supervisor() as loops,
         standing(app, settings, loops) as stands,
         collaborators(app, settings, loops, secrets=stands.secrets, database=stands.database) as held,
@@ -128,21 +99,18 @@ async def _work(settings: MaintenanceSettings, stop: asyncio.Event, started: asy
         await stop.wait()
         mark_draining(app)
         log.info("maintenance_worker_stopping", extra={"drain_seconds": settings.drain_seconds})
-        # Stopped before the managers above close what the loops read (the queue the health watch asks), and before the
-        # drain, so no loop's end cuts a pass the drain lets finish; the pass keeps the session and the key it holds.
+        # Before the drain, since a loop that ends unasked ends the process and would cut the running pass short. The
+        # pass keeps the session and the key it holds.
         await loops.stop()
 
 
 async def _held(stop: asyncio.Event, started: asyncio.Event) -> None:
-    """Hold through the lakehouse's read-only window (``MAINTENANCE_READ_ONLY``) until ``stop``, taking no task.
+    """Wait for `stop` in read-only mode (`MAINTENANCE_READ_ONLY`), with no bus and no store opened.
 
-    The worker connects to no bus and opens no store: every task stays queued on the work queue with its deliveries
-    unspent, nothing acked or given back, and each fired schedule waits on its stream. A task is kept for the work
-    queue's age, a day (the chart's stream Job declares ``MAINTENANCE_TASKS`` with ``max_age`` 86400 s); one a longer
-    window ages out is queued again by the first audit after it, whose backstop queues each table nothing holds. The
-    flag is rendered into the pod from git, so the window ends with a rolled pod that takes the tasks.
+    Every task stays on the queue with its deliveries unspent. One that ages out there (after a day) is queued again by the
+    first audit after the mode ends.
     """
-    # A held worker emits nothing, so it signs nothing: declared, since readiness holds out one that declared no signing.
+    # Readiness holds back a process that has not said whether it signs.
     attach_signing(app, None)
     mark_started(app)
     started.set()
@@ -152,17 +120,16 @@ async def _held(stop: asyncio.Event, started: asyncio.Event) -> None:
 
 
 async def run(settings: MaintenanceSettings, stop: asyncio.Event) -> bool:
-    """Run the worker until ``stop`` is set, then let the task it is running finish and stop what it used; whether the
-    worker had started when it was asked to stop.
+    """Run the worker until `stop` is set, let its running task finish, and close what it opened.
 
-    A worker asked to stop while it is still starting is stopped there: its start may be waiting on a bus that is down,
-    and a process that kept waiting would hold its pod in Terminating for the whole grace. The worker takes no task
-    while its signing key is unresolved, since what a pass emits could not be signed, none once it is asked to stop, and
-    none through a read-only window (:func:`_held`).
+    A worker asked to stop while it is still starting is cancelled there.
+
+    Returns:
+        Whether the worker had started when it was asked to stop.
 
     Raises:
-        RuntimeError: No bus is named, so there is no queue to take a task from; or the store holds no bus credential.
-        TimeoutError: The worker did not start within :data:`START_SECONDS`.
+        RuntimeError: No bus is configured.
+        TimeoutError: The worker did not start within `START_SECONDS`.
     """
     started = asyncio.Event()
     beat = asyncio.create_task(_beat.run(), name="maintenance-worker-beat")
@@ -197,16 +164,17 @@ async def _until_signalled(settings: MaintenanceSettings) -> bool:
 
 
 def _end_unstarted(code: int) -> None:
-    """End a process whose start was abandoned, without waiting for it. A start step that runs in a thread (a secret
-    read retried for minutes while the secret store is down) cannot be cancelled, and the interpreter waits for its thread
-    at exit: the pod would stay in Terminating until the read gave up. Nothing was started that needs stopping. What it
-    logged is flushed within a bound first, since the Collector keeps no copy of this pod's stdout (`lakehouse.process.supervision`)."""
+    """End a process whose start was abandoned, without waiting for its threads.
+
+    A blocking start step, such as a secret read retried while the secret store is down, cannot be cancelled, and a normal
+    exit would wait for it. The logs are flushed first, for at most `FLUSH_SECONDS`.
+    """
     flush_telemetry(FLUSH_SECONDS)
     os._exit(code)
 
 
 def main() -> None:
-    """The worker process: its probes, then the worker until SIGTERM or SIGINT."""
+    """Serve the probes and run the worker until SIGTERM or SIGINT."""
     settings = get_settings()
     with serving_probes(settings.worker_port):
         try:

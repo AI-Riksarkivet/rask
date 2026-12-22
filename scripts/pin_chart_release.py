@@ -1,10 +1,7 @@
-"""Pin a copy of the product chart to one lakehouse release ([[XC-187]]).
+"""Pin a copy of the product chart to one lakehouse release.
 
-Writes the release's version into Chart.yaml (`version` and `appVersion`) and the registry and each published image's
-digest into values.yaml's `image` defaults, so the packaged chart installs exactly the images it was released with
-and a client names the whole lakehouse by one chart version. The values file is edited as text, line by line, so its
-comments and `@schema` annotations survive; each edit must match exactly once, and the result is parsed back and
-checked before it is written.
+Writes the version into Chart.yaml, and the registry and each image's digest into values.yaml. The values file is edited
+as text, so its comments and `@schema` annotations survive.
 
 Usage: pin_chart_release.py <chart dir> --version X.Y.Z --repository <registry> --digest <image>=sha256:<hex> ...
 """
@@ -30,7 +27,7 @@ def _replace_once(text: str, pattern: str, replacement: str, *, what: str) -> st
 
 
 def pin(chart: Path, version: str, repository: str, *, digests: dict[str, str]) -> None:
-    """Rewrite ``chart`` in place for the release ``version`` of ``digests`` under ``repository``."""
+    """Rewrite `chart` in place. Exits with the reason, writing neither file, when a value or an edit is refused."""
     if not SEMVER.match(version):
         raise SystemExit(f"version {version!r} is not semver")
     if not REPOSITORY.match(repository):
@@ -49,7 +46,6 @@ def pin(chart: Path, version: str, repository: str, *, digests: dict[str, str]) 
     image = yaml.safe_load(values_text)["image"]
     if image["repository"] != repository or image["digests"] != digests:
         raise SystemExit(f"values.yaml image block did not take the release: {image}")
-    # Both files are written only once both edits are checked, so a refused pin leaves the chart as it was.
     chart_yaml.write_text(chart_text)
     values_yaml.write_text(values_text)
 

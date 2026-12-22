@@ -1,20 +1,7 @@
-"""Whether a warehouse's object-store endpoint is the estate's own, and the refusal when it is not ([[LH-205]]).
+"""Whether a warehouse's object-store endpoint is the estate's own, and the refusal when it is not.
 
-THE CATALOG HOLDS ONE CREDENTIAL PAIR, the estate's, and every connection it builds signs with it. A
-warehouse record may name an ``endpoint``, but no door consumes a per-warehouse credential: no request
-sets ``credential_ref`` and nothing reads it. So a record naming another store would have every open
-under it sign toward that host with the estate's access-key id, its bucket provisioned on the estate's
-store, and its vend AssumeRole at the estate's STS. Until a reference is resolved and consumed end to
-end, an endpoint other than the estate's is refused at create, and an existing record naming one is
-refused at every door that would reach a store for it.
-
-"Resolvable" is answered by what the estate consumes: open, provision and vend sign only with the catalog's own
-identity, so a warehouse reference resolves to nothing any of them would sign with. The call is made at create, the
-door that can still refuse the warehouse, rather than at the first read that would fail.
-
-"The estate's endpoint" is ``Settings.s3_endpoint``, compared after normalisation so a respelling of it
-is still the estate (scheme and host case, a default port, a trailing slash or dot) while anything
-carrying userinfo, a query, a fragment or an unparseable port is another store.
+The catalog signs every store call with the estate's one credential. A warehouse naming another store would have it send
+signed requests to a host a project admin chose, so such an endpoint is refused before anything connects.
 """
 
 import logging
@@ -26,13 +13,12 @@ from lance_namespace import UnsupportedOperationError
 
 log = logging.getLogger(__name__)
 
-#: The port a scheme implies when the endpoint names none, so ``http://store`` and ``http://store:80``
-#: compare equal. A scheme outside this map with no explicit port has no comparable form.
+#: The port a scheme implies, so `http://store` and `http://store:80` compare equal.
 _DEFAULT_PORTS: Final = frozendict({"http": 80, "https": 443})
 
 
 def _comparable(endpoint: str) -> tuple[str, str, int, str] | None:
-    """``(scheme, host, port, path)`` with the trivial spelling differences removed, or ``None`` when ``endpoint`` has no such form."""
+    """`(scheme, host, port, path)`, or `None` for an endpoint with credentials, a query, a fragment or no valid port."""
     parts = urlsplit(endpoint.strip())
     try:
         port = parts.port
@@ -47,11 +33,9 @@ def _comparable(endpoint: str) -> tuple[str, str, int, str] | None:
 
 
 def names_the_estate_store(endpoint: str | None, *, estate: str) -> bool:
-    """True when ``endpoint`` is absent or is ``estate`` respelled; False for any other store.
+    """Whether `endpoint` is absent or another spelling of `estate`.
 
-    An absent or empty endpoint is the estate's by the record's own contract. An empty ``estate`` is AWS
-    proper, and every explicit endpoint is then another store: the comparison fails closed rather than
-    guessing which regional host counts as the estate's.
+    An empty `estate` is AWS itself, and then every explicit endpoint counts as another store.
     """
     if not endpoint:
         return True
@@ -60,14 +44,12 @@ def names_the_estate_store(endpoint: str | None, *, estate: str) -> bool:
 
 
 def require_estate_store(endpoint: str | None, *, estate: str, subject: str) -> None:
-    """Refuse an operation on ``subject`` whose store is not the estate's.
+    """Refuse an operation on `subject` whose store is not the estate's.
 
-    ``UnsupportedOperationError`` (spec code 0, HTTP 406): the request is well formed and the record is
-    one the catalog cannot yet serve. The endpoint goes to the log and not to the caller, because the
-    caller of an open is often a reader who was never shown the warehouse's configuration.
+    The refused endpoint is logged and left out of the answer: the caller may be a reader who was never shown it.
 
     Raises:
-        UnsupportedOperationError: ``endpoint`` names a store other than ``estate``.
+        UnsupportedOperationError: `endpoint` names a store other than `estate` (406).
     """
     if names_the_estate_store(endpoint, estate=estate):
         return

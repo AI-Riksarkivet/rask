@@ -1,54 +1,37 @@
-"""The storage options a service signs with, and the S3 filesystem they build: the lakehouse's one credential guard.
+"""The storage options a service signs with, and the S3 clients built from them.
 
-One home for the two places a store credential becomes something that signs. :class:`StorageOptions` carries a flat
-lance-style ``storage_options`` map with its credential lifted into a :class:`~lakehouse.storage.credential.S3KeyPair`
-whose secret and session token are ``SecretStr`` ([[LH-543]]), so a repr, a log line or an error that echoes the options
-carries neither, and a map naming half a credential, or one field under two spellings that disagree, is refused rather
-than read as no credential. :func:`s3_filesystem` builds the pyarrow ``S3FileSystem`` from them with every half of the
-credential forwarded: pyarrow signs with the default credential chain for anything it is not given, so a vended credential
-whose session token were dropped would sign as the pod's own broader role. A lakehouse service and a client holding a vended
-credential build both through here, so neither failure can come back in a copy.
+Lance, boto3 and pyarrow each fill what the options leave out from the environment, and would sign as the pod's own role or
+send a credential to another store. So build a client from `StorageOptions`, which refuses half a credential and pins the
+rest.
 """
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Final
+from typing import Final
 from urllib.parse import urlsplit
 
 import pyarrow.fs as pafs
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
+from lakehouse.storage import client
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.endpoint_scheme import allow_http_for, endpoint_scheme
 from lakehouse.storage.errors import MissingStoreCredentialError
 
 
-if TYPE_CHECKING:
-    from lakehouse.storage.client import S3Client
-
-
-#: The two spellings of each credential field. :meth:`StorageOptions.in_clear` emits the ``aws_``-prefixed form (it says
-#: why the bare one loses to the ambient environment), but maps also arrive from the
-#: wire (a vending response, a client's own options), so :meth:`StorageOptions.from_flat` reads both: a reader of one
-#: spelling would not error, it would fall back to the default credential chain, which is the pod's own broader role
-#: rather than the scoped credential it was handed. Failing OPEN, silently.
+#: The two spellings of each credential field. A map from the wire may use either, so both are read.
 _CREDENTIAL_ALIASES: tuple[tuple[str, str], ...] = (
     ("aws_access_key_id", "access_key_id"),
     ("aws_secret_access_key", "secret_access_key"),
     ("aws_session_token", "session_token"),
 )
 
-#: Every key a credential may be spelled under. None is ever an option beside the key pair: object_store reads either
-#: spelling, so options carrying ``access_key_id`` beside a key pair would name two identities, and which one signs is
-#: not defined.
+#: Every key a credential may be spelled under. None may stand beside the key pair: object_store reads both spellings, and
+#: which one signs is not defined.
 _CREDENTIAL_KEYS: frozenset[str] = frozenset({*aliases for aliases in _CREDENTIAL_ALIASES})
 
-#: Where the store is, the region it signs for and its addressing, each under every spelling object_store reads, the
-#: canonical one first. The canonical spelling is the name Lance reads an ``AWS_*`` variable into, and it reads one only
-#: where the options do not hold that name, so options under it are never joined by the environment's; under a bare
-#: spelling both land and the one applied last wins, in hash order ([[LH-238]]). Measured 2026-11-08 on pylance 13.0.0,
-#: ten fresh processes under ``AWS_ENDPOINT_URL``, ``AWS_REGION`` and ``AWS_VIRTUAL_HOSTED_STYLE_REQUEST``: the bare
-#: spellings sent 5 of 10 to the ambient endpoint, half the requests signed for the ambient region or addressed
-#: virtual-hosted; the canonical ones held in 10 of 10 (`test_explicit_credentials_beat_the_ambient_environment.py`).
+#: Every spelling object_store reads for the endpoint, the region and the addressing, the one used here first. Lance fills
+#: that one from the environment only where the options lack it. Under another spelling both apply, and which wins is
+#: decided by hash order (pylance 13.0.0).
 _OPTION_ALIASES: Final[tuple[tuple[str, ...], ...]] = (
     ("aws_endpoint", "endpoint", "aws_endpoint_url", "endpoint_url"),
     ("aws_region", "region"),
@@ -58,60 +41,39 @@ _ALIASED_KEYS: Final = frozenset({*aliases for aliases in _OPTION_ALIASES})
 ENDPOINT: Final = _OPTION_ALIASES[0][0]
 REGION: Final = _OPTION_ALIASES[1][0]
 VIRTUAL_HOSTED: Final = _OPTION_ALIASES[2][0]
-#: The S3 service's own endpoint, a key of its own to object_store that outranks :data:`ENDPOINT`, which Lance fills from
-#: ``AWS_ENDPOINT_URL_S3`` wherever the options do not hold it, so it is set beside the endpoint rather than as one of its
-#: spellings. Measured 2026-11-08 on pylance 13.0.0 against the dev estate's vend: ten fresh processes under
-#: ``AWS_ENDPOINT_URL_S3`` all sent the vended credential to the ambient endpoint; with this key set to the vended
-#: endpoint, all ten reached the vended store.
+#: The S3 service's own endpoint, which outranks `ENDPOINT`. Set both, or an ambient `AWS_ENDPOINT_URL_S3` fills this one and
+#: is sent the credential.
 S3_ENDPOINT: Final = "aws_endpoint_url_s3"
-#: S3 Express One Zone resolves an endpoint of its own from the bucket, so it is pinned off wherever an endpoint is named:
-#: under an ambient ``AWS_S3_EXPRESS=true`` the same ten processes could open nothing.
+#: Set off wherever an endpoint is named, because S3 Express takes its endpoint from the bucket's name.
 _S3_EXPRESS: Final = "aws_s3_express"
-#: Pinned off wherever a key pair signs: under an ambient ``AWS_SKIP_SIGNATURE=true`` the same ten processes sent every
-#: request unsigned, so the credential they held reached no store.
+#: Set off wherever a key pair signs, or an ambient `AWS_SKIP_SIGNATURE` sends every request unsigned.
 _SKIP_SIGNATURE: Final = "aws_skip_signature"
-#: The region a client signs for when the options name none: never the ambient ``AWS_REGION``, which is another value in
-#: another process. It is the region RustFS serves (`rustfs@1.0.3:crates/config/src/constants/app.rs:289-292`).
-DEFAULT_REGION: Final = "us-east-1"
 
-#: Pins the credential Lance signs with to the key pair the options carry ([[LH-219]]): measured on pylance 13.0.0, with
-#: it a map that holds no key pair is refused at once ("aws_provider_scheme=token requires aws_access_key_id and
-#: aws_secret_access_key to be set"), where without it Lance walks the default chain to instance metadata, which on a
-#: cloud node signs as the node's role. It does not stop an ambient ``AWS_ACCESS_KEY_ID`` standing in for a missing pair,
-#: so it is derived from the key pair, set wherever one signs, and never read from a map.
+#: Set to `token` wherever a key pair signs, so Lance refuses a missing pair and never signs as the node's own role. It is
+#: derived from the key pair, never read from a map.
 _PROVIDER_SCHEME: Final = "aws_provider_scheme"
 
 
 class StorageOptions(BaseModel):
-    """How a service reaches the object store: the key pair it signs with, and every other ``storage_options`` key ([[LH-543]]).
+    """How a service reaches the object store: the key pair it signs with, and every other storage option.
 
-    The secret access key and the session token are ``SecretStr`` (:class:`S3KeyPair`), so a repr, a str, a model dump, a
-    log line or an error that echoes these options, or any model holding them (a history fence, a claim store, a base
-    registry, an expiry target), carries neither, as a vend carries neither ([[LH-072]]). They leave only at the call
-    that signs: :meth:`in_clear` builds the flat map Lance and the ``dir`` namespace take, and
-    :meth:`signing_pair` hands boto3 the pair and :meth:`credential_in_clear` hands pyarrow its halves.
+    No repr, dump or error of these options shows a secret. A flat map given where these are expected is parsed as
+    `from_flat` parses it.
     """
 
-    #: ``hide_input_in_errors``: a refusal of these options echoes none of their values.
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
-    #: ``None`` carries no credential: a local root, which nothing signs for. No S3 client is built from such options
-    #: (:meth:`signing_pair`), since the one it built would sign with the default credential chain.
+    #: `None` for a local root, which nothing signs for.
     key_pair: S3KeyPair | None = None
-    #: Every other key, as `lance_docs/lance/guide/object_store.md` names it (endpoint, region, path-style, timeouts,
-    #: encryption); never a credential's.
+    #: Every other option, as Lance's object-store guide names them; never a credential's.
     options: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod
     def _parse_a_flat_map(cls, data: object) -> object:
-        """A flat ``storage_options`` map handed where these options are expected is parsed as :meth:`from_flat` parses it,
-        and a credential that cannot be signed with reaches :meth:`_holds_no_credential` masked.
+        """Parse a flat map, masking a credential that cannot be signed with before it is refused.
 
-        Measured 2026-10-31 on a holder given one: under pydantic's default its keys were unknown fields and dropped, the
-        credential with them, so the holder signed with the ambient chain; refused as extra fields, the holder's error
-        printed the map's secret and token, since the outermost model decides what an error echoes. So no refusal of these
-        options is raised over a credential's value.
+        The mask is needed because the outermost model decides whether an error prints its input, and that may be another one.
         """
         if not isinstance(data, Mapping):
             return data
@@ -121,7 +83,7 @@ class StorageOptions(BaseModel):
         try:
             key_pair, options = _split(data)
         except ValueError:
-            return {"options": _masked(data)}
+            return {"options": _masked(data)}  # refused by `_holds_no_credential`
         return {"key_pair": key_pair, "options": options}
 
     @field_validator("options")
@@ -133,61 +95,41 @@ class StorageOptions(BaseModel):
 
     @classmethod
     def from_flat(cls, flat: Mapping[str, str]) -> StorageOptions:
-        """The options a flat ``storage_options`` map names, its credential, under either spelling, lifted into the key pair.
+        """The options of a flat `storage_options` map, its credential read into the key pair.
 
         Raises:
-            ValueError: The map names part of a credential, or one of its fields under two spellings that disagree.
+            ValueError: The map names part of a credential, or one setting under two spellings that disagree.
         """
         key_pair, options = _split(flat)
         return cls(key_pair=key_pair, options=options)
 
     @property
     def endpoint(self) -> str | None:
-        """The store address these options name; ``None`` for AWS proper, whose regional endpoint the client resolves."""
+        """The store's address; `None` for AWS's own."""
         return self.options.get(ENDPOINT) or None
 
     @property
     def region(self) -> str | None:
-        """The region these options sign for; ``None`` leaves it to the client building them."""
+        """The region requests are signed for; `None` when the options name none."""
         return self.options.get(REGION) or None
 
     def with_options(self, extra: Mapping[str, str]) -> StorageOptions:
-        """These options with ``extra``'s keys set over them, under the same key pair, each under its canonical spelling.
+        """These options with those of `extra` set over them.
 
         Raises:
-            ValueError: ``extra`` names one setting under two spellings that disagree.
+            ValueError: `extra` names a credential, or one setting under two spellings that disagree.
         """
         return StorageOptions(key_pair=self.key_pair, options={**self.options, **_canonical(extra)})
 
     def with_endpoint(self, endpoint: str) -> StorageOptions:
-        """These options at ``endpoint``, with the plaintext permit its scheme implies and nothing else can grant.
-
-        ``allow_http`` is derived here and nowhere else (``endpoint_scheme.allow_http_for``): ``"true"`` exactly for an
-        ``http`` scheme, so a TLS store never holds the permit and a plaintext one never lacks it.
-        """
+        """These options at `endpoint`, with plain HTTP allowed only when its scheme is `http`."""
         return self.with_options({ENDPOINT: endpoint, "allow_http": allow_http_for(endpoint)})
 
     def in_clear(self) -> dict[str, str]:
-        """The flat ``storage_options`` map Lance takes, the key pair in clear at the ``aws_`` spelling.
+        """The flat map Lance takes, with the secrets in clear; call it only at the call that signs.
 
-        Called only at the call that signs: a Lance open, write or commit, and the ``dir`` namespace's ``storage.``
-        properties (`lance_docs/ns_catalog/namespace/supported-catalogs/lance-dir.md:21`). A session token is omitted
-        rather than set empty: object_store treats a present-but-empty token as a token and the request is refused.
-
-        THE KEYS ARE ``aws_``-PREFIXED BECAUSE THE BARE ONES DO NOT DISPLACE THE ENVIRONMENT. Every fleet pod exports
-        ``AWS_ACCESS_KEY_ID``/``AWS_SECRET_ACCESS_KEY`` (the root key), and with the bare spellings object_store BLENDS
-        the two sources — one half from the environment, one from here — and signs with a pair belonging to neither
-        identity. Measured in-cluster 2026-09-03: the ingest worker's vended credential failed every write with
-        ``403 SignatureDoesNotMatch`` while the identical options read the identical table successfully from a process
-        with no AWS_* environment; exporting those two variables locally reproduced it exactly, and the
-        ``aws_``-prefixed form read it successfully with them still set. The failure is doubly hidden: it reads as an
-        expired or broken credential rather than a precedence bug, and no test process has an ambient AWS_*
-        environment, so the spelling that fails in every pod passes every unit test.
-
-        A key pair is pinned as the only credential Lance may sign with (``aws_provider_scheme``, :data:`_PROVIDER_SCHEME`),
-        and every request is signed with it (:data:`_SKIP_SIGNATURE`). A named endpoint is pinned as the S3 service's own
-        too (:data:`S3_ENDPOINT`) with S3 Express off (:data:`_S3_EXPRESS`), here rather than where the endpoint is set,
-        so options read from the wire are pinned as the ones this module builds are ([[LH-238]]).
+        The credential keys carry the `aws_` prefix. Under the bare names object_store mixes them with an ambient
+        `AWS_ACCESS_KEY_ID`, signs with halves of two pairs, and the store answers 403 `SignatureDoesNotMatch`.
         """
         options = dict(self.options)
         if endpoint := self.endpoint:
@@ -200,15 +142,13 @@ class StorageOptions(BaseModel):
             _PROVIDER_SCHEME: "token",
             _SKIP_SIGNATURE: "false",
         }
+        # An empty token would be sent as a token, and refused.
         if pair.session_token is not None and (token := pair.session_token.get_secret_value()):
             credential["aws_session_token"] = token
         return {**options, **credential}
 
     def signing_pair(self) -> S3KeyPair:
-        """The whole key pair a client built from these options signs with.
-
-        boto3 and pyarrow each fill a missing credential, or a missing half of one, from their default chain, which in a
-        pod signs as a credential nobody scoped, so options without a whole pair build no client.
+        """The whole key pair a client signs with.
 
         Raises:
             MissingStoreCredentialError: The options carry no key pair, or one without its key id or its secret.
@@ -221,11 +161,10 @@ class StorageOptions(BaseModel):
         return pair
 
     def credential_in_clear(self) -> tuple[str, str, str | None]:
-        """The (access key, secret, session token) these options sign with, in clear for the pyarrow client being built
-        with them; the token ``None`` when the pair carries none.
+        """The access key, the secret and the session token, in clear; the token is `None` when there is none.
 
         Raises:
-            MissingStoreCredentialError: The options carry no whole key pair (:meth:`signing_pair`).
+            MissingStoreCredentialError: The options carry no whole key pair.
         """
         pair = self.signing_pair()
         session_token = pair.session_token.get_secret_value() if pair.session_token is not None else None
@@ -233,12 +172,11 @@ class StorageOptions(BaseModel):
 
 
 def _split(flat: Mapping[str, str]) -> tuple[S3KeyPair | None, dict[str, str]]:
-    """``flat``'s credential, under either spelling, as a key pair, and every other key.
+    """The credential in `flat` as a key pair, and every other key.
 
     Raises:
-        ValueError: ``flat`` names part of a credential, or one field under two spellings that disagree. Half a pair
-            signs nothing, and read as no credential the ambient chain, the pod's own broader role, would sign in its
-            place; two spellings name two identities. The message names keys, never their values.
+        ValueError: `flat` names part of a credential, or one field under two spellings that disagree. The message names keys,
+            never values.
     """
     access_key, secret_key, session_token = (_one_field(flat, aliases) for aliases in _CREDENTIAL_ALIASES)
     options = {key: value for key, value in flat.items() if key not in _CREDENTIAL_KEYS}
@@ -252,7 +190,7 @@ def _split(flat: Mapping[str, str]) -> tuple[S3KeyPair | None, dict[str, str]]:
 
 
 def _one_field(flat: Mapping[str, str], aliases: tuple[str, str]) -> str | None:
-    """The value ``flat`` names for one credential field under either of its ``aliases``, ``None`` for none.
+    """The value of one credential field under either of its spellings.
 
     Raises:
         ValueError: The two spellings name different values.
@@ -264,15 +202,15 @@ def _one_field(flat: Mapping[str, str], aliases: tuple[str, str]) -> str | None:
 
 
 def _masked(options: Mapping[str, str]) -> dict[str, str]:
-    """``options`` with every credential key's value masked, for a refusal that must not echo it."""
+    """`options` with every credential's value masked."""
     return {key: "**********" if key in _CREDENTIAL_KEYS else value for key, value in options.items()}
 
 
 def _canonical(options: Mapping[str, str]) -> dict[str, str]:
-    """``options`` with each setting of :data:`_OPTION_ALIASES` under its canonical spelling.
+    """`options` with each setting of `_OPTION_ALIASES` under its first spelling.
 
     Raises:
-        ValueError: Two spellings of one setting name different values: which one Lance applies is decided by hash order.
+        ValueError: Two spellings of one setting name different values.
     """
     canonical = {key: value for key, value in options.items() if key not in _ALIASED_KEYS}
     for aliases in _OPTION_ALIASES:
@@ -285,82 +223,51 @@ def _canonical(options: Mapping[str, str]) -> dict[str, str]:
 
 
 def on_s3(location: str) -> bool:
-    """Whether ``location`` is on S3: the one answer to which client reaches it.
-
-    A location on S3 is reached through :func:`object_client` or :func:`s3_filesystem`, signed by the options' own key
-    pair whether or not they name an endpoint, since an options map naming none is AWS proper and its regional endpoint.
-    Any other location resolves through pyarrow's own filesystem for its scheme, which for ``s3://`` would sign with the
-    pod's ambient credential chain instead ([[LH-572]]).
-    """
+    """Whether `location` is on S3, and so reached through `object_client` or `s3_filesystem`."""
     return location.startswith("s3://")
 
 
-def object_client(storage_options: StorageOptions) -> S3Client:
-    """The storage seam's S3 client for these options, signed by their whole key pair, at their endpoint and region.
-
-    ``lakehouse.storage.client.s3_client`` owns, in one place, what a hand-rolled client forfeits: path-style addressing
-    (RustFS refuses virtual-hosted signing with 403 ``SignatureDoesNotMatch``), s3v4, adaptive retries, and connect and read
-    timeouts, which matter on the synchronous path of every registry write, where botocore's default waits forever. The
-    region is the options' own or :data:`DEFAULT_REGION`, never the ambient ``AWS_REGION``. The session token is forwarded
-    whenever the options carry one: a vended credential without it is not a weaker credential but an invalid one, and boto3
-    would fall back to whatever ambient chain it finds, broader rights than the vend scoped. ``lakehouse.storage.client`` is
-    imported at call time so a test replaces the seam rather than this wrapper, and a local root needs no S3 stack at all.
+def object_client(storage_options: StorageOptions) -> client.S3Client:
+    """The boto3 S3 client for these options, or AWS's own store when they name no endpoint.
 
     Raises:
-        MissingStoreCredentialError: The options carry no whole key pair (:meth:`StorageOptions.signing_pair`).
+        MissingStoreCredentialError: The options carry no whole key pair.
     """
-    from lakehouse.storage.client import aws_s3_client, s3_client
-
     key_pair = storage_options.signing_pair()
-    region = storage_options.region or DEFAULT_REGION
+    region = storage_options.region or client.DEFAULT_REGION
     if not storage_options.endpoint:
-        # Options naming no endpoint are AWS proper (:func:`on_s3`), which the read reaches too: never an endpoint the
-        # environment names, which would be handed the pair and the bytes.
-        return aws_s3_client(key_pair=key_pair, region=region)
-    return s3_client(storage_options.endpoint, key_pair=key_pair, region=region)
+        # `s3_client` would use the deployment's own endpoint, and send this credential there.
+        return client.aws_s3_client(key_pair=key_pair, region=region)
+    return client.s3_client(storage_options.endpoint, key_pair=key_pair, region=region)
 
 
-def s3_filesystem(storage_options: StorageOptions) -> pafs.S3FileSystem:
-    """An ``S3FileSystem`` from lance-style storage options, reaching the endpoint over the scheme
-    ``endpoint_scheme`` reads — the rule ``allow_http`` follows too, so pyarrow and Lance agree on
-    which stores are plaintext. pyarrow accepts only a lowercase ``http``/``https`` (measured on pyarrow
-    25.0.0: ``scheme="HTTP"`` raises ``ArrowInvalid``), and an empty endpoint is AWS proper over TLS.
+def s3_filesystem(storage_options: StorageOptions) -> pafs.FileSystem:
+    """The pyarrow filesystem for these options, or AWS's own store when they name no endpoint.
 
-    The override keeps the endpoint's PATH, less a trailing slash: Lance and boto3 address
-    ``<path>/<bucket>/<key>`` under an endpoint with one, and so does pyarrow given ``host/path``
-    (measured on pylance 12.0.0 and pyarrow 25.0.0 against a local listener). A host-only override
-    reaches ``/<bucket>/<key>``, a different root of the same store.
-
-    The ``session_token`` and the region are forwarded for the same reasons :func:`object_client` forwards them, and the
-    stakes are higher here: pyarrow falls back to the default credential chain for anything it was not
-    given, so a half-forwarded vended credential can sign with the POD's own role — broader rights than
-    the catalog scoped, not narrower. Dropping it fails open, and so would options with no whole pair, which build no
-    filesystem.
-
-    It may create no bucket, and delete none: buckets are the platform's, made by the chart's provisioning hook, so a
-    write under a missing bucket is a misconfigured store, refused rather than hidden behind a bucket the credential's
-    holder would then own.
+    It may neither create nor delete a bucket, so a write under a missing bucket fails.
 
     Raises:
-        MissingStoreCredentialError: The options carry no whole key pair (:meth:`StorageOptions.signing_pair`).
+        MissingStoreCredentialError: The options carry no whole key pair.
+        RuntimeError: The installed pyarrow was built without S3.
     """
+    if not hasattr(pafs, "S3FileSystem"):
+        raise RuntimeError("the installed pyarrow was built without S3")
     endpoint = storage_options.endpoint or ""
     parts = urlsplit(endpoint)
     access_key, secret_key, session_token = storage_options.credential_in_clear()
     return pafs.S3FileSystem(
         access_key=access_key,
         secret_key=secret_key,
-        session_token=session_token,
-        endpoint_override=(parts.netloc + parts.path).rstrip("/"),
+        session_token=session_token,  # without it pyarrow may sign as the pod's own, broader role
+        endpoint_override=(parts.netloc + parts.path).rstrip("/"),  # the path is part of the address, as for Lance and boto3
         scheme=endpoint_scheme(endpoint),
-        region=storage_options.region or DEFAULT_REGION,
+        region=storage_options.region or client.DEFAULT_REGION,
         allow_bucket_creation=False,
         allow_bucket_deletion=False,
     )
 
 
 __all__ = [
-    "DEFAULT_REGION",
     "ENDPOINT",
     "REGION",
     "S3_ENDPOINT",

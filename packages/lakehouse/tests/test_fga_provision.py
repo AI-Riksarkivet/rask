@@ -1,8 +1,6 @@
-"""`fga_provision.provision` writes the model only when it differs from the one the store holds, and finds the estate's store.
+"""The catalog finds the estate's OpenFGA store when it starts, and writes its model only when the store lacks it.
 
-The write itself, the conditions block included, is proved against a real OpenFGA by the last test here: OpenFGA refuses
-a model whose relations name a condition the write left out ("condition non_expired_grant is undefined for relation
-reader"), and with the model refused the FGA client never builds and every authorized route fail-closes 503.
+OpenFGA makes a new version of every model written and fills in defaults, so what it hands back is compared without them.
 """
 
 import logging
@@ -20,20 +18,6 @@ from lakehouse.process.own_threads import ThreadSet
 from tests.fga_answers import answer
 
 
-# ---------------------------------------------------------------------------------------------- #
-# An unchanged model is not rewritten on every boot
-# ---------------------------------------------------------------------------------------------- #
-# OpenFGA has no "update" for a model: every `write_authorization_model` mints a new immutable version,
-# and `provision`'s one non-test caller is the catalog's lifespan, so each boot that writes adds one.
-# Measured against the live store 2026-09-13: 1,316 authorization model versions for a `model.json` that
-# had changed a handful of times. An estate whose model id changes on every restart cannot pin one or tell
-# a real model edit from a restart. OpenFGA does not store the model it was given: it fills in defaults
-# (`metadata: null`, `relations: {}`, `module: ""`, `condition: ""`, `source_info: null`, `object: ""`,
-# `[]`), so a naive equality check never fires. Dropping the fills while keeping the grammar's empty
-# messages (`this`, `wildcard`) makes the two identical: measured on OpenFGA v1.18.3 2026-09-25, 26,247
-# canonical characters each, over REST and over the SDK read. A model that genuinely differs still writes.
-
-
 MODEL: dict[str, Any] = {
     "schema_version": "1.1",
     "type_definitions": [
@@ -49,7 +33,7 @@ MODEL: dict[str, Any] = {
 
 
 def _as_openfga_stores_it(model: dict[str, Any]) -> dict[str, Any]:
-    """``model`` in the shape OpenFGA hands back — the default fills, measured against the live store."""
+    """`model` with the defaults OpenFGA fills in."""
     types: list[dict[str, Any]] = []
     for definition in model["type_definitions"]:
         stored: dict[str, Any] = {"type": definition["type"], "relations": definition.get("relations") or {}, "metadata": None}
@@ -69,11 +53,11 @@ def _as_openfga_stores_it(model: dict[str, Any]) -> dict[str, Any]:
 
 
 def _stored_model(model: dict[str, Any]) -> dict[str, Any]:
-    """The store's model as ``ReadAuthorizationModels`` lists it: the body as OpenFGA stores it, under its id."""
+    """The store's model as `ReadAuthorizationModels` lists it: the body as OpenFGA stores it, under its id."""
     return {"id": "model-EXISTING", **_as_openfga_stores_it(model)}
 
 
-#: The estate's store, as ``ListStores`` lists it.
+#: The estate's store, as `ListStores` lists it.
 _ESTATE_STORE = {"id": "store-1", "name": "lance-catalog", "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"}
 
 
@@ -120,7 +104,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, *, desired: dict[str, Any], stored
 
 
 def _with_wildcard_assignee(model: dict[str, Any]) -> dict[str, Any]:
-    """``model`` with ``role#assignee``'s ``[user]`` widened to ``[user:*]`` — only the ``wildcard: {}`` marker differs."""
+    """`model` with `role#assignee`'s `[user]` widened to `[user:*]`, so only the `wildcard: {}` marker differs."""
     role = {**model["type_definitions"][1]}
     role["metadata"] = {
         "relations": {"assignee": {"directly_related_user_types": [{"type": "user", "wildcard": {}}, {"relation": "assignee", "type": "role"}]}}
@@ -132,8 +116,7 @@ def _with_wildcard_assignee(model: dict[str, Any]) -> dict[str, Any]:
 async def test_a_wildcard_only_write_names_the_relation_it_changed(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, own_threads: ThreadSet
 ) -> None:
-    """The write log's ``changed`` is how an operator tells what a new model version is about; a write
-    caused only by a type restriction must name that relation rather than report ``changed=[]``."""
+    """An operator reads the log's `changed` to learn what a new model version is about."""
     _install(monkeypatch, desired=_with_wildcard_assignee(MODEL), stored=MODEL)
 
     with caplog.at_level(logging.INFO, logger=fga_provision.__name__):
@@ -145,9 +128,7 @@ async def test_a_wildcard_only_write_names_the_relation_it_changed(
 
 @pytest.mark.parametrize("name", ["this"])
 def test_a_relation_named_like_an_empty_message_is_not_kept_as_one(name: str) -> None:
-    """``this`` and ``wildcard`` are grammar fields only inside a message. As a relation name they are a
-    key the author chose, and the store's empty metadata fill under it is a default like any other: kept,
-    it makes the served model differ from the authored one on every boot."""
+    """An empty `this` or `wildcard` means something in a rule. Under a relation of that name it is only a filled default."""
     authored: dict[str, Any] = {
         "schema_version": "1.1",
         "type_definitions": [
@@ -167,7 +148,6 @@ def test_a_relation_named_like_an_empty_message_is_not_kept_as_one(name: str) ->
 
 @pytest.mark.asyncio
 async def test_an_unchanged_model_is_not_rewritten(monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet) -> None:
-    """THE GATE. 1,316 versions on the live store came from this write firing on every boot."""
     _install(monkeypatch, desired=MODEL, stored=MODEL)
 
     store_id, model_id = await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_work=nullcontext)
@@ -178,8 +158,6 @@ async def test_an_unchanged_model_is_not_rewritten(monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.asyncio
 async def test_a_brand_new_store_is_modelled_without_a_read(monkeypatch: pytest.MonkeyPatch, own_threads: ThreadSet) -> None:
-    """A store minted moments ago holds nothing to compare against, so it must not pay the read — the
-    same reason the narrowing guard skips it."""
     _install(monkeypatch, desired=MODEL, stored=None, empty_store=True)
 
     store_id, model_id = await fga_provision.provision("http://fga:8080", threads=own_threads, token_file=None, store_work=nullcontext)
@@ -189,26 +167,10 @@ async def test_a_brand_new_store_is_modelled_without_a_read(monkeypatch: pytest.
     assert (store_id, model_id) == ("store-NEW", "model-NEWLY-WRITTEN")
 
 
-# ---------------------------------------------------------------------------------------------- #
-# The shape the store really hands back
-# ---------------------------------------------------------------------------------------------- #
-
-
 def test_the_canonical_form_matches_a_real_sdk_model_not_just_a_double() -> None:
-    """THE DOUBLE ABOVE CANNOT CATCH THE ONE THING THAT MATTERS: key spelling.
+    """The SDK's `to_dict()` says `computed_userset` where `model.json` says `computedUserset`, unless asked to serialize.
 
-    `_StoredModel.to_dict()` returns the authored dict verbatim, so it agrees with `model.json` by
-    construction. The store does not. `openfga_sdk`'s generated models keep Python attribute names and
-    their `to_dict()` renders those unless asked to serialize:
-
-        attr = self.attribute_map.get(attr, attr) if serialize else attr   # openfga_sdk/models/userset.py
-
-    so `to_dict()` yields `computed_userset` while `model.json` — and the wire — say `computedUserset`.
-    A canonicaliser reading the unserialized form can never equal the authored model, which makes the
-    skip it feeds a branch that cannot fire.
-
-    This test builds REAL SDK objects for exactly that reason. It is the check the double was standing
-    in for and could not perform.
+    Compared so, no model would ever read as unchanged. A dict standing in for the SDK's objects would hide it.
     """
     from openfga_sdk.models.object_relation import ObjectRelation
     from openfga_sdk.models.type_definition import TypeDefinition
@@ -239,8 +201,7 @@ def test_the_canonical_form_matches_a_real_sdk_model_not_just_a_double() -> None
 
 
 def _sdk_assignee_model(*, wildcard: bool) -> Any:
-    """``role#assignee: [user]`` or ``[user:*]`` as `read_latest_authorization_model` yields it: real SDK
-    objects, whose ``wildcard`` is ``{}`` or ``None`` (measured on OpenFGA v1.18.3, 2026-09-25)."""
+    """`role#assignee: [user]` or `[user:*]` as SDK objects, whose `wildcard` is `{}` or `None`."""
     from openfga_sdk.models.metadata import Metadata
     from openfga_sdk.models.relation_metadata import RelationMetadata
     from openfga_sdk.models.relation_reference import RelationReference
@@ -277,13 +238,12 @@ def _authored_assignee_model(*, wildcard: bool) -> dict[str, Any]:
 
 @pytest.mark.parametrize(("stored", "desired"), [(True, False), (False, True)], ids=["sdk-[user:*]-repo-[user]", "sdk-[user]-repo-[user:*]"])
 def test_a_wildcard_toggle_survives_the_canonical_form_of_a_real_sdk_model(stored: bool, desired: bool) -> None:
-    """The shape `provision` compares: an SDK ``wildcard={}`` against an authored plain restriction, and
-    the reverse. Stripping every empty dict makes both pairs equal, and the boot keeps the store's rule."""
+    """If every empty dict were dropped the two would compare equal, and the store's rule would stay in force."""
     assert fga_provision.canonical_model(_sdk_assignee_model(wildcard=stored)) != fga_provision.canonical_model(_authored_assignee_model(wildcard=desired))
 
 
 def _schema_fields(matches: Callable[[str], bool]) -> set[str]:
-    """Wire names of every field in the SDK's authorization-model schema whose declared type ``matches``."""
+    """Wire names of every field in the SDK's authorization-model schema whose declared type `matches`."""
     import re
 
     from openfga_sdk import models
@@ -304,14 +264,15 @@ def _schema_fields(matches: Callable[[str], bool]) -> set[str]:
 
 
 def _empty_message_fields() -> set[str]:
-    """Every field the schema types as an empty message (``object``)."""
+    """Every field the schema types as an empty message (`object`)."""
     return _schema_fields(lambda kind: kind == "object")
 
 
 def test_every_empty_message_in_the_model_schema_survives_the_canonical_form() -> None:
-    """An empty message is a value by its presence — `this` is a direct assignment, `wildcard` is `[x:*]` —
-    so the canonical form must keep it while dropping the store's empty fills. Walked off the SDK's own
-    schema, so a field a later SDK adds is covered without anyone remembering to list it."""
+    """An empty message has a meaning by being there: `this` is a direct assignment and `wildcard` is `[x:*]`.
+
+    The fields come from the SDK's schema, so one that a later SDK adds is covered.
+    """
     fields = _empty_message_fields()
     assert {"this", "wildcard"} <= fields, f"the schema walk lost a known empty message: {sorted(fields)}"
 
@@ -322,17 +283,14 @@ def test_every_empty_message_in_the_model_schema_survives_the_canonical_form() -
 
 @pytest.mark.parametrize("wildcard", [True, False], ids=["[user:*]", "[user]"])
 def test_an_unchanged_restriction_in_a_real_sdk_model_is_still_unchanged(wildcard: bool) -> None:
-    """The no-op beside it: the SDK renders an absent wildcard as ``None`` and fills ``condition``/``module``
-    with ``""``, and none of those may read as a change."""
+    """The SDK gives an absent wildcard as `None` and an absent `condition` or `module` as `""`."""
     assert fga_provision.canonical_model(_sdk_assignee_model(wildcard=wildcard)) == fga_provision.canonical_model(_authored_assignee_model(wildcard=wildcard))
 
 
 @pytest.mark.asyncio
 async def test_the_estates_store_is_found_behind_more_stores_than_one_listing_page_holds(openfga: Any, own_threads: ThreadSet) -> None:
-    """The estate's store is the newest one of its name, wherever a listing of every store would put it. OpenFGA lists
-    50 stores a page, oldest first (measured on the pinned server), so on a platform's OpenFGA that held 50 stores
-    before the estate's, a boot that read one page would not find it, mint a second, and strand every grant on the
-    first."""
+    """OpenFGA lists 50 stores a page, oldest first. A catalog that read one page would create a second store and lose every
+    grant held in the first."""
     async with OpenFgaClient(fga_provision.client_configuration(openfga.url, token_file=None)) as client:
         for index in range(60):
             await client.create_store(CreateStoreRequest(name=f"other-{uuid.uuid4().hex}-{index}"))

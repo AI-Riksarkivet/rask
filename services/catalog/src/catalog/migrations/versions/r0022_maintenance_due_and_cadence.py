@@ -1,12 +1,6 @@
-"""Maintenance's own records are rows (ADR 0230 §1 and §9): a table's due work and the stamp of each dataset's last pass.
+"""The maintenance work each table is due, and when each dataset was last maintained.
 
-Each is a row under its table's row in ``rask.governed_objects``, so the table's ending deletes them in the transaction
-that deletes the table's row and no reader finds one its table outlived. Maintenance writes both and reads both; the
-catalog reads the due list for its door and writes neither. Maintenance's role holds no write on any row the catalog
-governs, so the database refuses it anything else.
-
-Nothing is migrated (ADR 0230 §13): the due records and stamps the control root kept are not read again. A table's next
-pass writes its due row, and a dataset with no stamp is maintained at once.
+Records kept on the object store before this revision are not copied, so after it every dataset is maintained at once.
 
 Revision ID: 0022
 """
@@ -32,7 +26,7 @@ def upgrade() -> None:
     op.create_table(
         _DUE,
         sa.Column("object_uuid", sa.Uuid, sa.ForeignKey(f"{SCHEMA}.governed_objects.object_uuid", ondelete="CASCADE"), primary_key=True),
-        # The table's due work as maintenance measured it (`lakehouse.records.maintenance_due.DueRecord`).
+        # A `lakehouse.records.maintenance_due.DueRecord`.
         sa.Column("due", JSONB, nullable=False),
         sa.CheckConstraint("jsonb_typeof(due) = 'object'", name="maintenance_due_object"),
         schema=SCHEMA,
@@ -40,15 +34,14 @@ def upgrade() -> None:
     op.create_table(
         _STAMPS,
         sa.Column("object_uuid", sa.Uuid, sa.ForeignKey(f"{SCHEMA}.governed_objects.object_uuid", ondelete="CASCADE"), nullable=False),
-        # The dataset's location: a branch is a dataset of its own under its table's uuid, paced on its own.
+        # The dataset's location. Each branch is a dataset of its own.
         sa.Column("dataset", sa.Text(collation="C"), nullable=False),
-        # The policy the pass ran under, `<kind>:<key>`: a stamp taken under another policy paces nothing.
+        # The policy the pass ran under, `<kind>:<key>`. Under another policy the row does not count.
         sa.Column("policy", sa.Text, nullable=False),
         sa.Column("maintained_at", sa.DateTime(timezone=True), nullable=False),
         sa.PrimaryKeyConstraint("object_uuid", "dataset", name="cadence_stamps_pkey"),
         schema=SCHEMA,
     )
-    # Least privilege, reviewed with the tables: maintenance keeps both; the catalog's due door reads the due list.
     grant("SELECT, INSERT, UPDATE, DELETE", _DUE, to="maintenance")
     grant("SELECT, INSERT, UPDATE, DELETE", _STAMPS, to="maintenance")
     grant("SELECT", _DUE, to="catalog")

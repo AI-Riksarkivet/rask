@@ -1,14 +1,11 @@
-"""Index endpoints.
+"""The table index endpoints.
 
-The lakehouse builds no index (ADR 0162). ``create_index`` and ``create_scalar_index`` answer the spec's
-``Unsupported`` (406) naming the bring-your-own path: a build reads a whole column, so it runs on the caller's
-compute, and pylance commits it through ``version/create``, which judges it like any other commit. A drop bumps the
-Lance version without changing data or columns, so it emits a best-effort versioned lineage ``WROTE`` event
-(``drop_index``) naming the version its transaction committed (``tables.versions.committed_version``).
+The catalog builds no index (ADR 0162): a build reads a whole column, so it runs on the caller's compute and is
+committed through `version/create`.
 """
 
 from functools import partial
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import APIRouter, Query
 from fastapi.concurrency import run_in_threadpool
@@ -27,7 +24,7 @@ from lance_namespace import (
 )
 
 from catalog.api import lineage_deps
-from catalog.api.dependencies import DoorTableDep, LineageEmitterDep, ObjectUuidsDep, SettingsDep, StorageOptionsDep
+from catalog.api.dependencies import DoorTableDep, LineageEmitterDep, ObjectUuidsDep, StorageOptionsDep
 from catalog.api.pagination import page_limit
 from catalog.api.security import CurrentToken
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
@@ -38,7 +35,6 @@ from catalog.services.tables import reads, versions, writes
 spec_router = APIRouter(prefix="/v1/table", tags=["index"])
 
 
-#: What both create doors answer: where an index is built instead.
 _BUILD_IT_YOURSELF = (
     "the catalog builds no index. Build it on your own compute: open the table through this catalog and call pylance's "
     "create_index or create_scalar_index; the commit goes through version/create, which judges it"
@@ -46,10 +42,10 @@ _BUILD_IT_YOURSELF = (
 
 
 def _index_named(index_name: str, body_name: str | None) -> str:
-    """The index the path names, refusing a body that names another, as :func:`reconcile_body_id` refuses another id.
+    """The index the path names.
 
     Raises:
-        InvalidInputError: The body's ``index_name`` is not the path's.
+        InvalidInputError: The body names another index.
     """
     if body_name and body_name != index_name:
         raise InvalidInputError(f"request body index_name {body_name!r} does not match the path's index {index_name!r}")
@@ -58,14 +54,20 @@ def _index_named(index_name: str, body_name: str | None) -> str:
 
 @spec_router.post("/{id}/create_index", response_model_exclude_none=True)
 def create_index(id: str, body: CreateTableIndexRequest) -> CreateTableIndexResponse:
-    """Refused 406: a vector index is built on the caller's compute and committed through ``version/create``."""
+    """Not supported (406): build the vector index on your own compute, by calling pylance's `create_index` on the table.
+
+    Open the table through this catalog, and pylance commits the index through `POST /v1/table/{id}/version/create`.
+    """
     reconcile_body_id(parse_identifier(id), body.id)
     raise UnsupportedOperationError(_BUILD_IT_YOURSELF)
 
 
 @spec_router.post("/{id}/create_scalar_index", response_model_exclude_none=True)
 def create_scalar_index(id: str, body: CreateTableIndexRequest) -> CreateTableScalarIndexResponse:
-    """Refused 406: a scalar index is built on the caller's compute and committed through ``version/create``."""
+    """Not supported (406): build the index on your own compute, by calling pylance's `create_scalar_index` on the table.
+
+    Open the table through this catalog, and pylance commits the index through `POST /v1/table/{id}/version/create`.
+    """
     reconcile_body_id(parse_identifier(id), body.id)
     raise UnsupportedOperationError(_BUILD_IT_YOURSELF)
 
@@ -77,18 +79,17 @@ def list_table_indices(
     table: DoorTableDep,
     body: ListTableIndicesRequest | None = None,
 ) -> ListTableIndicesResponse:
-    """List the indices defined on a table (paged) — wraps the native ``list_table_indices`` op.
+    """List the indices of the table's main branch, a page at a time.
 
-    The page, the pin and the ref ride the spec's body, and the router refuses them in the query (ADR 0232). A
-    ``branch`` is refused: the native op answers from main whatever ref it is given, so honouring one would return
-    main's list labelled as the branch's (measured live 2026-08-31 on a table whose branch carried a BTREE main did not).
+    `page_token`, `limit` and `version` are read from the request body and refused in the query. A `branch` is refused with
+    406.
     """
+    # The native operation answers from main whatever branch it is given.
     asked = body or ListTableIndicesRequest()
     segments = reconcile_body_id(parse_identifier(id), asked.id)
     req = ListTableIndicesRequest(id=segments, page_token=asked.page_token, limit=page_limit(asked.limit), branch=asked.branch, version=asked.version)
     reads.refuse_a_branch_this_door_cannot_honour(asked.branch, door="list_table_indices")
-    listed = table.read_natively("list_table_indices", req)
-    return listed
+    return cast("ListTableIndicesResponse", table.read_natively("list_table_indices", req))  # typed by the method's name
 
 
 @spec_router.post("/{id}/index/{index_name}/stats", response_model_exclude_none=True)
@@ -99,18 +100,16 @@ def describe_table_index_stats(
     table: DoorTableDep,
     body: DescribeTableIndexStatsRequest | None = None,
 ) -> DescribeTableIndexStatsResponse:
-    """Report stats for a named index on a table — wraps the native ``describe_table_index_stats`` op.
+    """The statistics of a named index on the table's main branch.
 
-    A ``branch`` in the body is refused, for the same reason as the listing beside it: an index of the
-    same name can exist on both refs with different coverage, so answering from main is a plausible
-    wrong number rather than a visible failure."""
+    A `branch` is refused with 406, and a body naming another index than the path with 400.
+    """
     segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
     index_name = _index_named(index_name, body.index_name if body else None)
     branch = body.branch if body else None
     req = DescribeTableIndexStatsRequest(id=segments, index_name=index_name, branch=branch, version=body.version if body else None)
     reads.refuse_a_branch_this_door_cannot_honour(branch, door="describe_table_index_stats")
-    stats = table.read_natively("describe_table_index_stats", req)
-    return stats
+    return cast("DescribeTableIndexStatsResponse", table.read_natively("describe_table_index_stats", req))  # typed by the method's name
 
 
 @spec_router.post("/{id}/index/{index_name}/drop", response_model_exclude_none=True)
@@ -119,7 +118,6 @@ async def drop_table_index(
     id: str,
     index_name: str,
     table: DoorTableDep,
-    settings: SettingsDep,
     so: StorageOptionsDep,
     token: CurrentToken,
     emitter: LineageEmitterDep,
@@ -127,21 +125,14 @@ async def drop_table_index(
     body: DropTableIndexRequest | None = None,
     branch: Annotated[
         str | None,
-        Query(
-            description="REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref."
-        ),
+        Query(description="Refused with 406: an index is dropped on the main branch only."),
     ] = None,
 ) -> DropTableIndexResponse:
-    """Drop a named index from a table — the spec's ``drop_table_index``; emits a DROP_INDEX lineage event at the new
-    version.
+    """Drop a named index from the table's main branch, which commits a new version.
 
-    The spec gives this door a ``branch`` in the query and in the body (`DropTableIndexRequest.branch`: "Branch to
-    target. When not specified, the main branch is used"), and either is refused: the drop runs on main, so honouring
-    the name would answer 200 having dropped main's index for a request that named another ref's.
-
-    Refused BEFORE the drop, because the whole point is that the drop would otherwise succeed against the wrong
-    object. The drop is Lance's own on the handle opened at the door's location, committed with the door's stamp
-    ([[LH-497]], `tables.writes.drop_index`), with the `dir` backend's own refusals of a system index and a missing one.
+    A `branch` in the query or the body is refused with 406 and nothing is dropped. A body naming another index than
+    the path is refused with 400. A system index is refused with 406, and one the table does not hold with 404 (code
+    6).
     """
     segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
     index_name = _index_named(index_name, body.index_name if body else None)
@@ -158,7 +149,6 @@ async def drop_table_index(
         operation=DROP_INDEX,
         uuids=uuids,
         pin_version=await run_in_threadpool(partial(versions.committed_version, table, so, response.transaction_id, branch=None)),
-        # Main only: this door refuses a branch before the build.
         branch=None,
     )
     return response

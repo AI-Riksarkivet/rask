@@ -1,12 +1,7 @@
-"""Every direct tuple naming one subject, and how a door ending a subject revokes them without stranding a project.
+"""Finds and revokes every direct grant to one principal or role.
 
-OpenFGA's Read takes a user only beside an object type ("the object type field is required", v1.18.3), so a reader of
-everything granted to a subject asks each type the model lets hold it directly: a principal (``user:<key>``) where a
-relation names ``[user]``, a userset (``role:<id>#assignee``) where one names ``[role#assignee]``. The offboarding door
-ends a principal this way ([[LH-233]]), and the role delete door a role ([[LH-557]]).
-
-Ending a subject never leaves a project whose ``admin`` reaches nobody: not by revoking its own ``admin``, and not by
-emptying any role of a chain the project's ``admin`` reaches its people through ([[LH-597]]).
+Nothing here may leave a project with no administrator, whether the subject is one itself or is part of a chain of roles
+through which the project reaches its administrators.
 """
 
 from functools import lru_cache
@@ -23,7 +18,6 @@ if TYPE_CHECKING:
 
 
 def _holds_directly(type_definition: dict[str, object], user_type: str, relation: str | None) -> bool:
-    """Whether some relation of ``type_definition`` names ``user_type`` (as ``user_type#relation``) as a direct subject."""
     metadata = type_definition.get("metadata") or {}
     relations = (metadata.get("relations") if isinstance(metadata, dict) else None) or {}
     return any(
@@ -35,13 +29,13 @@ def _holds_directly(type_definition: dict[str, object], user_type: str, relation
 
 @lru_cache
 def types_holding(user_type: str, relation: str | None) -> tuple[str, ...]:
-    """The types with a relation holding a ``user_type`` subject directly (``user_type#relation`` when ``relation`` is
-    given), never through a wildcard alone."""
+    """The object types that can be granted directly to `user_type`, or to `user_type#relation`. Wildcards do not count."""
     return tuple(sorted(td["type"] for td in fga_model.load_model()["type_definitions"] if _holds_directly(td, user_type, relation)))
 
 
 async def tuples_naming(client: OpenFgaClient, user: str) -> list[fga_writes.ClientTuple]:
-    """Every direct tuple naming ``user`` (``user:<key>`` or ``<type>:<id>#<relation>``), page by page."""
+    """Every direct tuple that names `user`, written `user:<key>` or `<type>:<id>#<relation>`."""
+    # OpenFGA reads a user's tuples only within one object type.
     subject, _, relation = user.partition("#")
     found: list[fga_writes.ClientTuple] = []
     for fga_type in types_holding(subject.split(":", 1)[0], relation or None):
@@ -56,13 +50,17 @@ def _decides_who_administers(t: fga_writes.ClientTuple) -> bool:
 async def refuse_stranding(
     client: OpenFgaClient, user: str, naming: list[fga_writes.ClientTuple], *, who: str, permit: project_admins.Permit | None = None
 ) -> None:
-    """Refuse (409, code 14) ending ``user`` while that would leave a project whose ``admin`` reaches nobody, judged on
-    every chain of roles ``user`` stands in (:meth:`project_admins.Administration.survives`). ``naming`` is
-    :func:`tuples_naming`'s answer for ``user``. ``permit`` is asked first, with the projects ``user`` administers or
-    passes their ``admin`` on in.
+    """Refuse to end `user` where a project would be left with no administrator.
+
+    Args:
+        client: The OpenFGA client.
+        user: The subject that is ending.
+        naming: What `tuples_naming` answered for `user`.
+        who: How the message names the subject.
+        permit: Called first, with the projects `user` helps to administer. It raises to refuse the caller.
 
     Raises:
-        ConcurrentModificationError: Ending ``user`` would strand a project; nothing was revoked.
+        ConcurrentModificationError: A project would have no administrator. Nothing was revoked.
     """
     deciding = [t for t in naming if _decides_who_administers(t)]
     scope = await project_admins.administrations(client, deciding)
@@ -82,9 +80,11 @@ async def revoke_naming(
     origin: fga_writes.TupleOrigin,
     permit: project_admins.Permit | None = None,
 ) -> list[fga_writes.ClientTuple]:
-    """Revoke every tuple in ``naming``; the tuples removed. A project ``admin`` and a role assignment go through the
-    store-arbitrated removal every door changing who administers a project takes (:func:`project_admins.withdraw`),
-    which asks ``permit`` on the read it judges."""
+    """Revoke every tuple in `naming`, and return those removed.
+
+    Project admins and role assignments go through `project_admins.withdraw`, which also holds against a concurrent
+    change of a project's administrators, and which calls `permit`.
+    """
     arbitrated = [fga_writes.ClientTuple(user=user, relation=t.relation, object=t.object) for t in naming if _decides_who_administers(t)]
     rest = [fga_writes.ClientTuple(user=t.user, relation=t.relation, object=t.object) for t in naming if not _decides_who_administers(t)]
     removed = await project_admins.withdraw(client, arbitrated, actor=actor, origin=origin, permit=permit)

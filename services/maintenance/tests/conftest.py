@@ -60,14 +60,11 @@ def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestCli
 def maintain_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database, catalog_database: PostgresDatabase
 ) -> Callable[..., DatasetResult]:
-    """One dataset's pass through the table pass's real per-dataset path (`table_pass.maintain_dataset`), outside a task.
+    """Runs one dataset's pass, `table_pass.maintain_dataset`, outside a task.
 
-    ``plan`` stands in for what the policy registry resolves to, and ``table_id`` for the table the catalog's
-    ``__manifest`` names the dataset as: maintenance acts on no dataset it cannot name that way ([[LH-520]]). The table
-    carries a uuid as every catalog door gives one: its row in the catalog's database records it (the door's own, where a
-    door made the table), and each namespace above it has its
-    own in its ``__manifest`` row, since maintenance refuses a table whose policy owners it cannot identify ([[LH-523]]).
-    A named dataset's due row and cadence stamp land in the catalog's database, as a pass writes them.
+    `plan` stands in for the plan the table's policy gives, and `table_id` is the table the dataset is maintained as.
+    Maintenance leaves alone a table with no name or uuid, or in a namespace with none, so each gets one here. A table that
+    a catalog door made keeps its own.
     """
 
     def _maintain(uri: str, settings: MaintenanceSettings, *, plan: DatasetPlan | None = None, table_id: str = "db$t") -> DatasetResult:
@@ -82,7 +79,7 @@ def maintain_one(
         ids = TableIds(by_location={normalise(uri): table_id}, namespace_uuids=namespaces)
         readings = table_pass.PassReadings(
             table_ids=ids,
-            context=PlanContext(policies=[], now=now, older_than=timedelta(days=settings.older_than_days)),
+            context=PlanContext(policy=None, now=now, older_than=timedelta(days=settings.older_than_days)),
             table=table_id,
             owners=policy_owners(ids, table_id, database=maintenance_database),
             database=maintenance_database,

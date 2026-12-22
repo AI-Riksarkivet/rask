@@ -33,8 +33,9 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: LakehouseWarehouse declares a warehouse of a declared project
-          in the lakehouse's catalog, marked as managed by git.
+        description: |-
+          LakehouseWarehouse declares a warehouse of a project in the lakehouse's catalog. While the resource exists, the
+          catalog refuses a change to what it declares from anyone but the operator.
         properties:
           apiVersion:
             description: |-
@@ -54,31 +55,30 @@ spec:
           metadata:
             type: object
           spec:
-            description: LakehouseWarehouseSpec is what git declares of a warehouse.
+            description: LakehouseWarehouseSpec is the desired state of a warehouse.
             properties:
               active:
                 default: true
-                description: 'Active is whether the warehouse serves: a deactivated
-                  warehouse refuses every operation beneath it.'
+                description: Active is whether the warehouse serves. Under a deactivated
+                  one the catalog refuses every operation but a revoke.
                 type: boolean
               adopt:
                 description: |-
-                  Adopt takes a warehouse that already stands in the catalog, in this resource's project, and git does not
-                  declare. Without it such a warehouse is a conflict, and nothing about it changes; a warehouse of another project
-                  is refused whatever Adopt says.
+                  Adopt takes over a warehouse that already exists in this resource's project. Without it such a warehouse is a
+                  conflict, and nothing about it changes. A warehouse of another project is always refused.
                 type: boolean
               bucket:
                 description: |-
-                  Bucket is the object-store bucket that holds the warehouse's tables. A bucket backs one warehouse; one another
-                  warehouse holds is refused by the catalog. It is fixed once the resource exists, since a warehouse keeps its bucket.
+                  Bucket is the object-store bucket that holds the warehouse's tables, fixed once the resource exists. The catalog
+                  refuses a bucket another warehouse holds.
                 minLength: 1
                 type: string
                 x-kubernetes-validations:
                 - message: bucket is fixed after creation
                   rule: self == oldSelf
               deleteProfile:
-                description: DeleteProfile is what a drop under the warehouse does.
-                  Absent, a drop takes the estate's own grace period.
+                description: DeleteProfile is what dropping a table under the warehouse
+                  does. Absent, the catalog's default profile applies.
                 properties:
                   graceDays:
                     description: GraceDays is how many days a soft drop stays recoverable.
@@ -103,17 +103,17 @@ spec:
               deletionPolicy:
                 default: Retain
                 description: |-
-                  DeletionPolicy is what deleting the resource does to the warehouse: Retain keeps it, its tables and its bucket and
-                  releases it to its doors; Delete asks the catalog to delete it, which a protected or non-empty warehouse refuses,
-                  and never empties its bucket.
+                  DeletionPolicy is what deleting the resource does to the warehouse: Retain keeps it, its tables and its bucket,
+                  editable through the catalog's API; Delete asks the catalog to delete it, which it refuses for a protected or
+                  non-empty warehouse, and keeps the bucket.
                 enum:
                 - Retain
                 - Delete
                 type: string
               id:
                 description: |-
-                  ID is the warehouse's id in the catalog, the first segment of every name beneath it. It is fixed once the resource
-                  exists. Its form is the catalog's to judge, and a refusal is shown on the resource with the catalog's reason.
+                  ID is the warehouse's id in the catalog, the first segment of every name beneath it, fixed once the resource
+                  exists. Where the catalog refuses the id, the Ready condition carries its reason.
                 minLength: 1
                 type: string
                 x-kubernetes-validations:
@@ -121,9 +121,9 @@ spec:
                   rule: self == oldSelf
               projectRef:
                 description: |-
-                  ProjectRef names the LakehouseProject, in this resource's namespace, whose project holds the warehouse. While
-                  that resource is missing or not Ready the warehouse waits, and it is not deleted while this resource names it. It
-                  is fixed once the resource exists, so an edit cannot move the declaration to another project.
+                  ProjectRef names the LakehouseProject, in this resource's namespace, whose project holds the warehouse. The
+                  warehouse waits while that resource is missing or not Ready, and that resource's deletion waits for this one's.
+                  Fixed once the resource exists.
                 properties:
                   name:
                     description: Name is the LakehouseProject resource's name.
@@ -144,14 +144,14 @@ spec:
             - projectRef
             type: object
           status:
-            description: DeclarationStatus holds only what the catalog's doors answered
-              about the object a resource declares.
+            description: DeclarationStatus is what the catalog last answered about
+              the declared object.
             properties:
               conditions:
                 description: |-
                   Conditions are keyed by type: `Ready` says whether the catalog holds the object as declared, `Conflict` why the
-                  resource changes nothing, `Drifted` the last difference found behind the declaration and corrected, and, on a
-                  resource that names a project, `Waiting` while that project's resource is missing or not Ready.
+                  resource changes nothing, `Drifted` the last difference the operator found and corrected, and `Waiting` that
+                  something the resource names is missing or not Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

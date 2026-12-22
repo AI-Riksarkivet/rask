@@ -1,12 +1,4 @@
-"""A resolver whose every name holds an object with a uuid derived from the name, for a test that drives an authorization
-seam of the catalog directly rather than through a request.
-
-Through a request the catalog resolves each name once (``catalog.api.dependencies.Resolver``) through the namespace
-connection it routes to. A test whose claim is about which relation is asked, not about the resolution, passes this
-one: ``uuid_of`` names the uuid it answers, so an assertion can say which object a check reached, and ``absent`` names
-the names that hold no object. A test driving a door through a request passes ``tables`` as well: the door acts on the
-location its table's resolution read ([[LH-530]]), so that resolution is the one the test's own backend describes.
-"""
+"""A resolver that finds an object for every name without reading a store, for tests of which right a call checks."""
 
 import uuid
 from collections.abc import Callable
@@ -17,22 +9,29 @@ from fastapi import Request
 from lance_namespace import LanceNamespace
 
 from catalog.api.dependencies import Resolver
-from catalog.core.config import Settings
+from catalog.core.config import Settings, get_settings
 from catalog.services.table_claims import ResolvedTable
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records.trash import TrashRecord
 
 
 def uuid_of(kind: str, segments: list[str]) -> str:
-    """The uuid :class:`NamedResolver` answers for ``kind`` ``segments``."""
+    """The uuid `NamedResolver` answers for this name. The same name always gets the same one."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{kind}:{'$'.join(segments)}"))
 
 
 class NamedResolver(Resolver):
-    """Every name but ``absent`` holds an object, ``<kind>:<uuid_of(kind, segments)>``, and the trash holds one record
-    for each name in ``in_trash``, under the same uuid; no store is read. Every public method is answered here, so
-    nothing inherited reads the request or settings a real resolver is built with. A door driven through a request
-    passes ``request``, whose app holds the catalog's database a create's cascade check reads."""
+    """Every name stands for the object `<kind>:<uuid_of(kind, segments)>`.
+
+    It overrides every public method of `Resolver` a tested call reaches, since most tests have no request to read.
+
+    Args:
+        absent: Names that hold nothing.
+        in_trash: Names with one dropped object in the trash, under the same uuid.
+        tables: What a table's name resolves to. A test that calls a door over HTTP passes it, because the door then
+            works on the location it is given.
+        request: The request of such a test. Creating something reads the catalog's database from its app.
+    """
 
     def __init__(
         self,
@@ -46,6 +45,22 @@ class NamedResolver(Resolver):
         self._in_trash = in_trash
         self._table_answer = tables
         self._admitted_trash: dict[tuple[str, tuple[str, ...]], list[TrashRecord]] = {}
+
+    @property
+    @override
+    def settings(self) -> Settings:
+        return get_settings()
+
+    @property
+    @override
+    def wanted_uuid(self) -> str | None:
+        return None
+
+    @override
+    async def role_project(self, role_id: str) -> str | None:
+        """No role has a row, as no name has a store behind it."""
+        del role_id
+        return None
 
     @override
     async def require_active_warehouse(self, warehouse_id: str) -> None:
@@ -68,6 +83,10 @@ class NamedResolver(Resolver):
     @override
     async def namespace_properties(self, segments: list[str], *, ns: LanceNamespace | None = None) -> dict[str, str] | None:
         return None if tuple(segments) in self._absent else {UUID_PROPERTY: uuid_of("namespace", segments)}
+
+    @override
+    def hide_namespace(self, segments: list[str]) -> None:
+        self._absent |= {tuple(segments)}
 
     @override
     async def object(self, kind: str, segments: list[str]) -> str | None:
@@ -93,6 +112,5 @@ class NamedResolver(Resolver):
 
 
 def door_resolver(settings: Settings) -> Resolver:
-    """The catalog's own resolver for a request no router resolved a name for, for a test that calls a door directly:
-    the door reads each name once, through the connection it hands the resolver."""
+    """The catalog's own resolver, for a test that calls a door's function without a request."""
     return Resolver(Request({"type": "http"}), settings)

@@ -1,9 +1,7 @@
-"""`scripts/alert_rules_drill.py` against a datasource that can plan no rule, and one that can plan one.
+"""`scripts/alert_rules_drill.py` asks the metrics store to run every alert rule.
 
-A rule whose metric has no series in the store is inconclusive, not refused (the drill's own docstring has the
-measurement). A run in which every rule is inconclusive has proved nothing about the engine, so it fails, and still names
-each rule it could not judge. The datasource is a loopback HTTP server answering the PromQL query endpoint the way
-GreptimeDB answers a plan over a metric it has never seen; the script runs as `make alert-rules-drill` runs it.
+A rule about a metric the store has never seen cannot be judged, which is not a failure. When that is true of every rule,
+the run has shown nothing and must fail.
 """
 
 import json
@@ -23,7 +21,7 @@ _EVALUATED = json.dumps({"status": "success", "data": {"resultType": "vector", "
 
 
 class _Store(ThreadingHTTPServer):
-    """Answers the first ``evaluable`` queries as evaluated and every later one as a plan over an absent metric."""
+    """Evaluates the first `evaluable` queries, and answers the rest as GreptimeDB does for a metric it has never seen."""
 
     evaluable = 0
     answered = 0

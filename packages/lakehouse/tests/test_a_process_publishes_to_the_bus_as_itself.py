@@ -1,13 +1,7 @@
 """A process publishes to the bus as itself: one connection as its own bus user, and each event once under its own id.
 
-[[XC-199]] (#787). The seam is `lakehouse.events.bus`: every publish site hands it an envelope, and it is the only lakehouse
-module that publishes one. What a real broker does with it is the nats-auth lane's to show
-(`tests/e2e-py/test_nats_admits_each_client_only_to_its_own_subjects.py`): a service connected as its own user under the
-permission table, its event kept once under its id as the structured envelope, an id another message holds, a bus that
-goes away and comes back, a session the bus ends and one asked for again in time. Here are the rules no broker is
-needed for, or that one cannot be made to show: the sizes an envelope is held to, how a stored copy is compared, what a
-publish is timed and counted as, what a connect presents, and what the loop keeping the connection does with each way
-an attempt can fail and a session can end. The broker's client is a double carrying nats-py's own signatures.
+The broker's client is a double with nats-py's signatures, so nothing here shows what a real broker accepts; the
+`nats-auth` lane does that.
 """
 
 import asyncio
@@ -27,7 +21,7 @@ import pytest_asyncio
 from nats.aio.client import Client
 from nats.errors import FlushTimeoutError, NoServersError
 from nats.js import JetStreamContext
-from nats.js.api import PubAck, RawStreamMsg
+from nats.js.api import PubAck, RawStreamMsg, StreamConfig, StreamInfo, StreamState
 from nats.js.errors import NoStreamResponseError, NotFoundError
 from opentelemetry import context, trace
 from opentelemetry.sdk.metrics import MeterProvider
@@ -52,7 +46,7 @@ type Points = Callable[[str], list[tuple[dict[str, object], int]]]
 
 
 def _client(*, stored_as: int = 7) -> MagicMock:
-    """A connected client as nats-py's own class specifies it, whose stream stores each publish at ``stored_as``."""
+    """A connected client as nats-py's own class specifies it, whose stream stores each publish at `stored_as`."""
     client = create_autospec(Client, instance=True)
     client.is_connected = True
     client.is_reconnecting = False
@@ -73,15 +67,14 @@ class _Opened:
 
 
 class _Broker:
-    """Stands where the seam opens a connection: answers each open with the next outcome a test queued, a client or the
-    failure to raise, and keeps how each was asked for."""
+    """Answers each connection the seam opens with the next outcome a test queued: a client, or the failure to raise."""
 
     def __init__(self) -> None:
         self._outcomes: list[MagicMock | Exception] = []
         self.opened: list[_Opened] = []
 
     def will(self, *outcomes: MagicMock | Exception) -> None:
-        """Answer the next opens with ``outcomes``, in order."""
+        """Answer the next opens with `outcomes`, in order."""
         self._outcomes.extend(outcomes)
 
     async def open(self, settings: bus.BusSettings, session: Any, *, said: set[str], threads: ThreadSet) -> Client:
@@ -103,7 +96,7 @@ async def _until(holds: Callable[[], bool], *, within: float = 5.0) -> None:
 
 @pytest.fixture
 def as_catalog(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """This process is the bus user `catalog`, as the chart names it to a pod; the file its pod's token for the bus is on."""
+    """This process is the bus user `catalog`; yields the file its token for the bus is read from."""
     token = tmp_path / "bus-token"
     token.write_text("the-pods-token\n")
     monkeypatch.setenv("RASK_BUS_URL", "nats://bus.test:4222")
@@ -170,8 +163,7 @@ def _envelope(**data: Any) -> CloudEvent:
 
 
 def _envelope_of(size: int) -> CloudEvent:
-    """An envelope that goes out as exactly ``size`` bytes when it is published in the trace :data:`TRACEPARENT` names:
-    the publish adds a ``traceparent`` of that length, whichever span it runs as."""
+    """An envelope of exactly `size` bytes once a publish has added a `traceparent`, which is of one length whatever the span."""
     empty = len(json.dumps(_envelope(blob="").as_wire() | {"traceparent": TRACEPARENT}).encode())
     return _envelope(blob="x" * (size - empty))
 
@@ -203,9 +195,7 @@ async def test_an_envelope_is_held_to_the_claim_check_sizes(
     warned: list[str],
     refused: list[tuple[dict[str, object], int]],
 ) -> None:
-    """Up to the soft cap an envelope goes out and nothing is said; past it, it goes out and is logged; past the hard
-    cap nothing reaches the bus, so no publish span and no acknowledgement exists for it, and the counter is the
-    refusal's only trace."""
+    """Past the soft cap an envelope goes out and is logged; past the hard cap it is not sent, and a counter says so."""
     session, client = connected
 
     with caplog.at_level(logging.WARNING, logger=bus.__name__), contextlib.suppress(ValueError), continuing(TRACEPARENT):
@@ -216,9 +206,8 @@ async def test_an_envelope_is_held_to_the_claim_check_sizes(
 
 @pytest.mark.asyncio
 async def test_a_publish_inside_a_span_carries_its_trace_context_in_the_envelope(connected: tuple[bus.Bus, MagicMock]) -> None:
-    """The envelope goes out whole, with ``traceparent`` and ``tracestate`` beside its own attributes, as CloudEvents'
-    distributed tracing extension names them, and nothing else: the trace and its state the publish ran in, as the
-    publish's own span (a child of the caller's, under an SDK provider) or the caller's (under the API's no-op one)."""
+    """CloudEvents' tracing extension names the two attributes added. The span id is not compared: it is the publish's own
+    under an SDK tracer provider and the caller's under the no-op one."""
     session, client = connected
     envelope = _envelope(run="r1")
     span = SpanContext(
@@ -258,7 +247,7 @@ async def test_a_bus_that_does_not_acknowledge_a_publish_in_time_raises_a_timeou
 
 @pytest.mark.asyncio
 async def test_a_publish_the_bus_refuses_is_not_delivered_and_keeps_its_cause(connected: tuple[bus.Bus, MagicMock]) -> None:
-    """No stream captures the topic: the bus's own refusal, told as the seam's one error with nats-py's chained."""
+    """nats-py raises this when no stream captures the topic."""
     session, client = connected
     client.jetstream.return_value.publish.side_effect = NoStreamResponseError()
 
@@ -281,9 +270,8 @@ async def test_a_publish_the_bus_refuses_is_not_delivered_and_keeps_its_cause(co
 async def test_a_duplicate_acknowledgement_is_believed_only_for_a_stored_copy_of_the_event_as_it_was_signed(
     connected: tuple[bus.Bus, MagicMock], stored: RawStreamMsg | Exception
 ) -> None:
-    """The stored message is read back at the sequence the acknowledgement names, and the event counts as delivered only
-    when that message carries it in the same spelling: a signature over ``1`` does not verify over ``1.0``, which two
-    parsed documents would call equal. Anything else stored there, or nothing, leaves the event staged."""
+    """The message at the acknowledged sequence is compared as written, because a signature over `1` does not verify over
+    `1.0`, which two parsed documents would call equal."""
     session, client = connected
     stream = client.jetstream.return_value
     stream.publish.return_value = PubAck(stream="LINEAGE", seq=41, duplicate=True)
@@ -304,8 +292,6 @@ async def test_a_duplicate_acknowledgement_is_believed_only_for_a_stored_copy_of
 async def test_each_publish_is_timed_under_its_topic_and_how_it_ended(
     connected: tuple[bus.Bus, MagicMock], measured: Points, refusal: Exception | None, ended: dict[str, str]
 ) -> None:
-    """One sample per publish, under OpenTelemetry's messaging attributes: its count is the traffic and its
-    ``error.type`` the publishes the bus did not take."""
     session, client = connected
     client.jetstream.return_value.publish.side_effect = refusal
 
@@ -317,13 +303,41 @@ async def test_each_publish_is_timed_under_its_topic_and_how_it_ended(
     ]
 
 
+@pytest.mark.parametrize(
+    ("after", "gap"),
+    [
+        pytest.param(7105, False, id="a-reader-at-its-end-missed-nothing"),
+        pytest.param(7100, True, id="a-reader-before-it-missed-what-was-removed"),
+        pytest.param(9000, True, id="a-place-past-its-end-is-another-streams"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_stream_emptied_by_its_age_limit_answers_a_reader_by_the_sequences_it_reached(
+    connected: tuple[bus.Bus, MagicMock], monkeypatch: pytest.MonkeyPatch, after: int, gap: bool
+) -> None:
+    """The stream keeps its sequence numbers when it removes its messages, so a follower that had read them all lost nothing."""
+    session, client = connected
+    stream = client.jetstream.return_value
+    stream.get_last_msg.side_effect = NotFoundError(code=404, err_code=10037, description="no message found")
+    state = StreamState(messages=0, bytes=0, first_seq=7106, last_seq=7105, consumer_count=0)
+    stream.stream_info.return_value = StreamInfo(config=StreamConfig(name="LINEAGE"), state=state)
+
+    async def nothing_stored(*_args: object, **_kwargs: object) -> list[Delivery]:
+        return []
+
+    monkeypatch.setattr(bus, "_stored_from", nothing_stored)
+
+    page = await session.read("LINEAGE", TOPIC, after=after, limit=5)
+
+    assert (page.gap, page.end, page.messages) == (gap, 7105, [])
+
+
 @pytest.mark.asyncio
 async def test_a_follow_whose_reads_the_bus_refuses_counts_each_on_series_it_created_at_zero(
     connected: tuple[bus.Bus, MagicMock], measured: Points, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A follow reads a stream the chart declares and creates none, so one the bus does not hold shows only as reads it
-    refuses. Each is counted under the followed subject, beside its delivery series, all of them created at 0 when the
-    follow starts: an alert reads a counter's increase."""
+    """A follow creates no stream, so a missing one shows only as refused reads. An alert reads a counter's increase, so each
+    series must exist at 0 before the first of them."""
     session, client = connected
     client.is_closed = False
     asked, answered = asyncio.Event(), asyncio.Event()
@@ -373,10 +387,8 @@ async def test_a_connection_that_cannot_be_opened_is_tried_again_and_each_fault_
     failure: Exception,
     logged: list[str],
 ) -> None:
-    """Whatever kept an attempt from a connection, the next attempt is the only way to one: a bus that takes none, and a
-    fault raised outside nats-py's own errors, each leave the process running and unconnected. What the bus says on
-    every attempt of one outage is logged once, and so are the attempts' closed clients and the outage; the session's
-    own closing of its connection, at the end, is not told as a disconnection."""
+    """Two attempts fail and the third connects: the process stays up, each thing said on every attempt is logged once, and
+    the session's own close at the end is not logged as a disconnection."""
     del as_catalog
     outcomes: list[Exception | None] = [failure, failure, None]
     clients: list[MagicMock] = []
@@ -416,9 +428,7 @@ async def test_a_connection_that_cannot_be_opened_is_tried_again_and_each_fault_
 async def test_each_connect_presents_the_token_the_pod_holds_then_and_nothing_else(
     monkeypatch: pytest.MonkeyPatch, as_catalog: Path, caplog: pytest.LogCaptureFixture, not_there_yet: Callable[[Path], object]
 ) -> None:
-    """The pod's token is all a connect presents, under the user's name and its own inbox, read as nats-py builds each
-    connect: a pod whose token is not there yet is not connected and is tried again, and the token the kubelet has
-    written by then is the one presented."""
+    """A pod whose token is not written yet is tried again, and presents the one the kubelet has written by then."""
     not_there_yet(as_catalog)
     presented: list[dict[str, Any]] = []
 
@@ -449,9 +459,8 @@ async def test_each_connect_presents_the_token_the_pod_holds_then_and_nothing_el
 async def test_a_bus_dialled_over_tls_is_sent_nothing_until_it_has_proved_itself(
     monkeypatch: pytest.MonkeyPatch, as_catalog: Path, own_threads: ThreadSet
 ) -> None:
-    """A server at a `tls://` address that greets in plaintext, asks for no encryption and keeps the socket open, as
-    one standing in the path would: nats-py's own client opens with its TLS handshake, so the pod's token never leaves
-    the process, and the opening is given up within its bound for the loop to try again."""
+    """The server greets in plaintext at a `tls://` address and keeps the socket open, as one standing in the path would: the
+    pod's token never leaves the process, and the attempt is given up."""
     monkeypatch.setattr(bus, "_OPEN_WITHIN_SECONDS", 1.0)
     monkeypatch.setattr(bus, "_CLOSE_SECONDS", 0.5)
     received = bytearray()
@@ -492,7 +501,6 @@ async def test_a_bus_dialled_over_tls_is_sent_nothing_until_it_has_proved_itself
         server.close()
 
     assert (opened, b"the-pods-token" in received, b"auth_token" in received) == (None, False, False)
-    # The trust store is read from disk, so it is built on a thread and never holds the event loop.
     assert trusted_on and threading.get_ident() not in trusted_on, "the bus's trust store was read on the event loop"
 
 
@@ -500,9 +508,7 @@ async def test_a_bus_dialled_over_tls_is_sent_nothing_until_it_has_proved_itself
 async def test_a_publish_and_a_readiness_read_wait_for_a_session_being_asked_for_again(
     monkeypatch: pytest.MonkeyPatch, broker: _Broker, as_catalog: Path
 ) -> None:
-    """A session is asked for again before its time is up, on the client that holds it, and that client is back in a
-    round trip: a publish that meets it is sent once it is up and not left to its relay, and a readiness read that
-    meets it answers for the connection that came back, not for the moment between the two."""
+    """The client reconnects to renew its session, which takes one round trip; neither call that meets it may fail."""
     del as_catalog
     monkeypatch.setenv("RASK_BUS_SESSION_SECONDS", "20")
     monkeypatch.setattr(bus, "_RENEW_MARGIN_SECONDS", (19.9, 19.9))
@@ -532,8 +538,6 @@ async def test_a_publish_and_a_readiness_read_wait_for_a_session_being_asked_for
 
 @pytest.mark.asyncio
 async def test_a_readiness_read_taken_as_the_process_boots_waits_for_its_first_connection(broker: _Broker, as_catalog: Path) -> None:
-    """A service's watch reads the bus the moment its session starts, before the first connect has returned: that is
-    the connection coming up, not the bus being away, so the read answers once it is held."""
     del as_catalog
     broker.will(_client())
 
@@ -546,7 +550,6 @@ async def test_a_readiness_read_taken_as_the_process_boots_waits_for_its_first_c
 
 @pytest.mark.asyncio
 async def test_a_process_whose_connection_is_not_up_says_so_and_publishes_nothing(broker: _Broker, as_catalog: Path) -> None:
-    """The verdict a readiness report shows for the bus, and what a publish is answered, while no server takes the connection."""
     del as_catalog
     broker.will(*[NoServersError() for _ in range(10_000)])
 
@@ -572,9 +575,7 @@ async def test_a_process_whose_connection_is_not_up_says_so_and_publishes_nothin
 async def test_a_session_that_ends_closes_its_connection_within_a_bound_and_opens_no_other(
     broker: _Broker, as_catalog: Path, up: bool, flushed: Exception | None, flushes: list[Any]
 ) -> None:
-    """The bus is given a bounded time to take what was sent on a connection that is up, and the connection is closed
-    whether or not it answered; nats-py then calls the closed callback, which must not be read as the bus ending the
-    session."""
+    """On close nats-py calls the closed callback, which must not be read as the bus ending the session."""
     del as_catalog
     client = _client()
     broker.will(client)
@@ -596,8 +597,6 @@ async def test_a_session_that_ends_closes_its_connection_within_a_bound_and_open
 @pytest.mark.parametrize("lands", [pytest.param("as-its-loop-ends", id="as-its-loop-ends"), pytest.param("as-it-flushes", id="as-it-flushes")])
 @pytest.mark.asyncio
 async def test_a_session_cancelled_as_it_ends_still_closes_its_connection(broker: _Broker, as_catalog: Path, lands: str) -> None:
-    """A cancellation that lands while the session ends is its task's to end on, and the connection is closed first all
-    the same: while the session waits for its loop to end, and while it waits for the bus to take what was sent."""
     del as_catalog
     client = _client()
     broker.will(client)
@@ -631,8 +630,7 @@ async def test_a_session_cancelled_as_it_ends_still_closes_its_connection(broker
 async def test_a_session_that_ends_leaves_a_connection_whose_socket_is_never_let_go(
     monkeypatch: pytest.MonkeyPatch, broker: _Broker, as_catalog: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """nats-py closes by waiting for the socket's buffer to empty, which a peer that died without closing never lets
-    it: the session ends inside its bound all the same, and says what it left."""
+    """nats-py closes by waiting for the socket's buffer to empty, which never happens when the peer died without closing."""
     del as_catalog
     monkeypatch.setattr(bus, "_CLOSE_SECONDS", 0.05)
     client = _client()
@@ -655,9 +653,8 @@ async def test_a_session_that_ends_leaves_a_connection_whose_socket_is_never_let
 async def test_a_session_that_ends_while_it_connects_ends_whatever_releasing_the_connection_raises(
     monkeypatch: pytest.MonkeyPatch, as_catalog: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A connect cancelled part-way releases its socket, and a release that raises must not stand in for the
-    cancellation: the loop would take it for one more failed attempt and never end, and the session with it. The failed
-    release leaves a DEBUG record with its traceback."""
+    """An error raised while releasing the socket must not replace the cancellation: the loop would take it for one more failed
+    attempt and never end."""
     del as_catalog
     client = create_autospec(Client, instance=True)
     connecting = asyncio.Event()
@@ -700,9 +697,7 @@ async def test_a_process_the_chart_names_no_bus_holds_no_session(monkeypatch: py
     ],
 )
 def test_a_bus_named_without_who_connects_to_it_is_refused_at_start(monkeypatch: pytest.MonkeyPatch, user: str, token_file: str, names: str) -> None:
-    """A half-configured bus must not read as a process that simply publishes nowhere: a bus with no user, with a user
-    whose name cannot be a subject token, or with no token to present there is refused when the settings are read, not
-    in the loop that connects."""
+    """A half-configured bus must not read as a process that publishes nowhere, so the settings themselves refuse it."""
     monkeypatch.setenv("RASK_BUS_URL", "nats://bus.test:4222")
     monkeypatch.setenv("RASK_BUS_USER", user)
     monkeypatch.setenv("RASK_BUS_TOKEN_FILE", token_file)

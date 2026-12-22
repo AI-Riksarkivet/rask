@@ -1,69 +1,14 @@
-"""OIDC ID-token verification wired directly on **PyJWT** (no python-jose / wrapper lib).
+"""OIDC token verification: PyJWT checks the token, and this module fetches and holds each issuer's signing keys.
 
-The cryptography is PyJWT's, not ours: ``PyJWKSet`` builds the provider's keys and ``jwt.decode`` does the signature /
-issuer / audience / expiry math. What we add is the thin OIDC plumbing PyJWT does not: fetch, with httpx, the provider's
-``.well-known/openid-configuration`` for the issuer + JWKS URI and then the key set (this module holds the signing keys
-it parsed, never a client: see the rules below), and enforce a *local* signing-algorithm allowlist before handing the
-token to ``jwt.decode`` (below). Provider-agnostic — works with Keycloak, Dex, Okta, Auth0, Entra, or Google by setting the
-issuer + audience. No JWT cryptography is written here.
+A `kid` is the caller's unverified text, and a stalled issuer holds a worker thread for the whole of a fetch, so what a
+request may fetch is limited. Keep these rules:
 
-Security posture:
+- A held `_Provider` is immutable and holds no HTTP client, so reading it fetches nothing.
+- A fetch replaces what is held only when it brought a signing key; a failed one leaves the last good keys verifying.
+- A request fetches only while nothing is held, or for a `kid` the held keys lack, and then at most once per
+  `UNKNOWN_KID_REFRESH_INTERVAL_SECONDS` per issuer. Every other fetch is `OIDCVerifier.refresh`, in the background.
 
-* **Local algorithm allowlist.** We never trust the provider's advertised
-  ``id_token_signing_alg_values_supported`` blindly. We intersect it with a
-  configured allowlist of asymmetric algorithms and pass only that safe set to
-  ``jwt.decode``. ``none`` and the symmetric ``HS*`` family are rejected to defeat
-  alg-confusion (an attacker signing ``HS256`` with the public key as the secret).
-* **Clock-skew leeway.** A small, configurable ``leeway`` absorbs clock drift
-  between us and the IdP while we still *require* ``exp`` / ``iat`` / ``aud``.
-* **HTTPS enforcement.** Both the issuer and its ``jwks_uri`` must be HTTPS unless
-  ``allow_insecure`` is set (needed only for the local Dex dev IdP over http).
-* **Multiple accepted issuers.** ``issuer`` may be a single string or a list; each
-  is discovered independently and a token is verified against the issuer whose
-  discovery document matches the token's ``iss`` claim.
-* **Split-horizon discovery.** ``discovery_overrides`` maps a configured issuer to
-  the base URL its discovery document is fetched from — the reverse-proxy IdP
-  topology where tokens carry the *public* issuer (what the browser sees) but that
-  URL is not reachable from inside the cluster. Only the fetch location changes:
-  the discovery document's ``issuer`` must still equal the configured issuer, and
-  tokens are still validated against it. A ``jwks_uri`` under the issuer is rebased
-  onto the override so the key fetch stays in-cluster; HTTPS enforcement applies to
-  the override URL under the same ``allow_insecure`` knob.
-* **A credential for the fetch, when the issuer demands one.** A Kubernetes service-account issuer
-  serves discovery and its key set only to a bearer and only from a private CA (measured on k3s
-  2026-10-02: `--anonymous-auth=false` answers 401, the default trust store fails TLS). ``fetch_token_file``
-  names a projected token re-read on every fetch, because the kubelet rotates it under the process;
-  ``ca_file`` names the CA both fetches trust. ([[LH-220]])
-* **Opaque failures, charged to their author.** A failure the presented token causes is a
-  generic ``UnauthenticatedError``; one the provider or this deployment's configuration of it
-  causes (discovery, the key set, a non-HTTPS URL, no algorithm in common) is a
-  ``ProviderUnavailableError`` naming what failed. Neither leaks library names or crypto detail.
-* **Held keys are never fetched in place; every fetch is a flight under the pace.** Three rules, which the
-  code's shape keeps rather than a check:
-
-  1. HELD STATE IS IMMUTABLE. A held `_Provider` carries its discovery document and the signing keys a fetch
-     brought, and no client: nothing a request reads can fetch.
-  2. EVERY FETCH GOES INTO A FRESH CLIENT (`_fetch_keys`) and replaces what is held only when the set it brought
-     holds a signing key. A fetch that fails, or brings a set with no signing key, leaves what is held as it was,
-     so the last good keys keep verifying, and is answered as the provider being unavailable to the request that
-     fetched and to every request that joined it.
-  3. EVERY FETCH ON A REQUEST PATH IS A FLIGHT UNDER THE PACE (`lakehouse.process.paced_refetch`): a provider while none is held,
-     and the held key set again for a `kid` it lacks, each at most once per `UNKNOWN_KID_REFRESH_INTERVAL_SECONDS`
-     per issuer. The only other fetch is `refresh`, at startup and every ``cache_ttl`` in the background
-     (`refresh_forever`). What that costs an operator: keys already held are admitted throughout; after the IdP
-     repairs its keys, or rotates them, a token signed by a key not yet held is admitted at the first unknown-`kid`
-     flight that begins once `UNKNOWN_KID_REFRESH_INTERVAL_SECONDS` (30 s) has passed since the last one began, and at
-     the latest at the next background refresh (``RASK_OIDC_CACHE_TTL``, default 300 s) when no request arrives.
-
-  Fetches are installed in the order they BEGAN (`OIDCVerifier._install`): a fetch that began before the one held
-  and lands after it is dropped, so a refresh that fetched before a rotation cannot replace the rotated keys a later
-  flight installed.
-
-  A request that fetched whenever its keys aged would, through an outage, make one fetch per request, each holding a
-  worker thread for up to `HTTP_FETCH_TIMEOUT_SECONDS`, and empty the pool in seconds while the keys had not changed
-  (ADR 0203); the `kid` a token names is the caller's unverified text, so no request may buy a fetch the pace did
-  not admit. A request that meets a flight joins it, waits for it, bounded, and is judged on what that flight
-  installed, as the request that fetched is.
+After an issuer rotates its keys, a token signed with a new one is admitted at the next such fetch.
 """
 
 import asyncio
@@ -73,6 +18,7 @@ import ssl
 import threading
 import time
 from collections.abc import Callable
+from enum import StrEnum
 from typing import Annotated, Any, Final
 from urllib.parse import urlsplit
 
@@ -88,35 +34,23 @@ from lakehouse.process.paced_refetch import PacedRefetch, Turn
 
 _DISCOVERY_SUFFIX = "/.well-known/openid-configuration"
 
-#: Wall-clock ceiling on EVERY outbound fetch this module makes — discovery AND JWKS.
-#:
-#: One constant because the two were asymmetric, and the unstated half was the one that matters more
-#: (SKG-12). Discovery is fetched once per issuer per `cache_ttl`; the key set is fetched again when a token
-#: presents an unknown `kid`, at most once per `UNKNOWN_KID_REFRESH_INTERVAL_SECONDS` — on the REQUEST
-#: path, at exactly the moment an IdP is mid-rotation and least healthy. Both fetches go through one `httpx.Client` built
-#: with this budget, so a hung IdP holds a request worker for as long as the deployment decided and no library default.
+#: The longest one discovery or key-set fetch takes, from its connect to the last byte of its body. One on a request path
+#: holds that request's worker for as long. httpx's own timeout is per network wait, so an issuer that sends a byte every few
+#: seconds never meets it. Resolving the issuer's name is not covered: the pod's resolver bounds it.
 HTTP_FETCH_TIMEOUT_SECONDS = 15.0
 
-#: The least time between two key-set refetches forced by a token naming a `kid` the cached set does not hold, per
-#: issuer. The `kid` is the caller's own text, unverified, so without a pace every anonymous request naming a novel one
-#: buys a live fetch from the IdP (and, for a service-account issuer, the mirror's two from the API server), each free to
-#: hold a threadpool worker for `HTTP_FETCH_TIMEOUT_SECONDS` ([[LH-431]]). Paced, a flood costs one fetch per interval,
-#: and an honest rotation's first token is found by the first refetch that begins once the interval has passed. The same
-#: interval as `lakehouse.events.published_keys.KEY_REFRESH_INTERVAL_SECONDS`, which paces the same refetch for signed lineage events.
+#: The most bytes of a provider's document this process reads. A discovery document and a key set are a few kilobytes each.
+MAX_DOCUMENT_BYTES: Final = 1024 * 1024
+
+#: The least time between two fetches requests force at one issuer, so a flood of made-up `kid`s costs one fetch each
+#: interval.
 UNKNOWN_KID_REFRESH_INTERVAL_SECONDS: Final = 30.0
 
-#: The longest a request waits for a key-set or provider fetch another request began, before it is answered 503 as the
-#: IdP's. An IdP that answers at all answers in milliseconds (Dex in-cluster on the dev estate, measured 2026-11-20: the
-#: refetch landed 13 ms after a request of the same burst was refused), so one second finds every rotated key of an
-#: honest burst. Against a stalled IdP the fetch itself may hold its one worker for `HTTP_FETCH_TIMEOUT_SECONDS`, once per
-#: `UNKNOWN_KID_REFRESH_INTERVAL_SECONDS`; every request that joins it, a forged `kid`'s or an honest one's, holds a
-#: worker for at most this long and is answered 503.
+#: The longest a request waits for a fetch another request began, before it is answered 503.
 REFRESH_FLIGHT_WAIT_SECONDS: Final = 1.0
 
-#: Asymmetric signing algorithms we are willing to accept. Symmetric (``HS*``) and
-#: ``none`` are deliberately excluded — accepting them with a public verification key
-#: enables the classic alg-confusion forgery. Callers may further narrow this set,
-#: but can never widen it past what the provider also advertises.
+#: The signing algorithms accepted, whatever a provider advertises. Never add `none` or an `HS*`: with a public key as the
+#: verification key, anyone could then sign a token.
 DEFAULT_ALLOWED_ALGORITHMS: tuple[str, ...] = (
     "RS256",
     "RS384",
@@ -128,18 +62,7 @@ DEFAULT_ALLOWED_ALGORITHMS: tuple[str, ...] = (
 
 
 class IDToken(BaseModel):
-    """OIDC ID-token claims; ``extra='allow'`` keeps provider-specific fields accessible.
-
-    Subclass this for provider-specific claims and validate against the subclass,
-    e.g. for Okta::
-
-        class OktaIDToken(IDToken):
-            email: str
-            groups: list[str] = []
-
-    The required core claims (``iss``/``sub``/``aud``/``exp``/``iat``) are present on
-    every conformant OIDC ID token; everything else is preserved via ``extra='allow'``.
-    """
+    """A verified token's claims; provider-specific ones are kept in `model_extra`."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -151,39 +74,33 @@ class IDToken(BaseModel):
 
 
 def _fetchable_url(url: str) -> str:
-    """``url`` unchanged, if it parses and names an HTTP scheme; `urlsplit` raising on one that does not parse is part of the check."""
+    """`url` as given; `ValueError` when it does not parse or is not HTTP."""
     if urlsplit(url).scheme not in {"http", "https"}:
         raise ValueError("must be an http or https URL")
     return url
 
 
 class _Discovery(BaseModel):
-    """The subset of the provider's discovery document we rely on (boundary-validated)."""
+    """The part of the provider's discovery document that is used."""
 
     issuer: str
-    # Checked here, where a bad value is the document's fault: `_require_https` and the key-set fetch parse it
-    # outside any mapping, and raise `ValueError` / `httpx.InvalidURL` for one that does not parse or is not HTTP.
+    # Judged here so that a bad URL reads as a malformed document; later it would raise an error nothing maps.
     jwks_uri: Annotated[str, AfterValidator(_fetchable_url)]
     id_token_signing_alg_values_supported: list[str] = []
 
 
 class _Provider(BaseModel):
-    """A provider as one fetch found it: its discovery document, the key-set URL it was fetched from, the safe
-    algorithm set, the signing keys the set held (at least one), and where that fetch began in the verifier's order of
-    fetches (`OIDCVerifier._install` keeps the latest).
-
-    Frozen and holding no client, so a request that reads it can fetch nothing (the module docstring's rule 1).
-    """
+    """A provider as one fetch found it."""
 
     # `arbitrary_types_allowed` for `keys`: a PyJWK is no pydantic type.
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
-    #: The document `_fetch` validated, kept as that same object.
     spec: InstanceOf[_Discovery]
+    #: Where the key set was fetched from, which is in-cluster when discovery is overridden.
     jwks_uri: str
     algorithms: list[str]
-    #: The keys PyJWT parsed from the set, kept as it built them.
     keys: SkipValidation[tuple[jwt.PyJWK, ...]]
+    #: Where the fetch began in the verifier's order of fetches.
     began: int
 
 
@@ -191,21 +108,21 @@ log = logging.getLogger(__name__)
 
 
 def claimed_issuer(token: str) -> str | None:
-    """The issuer ``token`` claims, UNVERIFIED and without a trailing slash: the question that routes a bearer to its
-    verifier, asked before any signature is checked; ``None`` for a token that names none.
+    """The issuer `token` claims, unverified and without a trailing slash; `None` for a token that names none.
+
+    Use it only to pick a verifier.
 
     Raises:
         jwt.PyJWTError: The token does not decode.
     """
-    claimed = jwt.decode(token, options={"verify_signature": False}).get("iss")
+    claimed: object = jwt.decode(token, options={"verify_signature": False}).get("iss")
     return claimed.rstrip("/") if isinstance(claimed, str) else None
 
 
 class _FetchCredential:
-    """The bearer and CA an issuer's fetches carry; neither is set for a public IdP.
+    """The bearer and the CA an issuer's fetches carry, for one that demands them, as a Kubernetes issuer may.
 
-    The token is read on every fetch, never kept: a projected token is rotated by the kubelet at 80% of its
-    lifetime, so a copy taken at construction stops working while the process runs.
+    The token file is read on every fetch, because the kubelet rotates it.
     """
 
     def __init__(self, token_file: str | None, ca_file: str | None) -> None:
@@ -222,7 +139,7 @@ class _FetchCredential:
 
 
 class _KeySet(BaseModel):
-    """A JWK Set (RFC 7517 § 5) as the provider served it: its ``keys`` member, each key as the provider wrote it."""
+    """A JWK Set (RFC 7517 § 5), each key as the provider wrote it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -230,11 +147,10 @@ class _KeySet(BaseModel):
 
 
 def _signing_keys(body: bytes) -> tuple[jwt.PyJWK, ...]:
-    """The keys of the set ``body`` that sign (``use`` of ``sig`` or none) and carry a ``kid``, the selection PyJWT's own
-    key-set client makes (`PyJWKClient.get_signing_keys`, PyJWT 2.15.1).
+    """The keys of the set `body` that sign (`use` of `sig` or none) and carry a `kid`, the ones PyJWT's client selects.
 
     Raises:
-        ValidationError: ``body`` is not a JWK Set, nested past pydantic-core's own JSON depth included.
+        ValidationError: `body` is not a JWK Set.
         jwt.PyJWKSetError: No key of the set can be built, or none of them signs.
     """
     built = jwt.PyJWKSet(_KeySet.model_validate_json(body).keys).keys
@@ -245,61 +161,85 @@ def _signing_keys(body: bytes) -> tuple[jwt.PyJWK, ...]:
 
 
 def _fetch_failure(exc: BaseException) -> str:
-    """What every request that joined a fetch is told when the fetch raised ``exc``.
+    """What the requests that joined a fetch are told when it raised `exc`.
 
-    A `ProviderUnavailableError` in its own words. Anything else is a defect of this module, which classifies every
-    provider failure: its own request answers 500 so the defect is seen, and its joiners 503 all the same, since they
-    never met the defect and their tokens were never judged: all they know is that the keys they waited for did not
-    arrive.
+    An error other than `ProviderUnavailableError` is a defect here: the request that fetched answers 500, and those that
+    joined it 503.
     """
     return str(exc) if isinstance(exc, ProviderUnavailableError) else "The OIDC issuer's fetch failed"
 
 
 def _unavailable(turn: Turn[_Provider]) -> str | None:
-    """Why the IdP's answer is not to be had for a request that joined a fetch: the fetch failed, or outlasted the
-    `REFRESH_FLIGHT_WAIT_SECONDS` the request waited. ``None`` when nothing was joined, or what was joined landed."""
+    """Why the fetch a request joined brought nothing, or `None` when it landed or none was joined."""
     if turn.waited_out:
         return f"The OIDC issuer did not answer within {REFRESH_FLIGHT_WAIT_SECONDS} s"
     return turn.failed
 
 
-class ProviderUnavailableError(ServiceUnavailableError):
-    """The provider could not be used — its documents or this deployment's configuration of it, never the token.
+class TokenFault(StrEnum):
+    """Why a presented token proves nobody: the closed set an audit record names it from, holding none of the token's text."""
 
-    The spec's `ServiceUnavailableError`, so any door answers it 503 with code 17 and a redacted detail; the message,
-    which names the URL or setting that failed, reaches the log only. A door that audits the outage catches this type
-    and raises the plain spec class, so the wire's title names the outage rather than the verifier.
+    EXPIRED = "expired"
+    NOT_YET_VALID = "not_yet_valid"
+    WRONG_AUDIENCE = "wrong_audience"
+    UNKNOWN_ISSUER = "unknown_issuer"
+    #: It names no key its issuer publishes.
+    UNKNOWN_KEY = "unknown_key"
+    #: The key it names did not sign it, or not with that key's algorithm.
+    BAD_SIGNATURE = "bad_signature"
+    #: Any other: it does not decode, or its claims name no principal this door takes.
+    MALFORMED = "malformed"
+
+
+#: What PyJWT raises for each fault a verified read finds; any other of its errors is `TokenFault.MALFORMED`.
+_FAULT_OF: Final[frozendict[type[Exception], TokenFault]] = frozendict(
+    {
+        jwt.ExpiredSignatureError: TokenFault.EXPIRED,
+        jwt.ImmatureSignatureError: TokenFault.NOT_YET_VALID,
+        jwt.InvalidAudienceError: TokenFault.WRONG_AUDIENCE,
+        jwt.InvalidIssuerError: TokenFault.UNKNOWN_ISSUER,
+        jwt.InvalidSignatureError: TokenFault.BAD_SIGNATURE,
+        jwt.InvalidAlgorithmError: TokenFault.BAD_SIGNATURE,
+    }
+)
+
+
+class RefusedTokenError(UnauthenticatedError):
+    """The presented token proves nobody, for ``fault``.
+
+    The door records the fault and raises the plain spec class with this message, so the caller is told no more than that.
+    """
+
+    def __init__(self, message: str = "Invalid or expired token", *, fault: TokenFault = TokenFault.MALFORMED) -> None:
+        super().__init__(message)
+        self.fault = fault
+
+
+class ProviderUnavailableError(ServiceUnavailableError):
+    """The provider's documents, or this deployment's configuration of it, could not be used (503); never the token's fault.
+
+    The message names the URL or setting that failed. It reaches the log only, since a door redacts a 503's detail.
     """
 
 
 def _require_https(url: str, *, label: str, allow_insecure: bool) -> None:
-    """Reject non-HTTPS ``url`` unless ``allow_insecure`` is set (dev-only escape hatch)."""
+    """Refuse a URL that is not HTTPS, unless `allow_insecure` (for a development provider)."""
     if allow_insecure:
         return
     try:
         scheme = urlsplit(url).scheme
     except ValueError as exc:
-        # A value no URL parser reads (an unclosed IPv6 bracket) is the same configuration fault as a wrong scheme.
         log.warning("oidc_url_unparseable", extra={"label": label, "error": str(exc)})
         raise ProviderUnavailableError(f"OIDC {label} is not a URL") from exc
     if scheme != "https":
-        # A configuration fault, never the caller's: the URL is this deployment's setting or the provider's
-        # discovery document, and no token is read. The log line names which one, because a Lance door's 503
-        # redacts the message.
-        #
-        # The ISSUER case is caught earlier, at settings construction (`GovernedAuthSettings`), where a
-        # misconfiguration belongs. This stays for the discovery override, and for `jwks_uri`, which
-        # comes from discovery and so cannot be seen until verify time.
         log.warning("oidc_insecure_url", extra={"label": label, "scheme": scheme})
         raise ProviderUnavailableError(f"OIDC {label} must use HTTPS (set RASK_OIDC_ALLOW_INSECURE=true for dev IdPs)")
 
 
 class OIDCVerifier:
-    """Verify ID tokens against one or more providers, holding each issuer's discovery document and key set.
+    """Verify tokens of one or more issuers, holding each issuer's discovery document and keys.
 
-    The verifier is constructed once at app startup and shared across requests. Each configured issuer's provider is
-    fetched by :meth:`refresh` (at startup, then every ``cache_ttl`` seconds by :meth:`refresh_forever`) and held until a
-    later fetch lands whole; a request fetches one only while none is held, at the issuer's pace.
+    One instance is shared by every request of the process. The constructor dials nobody.
     """
 
     def __init__(
@@ -316,72 +256,64 @@ class OIDCVerifier:
         ca_file: str | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """Configure the verifier.
+
+        Args:
+            issuer: The issuer or issuers whose tokens are accepted.
+            audience: The audience a token must name.
+            cache_ttl: Seconds between two background fetches of each issuer's keys.
+            allowed_algorithms: The signing algorithms accepted, narrowed by what the provider advertises.
+            leeway: Seconds of clock difference allowed when a token's times are checked.
+            allow_insecure: Admit issuer and key-set URLs that are not HTTPS.
+            discovery_overrides: For an issuer whose public URL the cluster cannot reach, the base URL its documents are
+                fetched from. Tokens are still judged against the issuer itself.
+            fetch_token_file: The projected token presented on each fetch.
+            ca_file: The CA the fetches trust, in place of the default ones.
+            clock: The monotonic clock the pace of the requests' fetches is kept by.
+        """
         issuers = [issuer] if isinstance(issuer, str) else list(issuer)
         if not issuers:
             raise ValueError("OIDCVerifier requires at least one issuer")
-        # Normalise (strip trailing slash) and de-duplicate while preserving order.
         self._issuers = list(dict.fromkeys(iss.rstrip("/") for iss in issuers))
-        # Split-horizon fetch locations, keyed by the normalized configured issuer (see the
-        # module docstring): only where discovery/JWKS are FETCHED — never what tokens carry.
         self._discovery_overrides = {iss.rstrip("/"): url.rstrip("/") for iss, url in (discovery_overrides or {}).items()}
         self._audience = audience
         self._ttl = cache_ttl
         self._clock = clock
-        # Keyed by configured issuer, so a pace outlives the provider `refresh` replaces every `cache_ttl`, and is
-        # bounded by the configuration rather than by anything a token says. Two per issuer: a request fetching the
-        # provider nothing holds yet, and one fetching the held key set again for a `kid` it lacks, so neither delays
-        # the other.
+        # Two per issuer, so a first fetch of the provider and a refetch for an unknown `kid` do not delay each other.
         self._refresh_paces = {iss: self._pace(clock) for iss in self._issuers}
         self._discovery_paces = {iss: self._pace(clock) for iss in self._issuers}
         self._leeway = leeway
         self._allow_insecure = allow_insecure
         self._credential = _FetchCredential(fetch_token_file, ca_file)
-        # Keep the configured allowlist as an ordered, de-duplicated set of upper-cased
-        # algorithm names so the intersection with the provider is deterministic.
         self._allowed = list(dict.fromkeys(alg.upper() for alg in allowed_algorithms))
         if not self._allowed:
             raise ValueError("OIDCVerifier requires a non-empty algorithm allowlist")
-        # The provider each configured issuer's last whole fetch built, replaced only by a whole fetch that began later
-        # (`_install`).
+        # The provider held for each configured issuer; written only by `_install`.
         self._held: dict[str, _Provider] = {}
-        # A count, not the clock, orders the fetches: two fetches may begin within one tick of a monotonic clock, and
-        # an injected clock may not move at all.
+        # A count orders the fetches, since two may begin within one tick of the clock.
         self._fetches_begun = itertools.count()
         self._install_lock = threading.Lock()
 
     @staticmethod
     def _pace(clock: Callable[[], float]) -> PacedRefetch[_Provider]:
-        """One fetch on the request path per `UNKNOWN_KID_REFRESH_INTERVAL_SECONDS` for one issuer: a provider that
-        nothing holds yet, or the key set again for a `kid` the held one lacks."""
         return PacedRefetch[_Provider](interval_seconds=UNKNOWN_KID_REFRESH_INTERVAL_SECONDS, clock=clock, failure_of=_fetch_failure)
 
     def _safe_algorithms(self, advertised: list[str]) -> list[str]:
-        """Intersect the provider's advertised algorithms with our local allowlist.
+        """The allowed algorithms the provider advertises, in the allowlist's order; empty when they share none.
 
-        Order follows our allowlist (our preference), and the result excludes anything
-        not asymmetric. An empty intersection means we cannot safely verify against this
-        provider, and the caller refuses it as the provider's fault.
+        A provider that advertises nothing gets the whole allowlist, since the field is optional (RFC 8414).
         """
         advertised_upper = {alg.upper() for alg in advertised}
-        # If the provider advertises nothing, fall back to our allowlist (RFC 8414 makes
-        # the field OPTIONAL; many IdPs still only sign with RS256). This is still safe:
-        # PyJWT enforces that the token's actual ``alg`` is in this asymmetric set.
         if not advertised_upper:
             return list(self._allowed)
         return [alg for alg in self._allowed if alg in advertised_upper]
 
     def _resolve(self, configured_issuer: str) -> _Provider:
-        """The provider held for ``configured_issuer``, whatever its age; one fetched now when none is held, as a flight at
-        the pace the issuer's discovery `PacedRefetch` admits, so an issuer that does not answer costs one fetch per
-        interval, not one per request. A provider is held only once its key set arrived holding a signing key (`_fetch`),
-        so a fetch that fails holds nothing and the requests after it meet the pace again. The request that fetched, and
-        every request that joined it, read the provider that fetch installed, or are answered 503 when it failed. A
-        request declined a fetch reads what is held at that moment, which a fetch that ended since its first read may have
-        put there.
+        """The provider held for `configured_issuer`, whatever its age, or one fetched now when none is held.
 
         Raises:
-            ProviderUnavailableError: A fetch failed, the fetch joined failed or outlasted the wait, or none is held and
-                the pace declines a fetch.
+            ProviderUnavailableError: None is held, and the fetch made or joined failed or outlasted the wait, or the pace
+                allows no fetch yet.
         """
         held = self._held.get(configured_issuer)
         if held is not None:
@@ -392,22 +324,21 @@ class OIDCVerifier:
         if (unavailable := _unavailable(turn)) is not None:
             raise ProviderUnavailableError(unavailable)
         landed = turn.flight.landed if turn.flight is not None else None
+        # A request allowed no fetch reads again: one that ended since the first read may have landed.
         held = landed if landed is not None else self._held.get(configured_issuer)
         if held is None:
             raise ProviderUnavailableError(f"The OIDC issuer {configured_issuer} has not answered yet")
         return held
 
     def _fetch(self, configured_issuer: str) -> _Provider:
-        """Fetch ``configured_issuer``'s discovery document and then its key set, into the provider they make. Blocking:
-        two fetches, the second into a fresh client (`_fetch_keys`). Called only by a flight (`_resolve`) and by
-        `refresh`, the module docstring's rule 3.
+        """Fetch the issuer's discovery document and then its key set; blocking.
+
+        No token is read here, so every failure is the provider's or the configuration's.
 
         Raises:
-            ProviderUnavailableError: The fetch failed, or what arrived cannot be used.
+            ProviderUnavailableError: A fetch failed, or what arrived cannot be used.
         """
         began = self._begin_fetch()
-        # Split-horizon: fetch discovery from the override when one is configured for this
-        # issuer; the issuer STRING (and every token check against it) is unchanged.
         override = self._discovery_overrides.get(configured_issuer)
         discovery_base = configured_issuer if override is None else override
         _require_https(
@@ -415,56 +346,59 @@ class OIDCVerifier:
             label="issuer" if override is None else "discovery override",
             allow_insecure=self._allow_insecure,
         )
-        # OURS, NOT THE CALLER'S. Everything from here to the mismatch check below is a statement
-        # about this deployment's configuration and the issuer it points at — the presented token is
-        # not read and plays no part. These errors are raised from `_provider_for`, before `verify`
-        # reaches its try block, so they are mapped here, to `ProviderUnavailableError`: a 503, as a door
-        # answers when no verifier was built, because it is the same fact arriving later.
         try:
-            with httpx.Client(timeout=HTTP_FETCH_TIMEOUT_SECONDS, verify=self._credential.verify()) as client:
-                response = client.get(f"{discovery_base}{_DISCOVERY_SUFFIX}", headers=self._credential.headers())
-                response.raise_for_status()
-                # Parsed by the model rather than by `response.json()`: a body that is not JSON at all (a
-                # proxy's sign-in page) then lands in the same `ValidationError` as one of the wrong shape,
-                # instead of a `json.JSONDecodeError` that no branch below classifies.
-                spec = _Discovery.model_validate_json(response.content)
-        except (httpx.HTTPError, OSError) as exc:
-            # OSError is the fetch credential failing to read: still this deployment's fault, never the token's.
-            # The message names the LOCATION rather than the exception: an operator reading a 503
-            # needs to know which URL this deployment could not use, and a split-horizon override is
-            # precisely the setting most likely to be the one that is wrong.
+            # Parsed by the model, so that a body that is no JSON raises a `ValidationError` too.
+            spec = _Discovery.model_validate_json(self._get(f"{discovery_base}{_DISCOVERY_SUFFIX}"))
+        except (httpx.HTTPError, OSError, UnicodeError) as exc:
             log.warning("oidc_discovery_unreachable", extra={"discovery_base": discovery_base, "error": str(exc)})
             raise ProviderUnavailableError(f"The OIDC issuer could not be reached at {discovery_base}{_DISCOVERY_SUFFIX}") from exc
         except ValidationError as exc:
             log.warning("oidc_discovery_malformed", extra={"discovery_base": discovery_base, "error": str(exc)})
             raise ProviderUnavailableError(f"The OIDC discovery document at {discovery_base}{_DISCOVERY_SUFFIX} is not a discovery document") from exc
 
-        # The discovery document's own ``issuer`` is authoritative for token validation;
-        # it must match what we configured (defends against a tampered discovery doc).
-        #
-        # A 503, not a 401, and that is the deliberate half of this change: the check compares the
-        # DOCUMENT against this deployment's configuration, so a caller whose bearer is perfectly
-        # good is told their credential is bad. The honest statement is that this service cannot
-        # currently trust its own issuer. `_provider_for`'s "Unrecognized token issuer" stays a 401 —
-        # that one IS about the token.
+        # A document that names another issuer may be forged, and its keys would then verify forged tokens.
         if spec.issuer.rstrip("/") != configured_issuer:
             log.warning("oidc_discovery_issuer_mismatch", extra={"configured": configured_issuer, "advertised": spec.issuer})
             raise ProviderUnavailableError("The OIDC discovery document advertises a different issuer than this deployment is configured for")
 
-        # A jwks_uri the provider advertises under its (public) issuer must be fetched from
-        # the same split-horizon location as discovery; anything not under the issuer is a
-        # provider hosting keys elsewhere and is used as advertised.
+        # Keys under the public issuer are fetched from the override too; keys hosted elsewhere, from where they are.
         jwks_uri = spec.jwks_uri
         if override is not None and (jwks_uri == configured_issuer or jwks_uri.startswith(configured_issuer + "/")):
             jwks_uri = override + jwks_uri[len(configured_issuer) :]
         _require_https(jwks_uri, label="jwks_uri", allow_insecure=self._allow_insecure)
         algorithms = self._safe_algorithms(spec.id_token_signing_alg_values_supported)
         if not algorithms:
-            # The provider's list against this deployment's allowlist; the token's own `alg` is not read.
             log.warning("oidc_no_common_algorithm", extra={"advertised": spec.id_token_signing_alg_values_supported, "allowed": self._allowed})
             raise ProviderUnavailableError("No mutually-supported OIDC signing algorithm")
 
         return _Provider(spec=spec, jwks_uri=jwks_uri, algorithms=algorithms, keys=self._fetch_keys(jwks_uri), began=began)
+
+    def _get(self, url: str) -> bytes:
+        """``url``'s body, fetched now into a fresh client, whole within `HTTP_FETCH_TIMEOUT_SECONDS`. Blocking.
+
+        On an event loop of its own, because only a cancellation ends a wait that keeps receiving a byte at a time.
+
+        Raises:
+            httpx.HTTPError: The request failed, its answer was not 200, or its body is over `MAX_DOCUMENT_BYTES`.
+            OSError: The fetch credential did not read, or the time ran out (`TimeoutError`).
+            UnicodeError: The fetch credential's file holds bytes that are no text, or text no header can carry.
+        """
+
+        async def fetched() -> bytes:
+            body = bytearray()
+            async with (
+                asyncio.timeout(HTTP_FETCH_TIMEOUT_SECONDS),
+                httpx.AsyncClient(timeout=HTTP_FETCH_TIMEOUT_SECONDS, verify=self._credential.verify()) as client,
+                client.stream("GET", url, headers=self._credential.headers()) as response,
+            ):
+                response.raise_for_status()
+                async for chunk in response.aiter_bytes():
+                    body += chunk
+                    if len(body) > MAX_DOCUMENT_BYTES:
+                        raise httpx.ReadError(f"the document is over {MAX_DOCUMENT_BYTES} bytes")
+            return bytes(body)
+
+        return asyncio.run(fetched())
 
     def _begin_fetch(self) -> int:
         """Where a fetch beginning now stands in this verifier's order of fetches."""
@@ -472,11 +406,9 @@ class OIDCVerifier:
             return next(self._fetches_begun)
 
     def _install(self, configured_issuer: str, fetched: _Provider) -> _Provider:
-        """Hold ``fetched`` for ``configured_issuer`` when it holds a signing key and began after what is held, and
-        return what is held then: the one place a provider is installed, by a flight and by `refresh` alike.
+        """Hold `fetched` unless what is held began later, and return what is held then.
 
-        A fetch that began earlier and landed later is dropped, and the request that made it is judged on the newer one
-        held. Under the lock only the comparison and the write run, never a fetch.
+        The order is by beginning, so a fetch begun before a key rotation and landing after it cannot bring old keys back.
         """
         with self._install_lock:
             held = self._held.get(configured_issuer)
@@ -488,125 +420,79 @@ class OIDCVerifier:
             return fetched
 
     def _fetch_keys(self, jwks_uri: str) -> tuple[jwt.PyJWK, ...]:
-        """The signing keys of the set at ``jwks_uri``, fetched now into a fresh client that is then dropped (the module
-        docstring's rule 2); every failure to produce them is the PROVIDER's, never the token's. Called only by `_fetch`
-        and by the unknown-`kid` flight (`_signing_key_for`).
+        """The signing keys of the set at `jwks_uri`, fetched now, once.
 
-        The failures are classified by AUTHOR, not by type: every input after the fetch is the provider's response, so
-        whatever reading it raises is the provider's. Two kinds:
+        Redirects are not followed, so the fetch credential reaches no host but the one named.
 
-        * the set could not be fetched — an `httpx.HTTPError`: a request that fails or times out, an answer that is not
-          200 (a redirect included: httpx follows none unless asked, so the bearer reaches no host but the one the
-          key-set URL names), or one cut short; or an `OSError`, the fetch credential failing to read;
-        * anything else: the set arrived and holds no usable signing key. `ValidationError` for a body that is not a JWK
-          Set, `PyJWKSetError` for one whose keys PyJWK cannot build or none of which signs, and `TypeError` for a key
-          whose ``alg`` is not hashable (PyJWK looks it up in a dict, and `PyJWKSet` skips only keys failing with
-          `PyJWTError`); it is caught whole, because PyJWK hands provider values to `cryptography`, whose exceptions are
-          not all `ValueError`s (`UnsupportedAlgorithm` subclasses `Exception` alone), and a type left out of a named
-          tuple would answer 500 and be audited `invalid_token` against the caller.
-
-        A set that failed is not asked for again in this call: against a slow IdP a second fetch doubles the time a
-        request is held, and the next attempt is the pace's or `refresh`'s to make.
+        Raises:
+            ProviderUnavailableError: The set could not be fetched, or holds no usable signing key.
         """
         try:
-            with httpx.Client(timeout=HTTP_FETCH_TIMEOUT_SECONDS, verify=self._credential.verify()) as client:
-                response = client.get(jwks_uri, headers=self._credential.headers())
-                response.raise_for_status()
-        except (httpx.HTTPError, OSError) as exc:
+            body = self._get(jwks_uri)
+        except (httpx.HTTPError, OSError, UnicodeError) as exc:
             log.warning("oidc_jwks_unreachable", extra={"jwks_uri": jwks_uri, "error": str(exc)})
             raise ProviderUnavailableError(f"The OIDC key set could not be reached at {jwks_uri}") from exc
         try:
-            return _signing_keys(response.content)
-        # Classified by author, not by type — see this docstring.
+            return _signing_keys(body)
+        # Everything read here is the provider's, and building a key raises errors with no common type: `TypeError`, and
+        # `cryptography`'s own. One missed would answer 500 and be audited as the caller's bad token.
         except Exception as exc:
             log.warning("oidc_jwks_malformed", extra={"jwks_uri": jwks_uri, "error": str(exc)})
             raise ProviderUnavailableError(f"The OIDC key set at {jwks_uri} holds no usable signing key") from exc
 
     def refresh(self) -> list[tuple[str, str]]:
-        """Fetch every configured issuer's provider and key set NOW, hold each that arrived whole, and report the ones
-        that failed.
+        """Fetch every issuer's document and keys now, and return an `(issuer, reason)` for each that failed.
 
-        Whole means a key set holding a signing key (`_fetch`). A failed fetch leaves the provider held before it, so an
-        identity-provider outage, or a set it publishes broken, serves the last good keys.
-
-        THE CONSTRUCTOR PERFORMS NO I/O, so a verifier that was merely built proves nothing about the
-        IdP it points at. Called at startup, this puts a wrong issuer, a wrong split-horizon override or an
-        unreachable IdP in the pod's log at boot, rather than in failed user traffic long after the pod
-        reported healthy, and moves the fetch off the first user request.
-
-        IT REPORTS, IT DOES NOT DECIDE. Returning the failures instead of raising keeps the decision with the
-        caller, and no caller treats an unreachable IdP as fatal, or as a reason to leave rotation: an IdP
-        blip would otherwise take every governed pod out of its Service at once, which is strictly worse
-        than the 503 the door answers on its own. The pod stays up and says what is wrong.
-
-        Each entry is ``(configured_issuer, reason)``. The issuer is carried because a split-horizon
-        deployment fetches from an override, so the URL that failed is not the one an operator set as
-        the issuer — and that override is the setting most likely to be the wrong one.
+        It never raises, so an unreachable issuer does not stop a pod. A failed fetch leaves the keys held before it.
         """
         failures: list[tuple[str, str]] = []
         for configured in self._issuers:
             try:
                 self._install(configured, self._fetch(configured))
-            # Every failure is reported and none is raised — see this method docstring. An expected one (the provider
-            # unreachable, or what it published unusable) was logged where it was classified; anything else is a defect
-            # this loop outlives, logged here with its traceback.
             except ProviderUnavailableError as exc:
                 failures.append((configured, str(exc)))
-            except Exception as exc:
+            except Exception as exc:  # a defect, which the background loop must outlive
                 log.exception("oidc_refresh_unexpected_failure", extra={"issuer": configured})
                 failures.append((configured, f"{type(exc).__name__}: {exc}"))
         return failures
 
     async def refresh_forever(self, threads: ThreadSet) -> None:
-        """:meth:`refresh` every ``cache_ttl`` seconds on ``threads``, the process's own, until cancelled; a failed fetch is
-        logged."""
+        """Run `refresh` on `threads` every `cache_ttl` seconds until cancelled; a failed fetch is logged."""
         while True:
             await asyncio.sleep(self._ttl)
             for issuer, reason in await threads.run(self.refresh):
                 log.warning("oidc_refresh_failed_serving_held_keys", extra={"issuer": issuer, "reason": reason})
 
     def _provider_for(self, token: str) -> _Provider:
-        """Select the configured provider whose issuer matches the token's ``iss`` claim.
-
-        The (still unverified) ``iss`` picks the provider, then verification proves it. A token naming
-        no configured issuer is refused here, with one issuer as with several, so another issuer's token
-        is a 401 that costs no fetch and never waits on a provider it does not belong to.
-        """
+        """The provider of the issuer the token claims. A token of any other issuer is refused 401 without a fetch."""
         try:
             claimed = claimed_issuer(token)
         except jwt.PyJWTError as exc:
-            raise UnauthenticatedError("Invalid or expired token") from exc
+            raise RefusedTokenError from exc
         if claimed in self._issuers:
             return self._resolve(claimed)
-        raise UnauthenticatedError("Unrecognized token issuer")
+        raise RefusedTokenError("Unrecognized token issuer", fault=TokenFault.UNKNOWN_ISSUER)
 
     def _signing_key_for(self, provider: _Provider, token: str) -> jwt.PyJWK:
-        """The key the token's ``kid`` selects, with each failure charged to its one possible author.
+        """The key the token's `kid` names, fetching the set again when the held one lacks it and the pace allows.
 
-        `PyJWKClient.get_signing_key_from_jwt` does the same lookup but raises one `PyJWKClientError` for
-        "the set could not be fetched" and "the set holds no such kid" alike. Composed from its public parts
-        instead, so the header (the caller's) and the key set (the provider's) are read in separate steps.
+        Not `PyJWKClient.get_signing_key_from_jwt`, which raises one error for a set that could not be fetched (503) and
+        for a `kid` the set lacks (401).
+
+        Raises:
+            RefusedTokenError: The token names no key, or one the set does not hold.
+            ProviderUnavailableError: The fetch made or joined failed or outlasted the wait.
         """
         try:
             kid = jwt.get_unverified_header(token).get("kid")
         except jwt.PyJWTError as exc:
-            raise UnauthenticatedError("Invalid or expired token") from exc
-        # A token naming no key selects none: `get_signing_keys` keeps only keys that carry a `kid`, so no
-        # fetch could answer it. (A non-string `kid` never gets here — the header read above refuses it.)
+            raise RefusedTokenError from exc
+        # No fetch could answer a token naming no key: every key held carries a `kid`.
         if not isinstance(kid, str):
-            raise UnauthenticatedError("Invalid or expired token")
+            raise RefusedTokenError(fault=TokenFault.UNKNOWN_KEY)
         key = jwt.PyJWKClient.match_kid(list(provider.keys), kid)
         if key is not None:
             return key
-        # An unknown kid may be a key the provider rotated in after the held set, so it earns one refetch, as
-        # `PyJWKClient.get_signing_key` grants — but only as a flight at the pace `PacedRefetch` admits, because the kid
-        # is the caller's unverified text. The refetch installs a provider of its own, with the keys it brought, only
-        # when they include a signing key (`_fetch_keys`); the held one is never fetched into. The request that fetched
-        # and every request that joined it are judged on what that flight installed, so a `refresh` replacing the held
-        # provider meanwhile cannot answer one burst two ways; one declined a fetch is judged on what is held NOW, which
-        # a flight that ended between its first read and its turn may have replaced. A joined flight that failed or
-        # outlasted the wait is the IdP's fault, as it is the fetching request's; a set that landed and still lacks the
-        # kid is the token's.
         issuer = provider.spec.issuer.rstrip("/")
         with self._refresh_paces[issuer].turn(join_seconds=REFRESH_FLIGHT_WAIT_SECONDS) as turn:
             if turn.fetches and turn.flight is not None:
@@ -618,40 +504,34 @@ class OIDCVerifier:
         if (unavailable := _unavailable(turn)) is not None:
             raise ProviderUnavailableError(unavailable)
         landed = turn.flight.landed if turn.flight is not None else None
+        # Every request of one fetch is judged on what it installed, so a `refresh` meanwhile cannot split their answers.
+        # A request allowed no fetch is judged on what is held now, which may be newer than `provider`.
         judged = landed if landed is not None else self._held.get(issuer, provider)
         key = jwt.PyJWKClient.match_kid(list(judged.keys), kid)
         if key is not None:
             return key
-        raise UnauthenticatedError("Invalid or expired token")
+        raise RefusedTokenError(fault=TokenFault.UNKNOWN_KEY)
 
     def verify(self, token: str) -> IDToken:
-        """Verify a bearer token and return its parsed claims.
+        """Check a token's signature, issuer, audience and times, and return its claims.
 
-        Raises ``UnauthenticatedError`` when the token is at fault and ``ProviderUnavailableError`` when the
-        provider's documents are — the two refusals the governed doors map. Pinned by
-        `packages/lakehouse/tests/test_every_verifier_failure_is_a_401_or_a_503.py`.
+        Raises:
+            RefusedTokenError: The token is at fault. The message never says how.
+            ProviderUnavailableError: The provider's documents or keys could not be used.
         """
         provider = self._provider_for(token)
         signing_key = self._signing_key_for(provider, token)
         try:
             payload = jwt.decode(
                 token,
-                # The `PyJWK`, not its `.key`. PyJWT then verifies with the algorithm the key is bound to and
-                # refuses a header naming any other (RFC 8725 §3.1: one key, one algorithm). Given the raw key
-                # it prepares whatever family the header names, and a caller naming ES256 beside an RSA `kid`
-                # gets a `TypeError` out of `prepare_key` rather than a `PyJWTError`.
+                # The `PyJWK`, not its `.key`: PyJWT then refuses a header naming another algorithm than the key's own
+                # (RFC 8725 § 3.1). Given the raw key, it raises a `TypeError` that nothing here maps.
                 signing_key,
                 algorithms=provider.algorithms,
                 audience=self._audience,
                 issuer=provider.spec.issuer,
                 leeway=self._leeway,
-                # PyJWT does not verify the OIDC ``at_hash`` binding (it has no access
-                # token to bind against), so there is nothing to disable — unlike
-                # python-jose, no ``verify_at_hash`` option exists or is needed here.
                 options={
-                    # ``sub`` is required here (not just in the model, `IDToken.sub`): some IdP-issued
-                    # tokens legitimately omit it —
-                    # without the require, such a token failed pydantic OUTSIDE the 401 mapping (500).
                     "require": ["exp", "iat", "aud", "sub"],
                     "verify_exp": True,
                     "verify_iat": True,
@@ -659,12 +539,10 @@ class OIDCVerifier:
                     "verify_iss": True,
                 },
             )
-            # Inside the 401 mapping on purpose: a signed token whose claim SHAPES pydantic rejects
-            # (e.g. a non-numeric exp) is a bad token — a 401, never an unhandled 500.
+            # Inside the `try`: a signed token whose claims have the wrong types is a bad token, a 401.
             return IDToken.model_validate(payload)
         except (jwt.PyJWTError, ValidationError) as exc:
-            # Never leak the underlying JWT/crypto/validation error to the client.
-            raise UnauthenticatedError("Invalid or expired token") from exc
+            raise RefusedTokenError(fault=_FAULT_OF.get(type(exc), TokenFault.MALFORMED)) from exc
 
 
 __all__ = [
@@ -675,5 +553,7 @@ __all__ = [
     "IDToken",
     "OIDCVerifier",
     "ProviderUnavailableError",
+    "RefusedTokenError",
+    "TokenFault",
     "claimed_issuer",
 ]

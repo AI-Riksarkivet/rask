@@ -1,12 +1,7 @@
-"""The ghost door claims a namespace's row before it reads whether the namespace stands (``owed_step = 'judge'``).
+"""The repair that ends a namespace missing from the index claims the namespace's row first, as `owed_step = 'judge'`.
 
-The drift repair's door ends a namespace no index records and no create is still writing. Its readings of the indexes and
-of the rows are unlocked, so a door moving the namespace between them could make a standing namespace read as gone. The
-door therefore owes a step on the namespace's row first, as a table's doors do on theirs: while it is owed, a drop's mark
-lands on no row (``catalog.services.trashing.mark_dropped``) and an undrop claims none, since a claimed row is live. The
-step is owed on a live row only, which the existing ``governed_objects_owed_dropped`` constraint already holds it to, so
-only the list of steps changes. A claim on a row the door inserted carries ``owed_detail`` ``{"inserted": true}``, so its
-withdrawal deletes the row it wrote and leaves one that stood as it was.
+The repair reads the index and the rows without a lock. Unclaimed, a namespace that another request drops or restores
+meanwhile could read as gone while it stands.
 
 Revision ID: 0032
 """

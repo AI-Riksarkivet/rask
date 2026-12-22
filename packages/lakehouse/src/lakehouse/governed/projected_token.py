@@ -1,8 +1,6 @@
-"""The token a projected file holds: the one read every caller that presents this pod's identity makes.
+"""The token a projected file holds, read each time it is sent.
 
-The kubelet writes a pod's ServiceAccount token to a file and replaces it before it expires, so each caller reads the
-file as it sends. A file that is there and holds nothing is no token: presented, it is a login the receiver refuses,
-charged to this pod. Each caller maps the two failures to its own (a 503, an attempt not served, a connect tried again).
+The kubelet replaces the file before the token expires, so a copy kept by the process would go stale.
 """
 
 from pathlib import Path
@@ -13,10 +11,10 @@ class EmptyTokenFileError(OSError):
 
 
 def read_token_file(path: str | Path) -> str:
-    """The token ``path`` holds now, without the whitespace around it.
+    """The token `path` holds now, without the whitespace around it.
 
     Raises:
-        OSError: The file could not be read; :class:`EmptyTokenFileError` when it holds nothing.
+        OSError: The file could not be read; `EmptyTokenFileError` when it holds nothing.
         UnicodeError: The file holds bytes that are no text.
     """
     token = Path(path).read_text(encoding="utf-8").strip()

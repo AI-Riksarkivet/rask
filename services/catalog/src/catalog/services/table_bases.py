@@ -1,20 +1,16 @@
-"""What a create or a register may leave a table declaring, and where a table may be registered ([[LH-279]]).
+"""Which bases a created or registered table may declare, and where a table may be registered.
 
-The catalog's two table-making doors are the only writers of a table's base record, its rows in the catalog's database
-(:mod:`lakehouse.records.base_registry`), and this is their half of it: the entries each door records,
-the register door's judge of the bases a dataset arrives declaring, and the location-exclusivity rule
-that keeps every table prefix — and so every vended session policy — off the control root.
-
-LOCATION-EXCLUSIVITY (no table location may equal, contain or sit under another table, the namespace root, or a
-control prefix) is enforced here because the ``dir`` backend enforces none of it: measured on pylance 12.0.0 (lh279 m4) it accepts a register at
-``.``, at a control prefix and at another table's directory. A write vend is scoped to the table's prefix, so a
-table registered at ``.`` is vended ``<bucket>/*`` and one at a control prefix is vended that record store itself
-(lh279 s1). The rule is what keeps every control record unreachable by any vend.
+No table's location may equal, contain or lie in another table's, the namespace root or a control prefix. A write
+credential covers the table's whole prefix, so a table registered at `.` would be given the bucket, and the `dir` backend
+accepts such a location (pylance 12.0.0).
 """
 
+import json
 import logging
+import math
 from collections.abc import Callable, Sequence
 from functools import partial
+from typing import Final, cast
 from uuid import UUID
 
 import pyarrow as pa
@@ -32,31 +28,36 @@ from lance_namespace import (
 )
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
-from catalog.core import blobs, formats, native
+from catalog.core import blobs, formats, native, vending
 from catalog.core.base_judge import BaseJudge, GovernedStorage
 from catalog.core.identifiers import is_spelled_as_a_uuid
 from catalog.core.namespace import RegisteredDataset, registered_dataset_facts
-from catalog.core.vending import IAM_POLICY_SYNTAX
+from catalog.core.vending import IAM_POLICY_SYNTAX, CredentialVendor
 from catalog.services import clone_ending_records, provenance
 from catalog.services import table_rows as catalog_rows
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
-from lakehouse.lancekit.base_refs import decoded_segments, location_in_store, location_within, names_a_location, normalise, store_of
+from lakehouse.lancekit.base_refs import decoded_path, decoded_segments, location_in_store, location_within, names_a_location, normalise, store_of
 from lakehouse.lancekit.features import FLAG_MIXED_DATA_FILE_VERSIONS, BasePathRef
+from lakehouse.problems.ns_errors import TransactionRolledBackError
 from lakehouse.problems.outage import store_refusal
 from lakehouse.records import base_registry, clone_sources, table_rows
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.records.history_holds import HistoryFencedError
+from lakehouse.storage.objectfs import same_store_uri
 from lakehouse.storage.options import StorageOptions
 
 
 log = logging.getLogger(__name__)
 
+#: The longest object key S3 takes, in bytes of UTF-8 (https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-keys.html).
+_MAX_S3_KEY_BYTES: Final = 1024
+
 
 def create_entries(external_blob_bases: Sequence[str], data_bases: Sequence[tuple[str, str]]) -> list[base_registry.RecordedBase]:
-    """The record a CREATE writes: every base it registers through ``initial_bases``, by role.
+    """The entries a create records, one for each base it registers.
 
-    ``data_bases`` pairs each approved data base with the name the manifest registers it under.
+    `data_bases` pairs each approved data base with the name the manifest registers it under.
     """
     blobs = [
         base_registry.RecordedBase(path=base, role=base_registry.BaseRole.EXTERNAL_BLOB, origin=base_registry.BaseOrigin.CREATE) for base in external_blob_bases
@@ -75,32 +76,16 @@ def requested_external_blob_base(
     warehouse: str,
     governed: GovernedStorage,
 ) -> str | None:
-    """The one external blob base a create registers, or ``None`` when it asks for none ([[LH-209]]).
+    """The external blob base a create registers, or `None` when it asks for none.
 
-    A base is registered ONLY on request, and the request is the create door's ``external_blob_base``
-    extension parameter (``catalog.api.rask_params.RaskExternalBlobBase``), which ingest's catalog client
-    sends. It is a request the catalog judges and records, never a key the writer stamps on the payload:
-    the table's schema metadata is the catalog's to write ([[LH-208]]). A create that names no base
-    registers none, so its blob columns hold managed bytes and a ``Blob.from_uri`` pointer
-    in its rows is refused by Lance at the write ("outside registered external bases",
-    ``lance_docs/lance/guide/blob.md`` § blob v2: "external blob URIs must map to a registered non-dataset-root base
-    path"). Registering every ``LANCE_EXTERNAL_BLOB_BASES`` entry on every create would let every table
-    point at every object under them.
-
-    ``approved`` are the entries approved for ``warehouse``, the table's own ([[LH-410]]): an external source approved
-    for one tenant's tables is not one another tenant's creator may register a base over.
-
-    The base is authorized by WHERE IT IS as well as by the allowlist, because Lance resolves every
-    pointer as a path relative to it (``blob_id`` > 0), so whatever the base covers, every pointer
-    through it may name. Approval says the operator trusts the prefix as an external source; it does not
-    say the prefix holds no tenant's bytes. So a base is refused when it overlaps a governed root (the
-    catalog root or the control root, each either way) or sits in a bucket the catalog governs (a reserved
-    bucket or a warehouse's claimed one): no pointer under a registered base can then reach a table or a
-    record.
+    `approved` are the configured external blob bases of `warehouse`, the table's own. They are never registered
+    unasked, since the table could then point at every object under them. An approved base is still refused where it
+    overlaps storage the catalog governs: a pointer may name any object under its base, so it could reach another
+    table's bytes.
 
     Raises:
-        InvalidInputError: A base is named on a schema with no blob-v2 column, does not name one location,
-            is outside every approved external blob base, or overlaps governed storage. Nothing was written.
+        InvalidInputError: The schema has no blob column, or the base does not name one location, is inside no approved
+            base, or overlaps governed storage.
     """
     if not requested:
         return None
@@ -119,48 +104,22 @@ def requested_external_blob_base(
 
 
 def require_registrable_location(location: str | None, *, root: str, control_root: str, configured: Sequence[str]) -> str:
-    """The relative ``location`` a register names, refused when its shape alone breaks exclusivity.
+    """The location a register names, relative to the namespace `root`, refused when its path alone breaks a rule.
 
-    ``root`` is the namespace root the backend resolves the location against. Answered from the path
-    alone, BEFORE anything is attached:
+    Each segment is judged percent-decoded once, so an escape hides nothing:
 
-    - it must be relative (the backend refuses an absolute one too; this door refuses it first);
-    - its spelling must name the location the store opens, by the rule the base judge applies
-      (:func:`~lakehouse.lancekit.base_refs.names_a_location`): each segment, percent-decoded once, is
-      not empty, ``.`` or ``..`` (which also refuses the namespace root itself), holds no ASCII control
-      character, no ``?`` and no ``/`` or ``\\`` the decode added. The store keeps a ``?`` under a re-encoded name
-      that holds no table, so an id registered there finds no table on query or count (measured on pylance 13.0.0
-      over the dir backend, [[LH-435]]). Measured over moto on pylance 12.0.0 (lh279 r4
-      register_probe): the backend refuses ``\\t..`` and ``..\\t`` but accepts ``.\\t.``, ``.\\n.`` and
-      ``.\\r.``, and pylance drops the control character and resolves the ``..`` left behind, so
-      ``x/.\\t./<victim>`` opens the victim; any other control character leaves a location the store will not
-      open. A ``%`` that leaves only ordinary characters after one decode is part of a name (``growth%``,
-      ``r%C3%A4ksm%C3%B6rg%C3%A5s``): the backend stores it re-encoded, so the table opens the spelling
-      literally (lh279 r5 register_probe: ``<victim>%20`` is described as ``<victim>%2520`` and reads
-      nothing of the victim). Every check below compares spellings, and a comparison of spellings answers
-      only for one that names its location;
-    - no segment may hold IAM policy syntax once decoded (``*`` or ``${``; a ``?`` names no location): the location is
-      the table's object-store prefix, which every vended session policy names, where IAM reads a wildcard as widening
-      the credential to sibling objects and ``${`` as a policy variable it substitutes
-      (:data:`catalog.core.vending.IAM_POLICY_SYNTAX`, [[LH-437]], [[LH-526]]);
-    - no segment may begin with ``_`` once decoded: every control prefix does (``__manifest``,
-      ``_staging``), and a glob keeps a prefix the next feature adds out of
-      every vend without anyone remembering to list it. Judged decoded, so a ``%5F`` is refused on this
-      door's own word rather than on the backend re-encoding it;
-    - its first segment, the directory directly under the namespace root, may not be spelled as a uuid once decoded
-      ([[LH-520]]): that is where the catalog lays out the tables it makes, each directory named after its table's uuid
-      (ADR 0173 §5). A table registered there would be read as one the catalog made, and one inside such a directory
-      would sit in a catalog-made table's bytes, which no row in the namespace's object index names once that table is
-      trashed. The catalog's own re-registers, a rename's and both undrops', do not pass this door;
-    - it may not equal or contain ``control_root``. Sitting UNDER it is how every table lives when the
-      control root is the namespace root (the shipped chart), and the prefix rule above already keeps
-      a table off the records beneath it;
-    - it may not equal, contain or sit under a ``configured`` base (the external blob and approved data
-      bases). A table containing one is vended write access to the bytes that base's pointers name; a
-      table beneath one is readable through every table that registers that base as its external blob base.
+    - No segment is empty, `.` or `..`, or holds a control character, a `?` or an escaped separator. pylance drops a
+      control character inside `..` and resolves the rest, so such a path could open another table (12.0.0).
+    - The whole is at most an S3 key long.
+    - No segment holds `*` or `${`, which would widen every credential vended for the table.
+    - No segment begins with `_`, as every control prefix does.
+    - The first segment is not a uuid, since the catalog lays out the tables it makes in such directories.
+    - It neither equals nor contains `control_root`. It may lie under it, as every table does where the two roots are one.
+    - It overlaps no `configured` base. A table containing one could write the bytes its pointers name, and a table
+      beneath one could be read through every table that registers the base.
 
     Raises:
-        InvalidInputError: The location breaks the rule; the message says which part.
+        InvalidInputError: The location breaks a rule; the message says which.
     """
     stated = (location or "").strip()
     if "://" in stated or stated.startswith("/"):
@@ -173,6 +132,8 @@ def require_registrable_location(location: str | None, *, root: str, control_roo
             "or '..', or hold a control character, a '?' or a separator its escapes add, because such a spelling does not name the location "
             "the store would open"
         )
+    if (size := len("/".join(decoded).encode())) > _MAX_S3_KEY_BYTES:
+        raise InvalidInputError(f"register location is {size} bytes of UTF-8, and an S3 key holds at most {_MAX_S3_KEY_BYTES}")
     if held := [token for token in IAM_POLICY_SYNTAX if any(token in segment for segment in decoded)]:
         raise InvalidInputError(
             f"register location {stated!r} holds IAM policy syntax {held}: every credential vended for the table names its location, "
@@ -193,44 +154,71 @@ def require_registrable_location(location: str | None, *, root: str, control_roo
     return relative
 
 
-def occupied_location_refusal(relative: str) -> InvalidInputError:
-    """The refusal of a register at a location another table resolves to or holds.
+#: The tier whose policy names a whole table's location most often, so a location that fits it fits every tier.
+_LONGEST_TIER: Final = "write"
 
-    One sentence for the overlap check and the location claim alike, so a caller cannot tell which of the
-    two answered, and neither names the other table: the caller may hold no grant on it ([[LH-436]]).
+
+def _require_a_location_a_credential_can_name(location: str, bases: Sequence[BasePathRef], context: RegistrationContext) -> None:
+    """Refuse a location too long for the policy of a write credential, which names the dataset's data directories too.
+
+    A table registered there could be read, and every write credential for it would fail.
+
+    Raises:
+        InvalidInputError: The location is too long; the message says how long it may be.
+    """
+    alone = context.vendor.policy_characters(table_location=location, tier=_LONGEST_TIER)
+    if alone is None:
+        return
+    inside = [same_store_uri(location, ref.path) for ref in bases if base_registry.is_own(location, ref)]
+    directories = [same_store_uri(location, ref.path) for ref in bases if _is_a_data_directory(ref, context.data_allowlist)]
+    characters = context.vendor.policy_characters(table_location=location, tier=_LONGEST_TIER, bases=[*inside, *directories], data_directories=directories)
+    one_longer = context.vendor.policy_characters(table_location=f"{location}x", tier=_LONGEST_TIER)
+    if characters is None or one_longer is None or characters <= vending.SESSION_POLICY_LIMIT:
+        return
+    relative = location.removeprefix(f"{context.root.rstrip('/')}/")
+    # A policy is JSON, which escapes a character outside ASCII, so the location is measured escaped.
+    taken = len(json.dumps(decoded_path(relative))) - len('""')
+    too_many = math.ceil((characters - vending.SESSION_POLICY_LIMIT) / (one_longer - alone))
+    noun = "directory" if len(directories) == 1 else "directories"
+    beside = f" beside the {len(directories)} data {noun} the dataset declares" if directories else ""
+    log.warning("register_refused_long_location", extra={"location": location, "session_policy_characters": characters})
+    raise InvalidInputError(
+        f"register location {relative!r} is too long for a write credential to name: at most {max(taken - too_many, 0)} characters fit here{beside}, "
+        "and a character outside ASCII takes the room of six or more. Move the dataset to a shorter path beneath the namespace root, then register that"
+    )
+
+
+def occupied_location_refusal(relative: str) -> InvalidInputError:
+    """The refusal of a register at a location that overlaps another table's.
+
+    It does not name that table, since the caller may hold no grant on it.
     """
     return InvalidInputError(f"register location {relative!r} equals, contains or sits under another table's location")
 
 
 class CloneAdmission(BaseModel):
-    """What a registered shallow clone is admitted with: the sources to tag, and the record entries its roots earn."""
+    """The sources of a registered shallow clone, and the entries its record gets for them."""
 
-    #: Every table the clone reads through, each at the version its tag pins (:mod:`lakehouse.records.clone_sources`): the
-    #: source its first transaction names, and each table that source itself reads through (a clone of a clone reads
-    #: the first source's files where they are, measured on pylance 13.0.0).
+    #: Every table the clone reads through, with the version to tag. A clone of a clone also reads its source's sources.
     sources: list[clone_sources.CloneSource] = Field(default_factory=list)
-    #: A ``derived_from`` entry per dataset root the clone declares through those sources: each source's root, carrying
-    #: the version and branch pinned there, and a source branch's own directory, which lies inside its table's root.
+    #: One entry for each dataset root the clone declares through `sources`.
     entries: list[base_registry.RecordedBase] = Field(default_factory=list)
-    #: The root, as the clone's own manifest spells it, of a source no table the catalog governs holds; ``None`` when
-    #: every source is governed.
+    #: The first source root the catalog does not govern, as the clone's manifest spells it.
     ungoverned: str | None = None
 
     def admits(self, ref: BasePathRef) -> base_registry.RecordedBase | None:
-        """The entry admitting the declared base ``ref``, or ``None`` when this admission does not cover it."""
+        """The entry for the declared base `ref`, or `None` when it is no source of the clone."""
         key = (normalise(ref.path), store_of(ref.path), ref.is_dataset_root)
         return next((entry for entry in self.entries if (entry.path, entry.store, entry.is_dataset_root) == key), None)
 
 
-#: What registering a shallow clone asks of its caller on each source, in the order asked. The clone's owner reads the
-#: source's rows through it, so it asks what a read asks; its registration writes a tag there (ADR 0198 §1), so it asks
-#: what the tag door asks as well (owner, 2026-11-09). The model grants neither to a holder of the other: a publisher
-#: moves a pointer and reads nothing.
+#: The relations a caller registering a shallow clone needs on each source, in the order asked. The clone reads the source's
+#: rows and its registration writes a tag there, and neither relation implies the other.
 CLONE_RELATIONS = ("can_read_data", "can_create_tag")
 
 
 class _Pin(BaseModel):
-    """One dataset root a clone reads through, and the version and branch of it the clone reads."""
+    """A dataset root a clone reads through, with the version and branch it reads there."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -239,21 +227,26 @@ class _Pin(BaseModel):
     branch: str | None = None
 
 
-def clone_read(location: str, so: StorageOptions, context: RegistrationContext) -> CloneAdmission | None:
-    """What the dataset at ``location`` reads through as a shallow clone, read before anything is registered so its caller
-    can be asked for each source first; ``None`` when no dataset is there. A source no table holds is named in
-    ``ungoverned`` rather than refused here, so the door refuses it as it refuses a source its caller may not tag.
+def judge_before_registering(location: str, so: StorageOptions, context: RegistrationContext) -> CloneAdmission | None:
+    """What the dataset at `location` reads through as a shallow clone, or `None` when no dataset is there.
+
+    It is read before the dataset is registered, so that the caller's grants on each source can be checked first. A
+    source the catalog does not govern is named in `ungoverned`; the caller of this function refuses it.
 
     Raises:
-        ServiceUnavailableError: The store did not answer a read of the dataset, a claim or a record, so nothing was
-            judged.
-        InternalError: The dataset is there and could not be read, so nothing was judged.
+        InvalidInputError: The location is too long for a write credential.
+        ServiceUnavailableError: The store or the catalog's database did not answer.
+        InternalError: The dataset exists and could not be read.
+        UnsupportedOperationError: pylance cannot open the dataset because of a feature flag.
     """
     try:
         facts = registered_dataset_facts(location, so)
+    except UnsupportedOperationError:
+        raise
     except Exception as exc:
         log.warning("register_clone_unreadable", extra={"location": location, "error": str(exc)[:300]})
         raise store_refusal(exc, reading="opening the dataset at the registered location", so="what it clones was not read") from exc
+    _require_a_location_a_credential_can_name(location, [] if facts is None else facts.bases, context)
     return None if facts is None else clone_of(facts.clone, facts.bases, location=location, context=context)
 
 
@@ -262,15 +255,10 @@ def _same_place(left: str, right: str) -> bool:
 
 
 def _pins(reference: clone_sources.CloneReference | None, foreign: Sequence[BasePathRef], *, location: str, judge: BaseJudge) -> list[_Pin]:
-    """Each foreign dataset root the clone reads through as a table of its own, at the version it reads there.
+    """Each source table the clone reads, starting with the one its first transaction names.
 
-    The source the clone's first transaction names comes first, and then each root that source's record holds as one it
-    reads through at a pinned version: a clone of a clone inherits its source's bases. A clone whose own version expiry
-    has removed that first transaction (measured on pylance 13.0.0: ``cleanup_old_versions`` takes it with the clone's
-    first version) is read from its own record instead, which a registration of it wrote.
-
-    Raises:
-        ServiceUnavailableError: A record could not be read.
+    A clone of a clone inherits its source's bases, so the source's record names the rest. `cleanup_old_versions` can
+    remove the clone's first transaction (pylance 13.0.0); its own record, from an earlier registration, is read then.
     """
     if reference is None:
         return _recorded_pins(judge.read_record(location), foreign)
@@ -283,7 +271,7 @@ def _pins(reference: clone_sources.CloneReference | None, foreign: Sequence[Base
 
 
 def _recorded_pins(record: base_registry.BaseRecord | None, refs: Sequence[BasePathRef]) -> list[_Pin]:
-    """Those of ``refs`` that ``record`` holds as a source table's own root read at a pinned version."""
+    """Those of `refs` that `record` holds as a source table's root at a pinned version."""
     pins: list[_Pin] = []
     for ref in refs:
         key = (normalise(ref.path), store_of(ref.path))
@@ -294,17 +282,12 @@ def _recorded_pins(record: base_registry.BaseRecord | None, refs: Sequence[BaseP
 
 
 def _pins_a_table(entry: base_registry.RecordedBase) -> bool:
-    """Whether ``entry`` records a source table's own root at a pinned version, rather than a branch's directory in it."""
+    """Whether `entry` is a source table's root at a pinned version; a branch's directory inside one is not."""
     return entry.role is base_registry.BaseRole.DERIVED_FROM and entry.version is not None and entry.source_table in (None, entry.path)
 
 
 def _governed_source(pin: _Pin, context: RegistrationContext) -> clone_sources.CloneSource | None:
-    """The table the catalog governs at the source root ``pin`` names, as the clone reads it, or ``None`` when no row
-    holds it.
-
-    Raises:
-        ServiceUnavailableError: The catalog's database did not answer.
-    """
+    """The governed table at the source root `pin` names, or `None` when there is none."""
     held = context.database.read_blocking(partial(table_rows.at_path, location=pin.ref.path))
     if held is None:
         return None
@@ -314,19 +297,21 @@ def _governed_source(pin: _Pin, context: RegistrationContext) -> clone_sources.C
 
 
 def refused_clone(path: str) -> PermissionDeniedError:
-    """The refusal of a clone whose source its caller holds nothing on, the same whether a governed table is at ``path``
-    or not: it names the first relation asked and only the path the caller's own manifest holds ([[LH-436]])."""
+    """The refusal of a clone whose source at `path` the caller may not read.
+
+    It is the same when no governed table is there, so it does not tell the caller whether one is.
+    """
     return PermissionDeniedError(f"{CLONE_RELATIONS[0]} required on {path}")
 
 
 def clone_of(reference: clone_sources.CloneReference | None, bases: Sequence[BasePathRef], *, location: str, context: RegistrationContext) -> CloneAdmission:
-    """What a dataset declaring ``bases`` reads through as a shallow clone; an empty admission for one that is none, and
-    one naming ``ungoverned`` for the first source no table holds, which :func:`admit_clone` refuses. The sources read
-    before that one stay in the admission, in the order the clone reads through them, so its caller is asked for each
-    in that order and a refusal never skips past a governed source to name what lies behind it ([[LH-436]]).
+    """What a dataset declaring `bases` reads through as a shallow clone; empty for a dataset that is none.
+
+    It stops at the first source the catalog does not govern and keeps the sources before it. The caller must be checked
+    on those first, or the refusal would name what lies behind a table they may not read.
 
     Raises:
-        ServiceUnavailableError: A claim or a record could not be read.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
     foreign = [ref for ref in bases if ref.is_dataset_root and not base_registry.is_own(location, ref)]
     if not foreign:
@@ -343,21 +328,15 @@ def clone_of(reference: clone_sources.CloneReference | None, bases: Sequence[Bas
 
 
 def admit_clone(reference: clone_sources.CloneReference | None, bases: Sequence[BasePathRef], *, location: str, context: RegistrationContext) -> CloneAdmission:
-    """The sources a dataset reads through as a shallow clone of tables the catalog governs (ADR 0198 §1).
+    """The sources of a dataset registered as a shallow clone, each of which must be a governed table.
 
-    A clone's source is a dataset-root base outside its own root (`lance_docs/lance/format/table/layout.md` § Shallow
-    Clone), and it is admitted only where the dataset's own first transaction is a shallow ``Clone`` naming that root
-    (:func:`clone_sources.clone_reference`), or the catalog's record of an earlier registration of it says so:
-    ``add_bases`` writes the same base without one, which is a plant ([[LH-279]]). Each source must be a table the
-    catalog holds a claim for, so the version is tagged on a table whose history fence the catalog keeps. A clone of a
-    clone reads its source's own sources too, each admitted where that source's record pins it, and tagged for this
-    clone as well: the first clone's end releases only its own tag. A dataset-root base this admits nothing for is left
-    to the base judge, which refuses it.
+    A dataset root outside the clone's own counts as a source only when the clone's first transaction names it or a
+    record the catalog wrote pins it. `add_bases` can write the same base, so the manifest alone proves nothing. A base
+    that is no source here is left for `entries_for_registration` to judge.
 
     Raises:
-        PermissionDeniedError: A source is no table the catalog governs, refused as one its caller may not tag
-            (:func:`refused_clone`).
-        ServiceUnavailableError: A claim or a record could not be read.
+        PermissionDeniedError: The catalog does not govern a source.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
     admission = clone_of(reference, bases, location=location, context=context)
     if admission.ungoverned is not None:
@@ -367,7 +346,7 @@ def admit_clone(reference: clone_sources.CloneReference | None, bases: Sequence[
 
 
 def _derived_from(ref: BasePathRef, pin: _Pin) -> base_registry.RecordedBase:
-    """The record entry of the declared root ``ref``, read through the source table ``pin`` names."""
+    """The record entry of the declared root `ref`, read through the source table `pin` names."""
     return base_registry.RecordedBase(
         path=ref.path,
         role=base_registry.BaseRole.DERIVED_FROM,
@@ -381,9 +360,10 @@ def _derived_from(ref: BasePathRef, pin: _Pin) -> base_registry.RecordedBase:
 
 
 def _read_through_with_no_tag_to_take(judgement: base_registry.BaseJudgement) -> bool:
-    """Whether the record holds the base as a root read through another table. Asked of a base the clone's admission does
-    not cover, which is one the registration could take no tag for: the record pins no version of it, or no table the
-    catalog governs holds it any more. A clone governed with no tag is broken by its source's next cleanup."""
+    """Whether the record holds the base as another table's root, which here means a source that cannot be tagged.
+
+    A clone admitted without a tag would break at its source's next cleanup.
+    """
     entry = judgement.entry
     return judgement.standing is base_registry.BaseStanding.RECORDED and entry is not None and entry.role is base_registry.BaseRole.DERIVED_FROM
 
@@ -398,28 +378,24 @@ def entries_for_registration(
     governed: GovernedStorage | None = None,
     clone: CloneAdmission | None = None,
 ) -> list[base_registry.RecordedBase]:
-    """The record entries a registered dataset's bases earn — or a refusal naming the ones nothing sanctions.
+    """The entries a registered dataset's record gets for the bases it declares.
 
-    A base is admitted when it is inside the table's own root, inside a configured external blob base and
-    outside ``governed`` storage (recorded as ``external_blob``; [[LH-209]]: a configured base over
-    governed storage is not recorded on the dataset's word), or already in the table's record. A plain base BENEATH an
-    approved multi-base data base (``LANCE_MULTIBASE_DATA_BASES``), in its store, is admitted as ``data`` only while
-    the table has NO record yet: the allowlist is a gate at the moment the record is first written, and
-    once written the record is the authority — an allowlisted base appearing later is a plant. The approved
-    base itself is refused ([[LH-252]]): it is every table's prefix, and a table declaring it reads every
-    sibling's fragments. So is a directory deeper than one level beneath it, and a directory another table
-    holds is refused when its claim is taken (:func:`admit_registered_table`). A source root ``clone`` admits is recorded
-    as ``derived_from`` (:func:`admit_clone`).
+    A base is admitted when it is one of these:
+
+    - inside the table's own location, or already in its record; neither adds an entry
+    - inside a `configured` external blob base and outside `governed` storage
+    - a source root `clone` admits
+    - one directory beneath a `data_allowlist` base, while the table has no record yet. Any holder of the table's write
+      credential can add a base to the manifest later, so from then on only the record counts.
 
     Raises:
-        InvalidInputError: A declared base is sanctioned by none of those.
-        ServiceUnavailableError: The catalog's database did not answer a read of the table's existing record.
+        InvalidInputError: A declared base is none of those, or is a clone source that cannot be tagged.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
     state: dict[str, base_registry.BaseRecord | None] = {}
     judge = BaseJudge(database=database, configured=list(configured), governed=governed)
 
     def _load() -> base_registry.BaseRecord | None:
-        # The judge's reader: a database that does not answer is a typed 503.
         state["record"] = judge.read_record(location)
         return state["record"]
 
@@ -439,7 +415,7 @@ def entries_for_registration(
             untagged.append(ref.path)
         elif judgement.standing is base_registry.BaseStanding.UNRECORDED:
             first_record = (state["record"] if "record" in state else _load()) is None
-            if first_record and not ref.is_dataset_root and names_a_location(ref.path) and _beneath_an_approved_base(ref.path, data_allowlist):
+            if first_record and _is_a_data_directory(ref, data_allowlist):
                 entries.append(
                     base_registry.RecordedBase(path=ref.path, role=base_registry.BaseRole.DATA, name=ref.name, origin=base_registry.BaseOrigin.REGISTER)
                 )
@@ -463,12 +439,15 @@ def entries_for_registration(
     return entries
 
 
-def _beneath_an_approved_base(path: str, data_allowlist: Sequence[str]) -> bool:
-    """Whether ``path`` is ONE directory beneath an approved data base, in its store — a table's directory, never the base.
+def _is_a_data_directory(ref: BasePathRef, data_allowlist: Sequence[str]) -> bool:
+    """Whether a registration takes the declared base `ref` as a data directory of the table's own."""
+    return not ref.is_dataset_root and names_a_location(ref.path) and _beneath_an_approved_base(ref.path, data_allowlist)
 
-    One level, the shape a create mints (``tables.creation.table_data_bases``): every table's directory is then
-    a sibling of every other's, so whether two tables overlap is whether they name the same directory —
-    the question the directory's location claim answers exactly ([[LH-252]]).
+
+def _beneath_an_approved_base(path: str, data_allowlist: Sequence[str]) -> bool:
+    """Whether `path` is exactly one directory beneath an approved data base.
+
+    A table declaring the base itself could read every other table's files under it.
     """
     inner = decoded_segments(path)
     for base in data_allowlist:
@@ -479,86 +458,74 @@ def _beneath_an_approved_base(path: str, data_allowlist: Sequence[str]) -> bool:
 
 
 class RegistrationContext(BaseModel):
-    """What the register door judges a registration against, resolved once per request."""
+    """What a registration is judged against, resolved once per request."""
 
-    # A pool is no pydantic type; what the door was handed is what the rows are read through.
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    #: The namespace root the backend resolved the relative location against.
+    #: The namespace root the relative location is resolved against.
     root: str
-    #: Where a clone's ending and its sources' tags' history fences are kept.
     control: ControlRoot
-    #: The ``LANCE_EXTERNAL_BLOB_BASES`` entries approved for the registering table's warehouse ([[LH-410]]).
+    #: The external blob bases approved for the table's warehouse.
     configured: list[str]
-    #: ``LANCE_MULTIBASE_DATA_BASES`` — admitted while the record is first written.
+    #: The approved data bases, which count only while the table has no record.
     data_allowlist: list[str]
-    #: Where a configured base earns no standing ([[LH-209]]); ``None`` judges configuration alone.
+    #: Storage no external blob base may overlap; `None` skips that check.
     governed: GovernedStorage | None = None
-    #: The registering table's canonical id: the holder of the data directories it is admitted with ([[LH-252]]).
+    #: The registering table's canonical id.
     holder: str
-    #: Where each table's row, and the data directories it holds, are read and claimed.
     database: SkipValidation[Database]
+    vendor: SkipValidation[CredentialVendor]
 
 
 class RegistrationVerdict(BaseModel):
-    """A registration the door judged: where it resolved, the record entries it earns, and the sources a clone reads."""
+    """A judged registration, which `admit_registered_table` then writes."""
 
+    #: The location the backend resolved.
     location: str
-    #: The record entries the dataset's bases earn, claimed by :func:`admit_registered_table`; empty when no dataset is
-    #: at the location, which has no bases to judge or record.
+    #: The entries for the table's base record.
     entries: list[base_registry.RecordedBase] = Field(default_factory=list)
-    #: The sources the dataset reads through as a shallow clone, each tagged before the record is claimed.
+    #: The sources to tag when the dataset is a shallow clone.
     sources: list[clone_sources.CloneSource] = Field(default_factory=list)
-    #: Whether a dataset is at the location: only one that is gets a base record, its entries or none.
+    #: Whether a dataset is at the location. Without one the table gets no base record.
     holds_dataset: bool = False
 
 
 class Admitted(BaseModel):
-    """What :func:`admit_registered_table` wrote, which the door's undo releases."""
+    """What `admit_registered_table` wrote, for `release_admitted` to undo."""
 
-    #: The registered table's uuid, which its data directories are claimed for ([[LH-575]]).
+    #: The registered table's uuid.
     uuid: str
-    #: ``None`` when the dataset had no bases to record.
+    #: `None` when no dataset was at the location.
     claim: base_registry.BaseClaim | None = None
-    #: The data directories claimed for the table ([[LH-252]]).
+    #: The data directories claimed for the table.
     directories: list[str] = Field(default_factory=list)
-    #: The source locations the table's clone tag was taken on.
+    #: The locations of the sources tagged for the clone.
     tagged: list[str] = Field(default_factory=list)
-    #: The clone's ending, filed before its first tag and removed once the registration is admitted or undone (ADR 0198
-    #: §1): a registration that never gets there leaves it, and the finish releases the tags it names.
+    #: The clone's ending record. It outlives a registration that stops part-way, and names the tags to release then.
     ending: clone_ending_records.FiledEnding | None = None
 
 
 def judge_registered_table(ns: LanceNamespace, so: StorageOptions, segments: list[str], *, context: RegistrationContext) -> RegistrationVerdict:
-    """Judge the dataset a registration just attached ([[LH-279]]); it writes nothing.
+    """Judge the dataset the backend has just registered at `segments`, writing nothing.
 
-    In order: the location the backend RESOLVED, under the root of the table's own warehouse, which the table's row
-    already holds alone (no other table's row equals, contains or sits beneath it, :func:`catalog.services.table_rows.claim`);
-    the dataset must not carry
-    reader flag 256, must have stable row ids and must carry no ``lance.compaction.*`` config ([[LH-538]]); and every base it declares must be its own, configured, approved, already recorded,
-    or a source it reads through as a shallow clone (:func:`entries_for_registration`, :func:`admit_clone`). The door
-    then asks the caller's read on each clone source and admits it (:func:`admit_registered_table`), so a refused
-    dataset leaves no entry behind.
-
-    Only bit 256 is read: flag 16 is what an externally based ingest dataset carries, and it is no reason
-    to refuse one. A location holding no dataset has no data files or bases to judge, and registers as the
-    backend allows, with no record. Two stated bounds: only the MAIN branch is judged (a mixed or based
-    ``tree/<b>`` registers, and the maintenance alert pages on the first), and the open uses the estate's
-    default storage options, so for a warehouse whose record names its own endpoint ([[LH-067]]; none
-    does today) a missing bucket is refused 503 while a same-named bucket without the dataset reads as
-    absent and registers unjudged.
+    A location that holds no dataset passes. Only the main branch is judged: a branch with mixed file versions or foreign
+    bases is not refused. The dataset is opened with `so`, so where the table's warehouse has an endpoint of its own, a
+    dataset there can read as absent and pass unjudged.
 
     Raises:
-        InvalidInputError: The dataset mixes data file versions, it has no stable row ids, it carries compaction
-            config, or it declares a base nothing sanctions.
-        ServiceUnavailableError: The store did not answer a read of the location or the record, so nothing was judged.
-        InternalError: One of them is there and could not be read, or the backend describes no location for the
-            table it just registered, so nothing was judged.
+        InvalidInputError: The dataset mixes data file versions, has no stable row ids, has overlapping index segments,
+            carries config the catalog refuses, or declares a base that is not admitted.
+        PermissionDeniedError: It is a shallow clone of a table the catalog does not govern.
+        UnsupportedOperationError: It holds a MemWAL, or pylance cannot open it because of a feature flag.
+        ServiceUnavailableError: The store or the catalog's database did not answer.
+        InternalError: The dataset exists and could not be read, or the backend describes no location for the table.
     """
     table = fga_ids.canonical_object_id(segments)
     location = _registered_location(ns, segments, table=table)
     try:
         facts = registered_dataset_facts(location, so)
+    except UnsupportedOperationError:
+        raise
     except Exception as exc:
         log.warning("register_flags_unreadable", extra={"table": table, "error": str(exc)[:300]})
         raise store_refusal(exc, reading=f"opening the dataset registered at {table}", so="its feature flags were not read") from exc
@@ -579,24 +546,21 @@ def judge_registered_table(ns: LanceNamespace, so: StorageOptions, segments: lis
 
 
 def _registered_location(ns: LanceNamespace, segments: list[str], *, table: str) -> str:
-    """The location the backend resolved for the table it just registered at ``segments``."""
+    """The location the backend resolved for the table it just registered at `segments`."""
     try:
-        described: DescribeTableResponse = native.call(ns, "describe_table", DescribeTableRequest(id=segments))
+        described = cast("DescribeTableResponse", native.call(ns, "describe_table", DescribeTableRequest(id=segments)))  # typed by the method's name
     except LanceNamespaceError:
-        # The backend's own typed answer about the table it just registered, which the app's handlers map as they map it anywhere.
         raise
     except Exception as exc:
         log.warning("register_location_unreadable", extra={"table": table, "error": str(exc)[:300]})
         raise store_refusal(exc, reading=f"describing the table registered at {table}", so="its dataset was not judged") from exc
     if not described.location:
-        # The backend contradicting what it just registered is the catalog's fault, never "no such table" to the caller
-        # who registered it.
         raise InternalError(f"the table registered at {table} describes no location, so its dataset was not judged")
     return described.location
 
 
 def _refuse_an_unservable_dataset(facts: RegisteredDataset, *, table: str, location: str) -> None:
-    """Refuse registering the dataset at ``location`` whose ``facts`` this catalog cannot serve, as :func:`judge_registered_table` states."""
+    """Refuse a dataset whose `facts` show one the catalog cannot serve."""
     if facts.mixed:
         log.warning("register_refused_mixed_file_versions", extra={"table": table, "location": location})
         raise InvalidInputError(
@@ -631,26 +595,23 @@ def _refuse_an_unservable_dataset(facts: RegisteredDataset, *, table: str, locat
 
 
 def admit_registered_table(so: StorageOptions, *, verdict: RegistrationVerdict, clone_uuid: str, context: RegistrationContext) -> Admitted:
-    """Write what a judged registration is admitted with: each clone source's tag, the data directories, the record, and
-    a clone's links to the tables it reads through.
+    """Tag a judged clone's sources, claim the data directories, write the base record, and link a clone to its sources.
 
-    The tags first, so the record never names a source whose version nothing keeps; the record last, since it is
-    what names the directories. A clone's ending is filed before the first tag (ADR 0198 §1), naming the sources, so a
-    registration whose process dies between a tag and the record leaves the tags to the finish maintenance's audit asks
-    for; the door removes it once the registration is admitted (:func:`settle_admitted`) or undone. Whatever this wrote
-    is undone when a later step fails, and :func:`release_admitted` undoes it for the door's own undo; an undo that
-    cannot release everything leaves the ending standing and answers the failure that stopped the registration.
+    Call it on a worker thread. The order matters:
 
-    A clone holds its sources' rows, so each source is a table it was written from, confirmed as a link on the context's
-    database (ADR 0231) before the clone is admitted: a registration whose process dies part-way leaves a link and never
-    an admitted clone without one. A link is never deleted, so one refused after it leaves it, naming a table that may never stand:
-    a superset is the safe direction for an erasure. Called on a worker thread, whose request's loop writes the links.
+    - The clone's ending is filed before the first tag, so a process that dies part-way leaves a record of the tags to
+      release. The caller removes it with `settle_admitted` once the registration is complete.
+    - The tags come before the record, so the record never names a source version that a cleanup could remove.
+    - The links to the sources (ADR 0231) are written before this returns, since an erasure in a source must find every
+      clone. They are never deleted: a link to a table that was not registered in the end does no harm.
+
+    When a step fails, the earlier ones are undone and that failure is raised. The ending remains if the undo fails too.
 
     Raises:
-        InvalidInputError: A source no longer holds the version the clone reads, or another table holds one of the
-            data directories.
-        ConcurrentModificationError: A reclaim holds a source's history; nothing was written for it.
-        ServiceUnavailableError: The clone's ending could not be filed; nothing was written.
+        InvalidInputError: A source no longer holds the version the clone reads, or another table holds one of the data
+            directories.
+        ConcurrentModificationError: A reclaim holds a source's history.
+        ServiceUnavailableError: The store or the catalog's database did not answer.
     """
     admitted = Admitted(uuid=clone_uuid)
     if verdict.sources:
@@ -669,7 +630,6 @@ def admit_registered_table(so: StorageOptions, *, verdict: RegistrationVerdict, 
         try:
             release_admitted(admitted, clone_location=verdict.location, so=so, context=context)
         except Exception as undo:
-            # The failure that stopped the registration is the answer; what the undo left is the ending's to finish.
             log.error(
                 "register_admission_undo_incomplete",
                 extra={"table": context.holder, "location": verdict.location, "error": f"{type(undo).__name__}: {undo}"[:300]},
@@ -680,13 +640,7 @@ def admit_registered_table(so: StorageOptions, *, verdict: RegistrationVerdict, 
 
 
 def _file_registration(verdict: RegistrationVerdict, *, clone_uuid: str, context: RegistrationContext) -> clone_ending_records.FiledEnding:
-    """File the ending of the clone a registration is about to tag its sources for, committed before the first tag.
-
-    Raises:
-        ServiceUnavailableError: The catalog's database did not answer the filing; the registration refuses before any
-            tag is taken.
-        InternalError: The database refused the filing; the registration refuses before any tag is taken.
-    """
+    """File and commit the ending that names the sources about to be tagged."""
     intent = clone_ending_records.EndingIntent(
         location=verdict.location,
         table=context.holder,
@@ -699,14 +653,15 @@ def _file_registration(verdict: RegistrationVerdict, *, clone_uuid: str, context
 
 
 def settle_admitted(admitted: Admitted, *, context: RegistrationContext) -> None:
-    """Remove the ending of a registration admitted for good, or undone in full: the clone's own end files one of its own
-    from its base record. Logged, never raised: an ending left standing is removed by the finish, which finds the clone
-    admitted or its tags gone."""
+    """Remove the ending of a registration that is complete or fully undone.
+
+    A failure is logged and not raised: the job that finishes clone endings removes the record later.
+    """
     if admitted.ending is None:
         return
     try:
         context.database.write_blocking(partial(clone_ending_records.remove, ending=admitted.ending))
-    except (ServiceUnavailableError, InternalError) as exc:
+    except (ServiceUnavailableError, InternalError, TransactionRolledBackError) as exc:
         log.warning("clone_ending_left_standing", extra={"location": admitted.ending.location, "error": f"{type(exc).__name__}: {exc}"[:300]})
 
 
@@ -723,13 +678,12 @@ def _tag(source: clone_sources.CloneSource, *, clone_location: str, so: StorageO
 
 
 def release_admitted(admitted: Admitted, *, clone_location: str, so: StorageOptions, context: RegistrationContext) -> None:
-    """Undo :func:`admit_registered_table`: the record's entries, the directories' claims, then each source's tag, and the
-    clone's ending once all of them are released.
+    """Undo `admit_registered_table`: the record, the directories, each source's tag, then the clone's ending.
 
-    Every step is tried whatever an earlier one did, so a tag the store will not delete leaves no other tag standing.
+    Every step is tried even when an earlier one fails.
 
     Raises:
-        Exception: The first step that failed, once every step was tried; the ending then stands for the finish.
+        Exception: The first failure, after every step was tried. The ending then remains, to be finished later.
     """
     failures: list[Exception] = []
 
@@ -751,13 +705,11 @@ def release_admitted(admitted: Admitted, *, clone_location: str, so: StorageOpti
 
 
 def claim_registered_directories(context: RegistrationContext, entries: Sequence[base_registry.RecordedBase], *, table_uuid: str) -> list[str]:
-    """Claim each admitted data directory for the table ``table_uuid``, refusing one another table holds ([[LH-252]]):
-    one that stands, a table the trash keeps for its undrop included, whatever name it is called by ([[LH-575]]). The
-    directories claimed.
+    """Claim each data directory in `entries` for the table `table_uuid`, and return the directories claimed.
 
     Raises:
-        InvalidInputError: Another table holds one of the directories, or a location containing one or beneath one — a
-            registration declaring it would read that table's fragments and be vended GET on them.
+        InvalidInputError: Another table, a trashed one included, holds a location that equals, contains or lies in one of
+            them. The registered table could otherwise read that table's files.
         ServiceUnavailableError: The catalog's database did not answer.
     """
     directories = [entry.path for entry in entries if entry.role is base_registry.BaseRole.DATA]

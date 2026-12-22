@@ -1,18 +1,4 @@
-"""What every load leg seeds and reads back to judge that the lakehouse lost or doubled nothing under it (XC-244).
-
-A leg drives stock clients through the edge (`load_drive`), then hands what its drive was answered to :func:`judged`,
-which reads the estate after the drive and names every property that did not hold, so one failed property never hides
-whether the others held:
-
-- no answer but 200, or a refusal of load (`load_drive.unexpected`);
-- no catalog pod restarted;
-- a create that was refused left no table;
-- every table holds exactly the rows its creates and its appends answered 200 for, so no refused or abandoned append
-  landed and none landed twice;
-- every append answered 200 is on the commit feed, and a table an append was given up on shows no version no append was
-  answered for;
-- the catalog's provenance of every answered version names its run and its one input.
-"""
+"""What a load leg seeds, and what it reads back to judge that the lakehouse lost or doubled nothing under load."""
 
 import os
 import time
@@ -35,11 +21,9 @@ EDGE = os.environ.get("RASK_E2E_EDGE_URL", "").rstrip("/")
 GREPTIME = os.environ.get("LANCE_E2E_GREPTIME_URL", "").rstrip("/")
 #: The file each leg's numbers are appended to, for `docs/load/`.
 REPORT = os.environ.get("RASK_LOAD_REPORT")
-#: Each door's p99 ceiling, in milliseconds, under the mixed workload of 16 workers at the catalog's autoscaler floor or
-#: one replica: about one and a half times the worse p99 of the first run's two legs (helm revision 277, 2026-12-19,
-#: `docs/load/2026-12-19-mixed.md`), so a regression past that fails the leg while the run-to-run spread does not. The
-#: append's is held under Lance's 30 s commit-retry budget, which bounds a contended append's own wait. The warehouse
-#: listing, first driven by the size leg, takes the read doors' ceiling.
+#: Each door's p99 ceiling, in milliseconds, under 16 workers. Each is about one and a half times the worse p99 in
+#: `docs/load/2026-12-19-mixed.md`, which leaves room for the spread between runs. The append's stays under the 30 s for
+#: which Lance retries a contended commit. The warehouse listing takes the other reads' ceiling.
 CEILINGS_MS: dict[str, float] = {
     "append": 25_000,
     "create": 7_500,
@@ -54,7 +38,7 @@ CEILINGS_MS: dict[str, float] = {
 
 
 def seeded(admin: Identity, job: Identity, namespace: str, count: int) -> list[str]:
-    """``count`` tables in a new ``namespace``, each created by ``job`` with one write's rows at version 1."""
+    """`count` tables in a new `namespace`, each created by `job` with one write's rows, as version 1."""
     ok(admin.http.post(f"{CATALOG}/v1/namespace/{namespace}/create", json={}, timeout=60))
     made: list[str] = []
     for index in range(count):
@@ -72,7 +56,7 @@ def seeded(admin: Identity, job: Identity, namespace: str, count: int) -> list[s
 
 
 def noted(text: str) -> None:
-    """Print a leg's numbers, and append them to :data:`REPORT` when it names a file."""
+    """Print a leg's numbers, and append them to `REPORT` when it names a file."""
     print(text)  # noqa: T201 — the run's numbers, read by whoever runs it
     if REPORT:
         with open(REPORT, "a", encoding="utf-8") as out:
@@ -80,16 +64,20 @@ def noted(text: str) -> None:
 
 
 def recorded(title: str, done: Drive, text: str) -> None:
-    """:func:`noted`, for a drive that must have sent something."""
+    """Note a drive's numbers, and fail when it sent nothing."""
     noted(text)
     assert done.samples, f"{title}: the drive sent nothing"
 
 
 def judged(job: Identity, done: Drive, tables: Sequence[str], *, since: Cursor, restarted: tuple[dict[str, int], dict[str, int]]) -> list[str]:
-    """Every property of the module docstring that did not hold after ``done``, read as ``job``.
+    """Compare the estate, read as `job`, with what the drive `done` was answered; one line per thing that is wrong.
 
-    ``tables`` are every table the leg started with; the tables its drive created are read too. ``since`` is the commit
-    feed's head before the drive, and ``restarted`` each catalog pod's restarts before and after it.
+    All of it is checked, so one fault does not hide another.
+
+    Args:
+        tables: The tables the leg started with. Those its drive created are read too.
+        since: The commit feed's head before the drive.
+        restarted: Each catalog pod's restarts, before and after the drive.
     """
     broken: list[str] = []
     if wrong := unexpected(done.samples):
@@ -101,7 +89,7 @@ def judged(job: Identity, done: Drive, tables: Sequence[str], *, since: Cursor, 
         broken.append(f"a catalog pod restarted under load: {before} -> {after}")
     if left := [table for table in done.refused_creates if _exists(job, table)]:
         broken.append(f"refused creates left tables: {left}")
-    # A create whose answer was lost may have landed; no append was sent to it, so it holds its own rows or is absent.
+    # A create whose answer was lost may have landed. No append was sent to it, so it holds its own rows or is absent.
     if partial := {t: n for t in done.unanswered_creates if _exists(job, t) and (n := _rows_in(job, t)) != ROWS_PER_WRITE}:
         broken.append(f"creates whose answer was lost hold other rows than their own: {partial}")
 
@@ -117,8 +105,8 @@ def judged(job: Identity, done: Drive, tables: Sequence[str], *, since: Cursor, 
     if miscounted := {t: (n, ROWS_PER_WRITE * (1 + len(appended[t]))) for t, n in held.items() if n != ROWS_PER_WRITE * (1 + len(appended[t]))}:
         broken.append(f"tables holding other rows than their answered writes (held, answered): {miscounted}")
 
-    # An append Lance gave up on landed nothing: its rows are held to the count above, and its table's feed to showing no
-    # version but its create's (1) and the appends answered for it, so no unanswered version is there to record.
+    # An append that Lance gave up on landed nothing, so its table's feed shows its create (version 1) and the appends that
+    # were answered.
     unfed: dict[str, list[int]] = {}
     unanswered: dict[str, list[int]] = {}
     for table in {*appended, *done.abandoned, *created}:
@@ -141,8 +129,7 @@ def judged(job: Identity, done: Drive, tables: Sequence[str], *, since: Cursor, 
 
 
 def over_ceilings(done: Drive) -> list[str]:
-    """Each door whose p99 over ``done`` passed its :data:`CEILINGS_MS`; a door with no ceiling is named too, so a new door
-    in the mix gets one."""
+    """Each door whose p99 over `done` passed its ceiling, and each door that has none."""
     measured = stats(done.samples, done.seconds)
     return [
         f"{door}: p99 {s.p99_ms:.0f} ms over its ceiling of {CEILINGS_MS[door]:.0f} ms" if door in CEILINGS_MS else f"{door}: no p99 ceiling stated"
@@ -152,7 +139,7 @@ def over_ceilings(done: Drive) -> list[str]:
 
 
 class TimedRead(BaseModel):
-    """One read door asked :data:`TIMED_CALLS` times in a row on a quiet estate, and its bound."""
+    """One read door to time on a quiet estate, and the bound on its p95."""
 
     door: str
     path: str
@@ -160,13 +147,16 @@ class TimedRead(BaseModel):
     bound_ms: float
 
 
-#: How many times each read of :func:`timed_reads` is asked: enough for a p95, few enough to stay quiet.
+#: How many times each timed read is asked: enough for a p95, too few to load the estate.
 TIMED_CALLS = 20
 
 
 def timed_reads(caller: Identity, reads: Sequence[TimedRead]) -> tuple[str, list[str]]:
-    """Ask each read :data:`TIMED_CALLS` times as ``caller``, one at a time; the Markdown table of their times, and each
-    read whose p95 passed its bound or that answered other than 200."""
+    """Ask each read `TIMED_CALLS` times as `caller`, one at a time.
+
+    Returns:
+        A Markdown table of the times, and a line for each read whose p95 passed its bound or that did not answer 200.
+    """
     lines = ["| read | calls | p50 ms | p95 ms | max ms | bound ms | statuses |", "|---|---|---|---|---|---|---|"]
     broken: list[str] = []
     for read in reads:
@@ -202,7 +192,7 @@ def _exists(job: Identity, table: str) -> bool:
 
 
 def _provenance(job: Identity, table: str, version: int) -> tuple[str | None, int]:
-    """The run the catalog's provenance of ``version`` of ``table`` names, and how many inputs it holds."""
+    """The run that the catalog's provenance names for `version` of `table`, and how many inputs it holds."""
     answer = job.http.get(f"{CATALOG}/management/v1/table/{quote(table, safe='')}/provenance", params={"version": version}, timeout=60)
     if answer.status_code == 404:
         return None, 0

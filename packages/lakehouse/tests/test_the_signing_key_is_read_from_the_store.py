@@ -1,16 +1,7 @@
-"""A signer holds its own key only while its identity lists it, and heals in place ([[LH-064]]).
+"""A service signs its events with a key from the secret store, and only while the store lists that key for it.
 
-A verifier refuses an event signed with a key its identity does not publish and acknowledges the refusal, so a signer
-that kept signing with an unlisted key would destroy every event it emits while every probe stayed green. The holder
-therefore reads the seed and the published list under its own login to the store, is ready only while the derived key is listed,
-holds no key at all once the store answers otherwise, rides through a store that does not answer on the key it holds for
-as long as its login's lease stands, and keeps re-resolving so a store that is re-minted or seeded late is followed
-without a restart.
-
-DRIVEN AGAINST THE STORE'S HTTP API, which respx answers over the real `SecretStore` session: the claim is what the holder does
-with each answer the store can give (a value, a 500, an empty field), so the answers are the inputs.
-The holder's key constructor and list parser are plain stand-ins here, so each answer is the only input; the services'
-suites build the holder with the real two (`services/maintenance/tests/test_the_sweep_signs_what_it_emits.py`).
+Whoever verifies an event refuses one signed with an unlisted key and acknowledges it, so the event is lost. The service is
+therefore ready only while its key is listed, and it follows a change in the store without a restart.
 """
 
 import asyncio
@@ -66,7 +57,7 @@ def _holder(secrets: SecretStore, *, refresh_seconds: float = 300.0, retry_secon
 
 
 def _found(field: str, value: str) -> httpx.Response:
-    """The store's answer to a read of a secret holding ``field``."""
+    """The store's answer to a read of a secret holding `field`."""
     return SecretStoreDouble.held({field: value})
 
 
@@ -85,8 +76,8 @@ class _Store:
 
 @pytest.fixture
 def store(secret_store: SecretStoreDouble, secret_session: SecretStore, respx_allows_unused_routes: None) -> _Store:
-    """The store holding both of the identity's secrets, and the process's session with it. A signer that cannot use its
-    seed never asks for its key list, so one of the two may go unread."""
+    """The store with both of the identity's secrets. A signer that cannot use its seed never asks for its key list, so one
+    of the two may go unread."""
     return _Store(secret_store, secret_session)
 
 
@@ -119,7 +110,7 @@ def test_a_signer_holds_a_key_only_while_its_identity_lists_it(store: _Store, se
     ready = holder.resolve()
 
     assert (ready, holder.ready, _held_kid(holder)) == (kid is not None, kid is not None, kid)
-    # One attempt a pass: a signer that cannot read its seed is asked again by its loop, never held by a boot's budget.
+    # One attempt a pass: the signer's own loop asks again.
     assert store.seed.call_count == 1
 
 
@@ -128,8 +119,6 @@ def test_a_signer_holds_a_key_only_while_its_identity_lists_it(store: _Store, se
     [pytest.param(False, IDENTITY, id="an-identity-and-no-secret-store"), pytest.param(True, "", id="a-secret-store-and-no-identity")],
 )
 def test_a_service_with_no_secret_store_or_no_identity_signs_nothing(request: pytest.FixtureRequest, store_named: bool, identity: str) -> None:
-    """A stack with no store has no key to read, and a service with no identity no name to publish under: neither builds a
-    holder, so each emits what it emits unsigned."""
     secrets = request.getfixturevalue("store").session if store_named else None
 
     assert make_signing_holder(secrets=secrets, identity=identity, load_key=_load_key, parse_published=_parse_published) is None
@@ -149,10 +138,8 @@ def test_a_service_with_no_secret_store_or_no_identity_signs_nothing(request: py
 def test_a_signer_keeps_the_key_it_holds_through_an_outage_and_drops_it_on_the_stores_own_no(
     store: _Store, monkeypatch: pytest.MonkeyPatch, then: httpx.Response | Exception, admitted: bool, kid: str | None
 ) -> None:
-    """An outage says nothing of the key, so a service rides through it on the key it holds; a refusal is the store
-    answering that the key is not this signer's to read any more, and it stops signing. The ride lasts as long as the
-    login the store last admitted the process under: a store that refuses its next login is heard by the session's
-    loop and by no read, so past that lease nothing says the process may still read its key."""
+    """A refusal says that the key is no longer this service's to read. An outage says nothing about the key, so the service
+    keeps it, but only until its login to the store runs out: after that nothing shows that it may still read the key."""
     store.serve(_found("seed", "SEED-a"), _found("keys", "PUB-a"))
     holder = _holder(store.session)
     assert holder.resolve()
@@ -170,7 +157,7 @@ def test_a_signer_keeps_the_key_it_holds_through_an_outage_and_drops_it_on_the_s
 
 @pytest.mark.asyncio
 async def test_a_signer_heals_in_place_follows_a_re_minted_store_and_drops_an_unlisted_key(store: _Store) -> None:
-    """Driven through the background loop, with a poll for each state it must reach: the loop is the claim."""
+    """The background loop does all of it, so the test polls for each state the loop must reach."""
 
     store.serve(httpx.Response(500), _found("keys", "PUB-a"))
     holder = _holder(store.session, refresh_seconds=0.05, retry_seconds=0.01)
@@ -194,10 +181,11 @@ async def test_a_signer_heals_in_place_follows_a_re_minted_store_and_drops_an_un
 
 @pytest.mark.asyncio
 async def test_a_signer_whose_refresh_pass_faults_resolves_its_key_on_the_next_pass(store: _Store, caplog: pytest.LogCaptureFixture) -> None:
-    """A pass that raises what no store answer accounts for is logged and the loop goes on, because the next pass is the
-    only way a signer heals: a loop that ended on one fault would leave the signer unready until a restart. The fault is
-    raised by the transport under the real session, so it passes the session's and the holder's own handling of the
-    store's answers and reaches the loop; the supervisor records an ended loop instead of ending the test's process."""
+    """A loop that ended on one unexpected error would leave the service unready until a restart.
+
+    The transport raises the error, so nothing that handles the store's answers catches it before the loop. The supervisor
+    records a loop that ends, where in a service it would end the process.
+    """
     store.serve(httpx.Response(500), _found("keys", "PUB-a"))
     holder = _holder(store.session, refresh_seconds=0.05, retry_seconds=0.01)
     ended: list[str] = []
@@ -236,8 +224,8 @@ async def test_a_signer_whose_refresh_pass_faults_resolves_its_key_on_the_next_p
 def test_a_signer_reports_ready_only_while_it_holds_its_key(
     store: _Store, caplog: pytest.LogCaptureFixture, seed: httpx.Response | None, wired: bool, readiness: tuple[int, str]
 ) -> None:
-    """A process whose lifespan never published a holder cannot say whether it could sign, so it is out of rotation and
-    says why once, however often it is probed; one that published ``None`` signs nothing by setting and is ready."""
+    """A service that signs nothing by its settings publishes `None` and is ready. One that published no holder at all cannot
+    say whether it could sign, so it is not ready, and it logs that once however often it is probed."""
     holder: SigningKeyHolder[_Key] | None = None
     if seed is not None:
         store.serve(seed, _found("keys", "PUB-a"))

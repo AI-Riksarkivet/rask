@@ -1,9 +1,4 @@
-"""A forced drop keeps the protection it overrode, so an undrop restores the object protected ([[LH-634]]).
-
-``force=true`` turns a protection's lock for one drop and nothing else: the protection is its owner's decision about the
-object, which the trash keeps for an undrop as it keeps the object's labels and policy. A trashed row may therefore be
-protected, and the check that refused one goes. Every protection a drop reads is a live row's
-(``dropped_at IS NULL AND protected``), so a protected row in the trash guards nothing until its undrop makes it live.
+"""An object in the trash may keep its protection, so that restoring it after a forced drop brings the protection back.
 
 Revision ID: 0028
 """

@@ -1,14 +1,6 @@
-"""A lakehouse app answers `/livez` whatever its lifecycle, and `/readyz` by it before its own check is asked.
+"""A lakehouse app that is starting or draining answers `/livez` 200, so it is not restarted, and `/readyz` 503, so it gets no traffic.
 
-`build_service_app` mounts `lakehouse.process.probes` at the root of catalog, lineage and maintenance. Liveness only
-proves the event loop answers, so a pod that has not started or is draining stays alive and is not restarted. Readiness
-reads the lifecycle flags the service's lifespan sets (`lakehouse.process.lifecycle`): until the lifespan has started the
-answer is `starting`, once it drains it is `shutting_down`, both 503 so the pod leaves the Service, and only between
-the two is the service's `ready_check` asked. The check here answers `ready`, so a gate that let it through would
-read 200.
-
-Between the two, a service answers from its dependencies' verdicts (`lakehouse.process.health`): one it rides through not
-answering keeps it in rotation, `degraded` (200), and one it cannot serve without takes it out, `unhealthy` (503).
+Once started, `/readyz` answers from its dependencies.
 """
 
 import logging
@@ -75,8 +67,7 @@ def test_a_lakehouse_app_is_alive_and_not_ready_until_it_has_started_and_while_i
 
 
 def test_a_process_whose_own_liveness_fails_answers_the_declared_body_at_503() -> None:
-    """A probe's body is the process's answer, not an error's: a stalled process answers the `Liveness` model the
-    schema declares for `/livez`, naming its state."""
+    """A stalled process answers `/livez` with the `Liveness` model its schema declares, naming its state."""
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncGenerator[None]:
@@ -119,7 +110,6 @@ async def _does_not_answer() -> None:
 def test_a_started_lakehouse_app_stays_in_rotation_while_a_dependency_it_rides_through_does_not_answer(
     ridden_answers: bool, answered: dict[str, object]
 ) -> None:
-    """A dependency the app rides through does not take it out of rotation while it does not answer."""
     dependencies = [
         Dependency(name="needed", read=_answers, required=True),
         Dependency(name="ridden", read=_answers if ridden_answers else _does_not_answer, required=False),
@@ -154,7 +144,7 @@ def test_a_started_lakehouse_app_stays_in_rotation_while_a_dependency_it_rides_t
 
 @contextmanager
 def _probed_on(port: int) -> Generator[Callable[[], None]]:
-    """A started app whose probes are on ``port``; the call it yields blocks its serving loop until the block ends."""
+    """A started app whose probes are on `port`; the call it yields blocks its serving loop until the block ends."""
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncGenerator[None]:
@@ -203,7 +193,7 @@ def test_a_probe_on_the_probes_port_is_answered_while_the_serving_loop_is_held()
 
 
 def test_liveness_on_the_probes_port_fails_once_the_serving_loop_has_stopped_beating(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The beat is the serving loop's own: while that loop turns `/livez` holds, with a beat far faster than the bound."""
+    """The probes port has its own loop, so it can only tell that the serving loop hangs by that loop's beat."""
     monkeypatch.setattr(probe_server, "BEAT_SECONDS", 0.02)
     monkeypatch.setattr(probe_server, "STALE_SECONDS", 0.5)
     (port,) = free_ports(1)

@@ -37,9 +37,8 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          LakehouseGrant declares one grant on a declared project, warehouse or namespace, made by the catalog as git's.
-          Deleting it revokes that grant, and leaves the same rung granted to the same principal at a door before the resource
-          existed.
+          LakehouseGrant declares one grant on a project, warehouse or namespace of the lakehouse's catalog. Deleting it revokes
+          that grant; the same grant made through the catalog's API before the resource existed stays.
         properties:
           apiVersion:
             description: |-
@@ -59,26 +58,26 @@ spec:
           metadata:
             type: object
           spec:
-            description: Spec is fixed once the resource exists.
+            description: 'Spec is fixed once the resource exists: declare another
+              grant with another resource.'
             properties:
               principal:
                 description: |-
-                  Principal is the one granted, as the catalog names it (dex~alice, or a machine identity such as
+                  Principal is who is granted the relation, as the catalog names them (dex~alice, or a machine identity such as
                   kubernetes~system:serviceaccount:<namespace>:<name>).
                 pattern: ^[a-z0-9-]+~.+$
                 type: string
               relation:
                 description: |-
-                  Relation is the rung granted (reader, writer, describer, decider, ...), as the catalog's model names it for the
-                  target's kind. A rung the model does not admit for this principal on this object is refused by the catalog, and
-                  the refusal is shown on the resource.
+                  Relation is the relation granted (reader, writer, describer, decider, ...), as the catalog's authorization model
+                  names it for the target's kind. Where the catalog refuses it, the Ready condition carries the reason.
                 maxLength: 64
                 pattern: ^[a-z_]+$
                 type: string
               roleRef:
                 description: |-
-                  RoleRef names a LakehouseRole in this resource's namespace whose members are granted the rung. The grant waits
-                  until that role resource is Ready.
+                  RoleRef names a LakehouseRole in this resource's namespace whose members are granted the relation. The grant
+                  waits until that role resource is Ready.
                 properties:
                   name:
                     description: Name is the LakehouseRole resource's name.
@@ -91,8 +90,7 @@ spec:
                 description: Target is the object the grant is made on.
                 properties:
                   namespace:
-                    description: Namespace is a namespace of a declared warehouse
-                      the grant is made on.
+                    description: Namespace is the namespace the grant is made on.
                     properties:
                       path:
                         description: Path is the namespace's name beneath its warehouse,
@@ -120,7 +118,7 @@ spec:
                     - warehouseRef
                     type: object
                   projectRef:
-                    description: ProjectRef names a LakehouseProject whose project
+                    description: ProjectRef names the LakehouseProject whose project
                       the grant is made on.
                     properties:
                       name:
@@ -131,7 +129,7 @@ spec:
                     - name
                     type: object
                   warehouseRef:
-                    description: WarehouseRef names a LakehouseWarehouse whose warehouse
+                    description: WarehouseRef names the LakehouseWarehouse whose warehouse
                       the grant is made on.
                     properties:
                       name:
@@ -159,13 +157,13 @@ spec:
             - message: a project's administrators are its LakehouseProject's admins
               rule: '!has(self.target.projectRef) || self.relation != ''admin'''
           status:
-            description: LakehouseGrantStatus is what the operator found of the grant.
+            description: LakehouseGrantStatus is the observed state of the grant.
             properties:
               conditions:
                 description: |-
                   Conditions are keyed by type: `Ready` says whether the catalog holds the object as declared, `Conflict` why the
-                  resource changes nothing, `Drifted` the last difference found behind the declaration and corrected, and, on a
-                  resource that names a project, `Waiting` while that project's resource is missing or not Ready.
+                  resource changes nothing, `Drifted` the last difference the operator found and corrected, and `Waiting` that
+                  something the resource names is missing or not Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -225,24 +223,23 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               granted:
-                description: Granted is the grant as the catalog last held it for
-                  this resource.
+                description: Granted is the grant the operator last made for this
+                  resource.
                 properties:
                   id:
-                    description: ID is the target's id at those doors (a namespace's
+                    description: ID is the target's id in the catalog (a namespace's
                       is its warehouse and path joined by $).
                     type: string
                   kind:
-                    description: 'Kind is the target''s kind at the catalog''s access
-                      doors: project, warehouse or namespace.'
+                    description: 'Kind is the target''s kind: project, warehouse or
+                      namespace.'
                     type: string
                   object:
-                    description: Object is the authorization object the catalog answered
-                      the grant on (project:acme, namespace:<uuid>).
+                    description: Object is the target in the authorization model (project:acme,
+                      namespace:<uuid>).
                     type: string
                   user:
-                    description: User is the subject the catalog holds the rung for
-                      (user:dex~alice, role:<id>#assignee).
+                    description: User is the subject granted (user:dex~alice, role:<id>#assignee).
                     type: string
                 required:
                 - id

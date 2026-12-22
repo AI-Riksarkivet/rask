@@ -1,7 +1,8 @@
-"""The hierarchy's shape and existence guards, which ask no FGA question."""
+"""Checks on the project, warehouse, namespace and table hierarchy that ask OpenFGA nothing."""
 
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
+    ConcurrentModificationError,
     InvalidInputError,
     LanceNamespace,
     NamespaceExistsRequest,
@@ -20,96 +21,37 @@ from catalog.services.protections import ProtectedContainerError, ProtectedTable
 from catalog.services.table_claims import ResolvedTable
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
-from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.problems.ns_errors import ProblemExtensions
 
 
 __all__ = [
+    "BytesAwaitingPurgeError",
     "ContainerHoldsError",
+    "HeldInTrashError",
     "ProtectedContainerError",
     "ProtectedTableError",
+    "hold_a_namespace_row",
     "protected_descendants",
     "require_descendants_unprotected",
     "require_namespace_as_identified",
     "require_namespace_depth",
-    "require_namespace_unprotected",
     "require_not_protected",
-    "require_parent",
     "require_parent_exists",
     "require_project_exists",
-    "require_rename_within_its_warehouse",
     "require_table_unprotected",
 ]
 
 
-# --------------------------------------------------------------------------- #
-# Hierarchy enforcement — the estate's containment rule, checked BEFORE the write.
-# --------------------------------------------------------------------------- #
+async def require_parent_exists(ns: LanceNamespace, segments: list[str]) -> None:
+    """Refuse a table named in a namespace that does not exist; call it before anything is written.
 
+    No cascade and no grant on a parent would reach such a table. A backend without the optional `namespace_exists`
+    operation passes.
 
-def require_parent(resource: str, segments: list[str]) -> None:
-    """Reject a create that would produce an object with no parent to belong to.
-
-    THE RULE, which the authz model already states and the write path did not:
-    ``project -> warehouse -> namespace (self-nesting) -> table``. `model.fga` declares
-    ``table.parent: [namespace]`` and ``namespace.parent: [warehouse, namespace]``, so an object
-    whose parent is absent is not "a table at the root" — it is a table the model has no way to
-    describe.
-
-    Until this existed, a single-segment table was created anyway: ``fga.parent_object`` returned
-    ``None`` for it, the create proceeded, and the object got an owner grant and no containment edge.
-    Nothing failed at write time and nothing was visibly wrong — the row simply sat outside every
-    cascade, invisible to a warehouse-level or namespace-level grant, and impossible to reach by the
-    hierarchy the UI navigates. Orphans are cheap to create and expensive to find, so the answer is a
-    refusal at the door with a message that says which rung is missing.
-
-    Raised as the spec's own ``InvalidInput`` (error code 13 → HTTP 400, RFC 9457 problem body via
-    ``install_problem_handlers``), NOT a bespoke 422: the Lance Namespace error model has no 422, and
-    every client SDK dispatches on the numeric ``code`` — a status outside the spec's mapping is one
-    no generated client understands. The DETAIL does the teaching: it names the rule and the fix.
-
-    Namespaces are not judged here: a namespace's parent is its warehouse or a namespace whenever it has a name to be
-    created under, and a name of one segment, a warehouse's own, is refused before any door by
-    :func:`_require_a_name_inside_a_warehouse`, which also refuses a table with no namespace between it and its warehouse.
+    Raises:
+        NamespaceNotFoundError: The namespace does not exist.
     """
-    if resource != "table":
-        return
-    if fga_ids.parent_namespace_id(segments) is not None:
-        return
-    ident = fga_ids.canonical_object_id(segments)
-    raise InvalidInputError(
-        f"table '{ident}' has no namespace to belong to. A table must live inside a namespace "
-        f"(project > warehouse > namespace > table), so its identifier needs at least one "
-        f"namespace segment before the table name — e.g. '<namespace>{CATALOG_DELIMITER}{ident}'. "
-        "Create the namespace first if it does not exist."
-    )
-
-
-async def require_parent_exists(ns: LanceNamespace, resource: str, segments: list[str]) -> None:
-    """`require_parent`, plus the half it never did: the parent must actually EXIST (#118).
-
-    `require_parent` counts SEGMENTS — it proves the identifier names a parent, not that the parent
-    is real. So `POST /v1/table/ghostns$t9/create` wrote a real Lance dataset into a namespace that
-    does not exist, seeded an owner grant, and left no `parent` edge: the cascade-invisible orphan
-    the guard's own docstring exists to prevent. Only `register_table` refused, and only because the
-    `dir` backend itself checks — an accident of the backend, not a guard.
-
-    Costs one `namespace_exists` round trip per create. That is the price of the rule the Lifecycle
-    states ("Creates are top-down: parent must EXIST"), and it is paid BEFORE the native write so a
-    refusal leaves nothing half-made.
-
-    Subsumes `require_parent` rather than sitting beside it, so a door cannot acquire half the rule:
-    the segment check is the cheap half and runs first, before any round trip.
-
-    A backend that does not implement `namespace_exists` (an optional op — the spec has 54 and every
-    backend implements a subset) cannot be interrogated, and refusing every create against such a
-    backend would break far more than it protects. That case falls through to the segment rule alone,
-    deliberately and narrowly: `UnsupportedOperationError` only, never a transport failure.
-    """
-    require_parent(resource, segments)
     parent = segments[:-1]
-    if not parent:
-        return
     try:
         await run_in_threadpool(native.call, ns, "namespace_exists", NamespaceExistsRequest(id=parent))
     except UnsupportedOperationError:
@@ -126,33 +68,13 @@ async def require_parent_exists(ns: LanceNamespace, resource: str, segments: lis
 
 
 def require_namespace_depth(segments: list[str]) -> None:
-    """Refuse a namespace nested deeper than the estate's ceiling — a SHAPE rule, so a 400.
+    """Refuse a namespace of `MAX_NAMESPACE_DEPTH` segments or more; call it before anything is written.
 
-    THE CEILING IS AN OPENFGA LIMIT, NOT A PREFERENCE. `warehouse#can_get_metadata` and
-    `namespace#can_get_metadata` are recursive (`can_get_metadata from child`), and OpenFGA abandons a
-    resolution needing too many rewrite rules. Measured against the shipped model with the real
-    evaluator: at roughly 13 levels of nesting, `Check(user, can_get_metadata, warehouse:X)` stops
-    answering true/false and returns `Code(2002) ... too many rewrite rules`.
+    `can_get_metadata` is recursive through `child`, and OpenFGA answers a check on too deep a tree with an error. One such
+    namespace would make metadata reads answer 503 for users of the whole warehouse.
 
-    That is an ERROR, not a deny, and the fleet fails closed on an unrecognised authz error — so it
-    surfaces as a 503 on the browse path. Worse, it is LATERAL: the positive check short-circuits, so
-    a shallow readable table still resolves, while the NEGATIVE check for any subject on that
-    warehouse errors. One pathological branch — created by a plain `writer`, or by a buggy importer —
-    takes warehouse browsing down for every user of that bucket, its owners included.
-
-    Nothing bounded creation before this. Both read walkers capped at `MAX_NAMESPACE_DEPTH` and the
-    doors did not, so the estate could be driven into a state its own authz model cannot evaluate.
-
-    The comparison is `>=`, IDENTICAL to both walkers'. It is a bound they share, and sharing the
-    number while disagreeing about the operator would put the deepest legal namespace one level past
-    where the walkers stop descending — its tables enumerated by nothing, so a cascade drop would
-    silently leave them behind. That is the F10 item 10 failure with an off-by-one instead of a
-    second literal.
-
-    Refused at the SHAPE rung (`InvalidInputError` -> 400), before any native write, per the create
-    door's order: identity -> shape -> parent exists -> authz -> conflict -> write. A depth violation
-    is a malformed request, not a permission problem, and answering 403 would send the caller looking
-    for a grant that would not help.
+    Raises:
+        InvalidInputError: The namespace is nested too deep.
     """
     if len(segments) >= MAX_NAMESPACE_DEPTH:
         raise InvalidInputError(
@@ -163,11 +85,9 @@ def require_namespace_depth(segments: list[str]) -> None:
 
 
 class ContainerHoldsError(ProblemExtensions, NamespaceNotEmptyError):
-    """A project or warehouse that still holds children, which its delete does not take with it.
+    """A container that cannot be deleted while it holds children, whose ids the problem body lists as `holds`.
 
-    The children ride the problem as the extension member ``holds``, the ids the caller must remove first, so a client
-    lists them from a member it parses instead of from the sentence. Raised only after the door has proven the caller
-    may delete the container, so the ids disclose nothing the caller could not list.
+    Raise it only after the caller is authorized to delete the container, because the ids disclose what is in it.
     """
 
     def __init__(self, message: str, *, holds: list[str]) -> None:
@@ -175,13 +95,22 @@ class ContainerHoldsError(ProblemExtensions, NamespaceNotEmptyError):
         self.extensions = {"holds": holds}
 
 
-async def require_namespace_as_identified(ns: LanceNamespace, namespace: GovernedObject) -> None:
-    """Refuse a door about to act on ``namespace`` by name once that name holds another namespace, or none.
+class HeldInTrashError(ContainerHoldsError):
+    """A warehouse or namespace with objects in the trash that an undrop would restore into it."""
 
-    The backend addresses a namespace by name alone (``DropNamespaceRequest`` names no uuid, `spec.yaml`), so a drop and
-    a create landing after the request was authorized would have the door act on a namespace its caller was never
-    judged on. The same refusal as a create's parent that changed (:class:`ParentChangedError`): a retry is judged
-    afresh, on the namespace the name holds then.
+
+class BytesAwaitingPurgeError(ContainerHoldsError):
+    """A warehouse whose bucket still holds the bytes of destroyed tables, which maintenance has yet to delete.
+
+    A cascade does not remove them. The caller waits, with the warehouse active, or purges the bucket.
+    """
+
+
+async def require_namespace_as_identified(ns: LanceNamespace, namespace: GovernedObject) -> None:
+    """Refuse to act on `namespace` by name once that name holds another namespace, or none.
+
+    The backend addresses a namespace by name alone. If it was dropped and created again after the request was authorized,
+    the request would act on a namespace its caller was never authorized on.
 
     Raises:
         ConcurrentModificationError: The name holds another namespace, or none.
@@ -190,44 +119,44 @@ async def require_namespace_as_identified(ns: LanceNamespace, namespace: Governe
     object_uuids.require_standing_as_identified(namespace.segments, identified=namespace.uuid, standing=standing)
 
 
-async def require_table_unprotected(database: Database, table: ResolvedTable, *, force: bool) -> None:
-    """Refuse a door that destroys some of ``table`` while its protection is armed, unless ``force``.
+async def hold_a_namespace_row(ns: LanceNamespace, namespace: GovernedObject, *, database: Database) -> None:
+    """Give `namespace` a row in the catalog's database, then check that its name still holds it.
 
-    The protection is read under the uuid the door's name resolved to (ADR 0173 §8): a table that gave up the name, or
-    one that took it since, is protected or not under its own uuid.
+    A namespace has no row until a change needs one. The row is written before the check so that a drop the check does not
+    see deletes it, and the caller's change, which must find the row, does not land.
 
     Raises:
-        TableNotFoundError: The name named no table.
-        InvalidTableStateError: The table is protected.
+        ConcurrentModificationError: The name holds another namespace, or none; a row written here is removed.
+    """
+    async with database.filing() as session:
+        wrote = await protections.write_namespace_row(session, namespace.uuid)
+    try:
+        await require_namespace_as_identified(ns, namespace)
+    except ConcurrentModificationError:
+        if wrote:
+            async with database.filing() as session:
+                await protections.forget_bare_namespace_row(session, namespace.uuid)
+        raise
+
+
+async def require_table_unprotected(database: Database, table: ResolvedTable, *, force: bool) -> None:
+    """Refuse to destroy any of `table` while it is protected, unless `force`.
+
+    Raises:
+        TableNotFoundError: The name resolved to no table.
+        ProtectedTableError: The table is protected.
     """
     if force:
         return
     armer = await protections.armer(database, table.require_uuid())
-    require_not_protected(armer is not None, kind="table", obj_id=fga_ids.canonical_object_id(table.segments), force=False)
-
-
-async def require_namespace_unprotected(database: Database, namespace: GovernedObject, *, force: bool) -> None:
-    """Refuse a door that removes ``namespace`` while its protection is armed, unless ``force``.
-
-    Raises:
-        NamespaceNotEmptyError: The namespace is protected.
-    """
-    if force:
-        return
-    armer = await protections.armer(database, namespace.uuid)
-    require_not_protected(armer is not None, kind="namespace", obj_id=fga_ids.canonical_object_id(namespace.segments), force=False)
+    require_not_protected(protected=armer is not None, kind="table", obj_id=fga_ids.canonical_object_id(table.segments), force=False)
 
 
 async def require_project_exists(database: Database, project: str) -> None:
-    """Refuse an operation naming a project the registry does not know, or one whose delete has started.
+    """Refuse an operation on a project that does not exist, or whose delete has started.
 
-    Existence is a LAYER-3 invariant: it comes from the project
-    registry, not from FGA tuples and not from warehouses implying a tenant. Checked before
-    authz on purpose — the answer is the same for every caller, discloses nothing, and a 404 here
-    tells an authorized admin the actual fix (create the project) instead of a misleading 403.
-
-    Raises the same ``ProjectNotFoundError`` (spec code 1 → HTTP 404 problem body) the project detail
-    route already answers for an unknown tenant, so one client error path covers both.
+    Raises:
+        ProjectNotFoundError: The project is absent or being deleted.
     """
     async with database.reading() as session:
         record = await project_registry.get_project(session, project)
@@ -236,7 +165,7 @@ async def require_project_exists(database: Database, project: str) -> None:
 
 
 def project_not_found(project: str) -> ProjectNotFoundError:
-    """The refusal of a warehouse naming a project the registry does not know, naming the door that makes one."""
+    """The refusal of a warehouse whose project does not exist, saying how to create it."""
     return ProjectNotFoundError(
         f"project not found: {project}. A warehouse must belong to an existing project "
         f"(project > warehouse > namespace > table) — create it first: POST /management/v1/projects "
@@ -244,38 +173,21 @@ def project_not_found(project: str) -> ProjectNotFoundError:
     )
 
 
-def require_rename_within_its_warehouse(source: list[str], destination: list[str]) -> None:
-    """Refuse a rename whose destination is not a table name in the source's own warehouse ([[LH-593]]).
-
-    A rename moves a pointer inside one directory catalog and never bytes, and a table's bytes lie in its warehouse's
-    root, so no rename carries a table to another warehouse. It follows that a rename never crosses tenants.
+async def require_descendants_unprotected(database: Database, descendants: list[GovernedObject], *, force: bool) -> None:
+    """Refuse a cascade that would destroy a protected descendant, unless `force`; the refusal names the first one.
 
     Raises:
-        InvalidInputError: ``destination`` names another warehouse, or no namespace of one.
-    """
-    if len(destination) < 3 or destination[0] != source[0]:
-        raise InvalidInputError(
-            f"table '{fga_ids.canonical_object_id(source)}' cannot be renamed to '{fga_ids.canonical_object_id(destination)}': a rename keeps a "
-            f"table in its warehouse, so the new name is {source[0]}{CATALOG_DELIMITER}<namespace>{CATALOG_DELIMITER}<table>"
-        )
-
-
-async def require_descendants_unprotected(database: Database, descendants: list[GovernedObject], *, force: bool) -> None:
-    """Refuse a cascade that would destroy a PROTECTED descendant, naming the first one in ``descendants``' order.
-
-    The guard at the named rung only sees the id in the URL; a cascade's unit of destruction is the
-    whole subtree, and those children are destroyed inside one native call that never reaches a door.
-    So the check belongs here, where the destroyed set is actually enumerated. The whole subtree's protection is read in
-    one query, however large it is.
+        ProtectedTableError: A table among them is protected.
+        ProtectedContainerError: A namespace among them is protected.
     """
     if force:
         return
     for item in await protected_descendants(database, descendants):
-        require_not_protected(True, kind=item.kind, obj_id=fga_ids.canonical_object_id(item.segments), force=False)
+        require_not_protected(protected=True, kind=item.kind, obj_id=fga_ids.canonical_object_id(item.segments), force=False)
 
 
 async def protected_descendants(database: Database, descendants: list[GovernedObject]) -> list[GovernedObject]:
-    """The objects among ``descendants`` whose protection is armed, in ``descendants``' order, read in one query."""
+    """The protected objects among `descendants`, in the order given."""
     if not descendants:
         return []
     async with database.reading() as session:

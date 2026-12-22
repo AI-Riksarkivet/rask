@@ -1,13 +1,7 @@
-"""A table's lineage, answered from the catalog's own provenance (ADR 0231): what it was written from, what was written
-from it, and the run behind one of its versions.
+"""The endpoints that answer a table's lineage from the catalog's own provenance (ADR 0231).
 
-Each door asks ``can_get_metadata`` on the table it names, through the router (``upstream``, ``downstream`` and
-``provenance`` are metadata reads, `catalog.api.read_actions`). Every other table an answer names is judged on its own
-uuid, in one batch: a table the caller may not see is left out with every link that touches it, and the answer says it is
-incomplete; a table reached only through one is marked ``via_hidden``, so a reader draws a broken edge rather than a
-table that floats, and learns nothing of the tables between (their uuids, names, or how many there are: such a table
-carries no depth). A table is named by its location's claim while that claim records its uuid, as a rename leaves it, and
-otherwise by the name it was last recorded under, as a table that no longer stands.
+The router asks `can_get_metadata` on the table named in the path. Every other table is judged here, and an answer must
+tell the caller nothing about one it may not see: neither its name or uuid, nor how many such tables lie on a path.
 """
 
 from collections import defaultdict
@@ -26,6 +20,7 @@ from catalog.api.authz import decisions
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.dependencies import DatabaseDep, ResolvedTableDep
 from catalog.core import version_retention
+from catalog.core.storable import MAX_INTEGER
 from catalog.services import provenance, table_claims
 from catalog.services.tables import versions
 from lakehouse.database import Database
@@ -46,22 +41,22 @@ class Direction(StrEnum):
 
 
 class LineageTable(BaseModel):
-    """A table a walk reached: its uuid, its name now (or the name it was last recorded under, when it no longer stands),
-    and how many links from the named table it lies, at the fewest; no depth for a table reached only through one the
-    caller may not see, whose depth would count the hidden tables between."""
+    """A table the lineage reached.
+
+    `name` is its name now, or the last one recorded when `standing` is false because the table no longer exists. `depth` is
+    the fewest links to it. When it is reached only through tables the caller may not see, `via_hidden` is true and `depth`
+    is `null`.
+    """
 
     uuid: str
     name: str
     standing: bool
     depth: int | None
-    #: Whether every path the answer knows from the named table to this one runs through a table the caller may not
-    #: see: the links it answers do not reach it, and nothing of the tables between is told (no uuid, name or count).
     via_hidden: bool = False
 
 
 class LinkCommit(BaseModel):
-    """The newest commit that declared a link: the ref and version it wrote, what it did, who made it and under which
-    run, and the version and branch of the input it named."""
+    """The newest commit that declared a link, with the version and branch of the input it read."""
 
     ref: str | None = None
     version: int
@@ -76,8 +71,10 @@ class LinkCommit(BaseModel):
 
 
 class LineageLink(BaseModel):
-    """That ``output`` was written from ``input``, first declared at ``first_declared_at``; ``commit`` is ``None`` for a
-    clone's link, which its registration confirmed and no version commit declares."""
+    """That the table `output` was written from the table `input`, both uuids.
+
+    `commit` is null for the link of a registered clone, which no commit declares.
+    """
 
     output: str
     input: str
@@ -86,7 +83,10 @@ class LineageLink(BaseModel):
 
 
 class TableLineage(BaseModel):
-    """What a table was written from, or what was written from it, within ``depth`` links."""
+    """What a table was written from, or what was written from it, within `depth` links.
+
+    `complete` is false when a table was left out because the caller may not see it, or when more tables lie beyond.
+    """
 
     table: str
     uuid: str
@@ -94,7 +94,6 @@ class TableLineage(BaseModel):
     depth: int
     tables: list[LineageTable]
     links: list[LineageLink]
-    #: False when a table was left out because the caller may not see it, or the walk stopped with more beyond.
     complete: bool
 
 
@@ -109,7 +108,10 @@ class ProvenanceInput(BaseModel):
 
 
 class VersionProvenance(BaseModel):
-    """The commit behind one version of a table: what it did, who made it, under which run, and what it read."""
+    """The commit behind one version of a table: what it did, who made it, under which run, and what it read.
+
+    `complete` is false when an input was left out because the caller may not see it.
+    """
 
     table: str
     uuid: str
@@ -122,7 +124,6 @@ class VersionProvenance(BaseModel):
     job_namespace: str | None = None
     job: str | None = None
     inputs: list[ProvenanceInput]
-    #: False when an input was left out because the caller may not see it.
     complete: bool
 
 
@@ -132,8 +133,7 @@ class _Named(BaseModel):
 
 
 def _names_now(database: Database, seen: dict[UUID, provenance.SeenTable], tables: Sequence[UUID]) -> dict[UUID, _Named]:
-    """Each of ``tables`` named as its row names it now, or by the name it was last recorded under where no row holds its
-    recorded location under its uuid any more. One read of the catalog's database for them all. Blocking.
+    """Each table's name now, or the last one recorded for a table that no longer exists. Blocking.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -150,8 +150,7 @@ def _names_now(database: Database, seen: dict[UUID, provenance.SeenTable], table
 
 
 async def _hidden(context: AuthzContext, tables: Sequence[UUID]) -> frozenset[UUID]:
-    """The tables of ``tables`` the caller may not see: none with authorization off, else each it holds no
-    ``can_get_metadata`` on, judged on its own uuid in one batch."""
+    """The tables the caller may not see, none with authorization off."""
     if not tables or (authz := decisions.authorization(context)) is None:
         return frozenset()
     allowed = await authz.batch_check("can_get_metadata", [fga_ids.table_object(str(table)) for table in tables])
@@ -177,10 +176,11 @@ def _link(found: provenance.FoundLink) -> LineageLink:
 
 
 def _in_sight(start: UUID, links: Sequence[provenance.FoundLink], *, hidden: frozenset[UUID], direction: Direction, depth: int) -> dict[UUID, int]:
-    """The tables reached from ``start`` in ``direction`` over ``links`` through tables the caller may see alone, within
-    ``depth`` links, each at the fewest links of such a path. A table the walk reached only by a path through a hidden
-    table, or whose visible path is longer than the depth asked, is not in sight: answered at its visible depth, it would
-    tell the reader that a shorter path, and how many hidden tables on it, exists."""
+    """The fewest links to each table reached from `start` through visible tables only, within `depth` links.
+
+    A table whose visible path is longer than `depth` is left out: its depth would reveal a shorter path through hidden
+    tables.
+    """
     onward: dict[UUID, list[UUID]] = defaultdict(list)
     for link in links:
         here, there = (link.out_table, link.in_table) if direction is Direction.UPSTREAM else (link.in_table, link.out_table)
@@ -198,12 +198,10 @@ async def _lineage(*, direction: Direction, depth: int, table: ResolvedTableDep,
     start = UUID(table.require_uuid())
     async with database.reading() as session:
         walked = await provenance.walk(session, start, direction="upstream" if direction is Direction.UPSTREAM else "downstream", depth=depth)
-    # Judged first, so a table the caller may not see costs no name read.
     hidden = await _hidden(context, [entry.uuid for entry in walked.tables])
     shown = [entry for entry in walked.tables if entry.uuid not in hidden]
     async with database.reading() as session:
-        # Every link among the tables walked, the hidden ones' too, to tell a table reached only through one; only the
-        # links between tables the caller may see are answered.
+        # The hidden tables' links are read too, to find what is reached only through them.
         links = await provenance.links_among(session, [start, *(entry.uuid for entry in walked.tables)])
         seen = await provenance.seen(session, [entry.uuid for entry in shown])
     named = await run_in_threadpool(_names_now, database, seen, [entry.uuid for entry in shown])
@@ -232,18 +230,38 @@ DepthQuery = Annotated[int, Query(ge=1, le=MAX_DEPTH, description="How many link
 
 
 @management_router.get("/{id}/upstream")
-async def table_upstream(*, id: str, table: ResolvedTableDep, database: DatabaseDep, context: AuthzContextDep, depth: DepthQuery = MAX_DEPTH) -> TableLineage:
-    """What the table was written from: every table a confirmed link leads to from it within ``depth`` links, and the
-    links among them with the newest commit that declared each, the tables the caller may not see left out
-    (``complete`` false then, and when more lies beyond ``depth`` or past 500 tables). The describer's
-    ``can_get_metadata`` on the table."""
+async def table_upstream(
+    *,
+    id: str,  # noqa: ARG001
+    table: ResolvedTableDep,
+    database: DatabaseDep,
+    context: AuthzContextDep,
+    depth: DepthQuery = MAX_DEPTH,
+) -> TableLineage:
+    """List the tables a table was written from, and the links between them.
+
+    Requires `can_get_metadata` on the table. The answer goes back at most `depth` links and holds at most 500 tables, and
+    each link carries the newest commit that declared it. Tables the caller may not see are left out with their links.
+    `complete` is false when any was left out or more lie beyond.
+    """
     return await _lineage(direction=Direction.UPSTREAM, depth=depth, table=table, database=database, context=context)
 
 
 @management_router.get("/{id}/downstream")
-async def table_downstream(*, id: str, table: ResolvedTableDep, database: DatabaseDep, context: AuthzContextDep, depth: DepthQuery = MAX_DEPTH) -> TableLineage:
-    """What was written from the table: every table a confirmed link leads to it from within ``depth`` links, and the
-    links among them, as ``upstream`` answers them. The describer's ``can_get_metadata`` on the table."""
+async def table_downstream(
+    *,
+    id: str,  # noqa: ARG001
+    table: ResolvedTableDep,
+    database: DatabaseDep,
+    context: AuthzContextDep,
+    depth: DepthQuery = MAX_DEPTH,
+) -> TableLineage:
+    """List the tables that were written from a table, and the links between them.
+
+    Requires `can_get_metadata` on the table. The answer goes forward at most `depth` links and holds at most 500 tables,
+    and each link carries the newest commit that declared it. Tables the caller may not see are left out with their links.
+    `complete` is false when any was left out or more lie beyond.
+    """
     return await _lineage(direction=Direction.DOWNSTREAM, depth=depth, table=table, database=database, context=context)
 
 
@@ -254,19 +272,16 @@ async def version_provenance(
     table: ResolvedTableDep,
     database: DatabaseDep,
     context: AuthzContextDep,
-    version: Annotated[int, Query(ge=0, description="The version whose commit to answer.")],
-    branch: Annotated[str | None, Query(description="The ref the version is on. Omit for main.")] = None,
+    version: Annotated[int, Query(ge=0, le=MAX_INTEGER, description="The version whose commit to answer.")],
+    branch: Annotated[str | None, Query(description="The branch the version is on. Omit for main.")] = None,
 ) -> VersionProvenance:
-    """The commit behind ``version`` of the table, on ``branch``: its operation, author, time, run and job, and each table
-    it declared it read, those the caller may not see left out (``complete`` false then). A branch is answered in the
-    incarnation it has now, read off the table's own branch listing: one created again under its name numbers its
-    versions again, so a version only an earlier incarnation reached is not answered. The describer's
-    ``can_get_metadata`` on the table.
+    """Describe the commit that made one version of a table, and the tables it read.
 
-    Raises:
-        TableVersionNotFoundError: The catalog recorded no commit of that version.
-        TableBranchNotFoundError: The table lists no such branch.
-        ServiceUnavailableError: The store did not answer the branch listing.
+    Requires `can_get_metadata` on the table. Tables the caller may not see are left out, and `complete` is then false. A
+    branch that was deleted and created again under its name answers only for the versions it has had since.
+
+    Refused with 404 when the table has no such branch or no commit of that version is recorded, and with 503 when the
+    table's branches cannot be read.
     """
     table_uuid = UUID(table.require_uuid())
     ref = version_retention.recorded_branch(branch)
@@ -279,7 +294,6 @@ async def version_provenance(
     if commit is None:
         raise TableVersionNotFoundError(f"no commit of version {version}{f' on branch {ref}' if ref else ''} of {id} is recorded")
     read = [UUID(str(entry["uuid"])) for entry in commit.inputs]
-    # Judged first, so an input the caller may not see costs no name read.
     hidden = await _hidden(context, read)
     shown = [input_uuid for input_uuid in read if input_uuid not in hidden]
     async with database.reading() as session:

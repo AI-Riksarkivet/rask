@@ -1,14 +1,7 @@
-"""The drain flag flips at SIGTERM, and SIGTERM still reaches the handler the drain displaced.
+"""A service stops reporting ready the moment SIGTERM arrives, and SIGTERM still reaches the server's own handler.
 
-`/readyz` (`lakehouse.process.probes`) answers by `app.state.shutting_down`, and a lifespan that
-sets it only in its `finally` sets it after uvicorn has stopped accepting connections and drained
-in-flight requests — so the process would answer ready through its whole drain. `arm_drain_on_sigterm` flips it when the
-signal arrives instead. Owner ruling 2026-08-25.
-
-These run in-process, so every test that raises SIGTERM first installs a SENTINEL handler for the
-drain to displace: it stands where uvicorn's `handle_exit` stands, and it is how each test sees the
-signal handed on without the default disposition terminating pytest. The real uvicorn is exercised in
-`test_sigterm_still_stops_the_server.py`.
+uvicorn ends the lifespan only after it has drained requests, too late to say so there. A test that raises SIGTERM first
+installs a handler in uvicorn's place: without one the signal would end pytest.
 """
 
 import asyncio
@@ -26,11 +19,7 @@ from lakehouse.process.draining import arm_drain_on_sigterm
 
 
 async def _settle() -> None:
-    """Let the loop actually run the signal callback.
-
-    `sleep(0)` is not enough: the handler is scheduled from the signal wakeup fd, so it needs a real
-    loop iteration rather than a single yield.
-    """
+    """Let the loop run the signal callback, which the signal wakeup fd schedules, so `sleep(0)` is too short."""
     await asyncio.sleep(0.05)
 
 
@@ -57,8 +46,7 @@ def _app() -> FastAPI:
 
 @pytest.mark.asyncio
 async def test_a_second_signal_is_harmless_and_handed_on_too(handed: list[int]) -> None:
-    """An impatient operator sends two. A signal handler that raised would be unhandleable, and the
-    displaced handler decides what a second one means (uvicorn's escalates only on SIGINT)."""
+    """The server's own handler decides what a second signal means."""
     app = _app()
     disarm = arm_drain_on_sigterm(app)
     try:
@@ -75,9 +63,7 @@ async def test_a_second_signal_is_harmless_and_handed_on_too(handed: list[int]) 
 
 @pytest.mark.asyncio
 async def test_a_second_arm_is_refused_while_the_first_holds_sigterm(handed: list[int]) -> None:
-    """A process has one SIGTERM disposition, so a second app cannot arm over the first. The refusal comes before
-    the loop is touched, so the first still hands the signal on exactly once, and once it is disarmed the next
-    app may arm."""
+    """A process has one SIGTERM handler. The refusal must leave the first app's in place, still handing the signal on once."""
     first, second = _app(), _app()
     disarm = arm_drain_on_sigterm(first)
     try:
@@ -96,7 +82,7 @@ async def test_a_second_arm_is_refused_while_the_first_holds_sigterm(handed: lis
 
 @pytest.mark.asyncio
 async def test_an_ignored_sigterm_stays_ignored_and_is_restored_as_ignored() -> None:
-    """`SIG_IGN` is not callable, so it is the case a `callable()` check drops on the way back."""
+    """`SIG_IGN` is not callable, so restoring only a callable handler would lose it."""
     original = signal.signal(signal.SIGTERM, signal.SIG_IGN)
     try:
         app = _app()
@@ -113,8 +99,7 @@ async def test_an_ignored_sigterm_stays_ignored_and_is_restored_as_ignored() -> 
 
 @pytest.mark.asyncio
 async def test_a_handler_not_installed_from_python_is_not_armed_over(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`getsignal` answers None for a handler installed outside Python. It can be neither called nor
-    restored, so displacing it would take SIGTERM's meaning away for good."""
+    """`getsignal` answers None for a handler installed outside Python, which can be neither called nor restored."""
     installed: list[Any] = []
     loop = asyncio.get_running_loop()
     monkeypatch.setattr(draining.signal, "getsignal", lambda _sig: None)
@@ -127,13 +112,8 @@ async def test_a_handler_not_installed_from_python_is_not_armed_over(monkeypatch
 
 @pytest.mark.asyncio
 async def test_disarming_stops_a_dead_app_from_being_flipped(handed: list[int]) -> None:
-    """Why the helper returns a restore callable and the lifespan must call it: a handler installed
-    per app and never removed leaks across a suite that builds many apps in one process -- and would
-    leave a DEAD app's flag being flipped by a live process's signal.
-
-    SIGTERM is raised on the loop exactly as the restore left it. A loop handler installed first would
-    replace the dead app's `_flip` in the loop's table and hide a restore that never removed it; left
-    in place, that `_flip` still runs off the wakeup fd and hands the signal on a second time."""
+    """SIGTERM is raised on the loop as the restore left it: a loop handler installed first would replace the dead app's and
+    hide a restore that never removed it."""
     dead = _app()
     arm_drain_on_sigterm(dead)()
     assert callable(signal.getsignal(signal.SIGTERM)), "the restore did not put the recording handler back, and raising SIGTERM now would end pytest"
@@ -149,8 +129,6 @@ async def test_disarming_stops_a_dead_app_from_being_flipped(handed: list[int]) 
 async def test_a_restore_step_that_fails_is_said_and_the_other_is_still_taken(
     handed: list[int], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A restore step that fails leaves SIGTERM routed where the process no longer means it to go, so it is logged at
-    WARNING with its traceback, and the other step is taken all the same."""
     del handed
     loop = asyncio.get_running_loop()
     remove = loop.remove_signal_handler
@@ -173,8 +151,7 @@ async def test_a_restore_step_that_fails_is_said_and_the_other_is_still_taken(
 
 @pytest.mark.asyncio
 async def test_a_loop_that_cannot_take_a_handler_does_not_fail_the_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Best-effort by construction. `add_signal_handler` raises on Windows and off the main thread,
-    and neither is a reason to refuse to boot a service -- the flag then flips at lifespan shutdown."""
+    """`add_signal_handler` raises off the main thread, where the service then stops reporting ready at lifespan shutdown."""
     app = _app()
     loop = asyncio.get_running_loop()
 

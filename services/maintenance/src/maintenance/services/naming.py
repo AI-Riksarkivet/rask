@@ -1,14 +1,13 @@
-"""How maintenance names a dataset: by the table the catalog's ``__manifest`` says it is, and by nothing else ([[LH-520]]).
+"""Names a dataset by the table the catalog's `__manifest` records at its location.
 
-A table the catalog makes lives at ``<root>/<table uuid>`` (ADR 0173 §5), so no name can be read off its location, and a
-producer's ``lineage.dataset_id`` stamp is a claim, not the catalog's word ([[LH-141]]). Every maintenance reader that
-acts on a dataset, or reports one the catalog does not know, asks the one rule here.
+A location ends in the table's uuid, so it holds no name. A producer's own `lineage.dataset_id` stamp is an unchecked claim
+and is never used.
 """
 
 import json
 import logging
+from collections.abc import Mapping
 from functools import partial
-from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -26,8 +25,7 @@ log = logging.getLogger(__name__)
 
 
 def row_at(database: Database, location: str) -> TableRow | None:
-    """The row of the table holding ``location``, live or trashed, or ``None`` when no table's row holds it. Blocking:
-    asked from a thread, as a pass runs.
+    """The row of the live or trashed table holding `location`. Blocking.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -36,68 +34,62 @@ def row_at(database: Database, location: str) -> TableRow | None:
 
 
 def claimed_location(control_root: str, row: TableRow) -> str:
-    """Where a row's table is, as its announcement names it. A row keeps the decoded key its location names, not the
-    store: every table the catalog makes is in the store its control root is in, so the location is named there."""
+    """The URI of a row's table. The row keeps only the decoded key; the store is the control root's."""
     return key_uri(store_of(control_root), row.path)
 
 
 class TableIds(BaseModel):
-    """The catalog's table ids by location, read off every maintained root's ``__manifest``."""
+    """The catalog's table ids by location, read off the `__manifest` of the roots asked about."""
 
-    #: Normalised absolute location -> the table's ``object_id``.
+    #: Normalised absolute location to the table's `object_id`.
     by_location: dict[str, str] = Field(default_factory=dict)
-    #: A namespace's ``object_id`` -> the uuid its own ``__manifest`` row holds, read in the same pass as the tables.
+    #: A namespace's `object_id` to its uuid.
     namespace_uuids: dict[str, str] = Field(default_factory=dict)
-    #: A table's ``object_id`` -> its uuid, read from the row holding its location the first time a reader asks
-    #: (:func:`table_uuid`).
+    #: A table's `object_id` to its uuid, filled by `table_uuid` as each is asked for.
     table_uuids: dict[str, str] = Field(default_factory=dict)
-    #: ``False`` when a root's manifest could not be read: a table missing from ``by_location`` may then still exist.
+    #: False when a root's manifest could not be read: a table missing from `by_location` may then still exist.
     complete: bool = True
 
     def of(self, location: str) -> str | None:
         return self.by_location.get(normalise(location))
 
     def location_of(self, table: str) -> str | None:
-        """The normalised location the table's ``__manifest`` row names, or ``None`` when no row names the table."""
+        """The normalised location recorded for `table`, or `None`."""
         return next((location for location, named in self.by_location.items() if named == table), None)
 
     def table_of(self, dataset: str) -> str | None:
-        """The table a discovered dataset belongs to: the one whose row names its location, or whose branch it is.
+        """The table recorded at `dataset`, or the one it is a branch of (`<table>/tree/<branch>`).
 
-        A branch is a whole dataset discovery lists at ``<table>/tree/<branch>``, and no row names it, so its table is the
-        one whose location comes before a ``tree`` segment of its path. Every prefix is asked, since a branch's own name
-        may hold ``tree`` and a registered table's location may too ([[LH-520]]).
+        Every `tree` segment is tried, since a branch's name or a registered table's location may hold one too.
         """
         segments = normalise(dataset).split("/")
         held = (self.by_location.get("/".join(segments[:end])) for end, segment in enumerate(segments) if segment == BRANCH_CONTAINER)
         return self.of(dataset) or next((table for table in held if table is not None), None)
 
 
-def manifest_uuid(row: dict[str, Any]) -> str | None:
-    """The uuid a namespace's ``__manifest`` row holds in its JSON ``metadata`` (``catalog/dir/index.md`` § Manifest Table
-    Schema), or ``None`` when the row holds none or its metadata does not parse."""
+def manifest_uuid(row: Mapping[str, object]) -> str | None:
+    """The uuid in a namespace row's JSON `metadata`, or `None` when it holds none or does not parse."""
+    metadata = row.get("metadata")
+    if not isinstance(metadata, str):
+        return None
     try:
-        metadata = json.loads(row.get("metadata") or "{}")
+        return uuid_of(json.loads(metadata))
     except ValueError:
         return None
-    return uuid_of(metadata)
 
 
 class PolicyOwners(BaseModel):
-    """The objects whose maintenance policy may govern one table (ADR 0173 §8): the table, then its namespaces."""
+    """The objects whose maintenance policy may govern one table: the table, then its namespaces."""
 
     table_uuid: str
-    #: The uuids of the table's ancestor namespaces, outermost first. The warehouse's own row, a name's first segment, is
-    #: none of them: the catalog keeps no namespace policy on a warehouse ([[LH-593]]).
+    #: Outermost first. The warehouse, a name's first segment, is not among them: no policy is kept on it.
     namespace_uuids: list[str]
 
 
 def table_uuid(names: TableIds, table: str, *, database: Database) -> str | None:
-    """The uuid of ``table``: the one the row holding its location records, and only while that row names ``table``,
-    since a row another name holds is another table's. ``None`` when no ``__manifest`` row or table's row records one.
+    """The uuid of `table`, or `None` when no row at its location names it. Blocking; cached on `names`.
 
-    Read once per table a reader asks about and kept on ``names``, rather than for every row of every manifest: the event
-    lane reads a whole bucket's ``__manifest`` per write. A database failure raises.
+    A row holding the location under another name is another table's, so it does not count. A database failure raises.
     """
     if table in names.table_uuids:
         return names.table_uuids[table]
@@ -110,30 +102,26 @@ def table_uuid(names: TableIds, table: str, *, database: Database) -> str | None
 
 
 def read_uuids(names: TableIds, table: str, *, database: Database) -> DatasetUuids:
-    """The uuids of ``table`` and of its namespace, for the events that name it (ADR 0173 §10).
-
-    Best-effort, as the events are: a uuid that cannot be read is ``None`` and the event still goes.
-    """
+    """The uuids of `table` and its namespace, for the events that name it. One that cannot be read is `None`."""
     namespace = fga_ids.parent_namespace_id(table)
     namespace_uuid = names.namespace_uuids.get(namespace) if namespace else None
     try:
         uuid = table_uuid(names, table, database=database)
-    except Exception as exc:  # noqa: BLE001 — an unread row costs the event its uuid, never the event
+    except Exception as exc:  # noqa: BLE001 - an unread row costs the event its uuid, never the event
         log.warning("maintenance_table_uuid_unread", extra={"table": table, "error": f"{type(exc).__name__}: {exc}"})
         uuid = None
     return DatasetUuids(table_uuid=uuid, namespace_uuid=namespace_uuid)
 
 
 def policy_owners(names: TableIds, table: str, *, database: Database) -> PolicyOwners | None:
-    """The uuids a maintenance policy for ``table`` is kept under, or ``None`` when the table's or an ancestor
-    namespace's cannot be read.
+    """The uuids a maintenance policy for `table` is kept under, or `None` when any of them cannot be read.
 
-    ``None`` refuses the table this pass, never maintains it under the defaults: the record it cannot find may be a
-    legal hold (``cleanup_enabled=False``), and expiring without it would reclaim history its owner kept.
+    On `None` the caller must skip the table, never fall back to the default policy: the policy it could not find may be
+    a legal hold (`cleanup_enabled=False`), and expiring without it would delete history its owner kept.
     """
     try:
         uuid = table_uuid(names, table, database=database)
-    except Exception as exc:  # noqa: BLE001 — an unread row refuses the table, logged; the next pass reads it again
+    except Exception as exc:  # noqa: BLE001 - an unread row skips the table this pass
         log.warning("maintenance_table_uuid_unread", extra={"table": table, "error": f"{type(exc).__name__}: {exc}"})
         return None
     if uuid is None:

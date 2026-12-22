@@ -1,23 +1,7 @@
-"""An erasure decides a tag's fate by the version the tag ACTUALLY pins — on the branch it names.
+"""An erasure judges a tag by the version it pins on the branch it names.
 
-Tags are stored once at the dataset root and ``tags.list()`` answers every branch's from any handle,
-each carrying the ``branch`` it names (``lance_docs/lance/format/table/branch_tag.md`` "Tag Storage" / "Tag File Format";
-``null`` is main). Branch versions are numbered in the branch's own history, so ``work`` v3 and main v3
-are different snapshots. Reading a tag as ``checkout_version(<bare int>)`` resolves the number against
-the HANDLE's branch (pylance 13.0.0's ``LanceDataset.checkout_version`` docstring: "An integer specifies a version number in the current branch"),
-and the erasure runs on a main handle — so probing a branch tag by its bare number judges it by main's
-same-numbered version.
-
-That misreads in both directions, and each is its own harm:
-
-* a branch tag pinning the subject is RETAINED because main's version is clean, and the subject stays
-  one ``checkout_version("<tag>")`` away after an erasure that reported the tag as clean;
-* a branch tag that never held the subject is UNTAGGED because main's version holds it, destroying a
-  reproducibility pointer the module keeps on purpose.
-
-Driven on real Lance for the reason ``test_erasure_reaches_every_surface.py`` gives: the claim is about
-how the format numbers refs, and a fake would restate the belief under test. The bring-your-own job rewrites
-every ref first (the conftest's ``ErasureJob``, [[LH-493]]); the tag's fate is the verification's.
+Each branch numbers its own versions, and Lance reads a bare version number on the branch of the handle. Judged by main's
+version of the same number, a tag on a branch could keep the subject, or be deleted though it never held it.
 """
 
 from datetime import timedelta
@@ -34,7 +18,7 @@ def _holds_subject(uri: str, reference: str | tuple[str | None, int]) -> bool:
 
 
 def test_a_branch_tag_pinning_the_subject_is_not_kept_on_mains_evidence(tmp_path: Path, erase: Erase) -> None:
-    """``work`` v3 holds the subject and main v3 does not; the tag names ``work`` v3."""
+    """The tag names `work` v3, which holds the subject. Main v3 does not."""
     uri = str(tmp_path / "subjects")
     lance.write_dataset(rows("bob"), uri)
     lance.write_dataset(rows("carol"), uri, mode="append")
@@ -53,10 +37,10 @@ def test_a_branch_tag_pinning_the_subject_is_not_kept_on_mains_evidence(tmp_path
 
 
 def _clean_branch_tag_beside_a_pinning_branch(tmp_path: Path) -> str:
-    """``clean`` v2 never held the subject and is tagged; main v2 holds it and ``work`` stands on main v2.
+    """A table whose tagged `clean` v2 never held the subject, and whose main v2 does.
 
-    ``work`` drops the subject at v3 and a clean tag keeps v3, so work keeps standing on main v2's files
-    after the erasure rewrites and reclaims every ref.
+    `work` is cut from main v2 and drops the subject at v3. A tag keeps that v3, which stands on main v2's files after
+    the erasure has rewritten and reclaimed every ref.
     """
     uri = str(tmp_path / "provenance")
     lance.write_dataset(rows("bob"), uri)
@@ -72,13 +56,10 @@ def _clean_branch_tag_beside_a_pinning_branch(tmp_path: Path) -> str:
 
 
 def test_pinned_by_names_only_the_refs_that_pin_a_residual(tmp_path: Path, erase: Erase) -> None:
-    """A retained tag names a version of ITS branch, so ``trained`` on ``clean`` v2 pins nothing on main v2.
+    """An operator deletes what `pinned_by` names, so it must not name a ref whose delete frees nothing.
 
-    Main v2 survives holding the subject because ``kept`` keeps work v3, which stands on its files; work v3
-    is a residual too, the subject's row behind the deletion vector work's delete wrote.
-    ``trained`` names ``clean`` v2 — the same number, a different snapshot — so listing it would send an
-    operator with a deadline to delete a clean reproducibility pointer that frees nothing; and work's
-    head was rewritten, so naming ``work`` would destroy a working ref for nothing too.
+    `kept` keeps work v3, which stands on main v2's files. The tag `trained` names `clean` v2, and the head of `work` was
+    rewritten: neither pins anything.
     """
     uri = _clean_branch_tag_beside_a_pinning_branch(tmp_path)
 
@@ -90,13 +71,7 @@ def test_pinned_by_names_only_the_refs_that_pin_a_residual(tmp_path: Path, erase
 
 @pytest.mark.parametrize("names", [("work", "deeper"), ("alpha", "zulu")], ids=["child-sorts-first", "child-sorts-last"])
 def test_pinned_by_does_not_name_a_branch_cut_from_another_branch(tmp_path: Path, names: tuple[str, str], erase: Erase) -> None:
-    """The child stands on the parent's v3, not main v3; main v2 and v3 survive by the retention window alone.
-
-    A fork point is a ``(parent branch, version)`` reference (``parent_branch`` in ``branches.list()``,
-    ``parentBranch`` in ``lance_docs/lance/format/table/branch_tag.md`` "Branch Metadata File Format"), so a branch cut from
-    another branch pins that branch's history whatever its number. Naming the child would send an
-    operator with a deadline to delete a branch that frees nothing on main.
-    """
+    """The child stands on v3 of its parent branch, so it pins nothing of main, whose v2 and v3 the retention keeps."""
     parent, child = names
     uri = str(tmp_path / "grandchild")
     lance.write_dataset(rows("bob"), uri)
@@ -115,11 +90,7 @@ def test_pinned_by_does_not_name_a_branch_cut_from_another_branch(tmp_path: Path
 
 
 def test_a_tag_whose_delete_failed_is_named_as_the_pin_on_its_own_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> None:
-    """``kept`` names main v2, the one version holding the subject, and step 2 cannot delete it.
-
-    No branch stands on main v2, so the surviving tag alone keeps it from cleanup, and it is the whole
-    of what an operator must delete to finish. Only ``tags.delete("kept")`` fails; the rest is real Lance.
-    """
+    """`kept` names main v2, the one version holding the subject, and only its delete is made to fail."""
     uri = str(tmp_path / "stuck")
     lance.write_dataset(rows("bob"), uri)
     lance.write_dataset(rows(SUBJECT), uri, mode="append")

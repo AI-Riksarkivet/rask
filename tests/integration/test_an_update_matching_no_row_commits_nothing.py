@@ -1,9 +1,6 @@
-"""An update whose predicate matches no row commits no version, and the door answers it as such ([[LH-631]]).
+"""An update whose predicate matches no row is answered 0 rows and announced to nobody.
 
-Measured on pylance 15.0.0 (2026-12-03): ``LanceDataset.update`` with a predicate no row meets returns
-``{"num_rows_updated": 0}`` and commits nothing, so the door's capture finds no staged version. The door answers
-``updated_rows=0`` at the version it planned on, and tells no one of a write it did not make: a lineage event pinned to
-that version would credit this request with another's version.
+Lance commits nothing for it (pylance 15), so an event would credit this caller with somebody else's version.
 """
 
 import lance

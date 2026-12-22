@@ -1,14 +1,6 @@
-"""A table's and a namespace's deletion protection is set and cleared by their owners, never by a writer (#73, [[LH-055]]).
+"""A table's and a namespace's deletion protection is set and cleared by their owners, never by a writer.
 
-Protection is a statement about the object's destruction, so its door clears the drop's own bar: a writer who could arm
-or clear it would disarm a safety that guards a destruction they could never perform. The table and namespace doors
-each ask `can_set_protection`, a computed userset over `owner`. The flag is a column of the object's own row in the
-catalog's database (ADR 0230 §1), and the read names who armed it last until it is cleared.
-
-Against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's
-own ([[LH-235]]): alice makes `lance_catalog$db` and `lance_catalog$db$t` through their doors, so she owns both, and
-grants dave `owner` on `lance_catalog$db`, which reaches the table beneath it, and bob `writer` there, the rung that
-writes the table's rows.
+A writer may not drop the object, so letting one clear the flag would take away a safety on something only an owner can do.
 """
 
 import logging
@@ -21,7 +13,7 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.governed.audit import AUDIT_LOGGER
 
 
-#: The Lance Namespace spec's code for a refused caller (`lance_docs/ns_catalog/spec.yaml`).
+#: The Lance Namespace spec's code for a refused caller.
 PERMISSION_DENIED = 15
 #: alice, who made both objects; dave, a second owner of both; bob, a writer of the table's rows.
 OWNER, CO_OWNER, WRITER = "alice", "dave", "bob"
@@ -50,8 +42,8 @@ def estate(governed_catalog: Any) -> Any:  # noqa: ANN401 — the catalog confte
 
 @pytest.mark.parametrize("door", DOORS)
 def test_a_writer_is_refused_arming_protection(estate: Any, door: str, caplog: pytest.LogCaptureFixture) -> None:  # noqa: ANN401
-    """The trail records the relation and not the route, so the owner's read of the flag is asked on a relation of its
-    own, `can_get_protection`: a read is never recorded as an arming ([[LH-585]])."""
+    """The audit trail records the relation a door asked and no route, so reading the flag asks a relation of its own. On the
+    same one, a read would look like a change."""
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
 
     answer = estate.client.post(door, json={"protected": True}, headers=estate.bearer(WRITER))

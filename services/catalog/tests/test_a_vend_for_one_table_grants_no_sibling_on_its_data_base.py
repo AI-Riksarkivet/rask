@@ -1,20 +1,8 @@
-"""[[LH-252]] One table on a data base reaches nothing under another table's directory there.
+"""One table on a data base reaches nothing under another table's directory there.
 
-A table registered at the approved base itself shares one flat ``<base>/`` with every other table
-naming it, and a session policy granting that base grants READ on every sibling's fragments for the
-credential's lifetime. So each table registers its own directory, ``<base>/<directory>/``, the policy
-grants exactly the directories the table's manifest declares, and a directory is HELD by its table: a
-registration whose manifest declares another table's directory is refused, or it would be vended GET on
-that table's fragments.
-
-A maintain-tier vend also DELETES in its own table's directory and nowhere else ([[LH-286]]): Lance's cleanup is
-root-scoped, so maintenance reclaims what no version references there under that credential, and the directory is the
-table's alone, as its base record and its claim say.
-
-Driven through the real create, register and credentials doors on the two-store estate
-(``conftest.two_store_catalog``). moto's S3 does not enforce a session policy, so the policy the lifespan-built
-``WebIdentityVendor`` sends with its token exchange is judged by moto's IAM evaluator (``IAMPolicy``) against the object
-keys each table's fragments occupy. Whether RustFS's STS enforces it is the live probe's question.
+A credential for the base itself would read every sibling's fragments, so each table holds a directory of its own and is
+granted only that. moto does not enforce a session policy, so the policy each vend sends is judged by moto's IAM evaluator
+against the keys each table's fragments occupy.
 """
 
 import json
@@ -104,12 +92,12 @@ def test_a_table_on_a_data_base_reaches_none_of_another_tables_fragments(
     owner, owner_location = _create(two_store_catalog, plain_base, _ids(1, 2))
     thief = f"lance_catalog$mb$thief{uuid.uuid4().hex[:8]}"
     if second_table == "registered-over-a-renamed-tables-directory":
-        # A rename keeps the table's row, and the directories it holds, under the table's uuid ([[LH-215]]).
+        # A renamed table keeps the directories it holds, which are recorded under its uuid.
         renamed = two_store_catalog.post(f"/v1/table/{owner}/rename", json={"new_table_name": f"{owner.rpartition('$')[2]}r"})
         assert renamed.status_code == 200, renamed.text
     if second_table == "registered-under-a-dropped-tables-name-over-its-directory":
-        # A recoverable drop frees the name and keeps the directory for the undrop: a table registered under the name is
-        # another table, whose pass would reclaim the dropped one's bytes and whose purge would delete its own ([[LH-575]]).
+        # A recoverable drop frees the name and keeps the directory for the undrop. A new table under the name that took the
+        # directory too would delete the dropped one's bytes in its own maintenance.
         monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "1")
         get_settings.cache_clear()
         dropped = two_store_catalog.post(f"/v1/table/{owner}/drop", json={})
@@ -121,8 +109,7 @@ def test_a_table_on_a_data_base_reaches_none_of_another_tables_fragments(
     if second_table.startswith("created"):
         sibling, sibling_location = _create(two_store_catalog, plain_base, _ids(3, 4))
         if second_table == "created-and-described":
-            # The spec door mints through its own call of the vendor, so its credential is held to the same scope. It
-            # vends the caller's highest tier, which deletes nothing.
+            # The spec door calls the vendor by itself, so its credential is checked too. Its highest tier deletes nothing.
             deletes = False
             vended = two_store_catalog.post(f"/v1/table/{sibling}/describe", json={"vend_credentials": True})
             assert vended.status_code == 200, vended.text
@@ -138,8 +125,8 @@ def test_a_table_on_a_data_base_reaches_none_of_another_tables_fragments(
         reached = [(action, key) for action in ("s3:GetObject", "s3:DeleteObject") for key in owner_keys if permits(sent["policy"], action, *key)]
         assert reached == [], f"the sibling's vend reaches the owner's fragments: {sent['policy']}"
     else:
-        # The thief writes its own dataset declaring the owner's directory as a base, as any holder of a
-        # write credential on its own prefix can, then asks the catalog to register it.
+        # Anybody with a write credential on their own prefix can write a dataset that declares the owner's directory as a
+        # base, and then ask the catalog to register it.
         thief_location = f"thief-{uuid.uuid4().hex[:8]}"
         lance.write_dataset(
             _ids(9),
@@ -152,7 +139,7 @@ def test_a_table_on_a_data_base_reaches_none_of_another_tables_fragments(
         registered = two_store_catalog.post(f"/v1/table/{thief}/register", json={"location": thief_location})
 
         assert registered.status_code == 400, f"a registration declaring {owner}'s data directory was admitted: {registered.text}"
-        # The directory is the caller's own manifest's to name; the table holding it is not ([[LH-436]]).
+        # The refusal may name the directory, which the caller's own manifest holds, and never the table that owns it.
         directory = _directory(two_stores, owner_location).removeprefix("s3://").strip("/")
         assert registered.json()["detail"] == (
             f"the dataset declares the data directory {directory!r}, which another table holds; a table's data directory is its own, "

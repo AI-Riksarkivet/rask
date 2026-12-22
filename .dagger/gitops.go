@@ -9,20 +9,15 @@ import (
 	"dagger/rask/internal/dagger"
 )
 
-// argoCDVersion is the Argo CD release the lane installs, pinned by exact release; scripts/gitops_from_empty.sh reads it
-// as ARGOCD_VERSION, so the release and the images copied for it (mirrorArgoCDImages) are one pin.
+// argoCDVersion is the Argo CD release the lane installs; scripts/gitops_from_empty.sh reads it as ARGOCD_VERSION.
 const argoCDVersion = "v3.6.7"
 
 // ecrLibrary is ECR Public's copy of Docker Hub's official library, which Argo CD's manifest names its redis from.
 const ecrLibrary = "public.ecr.aws/docker/library/"
 
-// GitopsFromEmpty proves the GitOps fact ([[XC-164]]): on an empty k3s with the development fixtures, a pinned Argo CD
-// installs rask from an in-cluster Helm repository serving this tree's packaged chart, with the governed stack's values,
-// until every workload is Ready; then one changed input (scripts/gitops_from_empty.sh's CHANGE) converges on the next
-// automated sync, each changed item checked on the cluster. The images the render names are built from this source, as
-// InstallFromEmpty builds them.
-//
-// Returns the lane's output; a failed lane returns its diagnostics in the error.
+// GitopsFromEmpty has Argo CD install rask on an empty k3s with the development fixtures, from this tree's packaged chart
+// and images, until every workload is Ready. It then changes one input (scripts/gitops_from_empty.sh's CHANGE) and
+// checks that the next automated sync applies it. A failed lane returns its diagnostics in the error.
 func (m *Rask) GitopsFromEmpty(
 	ctx context.Context,
 	// +ignore=["**/.venv", ".git", "**/node_modules", "**/.svelte-kit", "**/.turbo",
@@ -45,7 +40,6 @@ func (m *Rask) GitopsFromEmpty(
 	if err := mirrorArgoCDImages(ctx, registry); err != nil {
 		return "", err
 	}
-	// jq builds the Application and reads its status; curl fetches Argo CD's pinned release manifest.
 	tool = tool.WithExec([]string{"apt-get", "install", "-y", "--no-install-recommends", "jq", "curl"}).
 		WithEnvVariable("ARGOCD_VERSION", argoCDVersion)
 
@@ -54,11 +48,9 @@ func (m *Rask) GitopsFromEmpty(
 	return runScript(ctx, cluster, "scripts/gitops_from_empty.sh", "rask from git under Argo CD")
 }
 
-// mirrorArgoCDImages copies each image the pinned Argo CD manifest names from ECR Public's copy of Docker Hub's official
-// library into the session registry, pulled from Docker Hub itself, at the path the cluster's mirror of public.ecr.aws
-// asks for (k3sRegistries). ECR Public throttles anonymous pulls from a CI runner's shared address (measured
-// 2026-11-25: argocd-redis held in ImagePullBackOff past the lane's 300 s wait, in two runs of one day), and the
-// lane's Docker Hub pulls have not failed. An image this does not copy falls through to ECR Public, as before.
+// mirrorArgoCDImages copies the images Argo CD's manifest names under ecrLibrary from Docker Hub into the session
+// registry, at the path the cluster's mirror of public.ecr.aws asks for (k3sRegistries). ECR Public throttles anonymous
+// pulls from a CI runner's shared address, which holds a pod in ImagePullBackOff past the lane's wait.
 func mirrorArgoCDImages(ctx context.Context, registry *dagger.Service) error {
 	manifest, err := dag.HTTP("https://raw.githubusercontent.com/argoproj/argo-cd/" + argoCDVersion + "/manifests/core-install.yaml").Contents(ctx)
 	if err != nil {

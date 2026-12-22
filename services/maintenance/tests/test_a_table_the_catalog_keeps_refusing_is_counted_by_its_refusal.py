@@ -1,15 +1,7 @@
-"""Every refusal the catalog gives for a table id is counted on a series of its own, so one stuck table can page.
+"""A table whose id the catalog refuses is never maintained, so `maintenance.tables.parked` counts it for an alert.
 
-`maintenance.datasets.refused` cannot page on one table: measured 2026-09-24, 45.3-46.5% of every sweep
-is refused, most of it someone else's clone, and `MaintenanceRefusalsRising` needs more than half.
-A stamp or a stale id the catalog refuses 403 at the vend door is refused on every tick and never maintained
-again. `maintenance.tables.parked` counts each such refusal by a closed `refused_by` (`vend_denied`,
-`table_not_governed`), so `MaintenanceTableParked` can fire on a table refused; the pass's log line names the table.
-
-Only the catalog's answers about the id are counted there. A vend the catalog answers 200 for a location
-that does not cover the dataset is maintenance's own refusal (`governed_elsewhere`): the table it names is
-healthy, and granting it changes nothing. A 401 (`unauthenticated`) is about maintenance's
-own service credential, which every table would report at once.
+A credential for another location, or a 401 to maintenance itself, says nothing about the table's grants and is not
+counted there.
 """
 
 from collections.abc import Callable
@@ -22,7 +14,6 @@ import lance
 import pyarrow as pa
 import pytest
 import respx
-from tests.vend_answers import vended
 
 from maintenance.core import metrics
 from maintenance.core.config import MaintenanceSettings
@@ -51,12 +42,6 @@ def _written(tmp_path: Path, *, fragments: int) -> str:
     return uri
 
 
-def _vended_at(location: str | None) -> VendAnswer:
-    """A direct write credential the catalog says covers `location`; ``None`` covers the dataset itself."""
-    options = {"aws_access_key_id": "VENDED", "aws_secret_access_key": "vended-secret"}
-    return lambda uri: httpx.Response(200, json=vended(options, location=location or uri))
-
-
 def _refused(status: int, body: dict[str, Any]) -> VendAnswer:
     return lambda _uri: httpx.Response(status, json=body)
 
@@ -76,7 +61,7 @@ def test_a_vend_refusal_is_counted_as_a_parked_table_under_its_door(
 
     _execute(maintain_one=maintain_one, uri=_written(tmp_path, fragments=3), vend=_refused(403, PERMISSION_DENIED))
 
-    # On a series the worker created at 0 when it started, every refusal's, so the first parked pass is an increase.
+    # The worker creates each refusal's series at 0 when it starts, so that an alert sees the first one as an increase.
     assert parked_added == [
         (0, {"lance.maintenance.refused_by": "vend_denied"}),
         (0, {"lance.maintenance.refused_by": "table_not_governed"}),

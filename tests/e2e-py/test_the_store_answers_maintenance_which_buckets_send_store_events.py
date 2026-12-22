@@ -1,14 +1,7 @@
-"""RustFS answers maintenance's hourly audit which governed buckets send their writes as store events, under the canned
-policy the chart renders for maintenance (ADR 0198 §3 and §4).
+"""Maintenance can read from RustFS which buckets send their change events, under the policy the chart gives it.
 
-The audit reads each governed bucket's event configuration (`maintenance.services.bucket_events`): RustFS checks
-`s3:GetBucketNotification` on the bucket (measured on 1.0.3, 2026-11-10), so a policy without it is refused 403 on every
-bucket and the audit would find every bucket unknown. Here the policy is the one the provisioning hook writes for
-maintenance's ServiceAccount, read off the chart's render, bound to a user of the test's own; one bucket is configured as
-the development store's fixture configures it (`deploy/fixtures/rustfs`, `bucket-events.yaml`), and one is not.
-
-Run by `dagger call rustfs-provisioning` (`make rustfs-provisioning`), whose store is booted with a notify target, since
-RustFS refuses a bucket's event configuration naming no target it has.
+Without `s3:GetBucketNotification` in that policy RustFS refuses the read, and maintenance would find every bucket unknown.
+Run by `make rustfs-provisioning`, whose store has a notify target: RustFS takes no event configuration without one.
 """
 
 import json
@@ -18,27 +11,19 @@ from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
-from throwaway_rustfs import ThrowawayStore, admin, s3_client
+from throwaway_rustfs import ThrowawayStore, admin, canned_policy, s3_client
 
 from lakehouse.database import Database
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services.bucket_events import report_bucket_events
 from tests import seeding
-from tests.chart.chart_render import DEFAULT_ARGS, render
 from tests.postgres_server import PostgresDatabase
 
 
 pytestmark = pytest.mark.rustfs_provisioning
 
-#: What the development store's fixture puts on each bucket.
+#: What the development store's fixture puts on each bucket (`deploy/fixtures/rustfs`, `bucket-events.yaml`).
 _FIXTURE_CONFIGURATION = {"QueueConfigurations": [{"Id": "store-events", "QueueArn": "arn:rustfs:sqs::primary:nats", "Events": ["s3:ObjectCreated:*"]}]}
-
-
-def _maintenance_policy() -> str:
-    """The document the provisioning hook writes for maintenance's ServiceAccount, as the render passes it."""
-    hook = next(d for d in render(*DEFAULT_ARGS) if d.get("kind") == "Job" and "object-store-provisioning" in d["metadata"]["name"])
-    args = hook["spec"]["template"]["spec"]["containers"][0]["args"]
-    return next(arg.split("=", 1)[1] for arg in args if arg.startswith("system:serviceaccount:") and arg.split("=", 1)[0].endswith("-sa-maintenance"))
 
 
 def test_the_store_answers_maintenance_which_buckets_send_store_events(
@@ -52,7 +37,7 @@ def test_the_store_answers_maintenance_which_buckets_send_store_events(
     root.put_bucket_notification_configuration(Bucket=configured, NotificationConfiguration=_FIXTURE_CONFIGURATION)
     user, secret = f"maintenance-{suffix}", secrets.token_hex(16)
     store_admin = admin(rustfs_store)
-    store_admin.put("add-canned-policy", {"name": f"rask-test-maintenance-{suffix}"}, _maintenance_policy().encode())
+    store_admin.put("add-canned-policy", {"name": f"rask-test-maintenance-{suffix}"}, canned_policy("maintenance").encode())
     store_admin.put("add-user", {"accessKey": user}, json.dumps({"secretKey": secret, "status": "enabled"}).encode())
     store_admin.put("set-user-or-group-policy", {"policyName": f"rask-test-maintenance-{suffix}", "userOrGroup": user, "isGroup": "false"}, b"")
     seeding.put_warehouse(postgres_database.url, {"id": "w", "bucket": unconfigured, "project": "acme"})

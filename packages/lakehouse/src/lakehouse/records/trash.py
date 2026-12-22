@@ -1,20 +1,11 @@
-"""The trash: what a drop keeps of a table or a namespace for an undrop, read from its row in the catalog's database
-(``rask.governed_objects``, ADR 0230 §1).
+"""The trash: what a drop keeps of a table or a namespace so that an undrop can restore it.
 
-Lance's time travel does not stand in for an undrop: ``restore_table`` rewinds a live table, and a drop leaves no version
-to rewind to. So a recoverable drop deregisters the table, its bytes untouched, and marks its row dropped, with where the
-bytes are and until when an undrop restores them. Past that deadline the drop is DropTable's, its data deleted
-asynchronously (ADR 0146): maintenance asks the catalog to revoke the object's grants, which stamps the row released, and
-the purge, a separate opt-in, deletes the bytes under a session the catalog vends for the row and then asks the catalog to
-end it.
+A recoverable drop leaves the table's bytes in place and marks its row in `rask.governed_objects` with a deadline. Past
+the deadline the object is released (its grants revoked) and then purged (its bytes deleted). A dropped object's name is
+free at once, so several trashed objects may have held the same name.
 
-The deadline is data, stamped when the drop commits, so a grace period shortened later ends no window someone is still
-inside. A name is free again the moment its object is dropped, so several trashed objects may have held one, each its own
-row: :func:`named` finds them by the name a door is addressed by, and :func:`get` reads one by its uuid.
-
-Every read carries the database's clock (:attr:`TrashRecord.read_at`), which a deadline is judged by wherever no caller
-passes an instant: the catalog's replicas and maintenance then agree on which side of a deadline a drop is. This module
-reads; every change to a row is the catalog's, at its own doors.
+This module only reads. A deadline is judged by the database's clock (`TrashRecord.read_at`), so every process agrees on
+whether it has passed.
 """
 
 import uuid as uuids
@@ -54,12 +45,12 @@ __all__ = [
 
 type TrashKind = Literal["table", "namespace"]
 
-#: The character after ``$``, the separator of a canonical id's segments: a name under ``a`` sorts in ``[a$, a%)``.
+#: The character after `$`, which separates the segments of a canonical id: a name under `a` sorts in `[a$, a%)`.
 _AFTER_SEPARATOR: Final = "%"
 
 
 class TrashRecord(BaseModel):
-    """What a drop kept of one table or namespace, as its row holds it."""
+    """What a drop kept of one table or namespace."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -67,58 +58,64 @@ class TrashRecord(BaseModel):
     #: The canonical id the object was dropped under.
     id: str
     uuid: str
-    #: Where a table has its bytes, with no trailing slash; empty for a namespace and a declared-only table.
+    #: Where a table has its bytes, with no trailing slash; empty for a namespace and a table that was only declared.
     location: str = ""
+    #: Whether the catalog chose a table's directory, or a registrar brought it.
+    catalog_laid_out: bool = False
     dropped_by: str = ANONYMOUS
     dropped_at: datetime
     #: Until when an undrop restores the object.
     deadline: datetime
-    #: A namespace's properties: their only copy, since its ``__manifest`` row went with the drop. Among them is
-    #: ``rask.requires_run``, which only an admin may set, so an undrop that lost them would let the namespace's owner
-    #: shed the run rule.
+    #: A namespace's properties, their only copy. They include `rask.requires_run`, which only an admin may set: an undrop
+    #: that lost them would let the namespace's owner shed the run rule.
     properties: dict[str, str] | None = None
-    #: The uuid of the namespace the object was dropped from, which its announcements name it under when no live
-    #: namespace holds that name any more.
+    #: The uuid of the namespace the object was dropped from.
     namespace_uuid: str | None = None
-    #: The uuid of the namespace whose recoverable cascade dropped the object, that namespace's own row included: the
-    #: namespace undrop restores exactly what one cascade dropped.
+    #: The uuid of the namespace whose recoverable cascade dropped the object. That namespace's own row carries it too.
     cascade: str | None = None
-    #: Bytes a destroying drop left to delete ([[LH-532]]): no undrop restores them.
+    #: Whether these are bytes a destroying drop left to delete, which no undrop restores.
     is_residue: bool = False
     #: The id of the drop that trashed the object.
     drop: str | None = None
-    #: The step a request claimed the object for and has not confirmed, and that request: nothing else restores, releases
-    #: or ends the object until it is confirmed or the catalog settles it.
+    #: The step a request claimed the object for and has not confirmed, and that request. Until it is settled nothing else
+    #: may restore, release or end the object.
     owed_step: OwedStep | None = None
     owed_by: str | None = None
-    #: When the object's grants were revoked, past its deadline (ADR 0146).
+    #: When the object's grants were revoked, past its deadline.
     released_at: datetime | None = None
-    #: How many times the purge declined the object, and why it last did.
+    #: How many times the purge declined the object.
     refusals: int = 0
     #: The database's clock when the row was read.
     read_at: datetime
 
     @property
     def is_released(self) -> bool:
-        """Whether the object's grants were revoked past its deadline (ADR 0146)."""
+        """Whether the object's grants were revoked past its deadline."""
         return self.released_at is not None
 
     @property
     def expires_at(self) -> str:
-        """The deadline as text, for an answer that names it."""
+        """The deadline as ISO 8601 text."""
         return self.deadline.isoformat()
 
     def past_deadline(self, *, now: datetime | None = None) -> bool:
-        """Whether the grace period has ended, at ``now`` or else when the row was read: no undrop restores the object from
-        then on (ADR 0146). The one rule a listing, the undrop's refusal and the release read."""
+        """Whether the grace period has ended, at `now` or else when the row was read. No undrop restores the object then."""
         return self.deadline <= (now or self.read_at)
+
+    @property
+    def is_restorable(self) -> bool:
+        """Whether an undrop would restore the object, as the row was read.
+
+        Ending its record then takes the undrop from whoever was promised it.
+        """
+        return not (self.is_residue or self.is_released or self.past_deadline())
 
 
 def record(row: GovernedObjectRow, *, read_at: datetime) -> TrashRecord:
-    """The trash ``row`` holds, read at ``read_at``.
+    """The trash that `row` holds, read at `read_at`.
 
     Raises:
-        TypeError: ``row`` is of an object no drop trashed.
+        TypeError: The object of `row` is not in the trash.
     """
     if row.dropped_at is None or row.deadline is None or row.dropped_as is None:
         raise TypeError(f"the governed object {row.object_uuid} is not in the trash")
@@ -127,6 +124,7 @@ def record(row: GovernedObjectRow, *, read_at: datetime) -> TrashRecord:
         id=row.dropped_as,
         uuid=str(row.object_uuid),
         location=(row.location or "").rstrip("/"),
+        catalog_laid_out=bool(row.catalog_laid_out),
         dropped_by=row.dropped_by or ANONYMOUS,
         dropped_at=row.dropped_at,
         deadline=row.deadline,
@@ -154,25 +152,25 @@ async def _records(session: AsyncSession, *where: ColumnElement[bool], order: Se
 
 
 async def get(session: AsyncSession, uuid: str, *, kind: TrashKind | None = None) -> TrashRecord | None:
-    """The trash of the object ``uuid`` names, or ``None`` when no drop keeps it (or it is not a ``kind``)."""
+    """The trashed object `uuid`, or `None` when it is not in the trash or not a `kind`."""
     of_kind = (col(GovernedObjectRow.kind) == kind,) if kind is not None else ()
     found = await _records(session, col(GovernedObjectRow.object_uuid) == uuids.UUID(uuid), *of_kind)
     return found[0] if found else None
 
 
 async def keeps(session: AsyncSession, uuid: str) -> bool:
-    """Whether a drop keeps the object ``uuid`` names."""
+    """Whether the object `uuid` is in the trash."""
     kept = await session.exec(select(GovernedObjectRow.object_uuid).where(_trashed(), col(GovernedObjectRow.object_uuid) == uuids.UUID(uuid)))
     return kept.first() is not None
 
 
 async def kept_among(session: AsyncSession, object_uuids: Collection[str]) -> set[str]:
-    """Which of ``object_uuids`` a drop keeps, read in one query however many there are."""
+    """Which of `object_uuids` are in the trash, read in one query."""
     return await _trashed_among(session, object_uuids)
 
 
 async def awaiting_purge_among(session: AsyncSession, object_uuids: Collection[str]) -> set[str]:
-    """Which of ``object_uuids`` a destroying drop left for the purge, their bytes not yet deleted; one query."""
+    """Which of `object_uuids` a destroying drop left for the purge, read in one query."""
     return await _trashed_among(session, object_uuids, col(GovernedObjectRow.residue).is_(True))
 
 
@@ -180,40 +178,45 @@ async def _trashed_among(session: AsyncSession, object_uuids: Collection[str], *
     keys = {uuids.UUID(each): each for each in object_uuids}
     if not keys:
         return set()
-    # One array, since a list bound one parameter per object stops at the 65,535 parameters a statement may carry.
+    # One array, because a statement carries at most 65,535 parameters.
     kept = await session.exec(
         select(GovernedObjectRow.object_uuid).where(_trashed(), *also, col(GovernedObjectRow.object_uuid) == any_(literal(list(keys), ARRAY(Uuid))))
     )
     return {keys[key] for key in kept.all()}
 
 
+async def of_uuids(session: AsyncSession, object_uuids: Collection[uuids.UUID]) -> list[TrashRecord]:
+    """The trash of each of ``object_uuids`` a drop keeps, read in one query however many there are."""
+    return await _records(session, col(GovernedObjectRow.object_uuid) == any_(literal(list(object_uuids), ARRAY(Uuid)))) if object_uuids else []
+
+
 async def named(session: AsyncSession, canonical_id: str, *, kind: TrashKind) -> list[TrashRecord]:
-    """Every trashed ``kind`` object that was dropped while ``canonical_id`` named it, in the order of their uuids."""
+    """Every trashed `kind` that was dropped under the name `canonical_id`, by uuid."""
     return await _records(
         session, col(GovernedObjectRow.dropped_as) == canonical_id, col(GovernedObjectRow.kind) == kind, order=[col(GovernedObjectRow.object_uuid)]
     )
 
 
 async def of_cascade(session: AsyncSession, cascade: str, *, drop: str) -> list[TrashRecord]:
-    """Everything the recoverable cascade ``drop`` of the namespace ``cascade`` names dropped, that namespace included.
+    """Everything the cascade `drop` of the namespace `cascade` dropped, that namespace included.
 
-    By the drop as well as its root: a root that stands again keeps its uuid, so what an earlier cascade of it left in
-    the trash (a part its undrop gave back, or one its withdrawn drop had detached) is not a later cascade's to restore.
+    Both are needed: a restored namespace keeps its uuid, and an earlier cascade of it may have left objects in the trash.
     """
     return await _records(session, (col(GovernedObjectRow.cascade) == uuids.UUID(cascade)) & (col(GovernedObjectRow.drop_id) == drop))
 
 
 async def under(session: AsyncSession, canonical_id: str) -> list[TrashRecord]:
-    """Every trashed object dropped under the name ``canonical_id`` or beneath it, in the order a listing pages by: the
-    name, then the uuid."""
+    """Every trashed object dropped under the name `canonical_id` or beneath it, by name and then uuid."""
     name = col(GovernedObjectRow.dropped_as)
     beneath = (name >= f"{canonical_id}$") & (name < f"{canonical_id}{_AFTER_SEPARATOR}")
     return await _records(session, (name == canonical_id) | beneath, order=[name, col(GovernedObjectRow.object_uuid)])
 
 
 async def page_beneath(session: AsyncSession, canonical_id: str, *, after: tuple[str, uuids.UUID] | None, limit: int) -> list[TrashRecord]:
-    """Up to ``limit`` trashed objects dropped under a name beneath ``canonical_id``, after the key ``after`` (the name,
-    then the uuid): a keyset read in the listing's order (``governed_objects_trash_by_name``)."""
+    """Up to `limit` trashed objects dropped under a name beneath `canonical_id`, by name and then uuid.
+
+    `after` is the name and uuid of the last object of the previous page.
+    """
     name, key = col(GovernedObjectRow.dropped_as), col(GovernedObjectRow.object_uuid)
     beneath = (name >= f"{canonical_id}$") & (name < f"{canonical_id}{_AFTER_SEPARATOR}")
     resumed = (tuple_(name, key) > tuple_(*after),) if after is not None else ()
@@ -230,7 +233,6 @@ def _least_refused_first() -> list[Mapped[Any]]:
 
 
 def _due_for_release() -> list[ColumnElement[bool]]:
-    # One a request's step is owed on is that request's, or the catalog's to settle, before anything is asked of it.
     return [
         col(GovernedObjectRow.released_at).is_(None),
         col(GovernedObjectRow.owed_step).is_(None),
@@ -239,9 +241,11 @@ def _due_for_release() -> list[ColumnElement[bool]]:
 
 
 async def due_for_release(session: AsyncSession, *, limit: int, after: TrashRecord | None = None) -> list[TrashRecord]:
-    """At most ``limit`` trashed objects past their deadline whose grants still stand and no step is owed on, the least
-    refused first and then the longest due, so one the catalog keeps refusing starves no other; those sorting behind
-    ``after`` where a caller pages."""
+    """At most `limit` objects past their deadline that are not released and owe no step.
+
+    The least refused come first, then the longest due, so an object that is refused every time does not hold up the
+    others. `after` is the last object of the previous page.
+    """
     behind = ()
     if after is not None:
         position = tuple_(col(GovernedObjectRow.refusals), col(GovernedObjectRow.deadline), col(GovernedObjectRow.object_uuid))
@@ -250,17 +254,17 @@ async def due_for_release(session: AsyncSession, *, limit: int, after: TrashReco
 
 
 async def count_due_for_release(session: AsyncSession) -> int:
-    """How many trashed objects :func:`due_for_release` orders."""
+    """How many objects `due_for_release` would return without a limit."""
     counted = await session.exec(select(func.count()).select_from(GovernedObjectRow).where(_trashed(), *_due_for_release()))
     return counted.one()
 
 
 async def due_for_purge(session: AsyncSession, *, limit: int) -> list[TrashRecord]:
-    """At most ``limit`` released objects, whose bytes the purge may delete, in the order of :func:`due_for_release`."""
+    """At most `limit` released objects, whose bytes may be deleted, in the order of `due_for_release`."""
     return await _records(session, col(GovernedObjectRow.released_at).is_not(None), order=_least_refused_first(), limit=limit)
 
 
 async def count_due_for_purge(session: AsyncSession) -> int:
-    """How many released objects :func:`due_for_purge` orders."""
+    """How many objects `due_for_purge` would return without a limit."""
     counted = await session.exec(select(func.count()).select_from(GovernedObjectRow).where(_trashed(), col(GovernedObjectRow.released_at).is_not(None)))
     return counted.one()

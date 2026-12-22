@@ -1,10 +1,4 @@
-"""A released chart runs the images it was released with, named by digest ([[XC-187]], [[XC-202]]).
-
-A client's git names the lakehouse by one chart version, so the packaged chart carries its own images: the release
-step writes the registry and each image index's digest (the catalog's and the console's) into the chart's defaults, and
-the version into Chart.yaml. An install that sets nothing about images then pulls exactly what was published and
-signed, on any architecture each index holds.
-"""
+"""A chart pinned by the release script runs, with no image value set, exactly the images it was released with."""
 
 import shutil
 import subprocess
@@ -30,7 +24,7 @@ def test_a_released_chart_runs_the_images_it_was_released_with(tmp_path: Path) -
         check=True,
     )  # fmt: skip
 
-    # A real deployment's inputs, less the overlay's own image source: the released chart's is the claim.
+    # The production arguments without their own image source, so the images come from the released chart.
     pairs = list(zip(PROD_ARGS[::2], PROD_ARGS[1::2], strict=True))
     rendered = render_chart_text(chart, *(arg for pair in pairs if not pair[1].startswith("image.") for arg in pair))
     docs = tuple(doc for doc in yaml.safe_load_all(rendered) if isinstance(doc, dict))

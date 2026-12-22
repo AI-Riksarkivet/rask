@@ -1,8 +1,4 @@
-"""The catalog served live: its app under a real uvicorn on a real `dir` namespace, its bus, and its timer's ticks.
-
-For a test whose claim needs the catalog's own lifespan and a socket a stock client can reach, as a reader of its doors
-or a writer through pylance on a namespace client does.
-"""
+"""The catalog under a real uvicorn on a real `dir` namespace, for a stock client that needs a socket."""
 
 import asyncio
 from collections.abc import Awaitable, Callable, Generator
@@ -23,7 +19,7 @@ if TYPE_CHECKING:
 
 
 class CatalogBus(BusDouble):
-    """The catalog's connection to the bus: while ``away`` every publish is refused, as by a bus that does not answer."""
+    """The catalog's bus double: while `away` is set, every publish fails."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -37,20 +33,20 @@ class CatalogBus(BusDouble):
 
 
 def catalog_bus(monkeypatch: pytest.MonkeyPatch) -> CatalogBus:
-    """Name the catalog of this test one :class:`CatalogBus`, on which it announces every write: call before
-    :func:`live_catalog`, whose lifespan then holds it in place of a connection."""
+    """The bus a catalog started afterwards by `live_catalog` announces on, its relay sending what is owed at once."""
     import catalog.main
 
     bus = CatalogBus()
     for name, value in {"LANCE_LINEAGE_EMIT_ENABLED": "true", "RASK_BUS_URL": "nats://bus.test:4222", "RASK_BUS_USER": "catalog"}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(catalog.main, "bus_session", session_holding(bus))
+    monkeypatch.setattr("catalog.api.events_relay.GRACE_SECONDS", 0)
     return bus
 
 
 @contextmanager
 def live_catalog(root: Path, monkeypatch: pytest.MonkeyPatch, **env: str) -> Generator[str]:
-    """The catalog app under a live uvicorn on a real `dir` namespace at ``root``; yields its base URL."""
+    """Serve the catalog on a real `dir` namespace at `root`; yields its base URL."""
     for key, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": str(root),
@@ -74,9 +70,10 @@ def live_catalog(root: Path, monkeypatch: pytest.MonkeyPatch, **env: str) -> Gen
 
 
 def catalog_tick[R](catalog_url: str, tick: Callable[[Tick], Awaitable[R]], *, timeout: float = 120, clock: Callable[[], datetime] | None = None) -> R:
-    """One ``tick`` of the catalog :func:`live_catalog` serves at ``catalog_url``, run on that server's own event loop with
-    the catalog's settings, as the catalog's timer runs it; answers what the tick reports. ``clock`` is the wall clock
-    the tick judges a deadline by, the real one unless given."""
+    """Run one timer `tick` on the event loop of the catalog `live_catalog` serves, and return what it reports.
+
+    `clock` replaces the wall clock the tick judges a deadline by.
+    """
     from catalog.api.ticks import Tick
     from catalog.core.config import get_settings
     from catalog.main import app

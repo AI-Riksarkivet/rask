@@ -1,15 +1,12 @@
-"""A door's commit on a branch whose listing the store does not answer is refused before it lands.
-
-Driven against a real `dir` namespace and real pylance writes, because the claim is what the branch holds afterwards.
-That an update or a delete naming a branch lands on that branch is held through the doors by
-`tests/integration/test_a_write_event_names_the_commit_it_made.py`.
-"""
+"""A door's commit on a branch whose listing the store does not answer is refused before it lands."""
 
 from pathlib import Path
 
 import pyarrow as pa
 import pytest
+from lance.dataset import Branches
 from lance_namespace import CreateNamespaceRequest, ServiceUnavailableError, connect
+from lance_namespace_urllib3_client.models.update_table_request import UpdateTableRequest
 from tables_by_name import open_by_name
 
 from catalog.services.table_claims import DoorTable
@@ -21,14 +18,8 @@ from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table, judged
 
 
-lance = pytest.importorskip("lance")
-
-from lance.dataset import Branches  # noqa: E402
-from lance_namespace_urllib3_client.models.update_table_request import UpdateTableRequest  # noqa: E402
-
-
 TABLE_ID = ["db", "rows"]
-#: The stamp a door commits with ([[LH-497]]).
+#: The stamp a door commits with.
 STAMP = {"rask.author": "alice", "rask.operation": "update"}
 SCHEMA = pa.schema([pa.field("id", pa.int64()), pa.field("label", pa.string())])
 BRANCH = "staging"
@@ -55,23 +46,22 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
         holder="$".join(TABLE_ID),
     )
     dataset = open_by_name(namespace, StorageOptions(), TABLE_ID)
-    dataset.create_branch(BRANCH) if hasattr(dataset, "create_branch") else pytest.skip("pylance has no branch API here")
+    dataset.create_branch(BRANCH)
     return namespace
 
 
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
-    """The table as a door acts on it, resolved on ``ns``."""
+    """The table as a door acts on it, resolved on `ns`."""
     return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
 
 def test_a_branch_commit_the_store_cannot_key_is_refused_before_it_lands(ns, table: DoorTable, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN001
-    """ADR 0187: a door's commit on a branch records its author under the branch's incarnation, read off the table's branch
-    listing as a reconcile pass reads it. A listing the store does not answer refuses the commit 503 before it plans,
-    rather than recording it under a key no pass reads."""
+    """A commit on a branch records its author under the branch's incarnation, read off the branch listing. Without the
+    listing it would be recorded under a key no reconcile pass reads."""
 
     def unanswered(_branches: object) -> dict[str, object]:
-        # pylance's own text for a store that accepted the request and never answered (`lakehouse.problems.outage`).
+        # pylance's own text for a store that accepted the request and never answered.
         raise OSError("LanceError(IO): Error performing GET http://store/rows/_refs/branches/ in 3.0s - HTTP error: error sending request")
 
     monkeypatch.setattr(Branches, "list", unanswered)

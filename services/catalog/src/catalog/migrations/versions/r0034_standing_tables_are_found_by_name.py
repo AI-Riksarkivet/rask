@@ -1,18 +1,8 @@
-"""A standing table is found by its name: a partial index of the table rows that stand, in the order of their names.
+"""An index of the tables that are not in the trash, by name, for the table search and a warehouse's table count.
 
-The table search (``GET /management/v1/tables``) pages the tables it finds in the order of their names and uuids, and a
-warehouse's statistics count the tables beneath a name, which by code point (``COLLATE "C"``) is one range of names. Both
-read this index alone: its predicate is every table row not in the trash, and it carries ``owed_step`` so the step a row
-owes is judged from the index, never the heap. Measured on Postgres 19.0 with 200,000 table rows: a page of a text most
-names hold reads 54 buffers (0.1 ms) where the table's scan read 3,603 (31 ms); a text 20 names hold reads the index
-alone, 1,656 buffers (24 ms) against the scan's 3,603 (17 ms on three workers); a warehouse's 10,000 tables are counted
-from 439 buffers (3 ms) against 3,513 (16 ms). It builds in 0.08 s and holds 13 MB there.
-
-A trigram index (``pg_trgm``) would find a rarely held text without walking the index, at the cost of an extension the
-platform's Postgres must offer and the database's owner must create, and of a GIN entry on every table's create and
-rename. A substring read bounded by the index's size is not worth that requirement on the platform.
-
-Expand only: no column, key or value a previous image reads changes, so it declares no floor.
+`owed_step` is included so that both queries read the index alone. A trigram index would find a rare substring faster,
+but needs the `pg_trgm` extension, which not every Postgres offers. Building the index blocks writes to
+`governed_objects`, for 0.08 s with 200,000 tables.
 
 Revision ID: 0034
 """

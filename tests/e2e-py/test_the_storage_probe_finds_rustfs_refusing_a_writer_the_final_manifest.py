@@ -1,16 +1,7 @@
-"""The warehouse storage probe on a real RustFS: a writer's credential stages a manifest and is refused the final one ([[LH-511]]).
+"""RustFS lets a writer's credential stage a manifest and refuses it the final one, which only the catalog may write.
 
-Managed versioning (ADR 0157) rests on the store refusing a write-tier credential the final manifest and every ref. The
-write tier's policy allows `_versions/*.manifest-*` and denies `*.manifest`, and a staged name ending `.manifest`
-matches both, so only a store that puts an explicit Deny above an Allow refuses it. moto enforces no session policy,
-and the catalog's own tests stand a store in on both sides of that question; whether RustFS's STS honours the Deny for
-the session policy the catalog builds, and lets the staged manifest through under it, is this lane's.
-
-The parent is a user holding the whole data plane, the shape of the catalog's own policy, and each session is minted
-by AssumeRole with the policy `catalog.core.vending.build_session_policy` writes for the tier the probe asks, as the
-reclaim session's test mints its own.
-
-Run by `dagger call rustfs-provisioning` (`make rustfs-provisioning`) against the throwaway RustFS it binds.
+The writer's policy allows `_versions/*.manifest-*` and denies `*.manifest`. A name that matches both is refused only by a
+store that puts a Deny above an Allow. Run by `make rustfs-provisioning`, since moto enforces no session policy.
 """
 
 import json
@@ -20,7 +11,7 @@ from collections.abc import Sequence
 import boto3
 import pytest
 from pydantic import SecretStr
-from throwaway_rustfs import ThrowawayStore, admin, s3_client
+from throwaway_rustfs import ThrowawayStore, admin, canned_policy, s3_client
 
 from catalog.core.vending import ReclaimScope, SessionTier, VendedSession, build_session_policy, split_s3_location
 from catalog.services.storage_probe import run_scope_probe
@@ -30,21 +21,9 @@ from lakehouse.storage.credential import S3KeyPair
 
 pytestmark = pytest.mark.rustfs_provisioning
 
-#: The catalog's own canned policy, the whole data plane, which each vend narrows.
-_DATA_PLANE = {
-    "Version": "2012-10-17",
-    "Statement": [
-        {
-            "Effect": "Allow",
-            "Action": ["s3:ListBucket", "s3:GetBucketLocation", "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
-            "Resource": ["arn:aws:s3:::*", "arn:aws:s3:::*/*"],
-        }
-    ],
-}
-
 
 class _StsVendor:
-    """A `CredentialVendor` on the store's own STS: each vend is a session under the policy the catalog builds for it."""
+    """A `CredentialVendor` that vends sessions of the store's own STS, under the policy the catalog builds."""
 
     def __init__(self, store: ThrowawayStore, access_key: str, secret_key: str) -> None:
         self._store = store
@@ -77,13 +56,16 @@ class _StsVendor:
     def vend_reclaim(self, scope: ReclaimScope, *, session_name: str) -> VendedSession | None:
         raise AssertionError("the storage probe vends no reclaim")
 
+    def policy_characters(self, *, table_location: str, tier: SessionTier, bases: Sequence[str] = (), data_directories: Sequence[str] = ()) -> int | None:
+        raise AssertionError("the storage probe registers no table")
+
 
 def test_the_probe_finds_rustfs_refusing_a_writer_the_final_manifest_and_every_ref(rustfs_store: ThrowawayStore) -> None:
     suffix = uuid.uuid4().hex[:8]
     bucket, parent, secret, policy = f"wh-{suffix}", f"catalog{suffix}", uuid.uuid4().hex, f"rask-probe-parent-{suffix}"
     s3_client(rustfs_store, rustfs_store.root_access_key, rustfs_store.root_secret()).create_bucket(Bucket=bucket)
     store_admin = admin(rustfs_store)
-    store_admin.put("add-canned-policy", {"name": policy}, json.dumps(_DATA_PLANE).encode())
+    store_admin.put("add-canned-policy", {"name": policy}, canned_policy("catalog").encode())
     store_admin.put("add-user", {"accessKey": parent}, json.dumps({"secretKey": secret, "status": "enabled"}).encode())
     store_admin.put("set-user-or-group-policy", {"policyName": policy, "userOrGroup": parent, "isGroup": "false"}, b"")
 

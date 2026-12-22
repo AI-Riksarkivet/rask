@@ -1,10 +1,4 @@
-"""The authorization model's hook logs at the level the release names, as every lakehouse process does.
-
-The hook writes the model before an upgrade's new pods start ([[LH-201]]): a service resolves the model its image carries
-at boot, so a model written after the upgrade does not exist when that image's pods start, and they wait and then fail
-closed. Its `pre-upgrade` and `post-install` annotation is a literal of `chart/templates/openfga-model.yaml` no value
-changes; what a value moves is the level it logs at.
-"""
+"""The Job that writes the authorization model logs at the level the release names, as every lakehouse process does."""
 
 from tests.chart.chart_render import DEFAULT_ARGS, env_of, render
 

@@ -1,20 +1,14 @@
-"""A stand-in ServiceAccount issuer for a Dagger lane's throwaway RustFS, so a lane boots the catalog as the chart does.
+"""Stand in for the cluster's ServiceAccount issuer in a Dagger lane, which has no Kubernetes to project a token.
 
-The chart's catalog holds no store key: it exchanges its projected ServiceAccount token at the store's STS
-(`AssumeRoleWithWebIdentity`) for a session under the canned policy the token's subject names (ADR 0170). A lane has no
-Kubernetes to project that token, so this script stands in for the cluster's issuer ([[XC-081]]):
+The catalog holds no store key: it exchanges its ServiceAccount token at the store's STS for a session.
 
     python scripts/lane_store_issuer.py key <state-dir>                                   # an RSA key, made once per run
     python scripts/lane_store_issuer.py serve <port> <public-url> <issuer> <state-dir>            # discovery and the key set
     python scripts/lane_store_issuer.py mint <state-dir> <issuer> <subject> <audience> <ttl> <out> # a token as k3s projects
     helm template ... | python scripts/lane_store_issuer.py policy <component>            # a component's canned policy
 
-`serve` publishes what rask's issuer mirror publishes (`lakehouse.governed.issuer_mirror`): the discovery document of an
-issuer whose `iss` is `<issuer>` (the lane passes the cluster's, the one name the store and the token must share), its
-`jwks_uri` at `<public-url>`, and the key set; the lane's store trusts it as its
-workload provider, as the rustfs fixture's does the mirror (deploy/fixtures/rustfs). `policy` reads the canned policy off
-the chart's own render (the `<release>-object-store-identities` ConfigMap), so a lane grants exactly what the chart does.
-The key lives only in the lane's run and signs nothing else.
+The store trusts `<issuer>` and reads its keys at `<public-url>`. `policy` reads the chart's render, so a lane grants what
+the chart grants.
 """
 
 import argparse
@@ -47,7 +41,7 @@ def _b64(n: int) -> str:
 
 
 def make_key(state: Path) -> None:
-    """Write a fresh RSA key to ``state``."""
+    """Write a fresh RSA key to `state`."""
     state.mkdir(parents=True, exist_ok=True)
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     (state / "issuer.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
@@ -81,7 +75,7 @@ def serve(port: int, public: str, issuer: str, *, state: Path) -> None:
 
 
 def mint(state: Path, *, issuer: str, subject: str, audience: str, ttl: int, out: Path) -> None:
-    """Write a token ``issuer`` signs for ``subject`` at ``audience``, living ``ttl`` seconds, in the claims k3s projects."""
+    """Write a token to `out` with the claims k3s projects. `ttl` is in seconds."""
     now = int(time.time())
     namespace, name = subject.split(":")[2:4]
     claims = {
@@ -99,7 +93,7 @@ def mint(state: Path, *, issuer: str, subject: str, audience: str, ttl: int, out
 
 
 def policy(component: str, rendered: str) -> str:
-    """The canned policy the chart grants ``component`` (`rask-sa-<component>.json`), compact, off its render."""
+    """The store policy a rendered chart grants `component`, as compact JSON. Exits when it grants none."""
     for doc in yaml.safe_load_all(rendered):
         if not (doc and doc.get("kind") == "ConfigMap" and str(doc["metadata"]["name"]).endswith("-object-store-identities")):
             continue

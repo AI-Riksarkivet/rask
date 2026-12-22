@@ -1,5 +1,4 @@
-// Package v1alpha1 holds the lakehouse's declared tenants as Kubernetes resources (ADR 0235): what a team writes in git
-// and the operator makes the catalog match through the catalog's own doors.
+// Package v1alpha1 defines the resources a team declares its projects, warehouses, roles and grants with.
 //
 // +kubebuilder:object:generate=true
 // +groupName=rask.dev
@@ -14,11 +13,10 @@ import (
 // GroupVersion is the group and version every resource of this package is served under.
 var GroupVersion = schema.GroupVersion{Group: "rask.dev", Version: "v1alpha1"}
 
-// AddToScheme adds this package's kinds to a scheme, on apimachinery alone so an importer of the API takes no
-// controller dependency.
 var (
 	schemeBuilder = runtime.NewSchemeBuilder(addKnownTypes)
-	AddToScheme   = schemeBuilder.AddToScheme
+	// AddToScheme adds this package's kinds to a scheme.
+	AddToScheme = schemeBuilder.AddToScheme
 )
 
 func addKnownTypes(scheme *runtime.Scheme) error {

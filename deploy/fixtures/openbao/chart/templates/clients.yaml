@@ -41,7 +41,7 @@
 {{- if not (or $inside (has $path $selfPaths)) }}{{- fail (printf "%s.policies.%s: %q is outside the client's own paths: a client's policy names paths under %s and the token's own %s" $at $p $path $own (join ", " $selfPaths)) }}{{- end }}
 {{- if not (and (kindIs "slice" $caps) $caps) }}{{- fail (printf "%s.policies.%s: %q names no capabilities" $at $p $path) }}{{- end }}
 {{- range $caps }}{{- if not (has . $capabilities) }}{{- fail (printf "%s.policies.%s: %q grants %q; a client's capabilities are %s" $at $p $path (toString .) (join ", " $capabilities)) }}{{- end }}{{- end }}
-{{- /* A client acts only on a transit key's operations. Everything else under its paths it reads: the store alone writes an engine's config, its roles and a key's settings, so no client's token points its engine at another server, drops its TLS or names a file in the store's pod, and `kv` holds only the issuer passwords the store keeps. */ -}}
+{{- /* A client that could write an engine's config could point it at another server, drop its TLS or name a file in the store's pod. */ -}}
 {{- if and $inside (not (regexMatch (printf "^%stransit/(sign|verify|encrypt|decrypt|rewrap|hmac|datakey|random|hash)/[a-z0-9][a-z0-9/_.+-]*[*]?$" $own) $path)) }}{{- range $caps }}{{- if not (has . (list "read" "list" "deny")) }}{{- fail (printf "%s.policies.%s: %q grants %q; a client reads under clients/%s and acts only on a transit key's operations (clients/%s/transit/sign/<key> and the like), and the store alone writes an engine's config, roles and keys" $at $p $path (toString .) $id $id) }}{{- end }}{{- end }}{{- end }}
 {{- $_ := set $rules $path (dict "capabilities" $caps) }}
 {{- end }}

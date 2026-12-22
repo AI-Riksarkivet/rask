@@ -1,18 +1,7 @@
-"""Each dependency's latest answer, kept by a background loop of its own, so ``/readyz`` answers from memory (ADR 0203).
+"""Each dependency's latest answer, read by a background loop, so that `/readyz` answers from memory (ADR 0203).
 
-A readiness answer read off a dependency on the probe's own request waits for whatever that read waits for, and the
-kubelet's probe allows one second. A check queued for a request thread waits behind a burst holding all 40, so every
-replica the burst reaches fails readiness together while nothing has failed; a read of a table through the catalog
-took 1.03-1.25 s (measured live 2026-10-19), longer than the probe allows. So each dependency is read here, on
-its own interval and within its own budget, and the probe reads the verdicts.
-
-A dependency the service cannot serve without is REQUIRED: while it does not answer, ``/readyz`` answers 503 and
-Kubernetes takes the replica out of rotation (owner, 2026-11-12, "Gate on required"). One the service rides through is
-reported and never gates: the bus, whose announcements the catalog owes as rows of its database until it takes them,
-and the secret store, whose keys the service already holds.
-
-A verdict is the latest read's: one that fails or overruns its budget turns it at once, and one no longer made (a loop
-starved by a wedged event loop) turns it once the last answer is older than two rounds.
+Never read a dependency on the probe's own request: the read can outlast the kubelet's one second, or wait behind a burst
+that holds every request thread, and every replica would then fail readiness together.
 """
 
 import asyncio
@@ -31,8 +20,7 @@ from lakehouse.schemas.health import Readiness, ReadinessStatus
 
 log = logging.getLogger(__name__)
 
-#: How often every lakehouse process reads each of its dependencies, and how long one read may take: a verdict is at most
-#: one round old, and a dependency that stops answering turns its verdict within two (ADR 0203).
+#: How often each dependency is read, and how long one read may take.
 _INTERVAL_SECONDS: Final = 5.0
 _BUDGET_SECONDS: Final = 5.0
 
@@ -45,28 +33,28 @@ class Verdict(StrEnum):
 
 
 class Dependency(BaseModel):
-    """One thing a service reads to know it can serve: ``read`` raises unless it answers."""
+    """One thing a service reads to know it can serve: `read` raises unless it answers."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
     name: str
     read: Callable[[], Awaitable[object]]
-    #: Whether the service cannot serve without it, so that it not answering takes the replica out of rotation.
+    #: Whether the service cannot serve without it. While a required one does not answer, `/readyz` answers 503; any other
+    #: is only reported.
     required: bool
-    #: What releases what ``read`` holds of its own (a client), once the watch on it stops; none for a read on a client
-    #: the process holds anyway.
+    #: Releases what `read` holds of its own, once the watch on it stops.
     close: Callable[[], Awaitable[None]] | None = None
 
 
 class _Answer(BaseModel):
-    """When a dependency last answered, and whether its latest read did (``None`` before the first read)."""
+    """When a dependency last answered, and whether its latest read did (`None` before the first read)."""
 
     answered_at: float | None = None
     answering: bool | None = None
 
 
 class HealthWatch:
-    """The latest answer of each of ``dependencies``, read every ``interval`` seconds within ``budget`` seconds each."""
+    """The latest answer of each of `dependencies`, read every `interval` seconds within `budget` seconds each."""
 
     def __init__(
         self,
@@ -86,12 +74,12 @@ class HealthWatch:
         self._answers = {name: _Answer() for name in names}
 
     def watch(self, loops: Supervisor) -> None:
-        """Read each dependency on a loop of its own, named for it, until the process stops."""
+        """Read each dependency on a loop of its own until the process stops."""
         for dependency in self._dependencies:
             loops.keep(f"health-{dependency.name}", partial(self._watch_forever, dependency))
 
     async def check(self, dependency: Dependency) -> None:
-        """Read ``dependency`` once, within the budget, and keep what it showed; a change of verdict is logged."""
+        """Read `dependency` once, within the budget, and keep what it showed; a change is logged."""
         answer = self._answers[dependency.name]
         try:
             async with asyncio.timeout(self._budget):
@@ -107,16 +95,20 @@ class HealthWatch:
         answer.answered_at = self._clock()
 
     def answering(self, name: str) -> bool:
-        """Whether the dependency ``name`` answered its latest read, and recently."""
+        """Whether the dependency `name` answered its latest read, and did so within two rounds.
+
+        The age counts because a blocked event loop makes no reads and would leave the last good answer standing.
+        """
         answer = self._answers[name]
         if not answer.answering or answer.answered_at is None:
             return False
         return self._clock() - answer.answered_at <= 2 * (self._interval + self._budget)
 
     def readiness(self, facts: Mapping[str, str] | None = None) -> Readiness:
-        """The readiness these verdicts give: unhealthy (503) while a required dependency does not answer, degraded (200,
-        in rotation) while only one the service rides through does not, else ready; each dependency named in
-        ``components`` with its verdict, beside the service's own ``facts``."""
+        """The readiness these verdicts give, with each dependency in `components` beside the service's own `facts`.
+
+        `unhealthy` (503) while a required dependency does not answer, `degraded` (200) while only another does not.
+        """
         components = {**(facts or {}), **{d.name: Verdict.healthy if self.answering(d.name) else Verdict.unavailable for d in self._dependencies}}
         down = [d for d in self._dependencies if not self.answering(d.name)]
         if any(d.required for d in down):

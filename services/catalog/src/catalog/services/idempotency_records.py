@@ -1,43 +1,11 @@
-"""Converge a REPLAYED write onto the caller's key instead of executing it twice.
+"""Makes a write that is sent again under the same idempotency key run once.
 
-WHY THIS EXISTS (§ Q17-32). A write door's failure is replayed by whoever sent it — a client's retry,
-a pipeline's re-run, a request the Gateway's data plane timed out. No service of the estate replays it,
-because none calls the catalog through a retrying mesh. And `python-infrastructure`'s rule
-offers exactly two outs: *"Always pair retry with an idempotency key OR mark the operation
-non-retryable"*. A replay the estate does not send is not one it can mark, so this is the first: a
-key makes a replay — a 503, a proxy timeout, a client retry — converge rather than
-re-execute.
+A key belongs to one caller and stands for one request to one door on one object. The first attempt claims it and stores
+its answer, which later attempts get back. The key is optional, because the Lance Namespace spec defines none.
 
-THE KEY IS OPTIONAL AT THE DOOR, AND THAT IS A SPEC CONSTRAINT, NOT A COMPROMISE. The Lance Namespace
-spec defines no `Idempotency-Key` and a stock Lance client must work with no rask SDK, so requiring it
-would break conformance on 54 routed operations. A caller that sends one gets convergence; one that
-does not is exactly where it was. Which doors declare the key is the rule `catalog.api.idempotency` states.
-
-A KEY IS A ROW OF THE CATALOG'S DATABASE (``rask.idempotency_keys``, ADR 0230), and a claim is one transaction on it: the
-row is inserted, or the row there is locked and judged, so of two attempts of one key exactly one holds it, across
-replicas, with no lock held past the transaction.
-
-A KEY IS ONE REQUEST OF ONE OPERATION ON ONE OBJECT (:class:`KeyBinding` and the request's digest): its door, the
-canonical id of the object the door acts on, and the digest of the request the key was first sent with. The same key on
-another door, on the same door for another object, or with another request, is the caller's mistake, refused rather than
-answered with an operation that did not touch the object named or did not do what was asked. A claim given back
-(:func:`release`) was refused before it wrote, so the corrected request that takes it next binds its own digest.
-
-AN ATTEMPT HOLDS ITS KEY FOR A LEASE IT RENEWS (:data:`LEASE`, :func:`renew`), on the database's clock, so no two pods'
-clocks are compared. Its request renews the lease while it runs and ends it at once when it ends in a fault
-(:func:`mark_lost`), so a resend after a 5xx is judged at once, and one after the pod died waits a lease at most.
-
-WHAT A TAKEOVER JUDGES. A door that retires or moves an object records, at its claim, the object its name resolved to
-(:class:`Captured`), which the request's authorization had admitted the caller on; a resend that finds the name holding
-nothing is authorized against that object (``catalog.api.authz``). Before it changes anything, a door whose change can
-be proven records what it intends (:class:`Intent`): the evidence the store shows once its change lands, tied to the
-attempt, and the answer it gives. A row write records each table version it plans before it commits it (:func:`plan`),
-so its commit, carrying the key, is looked for at those versions alone. An attempt that takes the key over from one lost unanswered answers that answer when
-the evidence holds, and runs when it does not or when the lost attempt intended nothing, since it then changed nothing.
-How each door takes a key over is the door's to declare (``catalog.api.idempotency.Takeover``).
-
-A ROW LIVES A LIFETIME PAST ITS LAST WRITE (``expires_at``), and the catalog's own timer deletes rows past it in bounded
-batches (:func:`expire`), never one an attempt holds.
+An attempt holds its key for a lease on the database's clock. When the lease runs out with no answer, the next attempt
+takes the key over and must find out whether the lost one changed anything: from the `Intent` it recorded, or from the
+table versions it planned.
 """
 
 import logging
@@ -45,7 +13,7 @@ import uuid
 from datetime import timedelta
 from typing import Final
 
-from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import ColumnElement, and_, any_, case, delete, func, literal, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
@@ -58,14 +26,12 @@ from lakehouse.database import Database
 
 log = logging.getLogger(__name__)
 
-#: How long an attempt holds its key past its last renewal before another may take it over. The request renews it every
-#: :data:`RENEW_SECONDS` while it runs, so only an attempt whose pod died, or whose renewals the database did not answer
-#: for this long, is taken over; three renewals fit in it.
+#: How long after its last renewal an attempt keeps its key.
 LEASE: Final[timedelta] = timedelta(seconds=60)
-#: How often a running attempt renews its lease.
+#: How often a running attempt renews its lease. It must be well below `LEASE`, or one missed renewal loses the key.
 RENEW_SECONDS: Final[float] = 20.0
 
-#: Rounds a claim spends when the row it conflicted with is gone by the time it is read (the expiry deleted it).
+#: How often a claim tries again when the row it conflicted with expired before it could be read.
 _ROUNDS: Final = 3
 
 
@@ -74,87 +40,82 @@ class KeyBinding(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    #: The door's route, e.g. ``POST /v1/table/{id}/drop``.
+    #: The door's route, such as `POST /v1/table/{id}/drop`.
     endpoint: str
-    #: The canonical id of the object the door acts on; a door that names a second object (a rename's destination)
-    #: binds both.
+    #: The canonical id of the object, or of both objects for a rename.
     target: str
 
 
 class KeyAttempt(BaseModel):
-    """One attempt at one caller's key: the row it holds and the token only it renews, ends or gives back."""
+    """One attempt to run a caller's request under a key."""
 
     model_config = ConfigDict(frozen=True)
 
     #: The caller the key belongs to.
     scope: str
     key: uuid.UUID
-    #: This attempt's token.
+    #: A token of this attempt alone. Without it the row cannot be renewed, ended or given back.
     attempt: str
 
 
 class Replay(BaseModel):
-    """What the first attempt answered, to be returned instead of executing again."""
+    """The answer of an earlier attempt, to send again."""
 
     model_config = ConfigDict(frozen=True)
 
     status: int
     body: JsonValue = None
+    #: The object that attempt was claimed on, where the claim kept one.
+    captured: Captured | None = Field(default=None, exclude=True)
 
 
 class Captured(BaseModel):
-    """The object a door's name resolved to when the key was first claimed, after the request's authorization admitted it."""
+    """The object a request's name stood for when its key was claimed. A takeover keeps the lost attempt's.
+
+    The caller was authorized on this object. A request sent again after a drop or a rename finds nothing under the name,
+    and is authorized on this object instead.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    #: The canonical name the request named it by.
     name: str
-    #: Its authorization object, ``table:<uuid>`` or ``namespace:<uuid>``.
+    #: The object in OpenFGA, `table:<uuid>` or `namespace:<uuid>`.
     object: str
 
 
 class Intent(BaseModel):
-    """What an attempt was about to change: the evidence its change leaves, and the answer it gives once it has."""
+    """What an attempt recorded before it changed anything."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    #: What the store shows once the change is made.
     evidence: list[Evidence]
+    #: The answer to give when the evidence is there.
     answer: Replay
 
 
 class TakenOver(BaseModel):
-    """This attempt holds the key, taken over from one that held it past its lease, or ended in a fault, and never answered.
+    """The attempt took its key over from one that never answered and may still have written.
 
-    That attempt may have written before it was lost, so a door whose operation is not safe to run twice judges what it
-    intended (``intent``) or looks for its commit before writing again.
+    A door whose operation must not run twice checks `intent`, or looks for the lost attempt's commit, before it writes.
     """
 
     model_config = ConfigDict(frozen=True)
 
     intent: Intent | None = None
-    #: The object the key was first claimed on, if the door captured one.
     captured: Captured | None = None
 
 
 class KeyReusedError(Exception):
-    """The key is already bound to a DIFFERENT operation, to the same door acting on another object, or to another request.
-
-    Replaying here would hand the caller another operation's response body — a wrong answer rather than
-    a slow one — so this is refused instead. The door maps it to a 400: the caller made a mistake and
-    can fix it, unlike a conflict, which is about the world.
-    """
+    """The key was used for another door, another object or another request. The caller must send a new key."""
 
 
 class InFlightError(Exception):
-    """Another attempt holds the key and its lease runs, or this attempt no longer holds it.
-
-    Neither available answer is safe: "no replay" lets the operation execute twice, and an empty replay
-    answers with a result nobody produced. The door maps it to 409.
-    """
+    """Another attempt holds the key. The operation may not run, and there is no answer to give yet."""
 
 
 class KeyRecordUnreadableError(Exception):
-    """The key's row holds a capture or an intent that cannot be read as one, so a takeover cannot be judged."""
+    """The key's row cannot be read, so it is unknown what a lost attempt did."""
 
 
 async def claim(
@@ -166,16 +127,24 @@ async def claim(
     captured: Captured | None,
     lifetime: timedelta,
 ) -> Replay | TakenOver | None:
-    """Claim ``held``'s key for ``binding``'s operation, sent as the request ``digest`` names.
+    """Claim the key for one request. Of two attempts at once only one gets it.
 
-    ``None`` means proceed; a :class:`Replay` means answer with it; a :class:`TakenOver` means proceed, after an attempt
-    that may have written and never answered. An attempt whose lease ran out, or that ended in a fault, is taken over,
-    and so is a key an attempt gave back; whichever attempt finishes records the answer.
+    Args:
+        database: The catalog's database.
+        held: The attempt that claims the key.
+        binding: The door and object the request is for.
+        digest: The digest of the request.
+        captured: The object the request's name stands for now. A takeover keeps the lost attempt's instead.
+        lifetime: How long the row is kept from now.
+
+    Returns:
+        `None` when the operation may run, a `Replay` to answer with instead, or a `TakenOver` when it may run once the
+        caller has found out what the lost attempt changed.
 
     Raises:
-        KeyReusedError: The key is bound to another door or another object, or held for another request.
-        InFlightError: Another attempt holds the key and its lease runs.
-        KeyRecordUnreadableError: The row's capture or intent cannot be read.
+        KeyReusedError: The key belongs to another door, object or request.
+        InFlightError: Another attempt holds the key and its lease has not run out.
+        KeyRecordUnreadableError: The row cannot be read.
     """
     for _ in range(_ROUNDS):
         async with database.filing() as session:
@@ -192,7 +161,7 @@ _GONE = sentinel("_GONE")
 async def _claim(
     session: AsyncSession, held: KeyAttempt, *, binding: KeyBinding, digest: str, captured: Captured | None, lifetime: timedelta
 ) -> Replay | TakenOver | _GONE | None:
-    """One round of :func:`claim` in ``session``'s transaction."""
+    """One round of `claim`."""
     now = func.clock_timestamp()
     fresh = {
         "endpoint": binding.endpoint,
@@ -220,14 +189,13 @@ async def _claim(
     if row.state != "released" and row.digest != digest:
         raise KeyReusedError(f"idempotency key {held.key} was used for a different request to {binding.endpoint} on {binding.target}: send a new key")
     if row.state == "done" and row.status is not None:
-        return Replay(status=row.status, body=row.body)
+        return Replay(status=row.status, body=row.body, captured=_loaded(Captured, row.captured, held.key))
     if row.state == "in_progress" and row.held_until is not None and row.held_until > read_at:
         raise InFlightError(f"idempotency key {held.key} is held by an attempt that has not finished")
     lapsed = row.state == "in_progress"
-    first = _loaded(Captured, row.captured, held.key)
+    first = _loaded(Captured, row.captured, held.key) if lapsed else None
     intent = _loaded(Intent, row.intent, held.key) if lapsed else None
-    # A lapsed attempt's capture, intent and planned versions are kept: they are what the next takeover judges, should this
-    # one be lost too. A key given back holds no planned version (:func:`release`).
+    # The lost attempt's capture, intent and planned versions stay on the row, for the next takeover if this one is lost too.
     await session.exec(
         update(Row)
         .where(col(Row.scope) == held.scope, col(Row.key) == held.key)
@@ -240,8 +208,11 @@ async def _claim(
     return TakenOver(intent=intent, captured=first) if lapsed else None
 
 
+_JSON_OBJECT: Final = TypeAdapter(dict[str, JsonValue])
+
+
 def _dumped(model: BaseModel | None) -> dict[str, JsonValue] | None:
-    return None if model is None else model.model_dump(mode="json")
+    return None if model is None else _JSON_OBJECT.validate_python(model.model_dump(mode="json"))
 
 
 def _loaded[M: BaseModel](kind: type[M], stored: dict[str, object] | None, key: uuid.UUID) -> M | None:
@@ -254,32 +225,31 @@ def _loaded[M: BaseModel](kind: type[M], stored: dict[str, object] | None, key: 
 
 
 def _held_by(held: KeyAttempt) -> ColumnElement[bool]:
-    """The row ``held``'s attempt holds, and nothing else."""
+    """Selects the key's row only while this attempt holds it."""
     return and_(col(Row.scope) == held.scope, col(Row.key) == held.key, col(Row.attempt) == held.attempt, col(Row.state) == "in_progress")
 
 
 async def renew(database: Database, held: KeyAttempt) -> bool:
-    """Extend the lease ``held``'s attempt holds by :data:`LEASE` from now; whether it still held the key."""
+    """Hold the key for another `LEASE` from now, and answer whether the attempt still held it."""
     async with database.filing() as session:
         renewed = await session.exec(update(Row).where(_held_by(held)).values(held_until=func.clock_timestamp() + LEASE).returning(col(Row.key)))
         return renewed.first() is not None
 
 
 async def mark_lost(database: Database, held: KeyAttempt) -> None:
-    """End the lease ``held``'s attempt holds now, for an attempt that ended in a fault: its change may have landed, so its
-    key is not given back, and a resend takes it over at once and judges what it finds."""
+    """End the lease now, for an attempt that failed and may have changed something.
+
+    The next attempt takes the key over at once and finds out what the lost one did.
+    """
     async with database.filing() as session:
         await session.exec(update(Row).where(_held_by(held)).values(held_until=func.clock_timestamp()))
 
 
 async def release(database: Database, held: KeyAttempt) -> None:
-    """Give back the claim ``held``'s attempt holds, for an attempt refused before it wrote anything.
+    """Give the key back, for an attempt refused before it wrote anything. The caller may use it for a corrected request.
 
-    Its caller's corrected retry under the same key then runs at once instead of meeting :class:`InFlightError`. Only
-    that claim is released, never a key another attempt took over or an answered one. A key under which an attempt
-    planned a commit (:func:`plan`) is never given back, however the attempt was refused: that commit may have landed,
-    so the lease ends instead (:func:`mark_lost`), and a resend takes the key over and looks for it, while another
-    request under the key is refused as one.
+    When any attempt planned a commit under the key, that commit may have landed, so the lease ends as in `mark_lost` and
+    the key stays bound to its request.
     """
     unplanned = func.cardinality(col(Row.planned_versions)) == 0
     async with database.filing() as session:
@@ -295,10 +265,10 @@ async def release(database: Database, held: KeyAttempt) -> None:
 
 
 async def intend(database: Database, held: KeyAttempt, intent: Intent) -> None:
-    """Record, before ``held``'s attempt changes anything, what it is about to change (:class:`Intent`).
+    """Record what the attempt is about to change. Call it before the change.
 
     Raises:
-        InFlightError: Another attempt took the key over since, so this one must change nothing.
+        InFlightError: Another attempt took the key over, so this one must change nothing.
     """
     async with database.filing() as session:
         landed = await session.exec(update(Row).where(_held_by(held)).values(intent=_dumped(intent)).returning(col(Row.key)))
@@ -307,12 +277,12 @@ async def intend(database: Database, held: KeyAttempt, intent: Intent) -> None:
 
 
 async def plan(session: AsyncSession, held: KeyAttempt, *, version: int) -> frozenset[int]:
-    """Record that ``held``'s attempt plans its commit as ``version`` of its table, before it commits, and answer every
-    version an attempt under the key planned: a commit carrying the key is one of them, since each attempt records its
-    version before it commits and a superseded attempt can record none.
+    """Record the table version the attempt is about to commit, and answer every version planned under the key.
+
+    Commit only once this is recorded: a commit under the key can then only be at one of those versions.
 
     Raises:
-        InFlightError: Another attempt took the key over since, so this one must not commit.
+        InFlightError: Another attempt took the key over, so this one must not commit.
     """
     planned_versions = col(Row.planned_versions)
     recorded_once = case((literal(version) == any_(planned_versions), planned_versions), else_=func.array_append(planned_versions, version))
@@ -324,12 +294,10 @@ async def plan(session: AsyncSession, held: KeyAttempt, *, version: int) -> froz
 
 
 async def record_outcome(database: Database, held: KeyAttempt, *, status: int, body: JsonValue, lifetime: timedelta) -> bool:
-    """Store what this attempt answered, so a replay returns it rather than re-executing, for ``lifetime`` from now; whether
-    the attempt still held the key to store it.
+    """Store the attempt's answer for `lifetime` from now, and answer whether the attempt still held the key.
 
-    A key this attempt no longer holds (another attempt took it over, or the row is past its lifetime) is logged and left:
-    the answer belongs to the attempt holding it, and failing this one's answer now would only send the caller back to run
-    it again.
+    An attempt that lost its key stores nothing and logs that. It does not raise, because its operation is done and an
+    error would make the caller send it again.
     """
     async with database.filing() as session:
         answered = await session.exec(
@@ -345,29 +313,26 @@ async def record_outcome(database: Database, held: KeyAttempt, *, status: int, b
 
 
 class KeyCapture(BaseModel):
-    """What a keyed resend's authorization reads of its key's row: the object the first attempt was claimed on, and the
-    success it answered once it did."""
+    """The object to authorize a request on when it is sent again under its key."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: The object's authorization object, ``table:<uuid>`` or ``namespace:<uuid>``, or the name's own address.
+    #: The object in OpenFGA, or the name's own address.
     object: str
-    #: The success the key answered; ``None`` while an attempt holds it.
+    #: The successful answer already given. `None` when there is none yet.
     answer: Replay | None = None
 
 
 async def captured_for(database: Database, *, scope: str, key: uuid.UUID, endpoint: str, name: str, digest: str) -> KeyCapture | None:
-    """The object ``scope``'s ``key`` was first claimed on, when its row is ``endpoint``'s for ``name`` and this request,
-    held by an attempt or answered with a success, with that success where it answered one.
+    """The object the key was claimed on, if this is the same request to the same door under the same name.
 
-    ``None`` for anything else: no row, another door, another name, another request, a claim given back, a refusal
-    answered, or a capture that cannot be read.
+    The answer admits a caller to an object, so anything in doubt answers `None`: another request, a claim given back, a
+    refusal, or a row that cannot be read.
     """
     async with database.reading() as session:
         row = await session.get(Row, (scope, key))
     if row is None or row.endpoint != endpoint or row.digest != digest:
         return None
-    # A claim given back was refused before it changed anything, and a refusal answered admits nothing either.
     if row.state == "released" or (row.state == "done" and (row.status or 0) >= 300):
         return None
     try:
@@ -381,11 +346,13 @@ async def captured_for(database: Database, *, scope: str, key: uuid.UUID, endpoi
 
 
 async def expire(database: Database, *, limit: int) -> int:
-    """Delete at most ``limit`` rows past their lifetime, none an attempt holds; how many went.
+    """Delete at most `limit` rows past their lifetime, and answer how many.
 
-    Rows another transaction holds locked (a claim judging one) are skipped for the next batch.
+    A row that an attempt holds, or that a claim has locked, is left for a later call.
     """
-    now = func.clock_timestamp()
+    # The index on `expires_at` bounds the scan only for a time that is stable within the statement, which
+    # `clock_timestamp` is not.
+    now = func.statement_timestamp()
     due = (
         select(col(Row.scope), col(Row.key))
         .where(col(Row.expires_at) < now, (col(Row.state) != "in_progress") | (col(Row.held_until) < now))

@@ -1,1 +1,1 @@
-"""Lance Namespace REST Catalog — FastAPI application package."""
+"""The Lance Namespace REST catalog, a FastAPI application."""

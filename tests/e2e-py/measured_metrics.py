@@ -1,9 +1,7 @@
-"""Maintenance's own instruments, read through a real in-memory reader while a test drives the worker.
+"""Maintenance's own metrics, read in memory while a test drives the worker.
 
-`maintenance.core.metrics` makes its instruments when it is imported, on whatever meter provider is installed then. Its
-code is run again into a module object of its own under a meter of this reader's provider, and each instrument is swapped
-onto the imported module, so the functions the worker calls (`record_*`, which read the module's globals when called)
-count into the reader under the names the alert rules read, and no process-global provider is installed.
+`maintenance.core.metrics` makes its instruments at import, on the meter provider installed then. So its code runs a second
+time on a provider of the test's own, and those instruments replace the imported module's until the test ends.
 """
 
 import importlib.util
@@ -44,15 +42,15 @@ class Measured:
         return found
 
     def of(self, name: str, **labels: str) -> float | None:
-        """The value of ``name``'s point carrying exactly ``labels`` (a histogram's: its count), or None when it has none."""
+        """The value of `name`'s point carrying exactly `labels` (a histogram's: its count), or None when it has none."""
         return self.read().get(name, {}).get(tuple(sorted(labels.items())))
 
     def by(self, name: str, label: str) -> dict[str, float]:
-        """``name``'s points by the value of their one label ``label``."""
+        """`name`'s points by the value of their one label `label`."""
         return {dict(labels)[label]: value for labels, value in self.read().get(name, {}).items() if [key for key, _ in labels] == [label]}
 
     def total(self, name: str, **labels: str) -> float | None:
-        """The sum of the values a histogram ``name`` recorded on its point carrying exactly ``labels``."""
+        """The sum of the values a histogram `name` recorded on its point carrying exactly `labels`."""
         data = self._reader.get_metrics_data()
         for resource in data.resource_metrics if data is not None else ():
             for scope in resource.scope_metrics:

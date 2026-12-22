@@ -9,53 +9,27 @@ import (
 	"dagger/rask/internal/dagger"
 )
 
-// THE UPGRADE LANE (ADR 0230 § 11, XC-243's second criterion). Where the schema-compatibility lane holds the previous
-// release's catalog to this tree's schema through the lifecycle doors alone, this lane upgrades a whole release as an
-// operator does, on an empty k3s with the governed stack, and drives every kind of record the catalog keeps through both
-// images while they serve side by side.
-
 // previousTag is the tag the previous release's catalog image is pushed under; this tree's is the chart's default, dev.
 const previousTag = "previous"
 
-// laneValues are the values both installs take on top of the governed stack's (scripts/stack_values.sh): maintenance's
-// audit every minute, so an audit runs after the seed, during the hold and after the upgrade within the lane. The
-// previous release keeps two catalog pods serving while the paused rollout holds one new pod beside them because the
-// catalog's autoscaler holds its `minReplicas`, 2, and the lane's k3s runs no metrics-server to scale past it.
+// laneValues run maintenance's audit every minute, so one runs in each stage of the lane.
 const laneValues = `maintenance:
   queue:
     auditSchedule: "0 * * * * *"
 `
 
-// previousValues are laneValues with the catalog image pinned to the previous release's; the upgrade composes its
-// values afresh (--reset-values), so the pin does not survive it.
+// previousValues are laneValues with the previous release's catalog image. The upgrade's --reset-values drops the pin.
 const previousValues = laneValues + `image:
   tags:
     lance-rest-catalog: ` + previousTag + `
 `
 
-// UpgradeFromPrevious installs the previous release on an empty cluster, makes an estate through its doors, upgrades
-// the release to this tree, and fails on any record either image reads differently. Its stages run in one call:
+// UpgradeFromPrevious installs the previous release on an empty cluster, seeds an estate through its doors, and upgrades
+// it to this tree with the rollouts paused, so pods of both releases serve side by side on the new schema. It fails on a
+// record either image reads differently, an error a held pod logs, or a finding the audit did not report after the seed.
+// The previous release is the commit deploy/upgrade-from.yaml pins; the stages are in scripts/upgrade_from_previous.sh.
 //
-//  1. images: the previous release's catalog image, built from the commit `deploy/upgrade-from.yaml` pins, and this
-//     tree's, pushed to the session's registry as lance-rest-catalog:previous and :dev (the console is not built: the
-//     lane installs without it, and the catalog's doors are what it drives);
-//  2. install: the previous release's own scripts/install_from_empty.sh, fixtures and chart, on an empty k3s, with
-//     authentication on;
-//  3. seed: tests/e2e-py/upgrade_from_previous.py makes a project and warehouse, two namespaces, tables written by stock
-//     pylance on vended credentials (a tag, several versions), a table in the trash, a role with an assignee granted on a
-//     namespace, a direct grant on a table, a label, a data contract and a commit naming its run and inputs, and records
-//     what the previous release reads them as; then one audit by the previous maintenance image is kept;
-//  4. upgrade: `helm upgrade --reset-values --wait --wait-for-jobs` with this tree's chart, the maintenance worker's
-//     rollout paused before it and the catalog's paused at its new ReplicaSet, so once the migration Job has run the
-//     previous release's two catalog pods serve beside one new pod and its maintenance pods run alone on the new schema;
-//     one catalog pod of each image reads the record, writes (rows, a commit naming its run and input, a grant, a drop
-//     and an undrop), and reads the other's write; one audit by a previous maintenance pod is kept; every held pod's log
-//     since the Job must hold no error; then both rollouts complete;
-//  5. verify: through this tree's pods alone, the estate as both images left it, the trashed table undropped and read,
-//     the estate declaration's tuples held; and neither the previous maintenance image's audit on the new schema nor
-//     this tree's reports anything the audit after the seed did not.
-//
-// Returns the report: what was seeded, what each image served, and how long each stage took.
+// Returns what was seeded, what each image served, and how long each stage took.
 func (m *Rask) UpgradeFromPrevious(
 	ctx context.Context,
 	// +ignore=["**/.venv", ".git", "**/node_modules", "**/.svelte-kit", "**/.turbo",
@@ -97,8 +71,6 @@ func (m *Rask) UpgradeFromPrevious(
 	if err != nil {
 		return "", fmt.Errorf("starting the cluster: %w", err)
 	}
-	// The previous tree's scripts install the previous release; its subcharts are vendored as its own `make k3s-deps`
-	// vendors them, so its chart renders as that release's did.
 	cluster := installer(withRenderableChart(m.base(src)), k3s, kubeconfig, run).
 		WithDirectory("/prev", withRenderableChart(m.tools(before)).Directory("/src")).
 		WithNewFile("/work/previous-values.yaml", previousValues).

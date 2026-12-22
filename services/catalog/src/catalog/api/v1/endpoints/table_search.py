@@ -1,49 +1,46 @@
-"""The tables a caller may see, found by name, uuid, place and label across every warehouse.
+"""The search over every warehouse's tables, answering only those the caller may see."""
 
-The catalog's own table rows are the candidates (`catalog.services.table_search`), read a page's worth at a time in the
-order of their names, and each is judged on the uuid its grants are held by, as the table listing judges its names
-(`visible_pages.judged_rows`, ``can_get_metadata``): a page fills from the matches the caller may see, and a match it may
-not see is neither answered nor counted in the answer.
-"""
-
-from collections.abc import Sequence
-from typing import Annotated
+from typing import Annotated, Final
 from uuid import UUID
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
-from catalog.api.authz import decisions, visible_pages
+from catalog.api import table_pages
 from catalog.api.authz.context import AuthzContextDep
-from catalog.api.dependencies import DatabaseDep
-from catalog.api.pagination import ListLimit, listing_token, read_listing_token
+from catalog.api.dependencies import DatabaseDep, ResolverDep
+from catalog.api.pagination import ListingTokensDep, ListLimit
 from catalog.services import table_search
-from catalog.services.table_search import FoundTable, SearchKey, TableSearch
-from lakehouse.governed import fga_ids
+from catalog.services.table_search import SearchKey, TableSearch
 
 
 management_router = APIRouter(prefix="/management/v1/tables", tags=["table-search"])
 
+#: What this listing's page tokens are sealed for.
+_LISTING: Final = "tables-found"
+
 
 class FoundTableAnswer(BaseModel):
-    """A table the search found: its name (``<warehouse>$<namespace>$<table>``) and the uuid its grants are held by."""
+    """A table the search found: its full name (`<warehouse>$<namespace>$<table>`) and its uuid."""
 
     name: str
     uuid: UUID
 
 
 class TableSearchListing(BaseModel):
-    """A page of the tables found, in the order of their names, and the token that resumes after it (absent at the end)."""
+    """A page of the tables found, in the order of their names; `page_token` is absent on the last page."""
 
     tables: list[FoundTableAnswer]
     page_token: str | None = None
 
 
 @management_router.get("", response_model_exclude_none=True)
-async def search_tables(  # noqa: PLR0913 — the four filters a search takes beside its page
+async def search_tables(
     *,
     context: AuthzContextDep,
     database: DatabaseDep,
+    resolver: ResolverDep,
+    tokens: ListingTokensDep,
     limit: ListLimit,
     q: Annotated[
         str | None,
@@ -61,31 +58,16 @@ async def search_tables(  # noqa: PLR0913 — the four filters a search takes be
     label: Annotated[str | None, Query(min_length=1, description="Only tables carrying a label of this name.")] = None,
     page_token: str | None = None,
 ) -> TableSearchListing:
-    """The tables the caller may see that every filter given matches, a page at a time; none given lists every one.
+    """Search the tables of every warehouse, a page at a time.
 
-    Each table is judged on ``can_get_metadata`` on its own uuid, the rung the table listing (`GET /v1/table`) asks, so
-    the answer names only tables the caller could describe, and a page fills from those. The page token is opaque and
-    resumes after the last table served; one this door did not give is refused 400.
+    A table is answered when it matches every filter given and the caller holds `can_get_metadata` on it. With no
+    filter, every such table is listed. A page may be short, or empty, while more tables follow: read on while the answer
+    has a `page_token`. A page token this search did not give is refused with 400.
     """
-    after = read_listing_token(page_token, SearchKey)
-    wanted = TableSearch(text=q, warehouse=warehouse, namespace=namespace, label=label)
-    # No name holds a NUL, and Postgres text cannot carry one.
+    after = tokens.read(_LISTING, page_token, SearchKey)
+    # No name holds a NUL, and Postgres refuses text that does.
     if any("\x00" in given for given in (q, warehouse, namespace, label) if given is not None):
         return TableSearchListing(tables=[])
-
-    async def fetch(cursor: SearchKey | None, size: int) -> list[tuple[SearchKey, FoundTable]]:
-        async with database.reading() as session:
-            return [(found.key, found) for found in await table_search.search_page(session, wanted, after=cursor, limit=size)]
-
-    async def judged_on(found: Sequence[FoundTable]) -> list[str | None]:
-        return [fga_ids.table_object(str(table.uuid)) for table in found]
-
-    page, last = await visible_pages.judged_rows(
-        decisions.authorization(context),
-        relation=visible_pages.LISTING_RELATION,
-        fetch=fetch,
-        objects_of=judged_on,
-        after=after,
-        limit=limit,
-    )
-    return TableSearchListing(tables=[FoundTableAnswer(name=table.name, uuid=table.uuid) for table in page], page_token=listing_token(last))
+    wanted = TableSearch(text=q, warehouse=warehouse, namespace=namespace, label=label)
+    page, last = await table_pages.visible_tables(context, database, resolver, wanted=wanted, after=after, limit=limit)
+    return TableSearchListing(tables=[FoundTableAnswer(name=table.name, uuid=table.uuid) for table in page], page_token=tokens.seal(_LISTING, last))

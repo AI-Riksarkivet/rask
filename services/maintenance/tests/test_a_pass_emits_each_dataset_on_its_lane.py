@@ -1,8 +1,6 @@
-"""`emit_pass_lineage` emits each dataset of one pass on the lane its result decides, and no publish fails the pass
-(MAINT-04).
+"""A pass reports each dataset it worked on, as a COMPLETE or a FAIL run.
 
-A raising publish is caught for its own dataset, in either lane, so every event queued behind it is still emitted and the
-worker still schedules the table's next pass.
+One report that cannot be sent takes neither the others nor the table's next pass with it.
 """
 
 import asyncio
@@ -16,7 +14,7 @@ from maintenance.services.table_pass import emit_pass_lineage
 
 
 class _RecordingEmitter:
-    """Records each publish by lane, and raises on the one ``raise_on`` names."""
+    """Records each report by its state, and raises on the table `raise_on` names."""
 
     def __init__(self, *, raise_on: str | None = None) -> None:
         self.raise_on = raise_on
@@ -39,18 +37,26 @@ class _RecordingEmitter:
 
 
 def _material(n: int) -> list[DatasetResult]:
-    """`n` datasets that each reclaimed something — the COMPLETE lane's trigger."""
+    """`n` datasets that each reclaimed something, which a COMPLETE run reports."""
     return [DatasetResult(uri=f"s3://b/{i:04d}_ns.tbl{i}", table_id=f"ns$tbl{i}", old_versions_removed=1) for i in range(n)]
 
 
+@pytest.mark.parametrize(
+    ("raise_on", "completed", "failed"),
+    [
+        pytest.param("ns$tbl1", ["ns$tbl0", "ns$tbl2"], ["ns$bad"], id="a-complete-publish"),
+        pytest.param("ns$bad", ["ns$tbl0", "ns$tbl1", "ns$tbl2"], [], id="a-fail-publish"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_raising_complete_publish_does_not_abort_the_emit_phase() -> None:
-    """The FAIL lane is documented raise-proof "even for a mis-wired emitter"; the COMPLETE lane was not."""
-    results = [*_material(3), DatasetResult(uri="s3://b/9999_ns.bad", table_id="ns$bad").fail(FailedAt.MAINTAIN, RuntimeError("boom"))]
-    emitter = _RecordingEmitter(raise_on="ns$tbl1")
-    await emit_pass_lineage(emitter, results)
-    assert sorted(emitter.completed) == ["ns$tbl0", "ns$tbl2"], "a raising publish must not take its siblings down"
-    assert emitter.failed == ["ns$bad"], "the FAIL lane must still run after a COMPLETE publish raised"
+async def test_a_raising_publish_on_either_lane_aborts_nothing(raise_on: str, completed: list[str], failed: list[str]) -> None:
+    bad = DatasetResult(uri="s3://b/9999_ns.bad", table_id="ns$bad").fail(FailedAt.MAINTAIN, RuntimeError("boom"))
+    first, *rest = _material(3)
+    emitter = _RecordingEmitter(raise_on=raise_on)
+
+    await emit_pass_lineage(emitter, [first, bad, *rest])
+
+    assert (emitter.completed, emitter.failed) == (completed, failed)
 
 
 @pytest.mark.parametrize(
@@ -88,10 +94,8 @@ async def test_a_raising_complete_publish_does_not_abort_the_emit_phase() -> Non
 )
 @pytest.mark.asyncio
 async def test_the_lane_is_decided_by_the_work_done_unless_the_pass_failed(result: DatasetResult, lane: str | None) -> None:
-    """A ``maintain:`` failure is the FAIL lane, partial work or not; reclaimed versions are the COMPLETE lane, unless an
-    ``open:`` error says the dataset was never maintained; any other error, a pass that changed nothing and a dataset no
-    ``__manifest`` row names (no table id) emit nothing. A failed disarm leaves the commit path armed, but whatever the
-    pass reclaimed still changed the table."""
+    """A reader is told when a table changed and when its maintenance failed. A pass that changed nothing, one that failed
+    before it began and a dataset the catalog does not name are not reported."""
     emitter = _RecordingEmitter()
     await emit_pass_lineage(emitter, [result])
 

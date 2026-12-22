@@ -1,19 +1,7 @@
-"""A maintainer holding no reader grant is vended no read credential ([[LH-560]]), and the maintainer door is a
-maintainer's and no writer's ([[LH-575]]).
+"""A maintainer holding no reader grant is vended no read credential, and the maintainer doors refuse a writer.
 
-The model keeps a maintainer from reading (`model.fga`: a table's ``can_read_data`` is ``reader``), and a vend is a read
-of the whole table: the read tier's session policy gets every object under its prefix. So the vend door asks the reader
-rung at the read tier, and admits a maintainer only at the maintain tier, whose own rung (``can_vend_maintain``) the
-maintenance identity alone holds. A read handed to a maintainer would be a data read no ``reader`` grant wrote, and
-``can_grant_maintainer`` (``maintainer and pass_grants``) would let any maintainer hand it on.
-
-The disarm is maintenance's one commit, which the catalog makes under its own credential at a door on the maintainer
-rung (``can_maintain``), since the maintain tier puts nothing of a table: a writer, who may change the table's rows,
-may not make it.
-
-Every decision is the real model's, on a store of this test's own: alice owns ``lance_catalog$db`` and ``lance_catalog$db$t`` and grants bob
-``maintainer`` on ``lance_catalog$db$t`` through its own door. The vendor records every call, since a credential minted and then
-discarded is still a grant at the store.
+A read credential reaches every object of the table, so one vended to a maintainer would be a read no `reader` grant gave.
+The vendor records every call, since a credential minted and then discarded is still a grant at the store.
 """
 
 from collections.abc import Iterator
@@ -33,7 +21,7 @@ PERMISSION_DENIED = 15
 
 @pytest.fixture
 def maintained(governed_catalog: Any) -> Iterator[tuple[Any, RecordingVendor]]:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """alice's ``lance_catalog$db$t``, bob a maintainer on it and nothing else, and the recording vendor."""
+    """alice's `lance_catalog$db$t`, bob a maintainer on it and nothing else, and the recording vendor."""
     catalog = governed_catalog
     vendor = RecordingVendor()
     catalog.client.app.dependency_overrides[get_vendor] = lambda: vendor

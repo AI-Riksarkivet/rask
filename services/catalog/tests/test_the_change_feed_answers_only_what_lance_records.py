@@ -1,14 +1,8 @@
-"""`POST /management/v1/table/{id}/changes` answers only what Lance's own row-version record supports.
+"""`POST /management/v1/table/{id}/changes` refuses a window Lance's row versions do not describe.
 
-Lance's change data feed is predicates over `_row_created_at_version` / `_row_last_updated_at_version`
-plus the deleted-row record (`lance_docs/lance/format/table/row_id_lineage.md:426-454`), and all three exist only where
-the table has stable row ids (`lance_docs/lance/format/table/row_id_lineage.md:73-83`). Measured on pylance 12.0.0: a table created
-without them still answers both version columns, both read 1 for every row, and an `inserted` window
-over a real append answers [] with a 200, the one answer a consumer cannot tell from "nothing changed".
-
-Driven through the real catalog app over a real ``dir`` namespace. A table reaches the door without
-stable row ids by being registered at an empty location and written there afterwards: the register
-door judges the dataset it attaches, and there is none yet to judge.
+Lance records them only on a table with stable row ids. On any other, both version columns read 1 for every row, so a
+window over a real append would be empty, which a consumer cannot tell from "nothing changed". The tests get such a table
+past the register door by registering an empty location and writing there afterwards.
 """
 
 from collections.abc import Callable, Iterator
@@ -31,7 +25,7 @@ def root(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def catalog(root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    """The catalog app as it boots, rooted on a local directory."""
+    """The catalog, rooted on a local directory."""
     from catalog.core.config import get_settings
 
     for key, value in {
@@ -64,7 +58,7 @@ def _valued(ids: list[int]) -> pa.Table:
 
 @pytest.mark.parametrize("kind", ["inserted", "deleted"])
 def test_a_table_without_stable_row_ids_is_refused_rather_than_answered_empty(catalog: TestClient, root: Path, kind: str) -> None:
-    """Both halves of the door: the scan predicates and the deleted-row record."""
+    """Inserted and updated rows are read by a scan, deleted ones from Lance's own record of them."""
     assert catalog.post("/v1/table/lance_catalog$db$t/register", json={"location": "t"}).status_code == 200
     lance.write_dataset(_rows([1, 2]), str(root / "t"), data_storage_version="2.2")
     lance.write_dataset(_rows([3]), str(root / "t"), mode="append")
@@ -86,7 +80,7 @@ def _governed(catalog: TestClient, root: Path) -> str:
 
 
 def _ids(resp: httpx2.Response, uri: str) -> list[int]:
-    """The ids a feed answer names: scanned rows carry them, and a deleted feed's `_rowid`s are resolved at version 1."""
+    """The ids a feed answer names. A deleted feed carries only `_rowid`, which is resolved at version 1."""
     assert resp.status_code == 200, f"{resp.status_code}: {resp.text[:300]}"
     answered = pyarrow.ipc.open_file(pa.py_buffer(resp.content)).read_all()
     if "id" in answered.column_names:
@@ -119,7 +113,7 @@ def _overwrite(uri: str) -> None:
 
 
 def _update_columns(uri: str) -> None:
-    """Rewrite `v` in place for one row: `fragment.update_columns` plus `LanceOperation.Update` (lance_docs/lance/guide/distributed_write.md:189-249)."""
+    """Rewrite `v` in place for one row, with `fragment.update_columns` and `LanceOperation.Update`."""
     dataset = lance.dataset(uri)
     updated, fields_modified = dataset.get_fragments()[0].update_columns(pa.table({"_rowid": pa.array([0], pa.uint64()), "v": pa.array([99], pa.int64())}))
     lance.LanceDataset.commit(uri, lance.LanceOperation.Update(updated_fragments=[updated], fields_modified=fields_modified), read_version=dataset.version)
@@ -173,14 +167,10 @@ def _cleaned(uri: str) -> None:
 def test_a_window_is_answered_only_where_the_version_columns_describe_it(
     catalog: TestClient, root: Path, change: Callable[[str], None], begin: int, kind: str, branch: str | None, answer: int | list[int]
 ) -> None:
-    """Restore, Overwrite and an in-place column rewrite are refused; every other window answers normally.
+    """Restore, Overwrite and an in-place column rewrite are refused, and so is a window whose first manifest is gone.
 
-    Measured on pylance 12.0.0: `update_columns` commits an Update with `fields_modified=[<v>]` and
-    leaves `_row_last_updated_at_version` unmoved, so its window would answer [] for a real change;
-    `dataset.update` and `merge_insert` commit an Update with `fields_modified=[]`; a compaction is a
-    ReserveFragments BaseOperation then a Rewrite; and `read_transaction` on a branch's first manifest
-    panics. After a cleanup, a resynchronisation from 0 still answers, and a window whose begin manifest
-    is gone is refused for every kind alike rather than answered by the scans and failed by `delta()`.
+    An in-place rewrite leaves `_row_last_updated_at_version` as it was, so its window would be empty for a real change.
+    `read_transaction` panics on a branch's first manifest, so a window starting below the branch point must not read it.
     """
     uri = _governed(catalog, root)
     change(uri)
@@ -194,12 +184,57 @@ def test_a_window_is_answered_only_where_the_version_columns_describe_it(
         assert _ids(resp, uri) == answer
 
 
+@pytest.mark.parametrize(
+    "asked",
+    [
+        pytest.param({"begin_version": -1}, id="begins-before-version-0"),
+        pytest.param({"begin_version": 2, "end_version": 1}, id="ends-before-it-begins"),
+        pytest.param({"begin_version": 0, "columns": ["not_a_column"]}, id="names-a-column-the-table-does-not-have"),
+    ],
+)
+def test_a_request_the_feed_cannot_answer_is_refused_as_the_callers_mistake(catalog: TestClient, root: Path, asked: dict[str, object]) -> None:
+    """A malformed window answered with no rows would read as "nothing changed".
+
+    Lance refuses an unknown column only once a batch is pulled. After the answer began, that is a 200 whose Arrow file
+    does not open.
+    """
+    _governed(catalog, root)
+
+    resp = catalog.post("/management/v1/table/lance_catalog$db$t/changes", json={"kind": "inserted", **asked})
+
+    assert resp.status_code == 400, f"{resp.status_code}: {resp.text[:300]}"
+    assert resp.json()["code"] == 13
+
+
+@pytest.mark.parametrize(
+    ("columns", "answered"),
+    [
+        pytest.param(None, ["id", "v", "_row_created_at_version", "_row_last_updated_at_version", "_rowid"], id="every-column"),
+        pytest.param(["id"], ["id", "_row_created_at_version", "_row_last_updated_at_version", "_rowid"], id="the-callers-columns"),
+        pytest.param(["_rowid", "id"], ["_rowid", "id", "_row_created_at_version", "_row_last_updated_at_version"], id="a-version-column-named-once"),
+    ],
+)
+def test_every_answer_carries_the_version_columns_a_consumer_advances_by(
+    catalog: TestClient, root: Path, columns: list[str] | None, answered: list[str]
+) -> None:
+    """A consumer's next request starts at the version it has read to, so it needs one with every row.
+
+    Lance answers the version columns only when they are named, and refuses a name given twice.
+    """
+    _governed(catalog, root)
+
+    resp = catalog.post("/management/v1/table/lance_catalog$db$t/changes", json={"begin_version": 0, "kind": "inserted", "columns": columns})
+
+    assert resp.status_code == 200, resp.text
+    assert pyarrow.ipc.open_file(pa.py_buffer(resp.content)).schema.names == answered
+
+
 def test_a_window_wider_than_the_feed_reads_in_one_request_is_refused_naming_the_next_window(
     catalog: TestClient, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The feed reads one transaction per version of its window before it answers, so a window is bounded: any reader
-    could otherwise have the catalog make a store read per version a table ever had. The refusal names the window that
-    fits, so a consumer resynchronising from version 0 follows it in steps."""
+    """The feed reads one transaction per version of the window, so an unbounded one would let any reader cause a store read
+    for every version a table ever had. A consumer starting from version 0 follows the named windows in steps.
+    """
 
     from catalog.services.tables import reads
 

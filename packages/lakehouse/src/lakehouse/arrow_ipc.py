@@ -1,144 +1,76 @@
-"""The ONE Arrow-IPC **stream** encoder, the ONE validating decoder of a caller's Arrow body, and the media type.
+"""Encoding a table as an Arrow IPC stream, and decoding a caller's Arrow body safely.
 
-The encoder writes the wire the Lance catalog's write doors (``/v1/table/{id}/create``, ``/insert``,
-``/merge_insert``) parse and any Arrow reader consumes zero-copy. It is a **stream**, never an
-IPC *file*: a file body fails the catalog's Rust reader with "failed to fill whole buffer". The read
-side returns IPC files — that asymmetry is the catalog's contract, not this encoder's choice.
-
-The decoders exist because IPC framing that parses says nothing about the buffers it frames. An offset
-past its values buffer reads process memory, an offset that decreases aborts the process, and a
-string value or field name that is not UTF-8 raises from whatever touches it next (pyarrow 25.0.0).
-``Table.validate(full=True)`` refuses the buffers — plain ``validate()`` accepts decreasing offsets and
-non-UTF-8 values — and reads top-level column names; nested names and all metadata are decoded here,
-because nothing in pyarrow checks them.
-
-A caller's body is also held to what its bytes can carry, before any batch is read
-(:func:`_refuse_what_its_bytes_cannot_carry`): a field of a type that stores nothing per value
-declares any count it likes, and a compressed buffer is inflated as it is read, so the door passes
-the limit its own body cap sets.
-Every service that reads Arrow bytes reads them through this module, a caller's body through
-:func:`decode_arrow_body` in the framing its door takes; pinned by the TID251 banned-api entries on the ``pyarrow.ipc``
-readers in the root ``pyproject.toml``.
-
-``pyarrow`` is imported inside the functions, not at module scope, so a module that only needs
-:data:`ARROW_STREAM_MEDIA_TYPE` (a header value on a publish path that keeps the heavy import off its
-own import time) can take the constant without pulling pyarrow.
+Decode a caller's bytes only through `decode_arrow_body`. A body that pyarrow opens without an error can still read
+process memory (an offset past its buffer), abort the process (an offset that decreases), or inflate to many times its
+size (pyarrow 25.0.0).
 """
 
 import struct
 from collections import Counter
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Literal
+
+import pyarrow as pa
 
 
-if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
-
-    import pyarrow as pa
-
-
-#: The Arrow-IPC **stream** media type — the ``Content-Type`` every catalog write body carries. One spelling, one
-#: import.
+#: The media type of an Arrow IPC stream, the `Content-Type` of every catalog write body.
 ARROW_STREAM_MEDIA_TYPE = "application/vnd.apache.arrow.stream"
 
-#: The two Arrow IPC framings a caller's body can arrive in.
-type ArrowFraming = Literal["stream", "file"]
-
-#: The IPC file format's leading magic. A stream opens with a message length instead, so the framing
-#: of a body is read from its first six bytes rather than guessed by trying one reader after another.
-_FILE_MAGIC = b"ARROW1"
-
-#: The fewest bits a value of a type that stores data per value costs: a boolean's one. An honest body
-#: therefore carries at most eight values per inflated byte at any field; a type that stores nothing per
-#: value (null, an empty struct, ``fixed_size_binary(0)``, a batch with no columns) or per run
-#: (run-end-encoded) declares more. Measured on pyarrow 25.0.0: 224 bytes of ``pa.nulls`` declare a
-#: million rows, and a ``to_pylist`` of 30 million such rows grew the process by 5,978 MB.
+#: The most values one byte can carry, a boolean costing one bit. Types that store nothing per value (null, an empty
+#: struct) can declare any count: 224 bytes of nulls declare a million rows.
 _VALUES_PER_BYTE = 8
 
-#: The ``MessageHeader`` members read below (Arrow format/Message.fbs, apache-arrow-25.0.0).
+#: The `MessageHeader` members read below (Arrow format/Message.fbs, apache-arrow-25.0.0).
 _DICTIONARY_BATCH = 2
 _RECORD_BATCH = 3
 
 #: A compressed buffer's leading int64 when its bytes were left uncompressed (Message.fbs, BodyCompression).
 _LEFT_UNCOMPRESSED = -1
 
-#: A ``Block`` in the file footer: offset (int64), metaDataLength (int32, padded to 8), bodyLength (int64).
-_BLOCK_WIDTH = 24
-#: A ``FieldNode`` in a ``RecordBatch``: length (int64), null_count (int64).
+#: A `FieldNode` in a `RecordBatch`: length (int64), null_count (int64).
 _FIELD_NODE_WIDTH = 16
-#: A ``Buffer`` in a ``RecordBatch``: offset into the message body (int64), length (int64).
+#: A `Buffer` in a `RecordBatch`: offset into the message body (int64), length (int64).
 _BUFFER_WIDTH = 16
 
 
 class ArrowBodyError(ValueError):
-    """Bytes that are not a valid Arrow IPC body — in their framing, buffers, names, metadata, or an
-    extension type's own metadata.
+    """Bytes that are not a valid Arrow IPC body.
 
-    A ``ValueError`` rather than a response type: each door maps it to its own refusal (the catalog to
-    ``InvalidInputError``, a client's import to ``ValidationError``). The message is the reader's,
-    which names what is at fault and never the memory it refused to read; the reader's exception is
-    its ``__cause__``.
+    The message says what is wrong and never quotes memory the reader refused to read.
     """
 
 
 class ArrowBodyTooLargeError(ArrowBodyError):
-    """An Arrow body over the door's body cap once its compressed buffers inflate: well formed, too large.
-
-    Its own class so a door can say "too large" rather than "not valid Arrow" to an honest client whose
-    compressed body inflates past the cap.
-    """
+    """An Arrow body over the size limit, as sent or once its compressed buffers inflate."""
 
 
 def encode_arrow_stream(table: pa.Table) -> bytes:
-    """Serialize ``table`` as an Arrow-IPC stream. Pass ``schema.empty_table()`` to encode an
-    empty, correctly-typed body (the shape a ``create`` sends)."""
-    import pyarrow as pa
-
+    """`table` as an Arrow IPC stream. Pass `schema.empty_table()` for a body that carries only a schema."""
     sink = pa.BufferOutputStream()
     with pa.ipc.new_stream(sink, table.schema) as writer:
         writer.write_table(table)
-    return sink.getvalue().to_pybytes()
+    return bytes(sink.getvalue())
 
 
-def decode_arrow_body(data: bytes, *, max_bytes: int, framing: ArrowFraming) -> pa.Table:
-    """A caller's Arrow IPC body, in the named ``framing``, as a table validated in full, or :class:`ArrowBodyError`.
+def decode_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
+    """A caller's Arrow IPC stream as a table, validated in full. An IPC file is refused.
 
-    Held to what its bytes can carry, and to ``max_bytes`` once inflated, before any batch is read. A stream is read
-    whole, because a stream cut inside a batch parses its schema and fails only on the batch, and refused unless the
-    stream is the whole body: a reader stops at the first end-of-stream marker, so a second stream or trailing bytes
-    would be dropped while the door answers for the rest. The framing is the door's to name, not the body's: the
-    catalog's write doors take a stream (``spec.yaml``'s ``application/vnd.apache.arrow.stream`` bodies), so a file
-    there is refused rather than read.
+    The stream must be the whole body: bytes after its end are refused, because the reader would drop them silently.
 
     Args:
-        data: the request body.
-        max_bytes: the door's own body cap, which the body may not exceed once its buffers inflate.
-        framing: the IPC framing the door takes, ``"stream"`` or ``"file"``.
+        data: The request body.
+        max_bytes: The limit on the body, also once its buffers inflate.
 
     Raises:
-        TypeError: ``data`` is not bytes, or ``max_bytes`` is not an int.
-        ValueError: ``max_bytes`` is below 1, or ``framing`` names neither framing.
-        ArrowBodyTooLargeError: the body is over ``max_bytes`` once inflated.
-        ArrowBodyError: the body is not a valid Arrow IPC body in that framing, or declares more than its bytes carry.
+        TypeError: `data` is not bytes, or `max_bytes` is not an int.
+        ValueError: `max_bytes` is below 1.
+        ArrowBodyTooLargeError: The body is over `max_bytes`, as sent or once inflated.
+        ArrowBodyError: The body is not a valid Arrow IPC stream, or declares more values than its bytes can carry.
     """
     _require_bytes(data)
     _require_cap(max_bytes)
-    if framing == "stream":
-        with _refused_as_arrow_body_error():
-            _refuse_what_its_bytes_cannot_carry(data, _stream_messages(data), max_bytes=max_bytes)
-        return _decoded_stream(data)
-    if framing == "file":
-        with _refused_as_arrow_body_error():
-            _refuse_what_its_bytes_cannot_carry(data, _file_messages(data), max_bytes=max_bytes)
-        return _decoded_file(data)
-    raise ValueError(f"framing must be 'stream' or 'file', got {framing!r}")
-
-
-def _decoded_stream(data: bytes) -> pa.Table:
-    import pyarrow as pa
-
     with _refused_as_arrow_body_error():
+        _refuse_what_its_bytes_cannot_carry(data, max_bytes=max_bytes)
         source = pa.BufferReader(data)
         table = _validated(pa.ipc.open_stream(source, options=_aligned_as_lance_reads_it()).read_all())
         if (unread := len(data) - source.tell()) > 0:
@@ -146,38 +78,34 @@ def _decoded_stream(data: bytes) -> pa.Table:
         return table
 
 
-def _decoded_file(data: bytes) -> pa.Table:
-    import pyarrow as pa
+def _refuse_what_its_bytes_cannot_carry(data: bytes, *, max_bytes: int) -> None:
+    """Refuse a body over `max_bytes` once inflated, a negative count, or more values at a field than its bytes can carry.
 
-    with _refused_as_arrow_body_error():
-        return _validated(pa.ipc.open_file(data, options=_aligned_as_lance_reads_it()).read_all())
-
-
-def _refuse_what_its_bytes_cannot_carry(data: bytes, messages: Iterable[tuple[bytes, pa.Buffer | None]], *, max_bytes: int) -> None:
-    """Refuse a body over ``max_bytes`` once inflated, a negative count, or more values at one field than it carries.
-
-    Read from each batch's metadata and each compressed buffer's length prefix before any batch is
-    read, because reading it is what costs: a compressed buffer is inflated as it is read, past a body
-    cap that counted the bytes sent (measured on pyarrow 25.0.0: a 51 KB zstd body grew the reader by
-    1,603 MB). Compression itself is Arrow's and stays accepted: lancedb's remote client LZ4-compresses
-    every create and insert with no switch to turn it off, and Lance's own namespace backend reads it.
-    The count bound is taken over the inflated size and summed per field over every batch the reader
-    decodes, so neither many small batches nor a file footer naming one batch many times escapes it,
-    and a negative count or length is refused because it would cancel another's.
+    It reads only metadata and length prefixes, before any batch is decoded, because decoding is what costs: a 51 KB zstd
+    body can take 1.6 GB. Counts are summed per field over every batch, so many small batches do not escape the limit, and
+    a negative count is refused because it would cancel another one. Compression is accepted, since lancedb's client always
+    compresses. The buffers' declared bytes are summed too: columns may share one stretch of the body, and a writer stores
+    each on its own (measured on pyarrow 25.0.0: 1,000 int64 columns naming one buffer read as 1,000 MB from 1.1 MB).
     """
     inflated = len(data)
     if inflated > max_bytes:
         raise ArrowBodyTooLargeError(f"the body is {inflated:,} bytes, over the {max_bytes:,}-byte limit on a body")
     declared: Counter[tuple[int | None, int]] = Counter()
-    for metadata, body in messages:
+    held = 0
+    for metadata, body in _stream_messages(data):
         carried = _batch_in(metadata)
         if carried is None:
             continue
         dictionary, batch = carried
+        growth = 0
         if _offset(metadata, batch, 3) is not None:
-            inflated += _growth_on_inflating(metadata, batch, memoryview(body if body is not None else b""))
+            growth = _growth_on_inflating(metadata, batch, memoryview(body if body is not None else b""))
+            inflated += growth
             if inflated > max_bytes:
                 raise ArrowBodyTooLargeError(f"the body inflates to at least {inflated:,} bytes, over the {max_bytes:,}-byte limit on a body")
+        held += _stored_lengths(metadata, batch) + growth
+        if held > max_bytes:
+            raise ArrowBodyTooLargeError(f"the body's buffers hold at least {held:,} bytes, over the {max_bytes:,}-byte limit on a body")
         ceiling = _VALUES_PER_BYTE * inflated
         rows = _scalar(metadata, batch, 0, fmt="<q")
         nodes = [_read(metadata, "<q", at) for at in _vector(metadata, batch, 1, width=_FIELD_NODE_WIDTH)]
@@ -192,8 +120,16 @@ def _refuse_what_its_bytes_cannot_carry(data: bytes, messages: Iterable[tuple[by
                 )
 
 
+def _stored_lengths(metadata: bytes, batch: int) -> int:
+    """How many bytes a batch's buffers take of its body, each counted whether or not another names the same ones."""
+    lengths = [_read(metadata, "<q", at + 8) for at in _vector(metadata, batch, 2, width=_BUFFER_WIDTH)]
+    if any(length < 0 for length in lengths):
+        raise ArrowBodyError("a batch declares a buffer of negative length")
+    return sum(lengths)
+
+
 def _growth_on_inflating(metadata: bytes, batch: int, body: memoryview) -> int:
-    """How many bytes a compressed batch's buffers gain as they are inflated, read from their length prefixes."""
+    """How many bytes a compressed batch gains when it inflates, read from its buffers' length prefixes."""
     growth = 0
     for at in _vector(metadata, batch, 2, width=_BUFFER_WIDTH):
         offset, stored = _read(metadata, "<q", at), _read(metadata, "<q", at + 8)
@@ -210,43 +146,13 @@ def _growth_on_inflating(metadata: bytes, batch: int, body: memoryview) -> int:
 
 
 def _stream_messages(data: bytes) -> Iterator[tuple[bytes, pa.Buffer | None]]:
-    """Each message's metadata and raw body, in the order the stream reader decodes them; no body is inflated."""
-    import pyarrow as pa
-
+    """Each message's metadata and raw body, without inflating any."""
     for message in pa.ipc.MessageReader.open_stream(pa.BufferReader(data)):
         yield message.metadata.to_pybytes(), message.body
 
 
-def _file_messages(data: bytes) -> Iterator[tuple[bytes, pa.Buffer | None]]:
-    """The metadata and raw body of each dictionary and record batch the file's footer names, in the reader's order.
-
-    Walked from the footer rather than through the file, because the reader decodes what the footer
-    names, and a footer can name one batch any number of times. Opening the file first has pyarrow
-    verify the footer's flatbuffer, and the batch count it reads must match the one walked here.
-    """
-    import pyarrow as pa
-
-    batches = pa.ipc.open_file(data).num_record_batches
-    end = len(data) - len(_FILE_MAGIC) - 4
-    size = _read(data, "<i", end)
-    if not 0 < size <= end:
-        raise ArrowBodyError("the file's footer lies outside the file")
-    footer = data[end - size : end]
-    root = _read(footer, "<I", 0)
-    dictionaries, records = (list(_vector(footer, root, slot, width=_BLOCK_WIDTH)) for slot in (2, 3))
-    if len(records) != batches:
-        raise ArrowBodyError(f"the file's footer names {len(records)} batches here and {batches} to the reader")
-    whole = pa.py_buffer(data)
-    for at in (*dictionaries, *records):
-        offset, length = _read(footer, "<q", at), _read(footer, "<i", at + 8) + _read(footer, "<q", at + 16)
-        if length < 0 or not 0 <= offset <= len(data) - length:
-            raise ArrowBodyError("a block the file's footer names lies outside the file")
-        message = pa.ipc.read_message(whole.slice(offset, length))
-        yield message.metadata.to_pybytes(), message.body
-
-
 def _batch_in(metadata: bytes) -> tuple[int | None, int] | None:
-    """The record batch a message carries, as its dictionary id (None for a record batch) and the table's position."""
+    """The batch a message carries, as its dictionary id (`None` for a record batch) and its position in `metadata`."""
     message = _read(metadata, "<I", 0)
     kind, header = _scalar(metadata, message, 1, fmt="<B"), _offset(metadata, message, 2)
     if header is None:
@@ -266,7 +172,7 @@ def _read(buffer: bytes | memoryview, fmt: str, at: int) -> int:
 
 
 def _field_at(buffer: bytes, table: int, slot: int) -> int | None:
-    """Where field ``slot`` of the flatbuffer table at ``table`` is stored, or None when its vtable omits it."""
+    """Where field `slot` of the flatbuffer table at `table` is stored, or `None` when it is absent."""
     vtable = table - _read(buffer, "<i", table)
     entry = 4 + 2 * slot
     if entry + 2 > _read(buffer, "<H", vtable):
@@ -276,7 +182,7 @@ def _field_at(buffer: bytes, table: int, slot: int) -> int | None:
 
 
 def _scalar(buffer: bytes, table: int, slot: int, *, fmt: str) -> int:
-    """A scalar field; every one read here defaults to zero when absent (Message.fbs)."""
+    """A scalar field. Every one read here defaults to zero when absent (Message.fbs)."""
     at = _field_at(buffer, table, slot)
     return 0 if at is None else _read(buffer, fmt, at)
 
@@ -287,7 +193,7 @@ def _offset(buffer: bytes, table: int, slot: int) -> int | None:
 
 
 def _vector(buffer: bytes, table: int, slot: int, *, width: int) -> range:
-    """The positions of a vector's ``width``-byte elements, checked to lie inside ``buffer`` as a whole."""
+    """The positions of a vector's elements, each `width` bytes, checked to lie inside `buffer`."""
     start = _offset(buffer, table, slot)
     if start is None:
         return range(0)
@@ -298,20 +204,16 @@ def _vector(buffer: bytes, table: int, slot: int, *, width: int) -> range:
 
 
 def _aligned_as_lance_reads_it() -> pa.ipc.IpcReadOptions:
-    """Every buffer at a 64-byte boundary, copying only those the body left short of one.
+    """Read options that put every buffer at a 64-byte boundary, copying only those that are not there already.
 
-    IPC promises 8-byte alignment. pylance (arrow-rs) takes pyarrow's buffers in place and needs each at
-    its type's own, and panics below it with a `PanicException`, which derives from BaseException:
-    decimal128 after an int8 column lands at 8 mod 16 in a stream pyarrow itself writes (pyarrow
-    25.0.0, pylance 12.0.0). `Alignment.DataTypeSpecific` leaves that decimal where it is.
+    IPC promises 8 bytes, and pylance panics on a buffer below its type's own alignment, such as a decimal128 that pyarrow
+    wrote after an int8 column. `Alignment.DataTypeSpecific` does not fix that one (pyarrow 25.0.0, pylance 12.0.0).
     """
-    import pyarrow as pa
-
     return pa.ipc.IpcReadOptions(ensure_alignment=pa.ipc.Alignment.At64Byte)
 
 
 def _require_cap(max_bytes: object) -> None:
-    """Checked before the refusal block, so a door's misconfigured cap is not reported as the caller's body."""
+    """Refuse a bad limit before the body is read, so that it is not reported as the caller's fault."""
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int):
         raise TypeError(f"max_bytes is a byte count, got {type(max_bytes).__name__}")
     if max_bytes < 1:
@@ -319,22 +221,15 @@ def _require_cap(max_bytes: object) -> None:
 
 
 def _require_bytes(data: object) -> None:
-    """pyarrow reads a ``str`` or a path-like as a file on disk; a caller's body is only ever bytes."""
+    """Refuse anything but bytes, since pyarrow would open a `str` or a path as a file on disk."""
     if not isinstance(data, bytes):
         raise TypeError(f"an Arrow body is decoded from bytes, got {type(data).__name__}")
 
 
 @contextmanager
 def _refused_as_arrow_body_error() -> Generator[None]:
-    # The block reads a caller's bytes and nothing else, and the body picks what it raises, so every
-    # `Exception` in it is a refusal of the body. The door's cap is checked before the block, so a
-    # misconfigured one is not blamed on the body, and the header walk's parser bounds-checks every read
-    # it makes. pyarrow's own classes are only part of that: reading a body also runs each registered
-    # extension type's `__arrow_ext_deserialize__` on metadata the caller chose, and those raise their
-    # own classes — `import lance` registers `lance.blob.v2`, whose
-    # deserializer raises TypeError for a storage type it refuses (pyarrow 25.0.0, pylance 12.0.0), in
-    # every service that decodes a body. Pinned by
-    # `packages/lakehouse/tests/test_a_caller_arrow_body_is_validated_in_full.py`.
+    # Every exception is caught because the caller's bytes choose it: reading a body also runs the deserializer of each
+    # registered extension type, and lance's own raises TypeError.
     try:
         yield
     except ArrowBodyError:
@@ -344,6 +239,7 @@ def _refused_as_arrow_body_error() -> Generator[None]:
 
 
 def _validated(table: pa.Table) -> pa.Table:
+    # A plain `validate()` accepts decreasing offsets and strings that are not UTF-8.
     table.validate(full=True)
     _decode_metadata(table.schema.metadata, "the schema's metadata")
     for index, field in enumerate(table.schema):
@@ -352,15 +248,11 @@ def _validated(table: pa.Table) -> pa.Table:
 
 
 def _decode_field(field: pa.Field, where: str) -> None:
-    """Decode ``field``'s name and metadata, and every field nested under it, as UTF-8.
+    """Refuse a name or metadata that is not UTF-8, in `field` and every field nested in it.
 
-    The IPC format defines both as UTF-8 strings. ``validate(full=True)`` reads top-level column
-    names and nothing below them, pyarrow hands metadata over as raw bytes, and pylance 12.0.0 raises
-    an untyped ``ValueError`` writing a table whose metadata is not UTF-8. ``Field.name`` decodes
-    strictly. ``where`` names the field by position, because its own name may be what is refused.
+    `validate(full=True)` checks only the names of top-level columns. `where` names the field by its position, because its
+    own name may be what is refused.
     """
-    import pyarrow as pa
-
     try:
         name = field.name
     except UnicodeDecodeError as exc:
@@ -386,7 +278,6 @@ __all__ = [
     "ARROW_STREAM_MEDIA_TYPE",
     "ArrowBodyError",
     "ArrowBodyTooLargeError",
-    "ArrowFraming",
     "decode_arrow_body",
     "encode_arrow_stream",
 ]

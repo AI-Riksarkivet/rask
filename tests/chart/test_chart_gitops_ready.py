@@ -1,21 +1,12 @@
-"""The chart is consumed by a GitOps reconciler, and these are the two properties that requires.
-
-Neither was true before 2026-08-04, and both failed the same way: silently at render time, loudly
-much later in a cluster nobody was watching.
-"""
+"""Values whose loss a render does not show: the object store's memory, the images' registry and the trash's grace period."""
 
 import pytest
 
-from tests.chart.chart_render import DEFAULT_ARGS, render, render_fixture
+from tests.chart.chart_render import DEFAULT_ARGS, pod_template, render, render_fixture
 
 
 def test_the_object_store_does_not_inherit_the_generic_app_memory_ceiling() -> None:
-    """The object store sits under the whole lakehouse, and its server is the rustfs fixture's ([[XC-131]]). With no
-    `resources` tier of its own it inherited `default`: 512Mi, sized for a stateless FastAPI shell. Measured 2026-08-05 on the dev estate:
-    370Mi at IDLE and **33 OOMKills**, each one taking every Lance read and write in the cluster
-    down with it. The failure is invisible in review (the values file simply lacks a key) and reads
-    in the cluster as "the lakehouse is flaky".
-    """
+    """At the generic 512Mi the development store is killed under load, and every read and write in the cluster with it."""
     stores = [doc for doc in render_fixture("rustfs") if doc.get("kind") == "StatefulSet"]
     assert stores, "the object store did not render — this test would pass vacuously"
 
@@ -29,6 +20,34 @@ def test_the_object_store_does_not_inherit_the_generic_app_memory_ceiling() -> N
             assert _mib(limit) >= 2048, f"the object store is capped at {limit} — it OOMKills under real load"
 
 
+def test_every_image_the_release_runs_can_come_from_a_private_registry() -> None:
+    """A cluster that reaches no public registry installs from a mirror: each image is a value, and each pod pulls with
+    the release's credential."""
+    mirror = "localhost:5000"
+    docs = render(
+        "--set-json",
+        'imagePullSecrets=[{"name":"mirror"}]',
+        "--set-json",
+        'openfga.imagePullSecrets=[{"name":"mirror"}]',
+        "--set",
+        "objectStore.enabled=true",
+        "--set",
+        f"image.repository={mirror},nats.streamJobImage={mirror}/nats-box:1,postgres.waitImage={mirror}/busybox:1",
+        "--set",
+        f"openfga.image.repository={mirror}/openfga",
+    )
+    pods = {(doc["kind"], doc["metadata"]["name"]): template["spec"] for doc in docs if (template := pod_template(doc))}
+
+    unable = {
+        owner: [container["image"] for container in containers]
+        for owner, spec in pods.items()
+        if (containers := [*spec.get("initContainers", []), *spec["containers"]])
+        and (spec.get("imagePullSecrets") != [{"name": "mirror"}] or any(not c["image"].startswith(mirror) for c in containers))
+    }
+    assert pods
+    assert unable == {}
+
+
 @pytest.mark.parametrize(
     ("flags", "grace"),
     [
@@ -38,14 +57,8 @@ def test_the_object_store_does_not_inherit_the_generic_app_memory_ceiling() -> N
     ],
 )
 def test_the_recoverable_drop_plane_is_actually_wired_into_the_catalog(flags: tuple[str, ...], grace: str) -> None:
-    """#122. The trash/undrop/purge plane — ~500 lines, 42 tests, an undrop UI — was inert in every
-    chart deployment: `LANCE_TRASH_GRACE_DAYS` was rendered NOWHERE, while two chart comments
-    discussed it as an operator knob. Every drop destroyed bytes immediately, `undrop` had nothing to
-    restore, and `maintenance.trashPurge` shipped as a toggle whose input could never exist.
-
-    A fraction of a day reaches the catalog as written ([[LH-518]]): the dev estate's grace is about an hour so a purge
-    can be read back live, and a render that truncated it to an integer would turn recoverable drops off.
-    """
+    """With no grace period a drop destroys the bytes at once and nothing can be undropped, which is also what a fraction of
+    a day truncated to an integer would give."""
     for doc in render(*DEFAULT_ARGS, *flags):
         if doc.get("kind") != "Deployment":
             continue

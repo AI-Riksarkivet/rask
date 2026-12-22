@@ -1,24 +1,4 @@
-"""The CONTAINER tier's deletion rules, driven against the deployed catalog.
-
-[[LH-028]]. Table-level drop/protect/force/undrop are proven live; the container tier is not, and that
-is exactly where `force` and cascade interact. Measured 2026-09-16: `test_warehouses_e2e.py` carries
-isolation, deactivate/activate and two auth legs and NO delete at all, and no e2e anywhere drives
-project delete, the namespace cascade or `projects_claiming_bucket`.
-
-EVERY CONTAINER THIS FILE DESTROYS IS ONE IT CREATED, in a bucket it named seconds earlier. The
-refusal legs are non-destructive by construction — they assert a 409 or a 404.
-
-`purge_bucket` IS SENT, but only in cleanup and only against those buckets. The first version withheld
-it on the principle that a customer's bucket is not recoverable, which is right for a bucket someone
-else owns and wrong for one this fixture minted: withholding it left the record deleted and the bucket
-behind, so every run added orphan buckets to the estate's own drift report — a test manufacturing the
-finding it is meant to be independent of. The cleanup is ASSERTED rather than best-effort for the same
-reason.
-
-THE ORDER IS THE POINT, not just the outcomes. The doors authorize BEFORE they disclose — a 409 naming
-another tenant's namespaces is a disclosure a 403 must beat to — and `force` overrides deletion
-PROTECTION only, never the gate. Both are asserted rather than described.
-"""
+"""A recoverable cascade and its undrop on the deployed catalog, in a warehouse and bucket of the test's own."""
 
 import os
 import uuid
@@ -67,21 +47,15 @@ def warehouse(catalog: str) -> Iterator[str]:
 
 
 def _purge(catalog: str, name: str) -> None:
-    """Remove the warehouse AND the bucket it minted, whichever of the two still exists.
+    """Remove the warehouse and its bucket, whichever of the two still exists.
 
-    THE 404 IS THE LEAK. Several legs delete the warehouse themselves, so the fixture's own delete then
-    answers 404 — and a 404 means the record is gone and `purge_bucket` never ran, leaving the bucket
-    behind. Measured 2026-09-16: orphan buckets in the estate's drift report went 13 -> 40 across four
-    runs of this file, a test manufacturing the finding it is meant to be independent of. Accepting the
-    404 as success was the bug; re-creating a record over the same bucket so the purge has something to
-    delete through is the fix, and it uses only the doors this suite already drives.
+    A 404 means that the record is gone and its bucket may not be. The warehouse is then created again over that bucket,
+    so that a delete can purge it.
     """
     removed = requests.delete(f"{catalog}/management/v1/warehouses/{name}?cascade=true&purge_bucket=true&force=true", headers=_auth(), timeout=90)
     if removed.status_code == 200:
         tenants.forget(name)
         return
-    # The record went with a leg's own delete; the bucket did not. Re-register it just long enough to
-    # purge through the door, so no leg has to know whether it was the one that deleted the record.
     again = requests.post(f"{catalog}/management/v1/warehouses", json={"id": name, "project": PROJECT, "bucket": name}, headers=_auth(), timeout=30)
     assert again.status_code in (200, 201, 409), (
         f"the fixture leaked bucket {name!r}: its re-register to purge it answered {again.status_code} {again.text[:300]}"
@@ -91,8 +65,7 @@ def _purge(catalog: str, name: str) -> None:
     tenants.forget(name)
 
 
-#: The identifier delimiter this estate serves. A warehouse's namespace, a nested namespace and a table under it are
-#: each `parent<DELIM>child`, so one constant spells all three.
+#: What joins the segments of an id.
 DELIM = "$"
 
 
@@ -101,20 +74,9 @@ def _empty_arrow_stream() -> bytes:
 
 
 def test_a_cascade_dropped_subtree_undrops_at_every_old_id(catalog: str, warehouse: str) -> None:
-    """The plural undrop (`namespaces.py:678`), driven against the deployed release.
+    """A namespace with a nested one, and a table in each, is dropped by one cascade and undropped by one call.
 
-    THE UNIT OF A CASCADE IS THE SUBTREE, so the unit of its recovery is too — and a leg that drops
-    one flat namespace proves neither half of that. What has to hold is the shallowest-first
-    re-create, the re-registration of a table at a depth the drop was never given, and the trash
-    record clearing as its object comes back. So the subtree here is two deep and carries a table at
-    EACH level, and every id is asserted on its own rather than through the top one's 200.
-
-    THE LOCATION IS ASSERTED, not just the id. A table re-registered somewhere else is still a 200 on
-    describe and is not a recovery — the door's contract is the old id pointing at the still-present
-    bytes, and only comparing the pre-drop location says which one happened.
-
-    Everything this leg destroys it created seconds earlier, in this test's own warehouse; the drop is
-    the recoverable kind by construction (no `mode`), and the `finally` purges what recovery left.
+    Each table must come back at the location it had: one registered elsewhere would still answer a describe with 200.
     """
     leaf = f"e2eundrop{uuid.uuid4().hex[:6]}"
     top = f"{warehouse}{DELIM}{leaf}"
@@ -154,8 +116,7 @@ def test_a_cascade_dropped_subtree_undrops_at_every_old_id(catalog: str, warehou
             gone = requests.post(f"{catalog}/v1/table/{quote(table_id, safe='')}/describe", json={"id": identifier}, headers=_auth(), timeout=30)
             assert gone.status_code == 404, f"the cascade left table {table_id!r} resolvable ({gone.status_code})"
 
-        # The deadline the owner has to act within. An undrop window nobody can see is not a safety
-        # feature, so the door that shows it is driven here rather than assumed.
+        # The owner can read the deadline for undropping.
         queued = requests.get(f"{catalog}/management/v1/namespace/{quote(top, safe='')}/tasks", headers=_auth(), timeout=30)
         assert queued.status_code == 200, f"the trash door did not answer: {queued.status_code} {queued.text[:200]}"
         assert queued.json(), "a recoverable cascade queued no expiry, so the owner cannot see how long recovery is open"
@@ -175,8 +136,7 @@ def test_a_cascade_dropped_subtree_undrops_at_every_old_id(catalog: str, warehou
                 "the id resolves but not to the bytes it named"
             )
 
-        # Each table under the namespace that owned it, not all of them under the root: the listing is
-        # what proves the subtree's SHAPE returned, where four describes only prove its members did.
+        # The listing shows that each table is back under the namespace that held it.
         for namespace_id, expected in ((top, "top_rows"), (child, "kid_rows")):
             listed = requests.get(f"{catalog}/v1/namespace/{quote(namespace_id, safe='')}/table/list", headers=_auth(), timeout=30)
             assert listed.status_code == 200, f"cannot list {namespace_id!r} after recovery: {listed.status_code}"
@@ -185,29 +145,15 @@ def test_a_cascade_dropped_subtree_undrops_at_every_old_id(catalog: str, warehou
         settled = requests.get(f"{catalog}/management/v1/namespace/{quote(top, safe='')}/tasks", headers=_auth(), timeout=30)
         assert settled.json() == [], f"the trash record survived the recovery it completed: {settled.text[:300]}"
     finally:
-        # RECOVER FIRST, then purge — in that order, because a failure ANYWHERE above can leave the
-        # subtree sitting in the trash, and a purge-drop of a namespace that is not live answers 404
-        # and clears nothing. Measured 2026-09-18: a deliberately broken variant of this leg left a
-        # trash record that then could not be recovered at all, because the fixture had already
-        # deleted its warehouse and `undrop`'s deactivation gate reads a missing warehouse as
-        # not-active (403). Seven days of a dead record pointing at a destroyed bucket is exactly the
-        # residue `conftest`'s session cleanup exists to stop this suite manufacturing.
+        # A failure above can leave the subtree in the trash, where a purging drop answers 404 and clears nothing. It is
+        # undropped first, while its warehouse still exists: an undrop in a deleted warehouse is refused.
         requests.post(f"{catalog}/management/v1/namespace/{quote(top, safe='')}/undrop", headers=_auth(), timeout=120)
-        # PURGE, not a second recoverable drop — and `purge` is a QUERY parameter. The body's `mode` is
-        # the orthogonal Fail/Skip field for a namespace that is not there, and `DropMode.parse` refuses
-        # `{"mode": "PURGE"}` as InvalidInput, so this cleanup must spell the opt-out where the door
-        # reads it. What the refusal prevents, measured 2026-09-18: a body-spelled purge accepted as the
-        # default drops recoverably, and four such stale trash records sat on the live estate, each
-        # reading as a successful purge.
+        # `purge` is a query parameter; the body's `mode` only says what to do about an absent namespace.
         purged = requests.post(
             f"{catalog}/v1/namespace/{quote(top, safe='')}/drop?purge=true",
             json={"id": namespaces[top], "behavior": "CASCADE"},
             headers=_auth(),
             timeout=120,
         )
-        # ASSERTED, not best-effort: a purge that quietly failed leaves a record alive for the whole
-        # grace window, and the only reader who would notice is a future run of this file. The removal
-        # itself is checked at the `settled` assertion above rather than here — a purge revokes the
-        # subtree's grants along with its bytes, so reading `tasks` afterwards answers 403 on a
-        # namespace that no longer has an owner, which says nothing about the record.
+        # The status alone is checked: a purge also revokes the grants, so a read of `tasks` after it answers 403.
         assert purged.status_code in (200, 404), f"the cleanup purge left the subtree in the trash: {purged.status_code} {purged.text[:300]}"

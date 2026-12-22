@@ -1,23 +1,9 @@
-"""The credential-less blob serving path: RFC 9110 HTTP read semantics over one Lance blob payload.
+"""Reads one blob payload, or a byte range of it, with the range semantics of RFC 9110.
 
-The catalog's data plane (``catalog.services.tables``) speaks pylance — open a dataset, mutate it, commit,
-read schema. This module speaks HTTP: byte ranges and their clamping, suffix ranges, ``If-Range``
-validators, strong ETags, satisfiability, and a bounded streaming window sized for a response body.
-It changes when the spec's read is refined or a client's resume behaviour must be honoured, not when
-pylance's dataset API moves — which is why it is its own module.
-
-``read_blob`` resolves one ``(table, column, row[, version])`` address plus the request's range into
-a :class:`BlobStream`: the resolved window, the validator, and a lazy chunked reader. It performs
-exactly one dataset open, because a suffix range cannot be resolved without the payload's size. The
-endpoint in ``api/v1/endpoints/data.py`` turns that value object into status, headers and body; it
-computes no range arithmetic of its own.
-
-Nothing here buffers a payload — a multi-GB blob is served through bounded ``read_range`` windows,
-the read-side counterpart of the write-side body-limit OOM guard.
+A payload may be many gigabytes, so it is streamed in chunks and never held whole.
 """
 
 from collections.abc import Iterator
-from typing import Any
 
 import lance
 from lance_namespace import (
@@ -33,28 +19,24 @@ from catalog.services.table_claims import DoorTable
 from lakehouse.storage.options import StorageOptions
 
 
-# Streaming window for the blob serving path: each chunk is one ``read_range`` call against
-# storage, so the catalog never holds more than this per in-flight blob response (the read-side
-# counterpart of the write-side ``BodySizeLimitMiddleware`` OOM guard).
+#: The most of a payload one response holds in memory, in bytes.
 _BLOB_CHUNK_BYTES = 8 * 1024 * 1024
 
 
 class BlobStream(BaseModel):
-    """One served blob read: the resolved window + a chunked reader, never the buffered payload.
+    """The window of one blob payload to serve, and the reader that streams it.
 
-    ``start``/``length`` are the RESOLVED window (``end`` derives the inclusive RFC 9110
-    Content-Range position); ``ranged`` says whether the caller asked for a range (→ 206 +
-    Content-Range) or the whole payload (→ 200); ``satisfiable=False`` means the requested range
-    starts beyond the blob (→ 416 with ``bytes */size``). ``version`` is the version the read resolved, the pinned
-    one or the head. ``etag`` is the strong validator for the
-    served ``(version, column, row)`` address. ``handle``/``dataset`` are the live pylance refs — the
-    lazy ``BlobFile`` :meth:`chunks` reads through, and the dataset that owns it — held so neither is
-    collected until the response finishes streaming.
-
-    A ``BaseModel``, not a ``@dataclass`` (CAT-CORE-16): the estate builds its value objects on
-    pydantic. ``arbitrary_types_allowed`` because those two refs are opaque pylance objects with no
-    schema, and both are ``exclude``d from a dump — this never crosses the wire, the endpoint reads
-    the fields directly.
+    Attributes:
+        version: The table version the read resolved.
+        size: The size of the whole payload, in bytes.
+        start: The first byte of the window.
+        length: The number of bytes in the window.
+        etag: The strong validator of this version, column and row.
+        ranged: Whether the window answers a range request.
+        satisfiable: `False` when the requested range holds no byte of the payload.
+        null: Whether the row holds no value. An empty payload is not null.
+        handle: The payload `chunks` reads.
+        dataset: The dataset that owns `handle`, held so that it is not collected while the response streams.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -66,23 +48,23 @@ class BlobStream(BaseModel):
     etag: str
     ranged: bool
     satisfiable: bool
-    #: The row holds no value: a null blob, which has no bytes, as opposed to an empty payload, which has none to send.
     null: bool = False
-    handle: Any = Field(default=None, exclude=True)
-    dataset: Any = Field(default=None, exclude=True)
+    handle: lance.BlobFile | None = Field(default=None, exclude=True)
+    dataset: lance.LanceDataset | None = Field(default=None, exclude=True)
 
     @property
     def end(self) -> int:
-        """Inclusive last byte position of the window (Content-Range form; meaningful when length > 0)."""
+        """The last byte of the window, inclusive. Meaningless when `length` is 0."""
         return self.start + self.length - 1
 
     def chunks(self) -> Iterator[bytes]:
-        """Yield the window in ``_BLOB_CHUNK_BYTES`` pieces — each piece one bounded ``read_range``.
+        """Yield the window in pieces of at most `_BLOB_CHUNK_BYTES`.
 
-        Blocking storage IO: the endpoint hands this to ``StreamingResponse``, which iterates sync
-        generators in a threadpool (starlette ``iterate_in_threadpool``), so the event loop never
-        blocks and at most one chunk per response is in memory.
+        Each piece is a blocking read. Keep this a plain generator: `StreamingResponse` runs one in a threadpool, and would
+        run an async one on the event loop.
         """
+        if self.handle is None:
+            return
         offset, remaining = self.start, self.length
         while remaining > 0:
             step = min(_BLOB_CHUNK_BYTES, remaining)
@@ -101,31 +83,26 @@ def read_blob(
     range_spec: tuple[int | None, int | None] | None = None,
     if_range: str | None = None,
 ) -> BlobStream:
-    """Resolve one blob payload (or a byte range of it) for the credential-less serving path (§9 P1).
+    """Resolve one blob payload, or a byte range of it, to the window to serve.
 
-    ``take_blobs`` opens the payload as a lazy ``BlobFile`` and :meth:`BlobStream.chunks` reads it in
-    bounded ``read_range`` windows — the catalog never buffers the payload, so a multi-GB video is
-    servable without the write-side OOM the body-limit middleware guards against. ``range_spec`` is
-    the parsed Range header: ``(first, last)`` with ``last`` inclusive, ``(first, None)`` open-ended,
-    ``(None, n)`` an RFC suffix range (the final ``n`` bytes). Resolution happens HERE (not in the
-    endpoint) because a suffix range needs the blob's size, which only this dataset-open knows — one
-    open serves the whole request. ``if_range`` is the raw ``If-Range`` validator: when it does not
-    match this read's etag (``"<version>-<column>-<row>"``), the range is IGNORED and the full
-    current payload served (RFC 9110 §13.1.5) — so a client resuming a download across an overwrite
-    gets whole consistent bytes, never a silent splice of two incarnations.
+    A null row answers `null` whatever the range. Any range of an empty payload is unsatisfiable.
 
-    Guards, each a precise client error instead of the raw pylance panic it would otherwise be:
-    unknown column → 404 ``TableColumnNotFoundError``; a column that exists but is not blob-typed →
-    400 (``take_blobs`` would ValueError); ``row`` past the end → 400 (pylance's message is a
-    row-address internals dump); a ``version`` with no manifest → 404 ``TableVersionNotFoundError``
-    and a table whose declared location holds NO dataset (declared-only, or wiped storage) → 404
-    ``TableNotFoundError`` (both are bare ValueErrors from lance, told apart by the manifest-path
-    shape). A NULL blob and an EMPTY payload are two row states: measured on pylance 13.0.0,
-    ``take_blobs`` answers ``None`` in a null row's slot and a size-0 ``BlobFile`` for ``b""``. A null
-    is read as :attr:`BlobStream.null`, whatever the range; an empty payload streams as an empty body,
-    and any Range against it is unsatisfiable. Range resolution clamps ``last`` to the blob size
-    (RFC 9110 §14.1.2) and reports ``first >= size`` as unsatisfiable rather than erroring
-    (``read_range`` rejects over-length windows).
+    Args:
+        table: The table the door resolved.
+        so: The store options to open it with.
+        column: The blob column.
+        row: The row's position, from 0.
+        version: The version to read, or `None` for the latest.
+        range_spec: The parsed `Range` header: `(first, last)` with `last` inclusive, `(first, None)` to the end, or
+            `(None, n)` for the final `n` bytes.
+        if_range: The raw `If-Range` header. When it is not this read's etag the range is ignored and the whole payload
+            served, so that a download resumed after an overwrite never joins bytes of two versions.
+
+    Raises:
+        TableColumnNotFoundError: The table has no such column.
+        InvalidInputError: The column holds no blobs, or `row` is past the end.
+        TableVersionNotFoundError: The table has no such version.
+        TableNotFoundError: The table's location holds no dataset.
     """
     dataset = _open_served(table, so, version=version)
     schema = dataset.schema
@@ -139,9 +116,9 @@ def read_blob(
     served = int(dataset.version)
     etag = f'"{served}-{column}-{row}"'
     if if_range is not None and if_range.strip() != etag:
-        range_spec = None  # validator mismatch (or an If-Range date) → full current payload
+        range_spec = None
     files = dataset.take_blobs(column, indices=[row])
-    # A null row's slot holds `None`, and a list with no slot names no blob either: neither has a byte to read.
+    # pylance answers `None` for a null row, and a `BlobFile` of size 0 for an empty payload.
     if not files or files[0] is None:
         return BlobStream(version=served, size=0, start=0, length=0, etag=etag, ranged=False, satisfiable=True, null=True)
     handle = files[0]
@@ -164,15 +141,12 @@ def read_blob(
 
 
 def _open_served(table: DoorTable, so: StorageOptions, *, version: int | None) -> lance.LanceDataset:
-    """The dataset a blob read serves from, at ``version`` or the head; a version or dataset that is not there is a 404."""
+    """The dataset at `version`, or at its latest. A version or dataset that is not there is a 404."""
     try:
         return table.open(so, version=version)
     except ValueError as exc:
-        # lance raises bare ValueErrors for two distinct missing-things: a pinned version with no
-        # manifest ("…/_versions/N.manifest was not found…") and a location with no dataset at all
-        # ("Dataset at path … was not found…" — a declared-but-never-written table, or wiped
-        # storage). Told apart by the manifest-path shape so neither is a 500 and neither is
-        # mislabeled as the other; any other ValueError stays a 500.
+        # Lance raises a bare `ValueError` both for a missing version, naming its manifest's path, and for a location with
+        # no dataset. Any other `ValueError` stays a 500.
         message = str(exc).lower()
         if version is not None and "_versions/" in message and ".manifest" in message:
             raise TableVersionNotFoundError(f"table version {version} was not found") from exc
@@ -182,10 +156,10 @@ def _open_served(table: DoorTable, so: StorageOptions, *, version: int | None) -
 
 
 def _ranged(whole: BlobStream, range_spec: tuple[int | None, int | None]) -> BlobStream:
-    """The window ``range_spec`` asks of the ``whole`` payload, clamped to it, or unsatisfiable (RFC 9110 §14.1.2)."""
+    """The window `range_spec` asks of the `whole` payload, cut at its end, or unsatisfiable when it starts past it."""
     served, size, etag = whole.version, whole.size, whole.etag
     first, last = range_spec
-    if first is None:  # suffix range: the final `last` bytes
+    if first is None:  # The final `last` bytes.
         if last is None or last <= 0 or size == 0:
             return BlobStream(version=served, size=size, start=0, length=0, etag=etag, ranged=True, satisfiable=False)
         start = max(size - last, 0)

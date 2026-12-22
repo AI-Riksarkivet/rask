@@ -1,26 +1,15 @@
 #!/usr/bin/env bash
-# Install rask the way a platform team does, onto the cluster KUBECONFIG names, which must be empty ([[XC-133]],
-# ADR 0153): the development prerequisites and stand-ins from deploy/fixtures, each its own release, then the product
-# chart, then wait until every workload is Ready. On failure it prints why: every pod's state, each failed container's
-# exit reason, and the logs of whatever is not Ready, every Job pod's included.
+# Install the development fixtures and then rask onto the cluster KUBECONFIG names, which must be empty, and wait until
+# every workload is Ready.
 #
-# The images the render names (`<component>:$TAG`, image.localImages) must already be pullable by the cluster:
-# `dagger call install-from-empty` builds them into a registry its k3s mirrors, `dagger call lakehouse` copies a release's
-# published images there by digest, and scripts/e2e_stack.sh loads them into kind.
+# The cluster must already be able to pull the images the render names (`<component>:$TAG`): `dagger call
+# install-from-empty` builds them into a registry its k3s mirrors, and `dagger call lakehouse` copies a release's there.
 #
-# CHART is the chart to install: this tree's ./chart by default, or a published release's chart archive, which
-# `dagger call lakehouse` fetches by the digest whose signature it verified ([[XC-187]], [[XC-216]]).
-#
-# A client's e2e against a pinned lakehouse ([[XC-189]]) passes the integration its own release sets: VALUES names a
-# values file (`networkPolicy.objectStoreExtraFrom`; a key HELM_SET sets stays the stack's, as Helm applies `--set` over
-# every values file), and
-# DEX_CLIENT, DEX_CLIENT_SECRET and DEX_REDIRECT_URIS (a JSON list) register the client's own sign-in client with the Dex
-# fixture (its `clients`), which the lakehouse's audience trusts. The client's roles are granted to its own identity at
-# the catalog's access doors once the stack is up ([[LH-563]]), never in values.
-#
-# CONSOLE_ENABLED=false installs the lakehouse without its console (`console.enabled`): `dagger call lakehouse` sets it,
-# because a published release's image index holds the catalog image alone, and a client's e2e drives the lakehouse's
-# doors, not its UI. Every other caller installs the product whole, the console included.
+#   CHART            the chart, this tree's by default, or a published release's archive
+#   VALUES           a values file of the caller's; a key HELM_SET sets wins over it
+#   CONSOLE_ENABLED  false leaves the console out
+#   DEX_CLIENT, DEX_CLIENT_SECRET, DEX_REDIRECT_URIS (a JSON list)
+#                    a sign-in client to register with the Dex fixture
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -31,7 +20,7 @@ VALUES="${VALUES:-}"
 CONSOLE_ENABLED="${CONSOLE_ENABLED:-true}"
 DEX_VALUES=()
 if [ -n "${DEX_CLIENT:-}" ]; then
-  # JSON is YAML, and json.dumps quotes whatever the secret holds; the file is the install's alone.
+  # JSON is YAML, and json.dumps quotes whatever the secret holds.
   dex_values="$(mktemp)"
   python3 -c 'import json, os; print(json.dumps({"clients": {os.environ["DEX_CLIENT"]: {"secret": os.environ["DEX_CLIENT_SECRET"], "redirectURIs": json.loads(os.environ.get("DEX_REDIRECT_URIS") or "[]")}}}))' >"$dex_values"
   DEX_VALUES=(-- -f "$dex_values")
@@ -46,7 +35,7 @@ JOB_LOGS="$(mktemp -d)"
 RECORDER=""
 diagnose() {
   local rc=$?
-  # The client's secret leaves with the install.
+  # It holds the client's secret.
   [ -n "${dex_values:-}" ] && rm -f "$dex_values"
   [ -n "$RECORDER" ] && kill "$RECORDER" 2>/dev/null
   [ "$rc" -eq 0 ] && return 0

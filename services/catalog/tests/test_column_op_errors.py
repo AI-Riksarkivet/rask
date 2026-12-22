@@ -1,18 +1,8 @@
-"""``column_op`` classifies CLIENT mistakes and nothing else (#101).
-
-The HTTP side of this contract is `tests/integration/test_column_errors.py`, driven through the real
-backend. This file pins the other half — the failures that must NOT be reclassified — because they cannot
-be provoked through the real store: the whole point is what happens when the OBJECT STORE fails, not the
-request.
-
-The discipline is an allowlist, not `except Exception`. `caller_sql` could key on Lance's single
-``Invalid user input`` marker; `column_op` cannot, because `drop_columns` reports both of its user errors
-as UNMARKED ``ValueError``s — so the match had to widen, and widening is exactly how a translator starts
-blaming callers for outages.
-"""
+"""`column_op` answers a caller's mistake as one, and leaves a store's failure alone."""
 
 from pathlib import Path
 
+import lance
 import pyarrow as pa
 import pytest
 from lance_namespace import (
@@ -31,7 +21,7 @@ from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table
 
 
-#: The stamp a door commits with ([[LH-497]]).
+#: The stamp a door commits with.
 STAMP = {"rask.author": "alice", "rask.operation": "update"}
 
 
@@ -44,17 +34,16 @@ def table(tmp_path: Path, catalog_pool: Database) -> DoorTable:
 
 
 def test_a_storage_failure_on_a_column_op_is_not_blamed_on_the_caller(table: DoorTable, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An ``OSError`` with no user-error signature propagates untranslated — it is a 500, and it stays one.
+    """Lance raises `drop_columns`' user errors as bare `ValueError` or `OSError`, so the translator matches on the message.
 
-    ``drop_columns``' real user errors arrive as bare ``ValueError``/``OSError`` with no marker, so the
-    translator matches on MESSAGE. The failure mode of that design is swallowing the class: every write
-    would answer "fix your columns" while the object store was down.
+    Matching on the class would answer "fix your columns" while the store is down. The failure is staged inside Lance's
+    own operation, the only part the translator wraps.
     """
 
-    def boom(*_a: object, **_k: object) -> None:
+    def boom(_dataset: lance.LanceDataset, columns: list[str]) -> None:
         raise OSError("object store unreachable")
 
-    monkeypatch.setattr("catalog.services.table_claims.open_resolved_dataset", boom)
+    monkeypatch.setattr(lance.LanceDataset, "drop_columns", boom)
     with pytest.raises(OSError, match="unreachable") as caught:
         drop_columns(table, StorageOptions(), AlterTableDropColumnsRequest(id=["db", "t"], columns=["v"]), transaction_properties=STAMP)
     assert not isinstance(caught.value, LanceNamespaceError), "a storage outage was minted into a domain error"

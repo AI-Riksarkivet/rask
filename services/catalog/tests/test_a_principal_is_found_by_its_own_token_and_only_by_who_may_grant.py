@@ -1,11 +1,7 @@
-"""A principal's profile is what its own verified token said at ``/management/v1/me``, and only a caller who may grant
-somewhere finds it (#908).
+"""A principal's profile is what its own verified token said at `/management/v1/me`, and only a caller who may grant
+somewhere finds it.
 
-A grant names a principal by its key, which a granter cannot guess, so the catalog keeps each principal's name and email
-as its own token gave them, a row of ``rask.principal_profiles`` written at the one door the console calls at boot, at
-most once a quarter of an hour, and serves them at ``POST /management/v1/principals/search`` to whoever could use the answer at a
-grant door. Driven through the catalog as deployed, a loopback Dex signing callers in with the profile claims its
-connector reports, a real OpenFGA deciding on a store of the test's own and the catalog's own database.
+A grant names a principal by its key, which a granter cannot guess, so the catalog keeps names and emails to search by.
 """
 
 import logging
@@ -15,6 +11,7 @@ import psycopg
 import pytest
 from psycopg import sql
 
+from catalog.core.config import get_settings
 from lakehouse.governed.audit import AUDIT_LOGGER
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.postgres_server import ROLES, PostgresDatabase
@@ -40,7 +37,7 @@ def _seen(database: PostgresDatabase, principal: str) -> tuple[Any, Any]:
 
 
 def _seen_long_ago(database: PostgresDatabase, principal: str) -> None:
-    """Move ``principal``'s profile back past the interval a profile is written once in."""
+    """Move `principal`'s profile back past the interval a profile is written once in."""
     with psycopg.connect(database.url) as connection:
         connection.execute(
             "UPDATE rask.principal_profiles SET first_seen = first_seen - interval '16 minutes', last_seen = last_seen - interval '16 minutes' WHERE principal = %s",
@@ -53,10 +50,9 @@ def test_a_profile_is_written_from_the_callers_own_verified_token_at_most_once_a
     dex_issuer: Any,  # noqa: ANN401 — the root conftest's DexIssuer
     catalog_database: PostgresDatabase,
 ) -> None:
-    """Each caller's own token names it: ``name``, else ``given_name`` and ``family_name``, else ``preferred_username``,
-    and ``email`` where ``email_verified`` is true; a claim holding a character a reader cannot be shown as written is left out, and a client signed in
-    for itself is a machine with no name, whatever its token says. A second sign-in inside the interval writes nothing,
-    a changed name included; past it, the token's name then is written and ``first_seen`` stays."""
+    """The name is `name`, else `given_name` and `family_name`, else `preferred_username`, and `email` counts only where
+    `email_verified` is true. A claim holding a character that cannot be shown as written is left out. A client signed in
+    for itself is a machine and has no name, whatever its token says."""
     catalog, _ = administered
     signed_in = {
         "alice": {"name": "Alice Andersson"},
@@ -88,18 +84,40 @@ def test_a_profile_is_written_from_the_callers_own_verified_token_at_most_once_a
     assert (_profiles(catalog_database)["dex~alice"][0], after[0], after[1] > before[1]) == ("Alice Renamed", before[0], True)
 
 
+@pytest.mark.parametrize(
+    ("claims", "kept"),
+    [
+        pytest.param({"email": None}, ("Alice Andersson", "alice@example.com"), id="claims-not-carried-keep-both"),
+        pytest.param({"name": "Alice\u202eevil", "email": None}, (None, "alice@example.com"), id="a-name-that-cannot-be-shown-clears-the-name"),
+        pytest.param({"email_verified": False}, ("Alice Andersson", None), id="an-unverified-address-clears-the-email"),
+    ],
+)
+def test_a_later_token_changes_only_what_it_says_of_its_principal(
+    administered: tuple[Any, ControlEmitterDouble],  # noqa: ANN401 — the conftest's GovernedCatalog
+    catalog_database: PostgresDatabase,
+    claims: dict[str, object],
+    kept: tuple[str | None, str | None],
+) -> None:
+    """A client that asks for fewer scopes gets a token without the name or the email. The issuer here signs a null email."""
+    catalog, _ = administered
+    assert catalog.client.get("/management/v1/me", headers=catalog.bearer("alice", name="Alice Andersson")).status_code == 200
+    _seen_long_ago(catalog_database, "dex~alice")
+    _, before = _seen(catalog_database, "dex~alice")
+
+    assert catalog.client.get("/management/v1/me", headers=catalog.bearer("alice", **claims)).status_code == 200
+
+    assert (_profiles(catalog_database)["dex~alice"][:2], _seen(catalog_database, "dex~alice")[1] > before) == (kept, True)
+
+
 def test_only_a_caller_who_may_grant_finds_a_principal_by_its_name_email_or_key(
     administered: tuple[Any, ControlEmitterDouble],  # noqa: ANN401 — the conftest's GovernedCatalog
     caplog: pytest.LogCaptureFixture,
     catalog_database: PostgresDatabase,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The estate admin, a project's security admin and a table's owner may grant, so each is answered; a member and a
-    reader of a table may not, and are refused 403 (15). A search matches a key, a name or an email whatever its case,
-    the key it spells exactly first, a page at a time; a NUL or a text past a key's bound is refused 400. Each answer is
-    audited as a read of identities, naming the length of the text searched and never the text. A principal holding a
-    deletion record beside a profile that still names it, as an offboarding a release before the erasure leaves, is
-    found by its key alone and answered with no name or email. A search the database refuses is answered 500 and logs no
-    text it was given, since a statement's error names the statement and never its bound values."""
+    """The estate admin, a project's security admin and a table's owner may grant. A member and a reader of a table may not.
+    An offboarded principal whose profile still names it is found by its key alone, with no name or email. The text
+    searched reaches neither the audit trail nor the log, since it may itself be a name."""
     catalog, _ = administered
     signing_in = (
         ("olle", "Olle Ny"),
@@ -137,7 +155,7 @@ def test_only_a_caller_who_may_grant_finds_a_principal_by_its_name_email_or_key(
         for r in caplog.records
         if getattr(r, "audit.action", None) == "principal_search"
     ]
-    # The trail names how long the text was, never the text: a name or an email outlives the offboarding that erases it.
+    # The trail names only how long the text was: a name kept there would outlive the offboarding that erases it.
     assert searched == [
         {"audit.subject": "dex~root", "audit.search_length": 7, "audit.served": 2},
         {"audit.subject": "dex~root", "audit.search_length": 7, "audit.served": 2},
@@ -165,5 +183,11 @@ def test_only_a_caller_who_may_grant_finds_a_principal_by_its_name_email_or_key(
     for caller in ("carol", "rita"):
         refused = search(caller, search="alice")
         assert (refused.status_code, refused.json().get("code")) == (403, PERMISSION_DENIED), caller
+    # A list cut at the deadline may still name something tom may grant on. An empty one does not show that rita may grant nowhere.
+    with monkeypatch.context() as past_the_deadline:
+        past_the_deadline.setattr(get_settings(), "fga_list_deadline_seconds", 1e-6)
+        assert search("tom", search="alice").status_code == 200
+        unproven = search("rita", search="alice")
+        assert (unproven.status_code, unproven.json().get("code")) == (503, 17)
     for bad in ("ali\x00", "a" * 513):
         assert (search("root", search=bad).status_code, search("root", search=bad).json()["code"]) == (400, INVALID_INPUT)

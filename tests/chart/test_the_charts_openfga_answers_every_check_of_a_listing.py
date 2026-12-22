@@ -1,13 +1,8 @@
-"""OpenFGA, run with the settings the chart renders for it, answers every check of a non-admin's root listing.
+"""OpenFGA, run with the settings the chart renders for it, answers every check of a non-admin's root listing in time.
 
-A non-admin's root listing batch-checks `can_get_metadata` on every warehouse, and a refusal walks each warehouse's
-`visible_below` down through its namespaces and tables, one datastore read after another. An item OpenFGA does not
-answer within its request deadline fails the listing 503 (`lakehouse.governed.fga_reads.check_each`), so the settings
-the chart gives OpenFGA (its datastore pool, its Check resolver) decide whether such a listing answers at all. Measured
-2026-12-20 on v1.18.3 against Postgres with this store's shape: under `weighted_graph_check` every item of one batch
-failed at the 3 s deadline at 10 datastore connections; the default resolver answered four batches at once in 0.85 s
-on a developer box, and missed the deadline with them on four cores (`tests/chart` at `-n 4`, as CI's runner). One
-batch tells the two resolvers apart; how many listings an estate answers at once is the live load suite's measure.
+Refusing one warehouse walks its namespaces and tables, one datastore read after another, and one check past OpenFGA's
+request deadline fails the whole listing. On v1.18.3 the `weighted_graph_check` resolver missed it on every check of this
+batch. One batch at a time: several at once miss it on a four-core runner under the default resolver too.
 """
 
 import asyncio
@@ -22,12 +17,10 @@ from lakehouse.governed.fga_resilience import ONE_ATTEMPT
 from tests.postgres_server import PostgresDatabase
 
 
-#: The warehouses the dev estate's root listing judged when a non-admin's answered 503, each holding one namespace of
-#: TABLES tables.
+#: The size of an estate whose non-admins' root listing was seen to fail; each warehouse holds one namespace of TABLES tables.
 WAREHOUSES: Final = 41
 TABLES: Final = 15
-#: Settings that bind the server to its cluster (its addresses, its authentication, its logs and telemetry) rather than
-#: decide how it answers; the datastore it is pointed at here takes their place.
+#: Settings that bind the server to its cluster and do not decide how it answers.
 _CLUSTER_BOUND: Final = ("AUTHN_", "HTTP_", "GRPC_", "PLAYGROUND_", "METRICS_", "LOG_", "TRACE_", "DATASTORE_ENGINE", "DATASTORE_URI")
 
 

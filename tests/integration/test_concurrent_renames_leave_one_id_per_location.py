@@ -1,21 +1,7 @@
-"""Concurrent renames of one table leave one live id on its location ([[LH-204]]).
+"""Renames that race each other, or a drop or a register, leave a table under one name, and nobody acts on another table.
 
-The `dir` backend arbitrates only ADDs of an object id: measured on pylance 12.0.0 (lh204 m1), eight
-barrier-threaded renames of one source, each retiring the source before registering its destination,
-all answered 200 and left eight live ids on one dataset in 4 of 4 rounds. A destructive drop of any of
-them then deletes the bytes the other seven resolve to. Renames into ONE destination name race the same
-way: each must tell its own step on the table's row from another request's, and a loser must not put the source
-back over the winner's finished rename.
-
-Driven through the real catalog app on a real `dir` namespace, with every rename released by one
-barrier, and judged by what the catalog then resolves.
-
-A drop or deregister racing a rename acts only on the table it resolved ([[LH-521]], ADR 0173 §7). Both
-are addressed by name, so a rename of the table followed by a create at the same name, landing between
-the door's resolution and its backend call, would hand the door the new table. The rival is landed at
-the two points that matter, each on every run: right after the door resolves the name to the table's row (the
-door must answer 409) and as the door calls the backend (the rename must answer 409, and the door acts
-on the table it resolved).
+Lance's directory backend would let several renames of one table all succeed (pylance 12). Dropping the table under one
+of those names would then delete the files the others still point to.
 """
 
 import threading
@@ -46,8 +32,7 @@ def test_concurrent_renames_of_one_table_leave_one_live_id_on_its_location(real_
     created = client.post("/v1/table/lance_catalog$ns1$first/create?mode=create", content=encode_arrow_stream(pa.table({"id": [1, 2, 3]})), headers=ARROW)
     assert created.status_code == 200, created.text
     location = str(created.json()["location"])
-    # Renamed once before the race, so the renames below start from the row a finished rename leaves: held under the
-    # name the table has and owed no step, or none of them could owe theirs.
+    # Renamed once before the race, so that the race starts from the row a finished rename leaves.
     assert client.post("/v1/table/lance_catalog$ns1$first/rename", json={"new_table_name": "src"}).status_code == 200
     barrier = threading.Barrier(RENAMES)
     answers: dict[int, tuple[int, dict[str, object]]] = {}
@@ -72,12 +57,11 @@ def test_concurrent_renames_of_one_table_leave_one_live_id_on_its_location(real_
     losers = [body for status, body in answers.values() if status == 409]
     assert len(resolving) == 1, f"{len(resolving)} live ids after {RENAMES} concurrent renames: {resolving}"
     assert list(resolving.values()) == [location]
-    # A loser that reaches the door after the winner has finished finds no source: 404, also a refusal. One that
-    # resolved the source before the winner finished finds the destination it named taken, when it is the winner's.
+    # A loser that comes after the winner has finished finds no source, which is 404, or the shared destination taken.
     assert len(statuses) == RENAMES and statuses.count(200) == 1 and set(statuses) <= {200, 404, 409}, answers
     refusals = {ConcurrentModificationError.code, TableAlreadyExistsError.code} if same_destination else {ConcurrentModificationError.code}
     assert {body.get("code") for body in losers} <= refusals, losers
-    # A loser learns that the source moved, never the name another request moved it to ([[LH-436]]).
+    # A loser may not learn the name the table was moved to.
     assert {body.get("detail") for body in losers} <= {
         "cannot rename lance_catalog$ns1$src: it changed while this request was being served; describe it and retry",
         "table already exists: lance_catalog.ns1.d0",
@@ -85,7 +69,7 @@ def test_concurrent_renames_of_one_table_leave_one_live_id_on_its_location(real_
 
 
 class _RivalBefore:
-    """The real namespace, landing ``rival`` once, just before the first call of ``method`` reaches it."""
+    """The real namespace, which runs `rival` once just before the first call of `method`."""
 
     def __init__(self, ns: LanceNamespace, method: str, rival: Callable[[], None]) -> None:
         self._ns, self._method, self._rival = ns, method, rival
@@ -102,8 +86,7 @@ class _RivalBefore:
         return _call
 
 
-#: Each door at each landing point, but a recoverable drop only where the rival lands as the door acts: one that lands
-#: after the door resolved the row is refused at the row's revision on a plain drop's branch, before the trash arm.
+#: A recoverable drop has one case, because a rival right after the lookup is refused before a drop's two kinds differ.
 @pytest.mark.parametrize(
     ("rival_lands", "door", "act", "trash_grace_days"),
     [
@@ -133,7 +116,7 @@ def test_a_door_racing_a_rename_acts_only_on_the_table_it_resolved(
     rival: list[int] = []
 
     def _rename_then_recreate() -> None:
-        # One shot, and disarmed before it sends anything: the rival's own requests resolve the row and call the backend.
+        # Disarmed first, because the rival's own requests come through here too.
         if not pending:
             return
         pending.clear()
@@ -166,26 +149,25 @@ def test_a_door_racing_a_rename_acts_only_on_the_table_it_resolved(
         if described.status_code == 200:
             resolving[name] = described.json()["location"]
     if rival_lands == "as-the-door-acts":
-        # The door owes its step on the row it resolved while it acts, so the rename is refused and the door acts on that table.
+        # The door holds the table's row while it acts, so the rename is refused.
         assert rival == [409], f"the rival rename answered {rival} while the {door} was acting"
         assert answered.status_code == 200, answered.text
         assert resolving == {}, f"the {door} acted on another table: {resolving}"
     else:
-        # The rename landed after the door resolved the row, so the door answers 409 and both tables stand.
+        # The table was renamed after the door looked it up, so the door answers 409 and both tables stay.
         assert rival == [200, 200], f"the rival never landed after the {door} resolved the row: {rival}"
         assert answered.status_code == 409, f"the {door} acted on the table the name held after it resolved: {answered.text}"
         assert answered.json().get("code") == ConcurrentModificationError.code, answered.json()
         assert resolving.get("moved") == location and resolving.get("src") not in (None, location), resolving
 
 
-#: Where the renamed table is registered, beneath the namespace root: a register cannot name the uuid directory a create
-#: lays its table out in, so only a registered table's location can be registered again.
+#: The location of the renamed table. It is registered, not created, because a register refuses the directory a create
+#: makes.
 _HELD = "held"
 
 
-#: A RegisterTable of the rename's destination, at the table's location, at each point of the rename where its owed step
-#: names a table the backend does not describe. The table's row holds the location throughout, so the register is
-#: refused before it reaches ``__manifest`` and the rename goes on.
+#: The moments of a rename when the backend lists the table under no name. A register of the new name at the table's
+#: location is refused there, because the table's row holds the location throughout.
 @pytest.mark.parametrize(
     "rival_lands",
     [
@@ -218,7 +200,7 @@ def test_a_register_of_a_renames_destination_landed_inside_the_rename_takes_noth
     pending = [True]
 
     def _land_the_registration() -> None:
-        # One shot, and disarmed before the rival sends anything: its own request would call the backend through this too.
+        # Disarmed first, because the rival's own request comes through here too.
         if not pending:
             return
         pending.clear()
@@ -234,6 +216,5 @@ def test_a_register_of_a_renames_destination_landed_inside_the_rename_takes_noth
         found = client.post(f"/v1/table/lance_catalog$ns1${name}/describe", json={})
         if found.status_code == 200:
             resolving[name] = (found.json()["location"], found.json()["properties"][UUID_PROPERTY])
-    # The registrant gains nothing: the one table at the location is the one that was there, under the uuid it had, so
-    # every grant held on it still reaches it.
+    # The table keeps its uuid, and with it every grant on it.
     assert (rival, renamed.status_code, resolving) == ([(400, InvalidInputError.code)], 200, {"dst": (location, table_uuid)}), renamed.text

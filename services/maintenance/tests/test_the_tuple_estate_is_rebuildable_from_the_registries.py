@@ -1,21 +1,6 @@
-"""A tenant that lost its admin tuple can be made administrable again from its own record ([[LH-061]]).
+"""Where a project lost its tuples, the rebuild has the catalog tie its warehouses to it again. It grants nobody anything.
 
-Owner ruling 2026-09-19 (`docs/adr/0066-four-rulings-on-the-lakehouse-s-unblocked-rows-owner-2026.md`) overturning the standing "No — not yet" deferral on a
-write-capable reconcile: an ADDITIVE tuple rebuild driven from the control-plane registries, dry-run by
-default. The resilience property is the point — the estate could DETECT `unreferenced_projects` (a
-project record holding no tuples at all) and could do nothing about it, and that state is not cosmetic:
-the project-admin tuple is what makes a tenant self-sustaining, so a tenant without it is one nobody can
-administer, grant on, or delete.
-
-THE LINE THESE TESTS HOLD is narrower than the row asked for: the rebuild writes the parent/child edges between
-the estate, projects, warehouses, namespaces, tables and roles, and leaves ownership tuples, grants, role
-assignments, bootstrap admin tuples and the model's own bookkeeping alone.
-
-It is right for a specific reason: **the registry does not record REVOCATION.** Project records carry `created_by`
-(93 of 93, live 2026-09-19) and warehouse records do not (0 of 97) — but `created_by` names who CREATED a tenant, never who may administer it today. An
-admin deliberately removed leaves the record untouched, so re-asserting that grant restores exactly the
-person an operator took care to remove. `test_a_stranded_project_is_reported_not_re_granted` is the one
-that matters here; a structural edge cannot confer access, and a grant can.
+A project's record names who created it, and still does after that person was removed as admin.
 """
 
 import json
@@ -29,7 +14,7 @@ import respx
 from lakehouse.records.project_records import ProjectRecord
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services.rebuild import RebuildReport, plan_rebuild, rebuild_tuples
-from maintenance.services.reconcile import ReconcileReport, Sources, UnreferencedProject
+from maintenance.services.reconcile import ReconcileReport, Sources, UnreferencedProject, UntenantedWarehouse
 from tests import seeding
 
 
@@ -38,7 +23,7 @@ _DOOR = f"{CATALOG}/management/v1/grants/tenancy/rebuild"
 
 
 def _settings(**over: object) -> MaintenanceSettings:
-    """Built through `model_validate`, so the aliases an operator sets are the ones exercised."""
+    """Built with `model_validate`, so that the names an operator sets are the ones read."""
     base: dict[str, object] = {"MAINTENANCE_TUPLE_REBUILD_ENABLED": True, "MAINTENANCE_TUPLE_REBUILD_DRY_RUN": False, "MAINTENANCE_CATALOG_URL": CATALOG}
     return MaintenanceSettings.model_validate({**base, **over})
 
@@ -59,12 +44,7 @@ _ACME_WH = {"id": "acme-bucket", "bucket": "acme-bucket", "root_uri": "s3://acme
 
 
 def test_a_stranded_project_is_reported_not_re_granted() -> None:
-    """THE LINE. A tenant holding no tuples needs an admin grant, and a grant is a decision.
-
-    `created_by` is right there and this deliberately does not use it: the registry records creation
-    and never revocation, so re-asserting it re-grants precisely the person an operator may have taken
-    care to remove — a privilege restoration wearing a repair's name.
-    """
+    """The project needs an admin, but its creator may have been removed as admin on purpose. So a person must decide."""
     planned, unjustified = plan_rebuild(_report("acme"), _sources(projects=[_ACME]))
 
     assert planned == [], "a project admin grant was written by a repair pass"
@@ -72,35 +52,33 @@ def test_a_stranded_project_is_reported_not_re_granted() -> None:
 
 
 def test_a_record_with_no_creator_says_so_rather_than_going_quiet() -> None:
-    """Worse than a stranded tenant: one with no recorded creator at all, so not even a candidate exists.
-    Reported rather than skipped, because a silent skip makes an unrecoverable tenant look recovered."""
+    """If the project were skipped, it would look recovered."""
     planned, unjustified = plan_rebuild(_report("orphaned"), _sources(projects=[{"id": "orphaned", "created_at": "2026-08-07T06:48:27Z"}]))
 
     assert planned == []
     assert [(one.kind, one.id, "no `created_by`" in one.reason) for one in unjustified] == [("project", "orphaned", True)]
 
 
-def test_a_warehouse_under_a_healthy_tenant_is_left_alone() -> None:
-    """The control for the pointer half."""
-    planned, _ = plan_rebuild(_report(), _sources(projects=[_ACME], warehouses=[_ACME_WH]))
+def test_under_a_healthy_tenant_only_the_warehouse_that_lost_its_edge_is_planned() -> None:
+    report = _report().model_copy(update={"untenanted_warehouses": [UntenantedWarehouse(id="acme-second", project="acme")]})
 
-    assert planned == []
+    planned, _ = plan_rebuild(report, _sources(projects=[_ACME], warehouses=[_ACME_WH, {"id": "acme-second", "project": "acme"}]))
 
-
-# --- the write path --------------------------------------------------------------------------- #
+    assert [(t.user, t.relation, t.object, t.justified_by) for t in planned] == [
+        ("project:acme", "project", "warehouse:acme-second", "rask.warehouses/acme-second")
+    ]
 
 
 @pytest.fixture
 def door(catalog_identity_token: Path) -> Iterator[respx.MockRouter]:
-    """The catalog's side of the wire ([[XC-084]]): maintenance holds no OpenFGA credential, so the write is the
-    catalog's. A request no route matches fails the test, so a pass that asks when it must not fails here."""
+    """The catalog, which writes tuples for maintenance. A request that no route matches fails the test."""
     del catalog_identity_token
     with respx.mock() as router:
         yield router
 
 
 def _writing(door: respx.MockRouter) -> respx.Route:
-    """The tenancy door, writing each edge a warehouse it is asked about names, and answering the rest unjustified."""
+    """The door that writes the tuple for each warehouse whose record names a project, and reports the others."""
 
     def _answer(request: httpx.Request) -> httpx.Response:
         asked = json.loads(request.content)["warehouses"]
@@ -140,8 +118,7 @@ async def test_the_catalog_writes_the_planned_edges_and_the_pass_reports_what_it
 
 @pytest.mark.asyncio
 async def test_a_door_that_cannot_decide_degrades_rather_than_failing_the_tick(door: respx.MockRouter) -> None:
-    """The reconcile report is what everything else is gated on. A tick that 500s because a repair
-    failed is worse than one that reports drift it could not fix."""
+    """The drift report is still needed when the rebuild could not be made."""
     door.post(_DOOR).mock(return_value=httpx.Response(503, json={"code": 17, "detail": "the store did not answer"}))
 
     report = await _run(_settings())
@@ -151,8 +128,7 @@ async def test_a_door_that_cannot_decide_degrades_rather_than_failing_the_tick(d
 
 @pytest.mark.asyncio
 async def test_the_remainder_beyond_the_cap_is_reported(door: respx.MockRouter) -> None:
-    """A wholesale tuple loss makes every tenant eligible at once, so an uncapped pass would turn one
-    cron fire into an estate-wide authorization write."""
+    """If OpenFGA lost all its tuples, every project would need the rebuild at once."""
     asked = _writing(door)
 
     report = await _run(_settings(MAINTENANCE_TUPLE_REBUILD_MAX_PER_TICK=1), warehouses=[_ACME_WH, {"id": "acme-second", "project": "acme"}])

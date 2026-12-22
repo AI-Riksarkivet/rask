@@ -1,18 +1,6 @@
-"""Version reclamation has one owner, maintenance's pass, and no writer's commit deletes a version ([[LH-245]]).
+"""A table with `lance.auto_cleanup.*` keys is armed: any writer's commit may delete its old versions, a legal hold or not.
 
-Lance's automatic cleanup runs INSIDE the commit of whoever writes, every N commits, from the
-`lance.auto_cleanup.*` manifest keys (`lance_docs/lance/guide/read_and_write.md:1679-1740`). Measured on pylance 12.0.0: with
-`interval=1, older_than=0s`, one ordinary append took a table from versions 1..7 to 7..8. That deletion
-passes none of maintenance's gates (a legal hold among them), runs under the writer's identity, and is recorded nowhere,
-so a pass removes every key before any gate can return.
-
-Driven on real pylance through one dataset's pass, `table_pass.maintain_dataset`. The pass is the backstop for a table
-nobody commits on; a table that is committed on is disarmed by the committing door first
-(`tests/integration/test_an_ordinary_append_never_deletes_a_version.py`, which drives the catalog's disarm door too). The
-disarm is the catalog's commit, asked at its maintainer door, since maintenance's vend puts nothing of a table
-([[LH-575]]). A held table, whose policy keeps its whole history, is the exception: the catalog vends it no maintain tier
-([[XC-084]]), so the pass asks for nothing there, its disarm included, and its keys wait for a door's commit, which
-disarms first.
+No audit record is made of that, so a pass asks the catalog to remove the keys.
 """
 
 from collections.abc import Callable
@@ -32,8 +20,7 @@ from maintenance.services.plan import DatasetPlan
 
 
 CATALOG = "http://catalog.test"
-#: The keys an armed table carries. `retain_versions` included, because pylance's own
-#: `disable_auto_cleanup` deletes only the other two and leaves it standing (measured on 12.0.0).
+#: The keys of an armed table. pylance's own `disable_auto_cleanup` leaves `retain_versions` behind.
 _ARMED: dict[str, str | None] = {"lance.auto_cleanup.interval": "1", "lance.auto_cleanup.older_than": "0s", "lance.auto_cleanup.retain_versions": "1"}
 
 
@@ -54,15 +41,14 @@ def _auto_cleanup_keys(uri: str) -> dict[str, str]:
 
 
 def _vend_covering(uri: str) -> httpx.Response:
-    """The catalog's maintain-tier vend for the table at ``uri``, which admits a pass's deletes ([[LH-219]])."""
+    """The catalog's credential for the table at `uri`, which lets a pass delete."""
     options = {"aws_access_key_id": "VENDED", "aws_secret_access_key": "vended-secret"}
     return httpx.Response(200, json=vended(options, location=uri))
 
 
 def test_a_pass_has_the_catalog_disarm_an_armed_table_and_commits_nothing_itself(tmp_path: Path, maintain_one: Callable[..., DatasetResult]) -> None:
-    """The keys' removal is a commit, so the catalog makes it at its disarm door, on the ref the pass passes; the pass
-    commits nothing of its own ([[LH-575]]). The door here answers without acting, so the table's version is the pass's
-    own count of its commits."""
+    """Removing the keys is a commit, which only the catalog may make. The catalog here answers without acting, so the
+    table's version moves only if the pass commits something itself."""
     uri = _armed_table(tmp_path)
     version = lance.dataset(uri).version
     settings = MaintenanceSettings.model_validate({"s3_bucket": "unused", "catalog_url": CATALOG})
@@ -79,7 +65,8 @@ def test_a_pass_has_the_catalog_disarm_an_armed_table_and_commits_nothing_itself
 
 
 def test_a_held_table_keeps_its_keys_and_its_history(tmp_path: Path, maintain_one: Callable[..., DatasetResult]) -> None:
-    """A held table asks for no vend and keeps its keys, and its history: the hold leaves the pass nothing to write."""
+    """A hold keeps every version. The catalog gives a pass no credential for a held table, so the pass asks for nothing.
+    The catalog removes the keys itself before the next commit it makes there."""
     uri = _armed_table(tmp_path)
     versions = {version["version"] for version in lance.dataset(uri).versions()}
     settings = MaintenanceSettings.model_validate({"s3_bucket": "unused", "catalog_url": CATALOG})

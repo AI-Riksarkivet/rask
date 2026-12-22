@@ -1,34 +1,35 @@
-"""A spec listing's page size, read off its query, the keyset pagination of a table's versions, and the opaque token a
-keyset listing of the catalog's rows resumes from.
-
-The page size is a door's concern (FastAPI's `Query` and `Depends`), so it stays with the doors. The name keyset every
-listing pages by, the doors' and the services' alike, is `catalog.core.pagination`.
-"""
+"""A listing's page size and page tokens, as the endpoints read them off a request."""
 
 import base64
 import binascii
+import hashlib
+import hmac
+import secrets
+from collections.abc import Callable
 from typing import Annotated, Final
 
-from fastapi import Depends, Query
-from lance_namespace import InvalidInputError
-from pydantic import BaseModel, ValidationError
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESSIV
+from fastapi import Depends, Query, Request
+from lance_namespace import InvalidInputError, ServiceUnavailableError
+from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic_core import to_json
+
+from catalog.api.signing_gate import commit_ids_of
+from lakehouse.governed.signing_key import SigningKeyUnavailableError
 
 
-#: The most rows one page of a spec listing answers, and the page a listing answers a caller who names no `limit`. The
-#: spec's `PageLimit` names no maximum and a server that cannot return every item in one response hands back a
-#: `page_token` (`lance_docs/ns_catalog/spec.yaml` PageToken), so a larger or absent `limit` is answered this many rows
-#: and a token: the cap costs a caller a second call, never a refusal, and no listing grows with the estate.
+#: The most rows a page holds, and the page a caller naming no `limit` gets. The spec lets a server answer fewer rows
+#: than asked for with a `page_token`, so a larger `limit` is capped, never refused.
 MAX_LIST_LIMIT: Final = 1000
 
 
 def page_limit(limit: int | None) -> int:
-    """A spec listing's page size: ``limit`` clamped to `MAX_LIST_LIMIT`, or `MAX_LIST_LIMIT` when it names none.
+    """The page size for a requested `limit`: capped at `MAX_LIST_LIMIT`, which is also the default.
 
-    `PageLimit` is "an inclusive upper bound of the number of results", so zero asks for an empty page, and the keyset
-    cursor names the last row a page served: a page serving none has no token to continue from but the caller's own, and
-    on a first request an absent token reads as the end of the listing. So zero and below are refused 400 (code 13). A
-    door whose `limit` rides in its spec body (`ListTableIndicesRequest`) reads it through this, as `ListLimit` reads the
-    query's.
+    Raises:
+        InvalidInputError: The limit is below 1. An empty page has no last row to make a token from, and an absent token
+            would read as the end of the listing.
     """
     if limit is None:
         return MAX_LIST_LIMIT
@@ -43,36 +44,28 @@ async def list_limit(
         Query(
             ge=1,
             description=(
-                f"An inclusive upper bound of the number of results. An absent limit, or one above {MAX_LIST_LIMIT}, is "
-                f"answered at most {MAX_LIST_LIMIT} results and a page_token that continues the listing. Zero and below "
-                "are refused 400."
+                f"The most results to answer. An absent limit, or one above {MAX_LIST_LIMIT}, answers at most "
+                f"{MAX_LIST_LIMIT} results and a page_token that continues the listing. Zero and below "
+                "are refused with 400."
             ),
         ),
     ] = None,
 ) -> int:
-    """A spec listing's query `limit`, read through `page_limit`."""
+    """`page_limit` of the query's `limit`."""
     return page_limit(limit)
 
 
-#: A spec listing's page size from its query `limit` (`list_limit`): always a bound, so no page answers the whole listing.
+#: A listing's page size, from the query's `limit`.
 ListLimit = Annotated[int, Depends(list_limit)]
 
 
 def paginate_versions(versions: list[int], page_token: str | None, limit: int | None, *, descending: bool) -> tuple[list[int], str | None]:
-    """Keyset pagination over a table's version numbers, in the order they are SERVED.
+    """One page of a table's version numbers, and the token of the next; `None` on the last.
 
-    Its sibling, `catalog.core.pagination.paginate`, keys on a name; a version list keys on an integer and its order is the caller's
-    (`descending` is a spec query parameter on `ListTableVersions`). Sharing one function would have to
-    choose a comparison for both, so this is a sibling rather than a generalisation — and the cursor
-    still means the same thing: the last row served, resumed strictly after.
+    The token is the last version served.
 
-    THE COMPARISON FOLLOWS THE ORDER, which is the half a name cursor never has to think about. Serving
-    newest-first and then filtering ``version > cursor`` would hand back the rows already served, so the
-    predicate flips with ``descending``.
-
-    ``page_token`` is a string on the wire (the spec's field) and a version number in meaning; a token
-    that is not one is the caller's error and is refused by the door rather than silently ignored, which
-    is the failure this pagination exists to end.
+    Raises:
+        ValueError: `page_token` is not a version number.
     """
     ordered = sorted(versions, reverse=descending)
     if page_token:
@@ -84,20 +77,80 @@ def paginate_versions(versions: list[int], page_token: str | None, limit: int | 
     return page, (str(page[-1]) if page else None)
 
 
-def listing_token(key: BaseModel | None) -> str | None:
-    """The opaque page token a keyset listing resumes after ``key`` from, ``None`` once the listing is done.
+#: A sealed key is padded to a multiple of this, so that a token's length does not tell the length of a name.
+_PADDED_TO: Final = 256
 
-    A client hands the token back as it was given and never reads it (`lance_docs/ns_catalog/spec.yaml` PageToken), so the
-    key it carries may change without a client changing.
+#: The key under which a process with no secret store seals its tokens. Another process refuses them.
+_KEY_OF_THIS_PROCESS: Final = secrets.token_bytes(64)
+
+
+class ListingTokens:
+    """Seals the key a listing resumes after into its page token, and reads it back.
+
+    Security: a listing may stop at an object the caller may not see, so its token must not be readable. A sealed key also
+    needs no lookup, so a page follows on even when the object it stopped at is gone.
+    """
+
+    def __init__(self, key: Callable[[], bytes]) -> None:
+        self._key = key
+
+    def _cipher(self) -> AESSIV:
+        try:
+            held = self._key()
+        except SigningKeyUnavailableError as exc:
+            raise ServiceUnavailableError("the catalog holds no key to seal a page token with yet") from exc
+        # A key of its own is derived, so that a token never stands for a run id made under the same secret.
+        return AESSIV(hmac.new(held, b"listing-page-token", hashlib.sha512).digest() if held else _KEY_OF_THIS_PROCESS)
+
+    def seal(self, listing: str, key: BaseModel | str | None) -> str | None:
+        """The token that resumes `listing` after `key`; `None` once the listing is done.
+
+        Raises:
+            ServiceUnavailableError: The catalog's key has not been read yet.
+        """
+        if key is None:
+            return None
+        plain = to_json(key)
+        padded = plain.ljust(-(-len(plain) // _PADDED_TO) * _PADDED_TO)
+        return base64.urlsafe_b64encode(self._cipher().encrypt(padded, [listing.encode()])).decode()
+
+    def read[K](self, listing: str, token: str | None, kind: type[K]) -> K | None:
+        """The key a token resumes after; `None` for the first page.
+
+        Raises:
+            InvalidInputError: `listing` did not give `token`.
+            ServiceUnavailableError: The catalog's key has not been read yet.
+        """
+        if not token:
+            return None
+        cipher = self._cipher()
+        try:
+            return TypeAdapter(kind).validate_json(cipher.decrypt(base64.urlsafe_b64decode(token.encode()), [listing.encode()]))
+        except (InvalidTag, ValueError) as exc:
+            raise InvalidInputError("page_token is no token this listing gave") from exc
+
+
+async def listing_tokens(request: Request) -> ListingTokens:
+    """What seals this catalog's page tokens. Every replica holds the same key, so any of them reads a token."""
+    return ListingTokens(lambda: commit_ids_of(request).key())
+
+
+ListingTokensDep = Annotated[ListingTokens, Depends(listing_tokens)]
+
+
+def listing_token(key: BaseModel | None) -> str | None:
+    """The page token that resumes a listing after `key`; `None` once the listing is done.
+
+    Anyone can read it, so `key` must be one the caller was answered. A listing that leaves items out uses `ListingTokens`.
     """
     return None if key is None else base64.urlsafe_b64encode(key.model_dump_json().encode()).decode()
 
 
 def read_listing_token[K: BaseModel](token: str | None, key: type[K]) -> K | None:
-    """The ``key`` the page token ``token`` resumes after, ``None`` for the first page.
+    """The key a page token resumes after; `None` for the first page.
 
     Raises:
-        InvalidInputError: ``token`` is no token this listing gave.
+        InvalidInputError: `token` is no token this listing gave.
     """
     if not token:
         return None

@@ -1,36 +1,6 @@
-"""A tag or branch op that fails must mint its SPEC code, not collapse to Internal 18.
+"""A failed tag or branch operation carries the Lance Namespace spec's code for that failure, which clients dispatch on.
 
-the lakehouse register, row A5 (drained 2026-09-10; in git history). The Lance Namespace spec defines a code per failure and a
-generated client dispatches on that code, never on the HTTP status. Six of the catalog's tag and
-branch failures answered **500 / code 18** instead, which tells a client "the server broke" for what
-is really "your tag already exists" — unretryable, unactionable, and indistinguishable from a genuine
-fault in an alerting pipeline.
-
-MEASURED against the deployed catalog (k3s `rask-catalog:2333`, 2026-09-07), driving the doors rather
-than reading them::
-
-    POST /v1/table/{id}/tags/delete     tag missing      500 code 18   spec says 8
-    POST /v1/table/{id}/tags/update     tag missing      500 code 18   spec says 8
-    POST /v1/table/{id}/tags/create     tag exists       500 code 18   spec says 9
-    POST /v1/table/{id}/tags/create     version missing  500 code 18   spec says 11
-    POST /v1/table/{id}/branches/delete branch missing   500 code 18   spec says 22
-    POST /v1/table/{id}/branches/create branch exists    500 code 18   spec says 23
-
-`tags/version` was the ONE door that translated (`tables.refs.get_tag_version` catches `ValueError`),
-which is why the gap read as absent rather than systematic: the only tag op anyone had driven by hand
-was the one already fixed. It is parametrized in beside the doors it should match, so a later
-"simplification" that routes it through the shared helper has to keep answering 8.
-
-THE CAUSE is that pylance raises bare `ValueError`/`OSError` and `install_problem_handlers` maps only
-the `lance_namespace` typed hierarchy — everything else falls through to `Internal`. The status map
-itself was never wrong: every code demanded here is already in `_STATUS`, and every typed class
-already exists carrying the right `.code`. What was missing is translation where the raw exception is
-raised.
-
-Driven against a real `dir` namespace and real pylance calls, not a mock: the subject IS which
-exception the library raises, so a double would only assert that this file and the fix agree with
-each other. The assertions name the exception CLASS rather than a message, because the class carries
-`.code` and the code is the contract.
+pylance raises a bare `ValueError` or `OSError`, which the catalog must translate or it is answered as an internal error.
 """
 
 from collections.abc import Callable
@@ -55,6 +25,8 @@ from lance_namespace import (
     UpdateTableTagRequest,
     connect,
 )
+from lance_namespace_urllib3_client.models.create_table_branch_request import CreateTableBranchRequest
+from lance_namespace_urllib3_client.models.list_table_branches_request import ListTableBranchesRequest
 from tables_by_name import open_by_name
 
 from catalog.services.table_claims import DoorTable
@@ -68,23 +40,16 @@ from tests.door_tables import door_table, held_and_resolved
 from tests.postgres_server import PostgresDatabase
 
 
-lance = pytest.importorskip("lance")
-
-from lance_namespace_urllib3_client.models.create_table_branch_request import CreateTableBranchRequest  # noqa: E402
-from lance_namespace_urllib3_client.models.list_table_branches_request import ListTableBranchesRequest  # noqa: E402
-
-
 TABLE_ID = ["db", "rows"]
 SCHEMA = pa.schema([pa.field("id", pa.int64())])
 
-#: A version no fixture reaches — the dataset below commits once, so anything past that is absent.
-#: Chosen far out so a future fixture adding versions cannot silently make it valid.
+#: A version far past the few the fixture commits.
 MISSING_VERSION = 999_999
 
 LIVE_TAG = "published"
 LIVE_BRANCH = "staging"
 ABSENT = "no-such-ref"
-#: A tag no ref file can name: ``<name>.json`` would be 256 bytes, past one object-store key segment ([[LH-283]]).
+#: A tag no ref file can name: `<name>.json` would be 256 bytes, one past what a key segment may hold.
 TOO_LONG_FOR_A_KEY_SEGMENT = "a" * 251
 
 _Call = Callable[[object], object]
@@ -96,7 +61,7 @@ def _table(ids: list[int]) -> pa.Table:
 
 @pytest.fixture
 def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
-    """A table carrying one tag and one branch, so the missing and the colliding case are both real."""
+    """A namespace whose table carries one tag and one branch."""
     root = str(tmp_path / "data")
     namespace = connect("dir", {"root": root})
     namespace.create_namespace(CreateNamespaceRequest(id=TABLE_ID[:-1]))
@@ -109,8 +74,7 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace is runtime-only
 
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database, postgres_database: PostgresDatabase) -> DoorTable:  # noqa: ANN001
-    """The table as a door acts on it, resolved on ``ns``, its row holding its location under a uuid as every table's
-    does (ADR 0173 §6)."""
+    """The table as a door acts on it, resolved on `ns`, with its row in the database."""
     control = ControlRoot(control_root=str(tmp_path / "control"))
     held_and_resolved(ns, catalog_pool, postgres_database.url, TABLE_ID)
     return door_table(ns, control, TABLE_ID, database=catalog_pool)
@@ -126,8 +90,7 @@ def table(ns, tmp_path: Path, catalog_pool: Database, postgres_database: Postgre
     ],
 )
 def test_a_missing_tag_mints_tag_not_found(table: DoorTable, door: str, call: Callable[[DoorTable, str], object], tag: str) -> None:
-    """Spec code 8, for an absent tag and for one no ref file can name: the store refuses the key a lookup of it reads
-    with an error that carries no code. `tags/version` rides along as the regression guard — it answered 8 before A5."""
+    """A tag no ref file can name is missing too, though the store refuses its key with an error that carries no code."""
     with pytest.raises(TableTagNotFoundError) as caught:
         call(table, tag)
     assert caught.value.code == 8, f"{door} minted code {caught.value.code} for a missing tag, not 8"
@@ -136,12 +99,10 @@ def test_a_missing_tag_mints_tag_not_found(table: DoorTable, door: str, call: Ca
 @pytest.mark.parametrize(
     ("door", "call"),
     [
-        # The tag here EXISTS, so only the version can be the complaint — this is the case that proves
-        # the classifier does not report 8 when the ref is fine and the version is not.
+        # The tag exists, so only the version is missing.
         ("tags/update", lambda table: update_tag(table, StorageOptions(), UpdateTableTagRequest(id=TABLE_ID, tag=LIVE_TAG, version=MISSING_VERSION))),
         ("tags/create", lambda table: create_tag(table, StorageOptions(), CreateTableTagRequest(id=TABLE_ID, tag="fresh", version=MISSING_VERSION))),
-        # Reaches the object store rather than the ref API, so it raises OSError where the two above
-        # raise ValueError — one classifier, two exception types, which is why both are driven.
+        # pylance raises `OSError` here and `ValueError` for the two above.
         (
             "branches/create",
             lambda table: create_branch(table, StorageOptions(), CreateTableBranchRequest(id=TABLE_ID, name="fresh", from_version=MISSING_VERSION)),
@@ -149,16 +110,14 @@ def test_a_missing_tag_mints_tag_not_found(table: DoorTable, door: str, call: Ca
     ],
 )
 def test_a_missing_version_mints_version_not_found(table: DoorTable, door: str, call: _Call) -> None:
-    """Spec code 11. `from_version` is the spec's own snake_case wire spelling (`spec.yaml:4521`);
-    `lance_docs/ns_catalog/namespace/operations/models/CreateTableBranchRequest.md`'s `fromVersion` is the Java
-    generator's client-side naming, not the wire contract."""
+    """The ref a caller names is there and the version is not."""
     with pytest.raises(TableVersionNotFoundError) as caught:
         call(table)
     assert caught.value.code == 11, f"{door} minted code {caught.value.code} for a missing version, not 11"
 
 
 def test_creating_a_tag_that_already_exists_mints_tag_already_exists(table: DoorTable) -> None:
-    """Spec code 9 — a name collision the caller can fix, not a server fault."""
+    """The caller can fix this by choosing another name."""
     with pytest.raises(TableTagAlreadyExistsError) as caught:
         create_tag(table, StorageOptions(), CreateTableTagRequest(id=TABLE_ID, tag=LIVE_TAG, version=1))
     assert caught.value.code == 9, f"a tag collision minted code {caught.value.code}, not 9"
@@ -168,14 +127,12 @@ def test_creating_a_tag_that_already_exists_mints_tag_already_exists(table: Door
     ("door", "call"),
     [
         ("branches/delete", lambda table: delete_branch(table, StorageOptions(), DeleteTableBranchRequest(id=TABLE_ID, name=ABSENT))),
-        # THE SOURCE branch, not the one being created. With a `from_version`, pylance renders a missing source branch
-        # as a missing VERSION (11), so the door reads the branch list before it creates; without one, the same read
-        # answers first.
+        # The source branch is missing. pylance reports that as a missing version, so the door reads the branch list first.
         (
             "branches/create from a missing source",
             lambda table: create_branch(table, StorageOptions(), CreateTableBranchRequest(id=TABLE_ID, name="fresh", from_branch=ABSENT, from_version=1)),
         ),
-        # [[LH-406]] pylance resolves `(branch, version)` as one reference and reports a missing branch as a missing version.
+        # pylance resolves branch and version as one reference and reports a missing branch as a missing version.
         (
             "tags/create on a missing branch",
             lambda table: create_tag(table, StorageOptions(), CreateTableTagRequest(id=TABLE_ID, tag="fresh", version=1, branch=ABSENT)),
@@ -187,15 +144,14 @@ def test_creating_a_tag_that_already_exists_mints_tag_already_exists(table: Door
     ],
 )
 def test_a_missing_branch_mints_branch_not_found(table: DoorTable, door: str, call: _Call) -> None:
-    """Spec code 22 — added to the spec WITH the branch ops, and unreachable until now."""
+    """The branch may be the one acted on, or the source a new branch or tag is cut from."""
     with pytest.raises(TableBranchNotFoundError) as caught:
         call(table)
     assert caught.value.code == 22, f"{door} minted code {caught.value.code} for a missing branch, not 22"
 
 
 def test_a_branch_a_tag_names_is_refused_invalid_table_state_naming_the_tag(table: DoorTable) -> None:
-    """Spec code 19, naming the tag, and nothing deleted: a tag pins its branch ("Ref conflict error: Branch staging is
-    referenced by tags", measured on pylance 13.0.0), which the door asks before its first delete."""
+    """Lance refuses to delete a branch a tag names, so the door asks before it deletes anything."""
     table.open_unchecked(StorageOptions()).tags.create("pin", (LIVE_BRANCH, None))
 
     with pytest.raises(InvalidTableStateError, match="tag 'pin'") as caught:
@@ -206,7 +162,7 @@ def test_a_branch_a_tag_names_is_refused_invalid_table_state_naming_the_tag(tabl
 
 
 def test_a_branch_cut_from_main_by_name_is_created(table: DoorTable) -> None:
-    """`main` is a ref every table has and no branch list names, so a source spelled `main` is main itself."""
+    """Every table has `main` and no branch list names it, so it must not be taken for a missing branch."""
     create_branch(table, StorageOptions(), CreateTableBranchRequest(id=TABLE_ID, name="fresh", from_branch="main"))
 
     assert table.open_unchecked(StorageOptions()).branches.list()["fresh"].get("parent_branch") is None
@@ -228,7 +184,7 @@ def test_a_branch_cut_from_main_by_name_is_created(table: DoorTable) -> None:
     ],
 )
 def test_a_ref_listing_pages_by_its_limit(table: DoorTable, listing: Callable[[DoorTable, str | None], object], names: list[str]) -> None:
-    """``limit`` bounds the page and ``page_token`` resumes after it, so a caller paging one at a time reads every ref once."""
+    """A caller that pages one at a time reads every ref once."""
     dataset = table.open_unchecked(StorageOptions())
     for name in ("a", "b"):
         dataset.tags.create(name, 1)
@@ -249,27 +205,17 @@ def test_a_ref_listing_pages_by_its_limit(table: DoorTable, listing: Callable[[D
 
 
 def test_a_version_error_names_the_source_branch_not_the_one_being_created(table: DoorTable) -> None:
-    """The detail a caller reads must name what was missing.
-
-    Branching from a real branch at a version it does not have is correctly 11 — but the first fix
-    rendered it as "no such version for branch '<the NEW name>'", naming a branch that exists nowhere
-    yet and telling the caller nothing about which history lacked the version.
-    """
+    """The version is missing from the source's history, and the new branch does not exist yet."""
     with pytest.raises(TableVersionNotFoundError) as caught:
         create_branch(table, StorageOptions(), CreateTableBranchRequest(id=TABLE_ID, name="fresh", from_branch=LIVE_BRANCH, from_version=MISSING_VERSION))
     assert LIVE_BRANCH in str(caught.value), f"the version error named the wrong branch: {caught.value}"
 
 
-def test_creating_a_branch_that_already_exists_mints_branch_already_exists(table: DoorTable) -> None:
-    """Spec code 23.
-
-    The one case that CANNOT be read off the exception: pylance answers a branch collision with
-    ``OSError("Encountered internal error. Please file a bug report ... Clone operation should not
-    enter build_manifest.")`` — its own bug-report text, which is neither a stable discriminator nor
-    an honest thing to pattern-match. The door establishes the collision by READING instead.
-    """
+@pytest.mark.parametrize("name", [pytest.param(LIVE_BRANCH, id="listed"), pytest.param("main", id="main-which-no-list-names")])
+def test_creating_a_branch_that_already_exists_mints_branch_already_exists(table: DoorTable, name: str) -> None:
+    """pylance answers a listed name with an internal error, and `main` as a malformed name."""
     with pytest.raises(TableBranchAlreadyExistsError) as caught:
-        create_branch(table, StorageOptions(), CreateTableBranchRequest(id=TABLE_ID, name=LIVE_BRANCH))
+        create_branch(table, StorageOptions(), CreateTableBranchRequest(id=TABLE_ID, name=name))
     assert caught.value.code == 23, f"a branch collision minted code {caught.value.code}, not 23"
 
 
@@ -284,8 +230,7 @@ def test_creating_a_branch_that_already_exists_mints_branch_already_exists(table
 def test_a_ref_write_while_a_reclaim_holds_the_tables_history_mints_concurrent_modification(
     table: DoorTable, postgres_database: PostgresDatabase, door: str, call: _Call
 ) -> None:
-    """Spec code 14, and no ref written: Lance's reclaim reads the refs once, so a ref written while it runs can name a
-    version it then deletes ([[LH-308]]). The caller retries once the reclaim ends."""
+    """Lance's reclaim reads the refs once, so a ref written while it runs could name a version it then deletes."""
     dataset = table.open_unchecked(StorageOptions())
     refs = (dataset.tags.list(), dataset.branches.list())
     seeding.put_history_hold(postgres_database.url, table.resolved.require_uuid(), work="reclaim")

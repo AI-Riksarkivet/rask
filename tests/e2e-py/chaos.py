@@ -279,9 +279,9 @@ def signer_drop_seconds() -> float:
     return float(lease[:-1]) * _LEASE_UNIT_SECONDS[lease[-1]] + MAX_REFRESH_SECONDS + 60.0
 
 
-def catalog_signs() -> bool:
-    """Whether the catalog holds its signing key, as its own readiness says, read from inside its pod: off the Service,
-    which drops a pod that does not."""
+def catalog_signing() -> set[bool]:
+    """What each catalog pod's own readiness says of its signing key, read from inside the pod: off the Service, which
+    drops a pod that holds none. ``{True}`` is every replica signing, ``{False}`` none."""
     probe = (
         "import json, urllib.error, urllib.request\n"
         "try:\n"
@@ -290,8 +290,8 @@ def catalog_signs() -> bool:
         "    body = error.read()\n"
         "print(json.dumps(json.loads(body).get('components') or {}))\n"
     )
-    components: dict[str, object] = json.loads(kubectl("exec", f"deployment/{CATALOG}", "-c", "catalog", "--", "python", "-c", probe))
-    return "signing" not in components
+    pods = Workload(kind="deployment", name=CATALOG).pods()
+    return {"signing" not in json.loads(kubectl("exec", pod, "-c", "catalog", "--", "python", "-c", probe)) for pod in pods}
 
 
 def held(holds: Callable[[], bool], failure: str, *, steady: float, within: float = SETTLE_SECONDS, every: float = 2.0) -> None:
@@ -363,5 +363,6 @@ def store_outage_answer_bound() -> float:
     deployed = kubectl("get", f"deployment/{CATALOG}", "-o", "jsonpath={.spec.template.spec.containers[?(@.name=='catalog')].env}")
     env = {item["name"]: item.get("value", "") for item in json.loads(deployed or "[]")}
     bounds = CatalogReadBounds.model_validate({name: value for name, value in env.items() if name.startswith("LANCE_STORE_")})
-    per_call = (bounds.store_max_retries + 1) * max(bounds.store_connect_timeout_s, bounds.store_request_timeout_s)
+    each = bounds.store_timeouts
+    per_call = (each.max_retries + 1) * max(each.connect_s, each.request_s)
     return 2 * LISTINGS_PER_OPEN * per_call

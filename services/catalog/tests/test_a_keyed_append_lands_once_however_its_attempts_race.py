@@ -1,14 +1,8 @@
-"""An append under an `Idempotency-Key` lands once, however its attempts race ([[LH-576]]).
+"""An append under an `Idempotency-Key` lands once, however its attempts race.
 
 An attempt whose answer was lost may still be committing when a resend takes its key over. Each attempt records the
-version it plans before it commits, and the takeover looks for a commit carrying the key at the versions recorded, so a
-commit the stalled attempt lands between that look and the takeover's own commit takes the version the takeover
-planned: the takeover's commit loses, it looks again, finds the stalled attempt's version recorded and its commit
-carrying the key, and answers with it.
-
-The stalled attempt is run inside the takeover's first look, after that look has opened its version, so the
-interleaving happens on every run; the table, its versions and both commits are real pylance. A planned version whose
-transaction cannot be read, whatever pylance raises for it, leaves the outcome untold, and nothing is appended.
+version it plans before it commits, so a resend that loses that version looks there for a commit carrying the key.
+The stalled attempt is run inside the resend's first look, so the race happens on every run.
 """
 
 from pathlib import Path
@@ -40,7 +34,7 @@ def _body(*ids: int) -> bytes:
 
 
 class _Keyed:
-    """A one-row table, and an append of one row to it under the key :data:`MARK`, fenced by the versions planned."""
+    """A one-row table, and an append of one row to it under the key `MARK`."""
 
     def __init__(self, tmp_path: Path, catalog_pool: Database) -> None:
         root = str(tmp_path / "data")
@@ -59,7 +53,7 @@ class _Keyed:
         )
         self._table = door_table(self.namespace, control, TABLE_ID, database=catalog_pool)
         self.opened = self.landed().version
-        # The key's row: the versions its attempts planned, each recorded before its commit and all answered to every attempt.
+        # Stands for the key's row: every version its attempts planned, shown to each attempt.
         self._planned: set[int] = set()
 
     def _plan(self, version: int) -> frozenset[int]:

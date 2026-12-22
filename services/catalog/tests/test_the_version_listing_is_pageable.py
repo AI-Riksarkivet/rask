@@ -1,32 +1,10 @@
-"""`version/list` took a `page_token`, forwarded it, and served the same rows regardless.
+"""The catalog pages `version/list` itself, because Lance's `dir` backend cannot.
 
-MEASURED AGAINST THE REAL BACKEND 2026-09-13, driven rather than read. A `dir` namespace over a table
-with seven versions:
-
-    no limit    -> [1, 2, 3, 4, 5, 6, 7]   page_token None
-    limit=3     -> [1, 2, 3]               page_token None
-    limit=2, page_token="3" -> [1, 2]      page_token None
-
-So the backend truncates at `limit` and hands back NO continuation, and the token it is given changes
-nothing. The catalog's own surface is spec-correct — `lance_docs/ns_catalog/catalog/rest/index.md` § ListTableVersions puts
-`page_token` and `limit` on the query string and `ListTableVersionsResponse` carries `page_token` — and
-the handler forwarded both faithfully. The lie was one layer down, and forwarding it made the door
-repeat it.
-
-WHAT THAT COSTS A SPEC CLIENT, and it is worse than looping. A caller asking for `limit=3` on a
-seven-version table is served three rows and told the listing is COMPLETE, because a `None` token means
-"that was everything". It does not page forever; it stops early and silently, having seen three of
-seven. A slice that reports neither a total nor a continuation is truncation wearing pagination's clothes.
-
-THE FIX IS THE HELPER THIS SERVICE ALREADY SHIPS, one layer up from the backend that cannot page.
-`catalog.core.pagination` states the pattern in its own docstring: "the native call is always made
-unpaginated, so no upstream cursor can ride through by accident". The version list is the same shape
-with an integer key and an order that `descending` may flip, so it gets a sibling keyset rather than a
-second cursor implementation that can drift from the first.
+The backend cuts the list at `limit`, answers no token and ignores the one it is given. A caller reads a missing token as
+the end of the list and would miss the rest of the versions.
 """
 
 import pathlib
-import tempfile
 from typing import Any
 
 import lance
@@ -42,16 +20,15 @@ from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table
 
 
-def _table_with(version_count: int, database: Database) -> table_claims.DoorTable:
-    """A table with ``version_count`` versions on a real `dir` namespace, as the listing door resolves it."""
-    root = tempfile.mkdtemp()
-    uri = str(pathlib.Path(root) / "t.lance")
+def _table_with(version_count: int, database: Database, root: pathlib.Path) -> table_claims.DoorTable:
+    """A table with `version_count` versions on a real `dir` namespace, as the listing door resolves it."""
+    uri = str(root / "t.lance")
     lance.write_dataset(pa.table({"id": [1]}), uri)
     for value in range(2, version_count + 1):
         lance.write_dataset(pa.table({"id": [value]}), uri, mode="append")
     return door_table(
-        ln.connect("dir", {"root": root}),
-        ControlRoot(control_root=str(pathlib.Path(root) / "control")),
+        ln.connect("dir", {"root": str(root)}),
+        ControlRoot(control_root=str(root / "control")),
         ["t"],
         database=database,
     )
@@ -62,7 +39,6 @@ def _list(table: table_claims.DoorTable, **kwargs: Any) -> Any:
 
 
 def test_descending_pages_downward_and_its_cursor_follows() -> None:
-    """`descending` is a spec query param, so the cursor has to mean "after" in the ORDER SERVED."""
     page, token = pagination.paginate_versions([1, 2, 3, 4, 5], None, 2, descending=True)
     assert page == [5, 4]
     assert token == "4"
@@ -70,9 +46,8 @@ def test_descending_pages_downward_and_its_cursor_follows() -> None:
     assert nxt == [3, 2], "a descending cursor that filtered upward would serve the same rows again"
 
 
-def test_paging_twice_over_a_real_table_gets_different_rows(catalog_pool: Database) -> None:
-    """THE GATE, and the test this row asked for. Driven against the `dir` backend, not a double."""
-    table = _table_with(7, catalog_pool)
+def test_paging_twice_over_a_real_table_gets_different_rows(catalog_pool: Database, tmp_path: pathlib.Path) -> None:
+    table = _table_with(7, catalog_pool, tmp_path)
 
     first = _list(table, limit=3)
     served = [v.version for v in (first.versions or [])]

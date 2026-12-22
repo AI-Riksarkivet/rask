@@ -1,32 +1,11 @@
-"""A table's own directories on its data bases: what no version references is reclaimed, what a deleted row keeps is reported ([[LH-286]]).
+"""Deletes the unreferenced files of a table's own directories on its data bases.
 
-LANCE'S OWN CLEANUP IS ROOT-SCOPED. Measured on pylance 13.0.0: ``cleanup_old_versions(older_than=0,
-delete_unverified=True)`` after an overwrite of a table whose fragments sit on a non-root data base removed every
-superseded version and none of the base's files. A data base is still the table's own storage: each table registers its
-own directory beneath an approved base ([[LH-252]]), its base record names that directory, and the directory's claim
-keeps every other table out of it. So the pass reclaims that directory as Lance reclaims ``data/``: a file no retained
-version references, once it is older than Lance's unverified-file age (``lance_docs/lance/guide/read_and_write.md:1633-1640``: "by default
-Lance removes an unverifiable file only if it is at least **7 days** old"), since a younger one may belong to a commit still in flight.
+Lance's `cleanup_old_versions` deletes only under the table's root, so superseded files on a data base would stay for
+ever. Pass only directories the table holds itself (`lakehouse.records.data_directories`): another base's files belong to
+another dataset, such as a clone's source.
 
-WHAT A VERSION REFERENCES IS READ OFF EVERY RETAINED MANIFEST, branches included. A branch inherits the data base under
-the same id and appends into the same directory, and ``versions()`` on a branch handle lists the branch's own versions,
-its fork version included (both measured on pylance 13.0.0), so main's history alone is not the referenced set. A tag
-pins a version of main or of a branch, which cleanup retains, so it is in one of those lists.
-
-ONLY A DIRECTORY THE RECORD NAMES AS THE TABLE'S OWN, AND WHOSE CLAIM THE TABLE HOLDS, is listed: a ``data`` entry, a
-plain base (:mod:`lakehouse.records.data_directories` holds the rule). A dataset-root base is another dataset's (a
-clone's source, a branch's parent) and is never listed here, and a record naming a directory whose claim the table does
-not hold, such as an approved base itself, which every table naming it once shared, is never listed either.
-
-A TABLE THAT MANAGES ITS BLOBS IS LEFT WHOLE ([[LH-575]]). Under :data:`lakehouse.lancekit.features.FLAG_MANAGED_BLOBS` a live
-row's blob descriptor addresses its object directly, under ``_blobs/`` or at a sidecar path whose data file a rewrite
-removed, and cleanup keeps it while any protected snapshot's rows reference it
-(`lance_docs/lance/format/table/blob.md` § Garbage Collection), so a file no fragment names may still be live. A table
-whose main or any branch carries the flag has nothing reclaimed here, whatever flags the pass otherwise admits.
-
-A DELETED ROW IS REPORTED, NOT RECLAIMED (owner, 2026-10-24). Its fragment stays referenced behind a deletion vector and
-only a compaction rewrites it; pylance 13.0.0's ``CompactionOptions`` carries no ``target_bases``, so that rewrite would
-move the table's rows off the base into its root.
+Rows deleted from a fragment stay in its files, which are still referenced. They are counted and never reclaimed here:
+the compaction that would drop them moves the table's rows off the base into its root.
 """
 
 import logging
@@ -37,7 +16,7 @@ from typing import Final
 import lance
 from pydantic import BaseModel, ConfigDict
 
-from lakehouse.lancekit import features
+from lakehouse.lancekit import branch_layout, features
 from lakehouse.lancekit.base_refs import decoded_path, store_of
 from lakehouse.records.base_registry import RecordedBase
 from lakehouse.records.data_directories import directory_uri
@@ -47,15 +26,15 @@ from lakehouse.storage.stored_objects import StoredObject, delete_objects, list_
 
 log = logging.getLogger(__name__)
 
-#: Lance's unverified-file age: a file younger than this may belong to a commit that has not landed yet.
+#: How old an unreferenced file must be, as in Lance's own cleanup: a younger one may belong to a commit in flight.
 UNVERIFIED_AGE: Final = timedelta(days=7)
 
-#: A file a version references, as the directory it lives in and its name there.
+#: The directory a file lives in, and its name there.
 type ReferencedFile = tuple[str, str]
 
 
 class Reclaimed(BaseModel):
-    """What one reclaim of a table's data directories deleted."""
+    """What one reclaim deleted."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -64,25 +43,26 @@ class Reclaimed(BaseModel):
 
 
 def _listed_prefix(directory: RecordedBase) -> str:
-    """The prefix every object :func:`list_under` finds in ``directory`` carries: its store path and a separator."""
+    """What the path of every object listed under `directory` starts with."""
     return f"{directory_uri(directory).split('://', 1)[-1].rstrip('/')}/"
 
 
-def _declared_in(directory: RecordedBase, base_path: str) -> bool:
+def declared_in(directory: RecordedBase, base_path: str) -> bool:
+    """Whether a base the manifest declares at `base_path` is `directory`."""
     return store_of(base_path) == directory.store and decoded_path(base_path) == decoded_path(directory.path)
 
 
 def _owned_bases(ds: lance.LanceDataset, directories: Sequence[RecordedBase]) -> dict[int, str]:
-    """The id of each base ``ds``'s manifest declares at one of ``directories``, mapped to that directory's path."""
+    """The path of the directory each base id of `ds` stands for, for the bases at one of `directories`."""
     owned: dict[int, str] = {}
     for base_id, base in ds.base_paths().items():
-        if (directory := next((d for d in directories if _declared_in(d, str(base.path))), None)) is not None:
+        if (directory := next((d for d in directories if declared_in(d, str(base.path))), None)) is not None:
             owned[int(base_id)] = directory.path
     return owned
 
 
 def _referenced_by(ds: lance.LanceDataset, directories: Sequence[RecordedBase]) -> set[ReferencedFile]:
-    """Every file ``ds``'s fragments hold in ``directories``."""
+    """Every file the fragments of `ds` hold in `directories`."""
     owned = _owned_bases(ds, directories)
     referenced: set[ReferencedFile] = set()
     for fragment in ds.get_fragments() if owned else []:
@@ -90,7 +70,7 @@ def _referenced_by(ds: lance.LanceDataset, directories: Sequence[RecordedBase]) 
             if data_file.base_id in owned:
                 referenced.add((owned[data_file.base_id], data_file.path))
         deletion = fragment.metadata.deletion_file
-        # An inline deletion vector (pylance 15.0.0, `FLAG_INLINE_DELETIONS`) has no path, and no file to keep.
+        # An inline deletion vector has no path, and no file to keep.
         if deletion is not None and deletion.base_id in owned and (path := deletion.path(fragment.fragment_id)) is not None:
             referenced.add((owned[deletion.base_id], path))
     return referenced
@@ -104,7 +84,7 @@ def _heads(ds: lance.LanceDataset) -> Iterator[lance.LanceDataset]:
 
 
 def every_retained_version(ds: lance.LanceDataset) -> Iterator[tuple[str | None, lance.LanceDataset]]:
-    """Every version of main and of every branch the store still keeps a manifest for, with its branch (``None`` for main)."""
+    """Every version main and each branch still keep, with the branch's name (`None` for main)."""
     for version in ds.versions():
         yield None, ds.checkout_version(int(version["version"]))
     for name in ds.branches.list():
@@ -114,7 +94,7 @@ def every_retained_version(ds: lance.LanceDataset) -> Iterator[tuple[str | None,
 
 
 def _held(directory: str, name: str, referenced: set[ReferencedFile]) -> bool:
-    """Whether the object ``name`` in ``directory`` belongs to a referenced file: the file itself, or a sidecar under its stem."""
+    """Whether the object `name` in `directory` is a referenced file, or a blob sidecar under one's stem."""
     if (directory, name) in referenced:
         return True
     stem, separator, _rest = name.partition("/")
@@ -122,7 +102,7 @@ def _held(directory: str, name: str, referenced: set[ReferencedFile]) -> bool:
 
 
 def _unheld(candidates: dict[str, list[StoredObject]], prefixes: dict[str, str], referenced: set[ReferencedFile]) -> dict[str, list[StoredObject]]:
-    """``candidates`` less every object a referenced file holds, by directory path; a directory left empty is dropped."""
+    """`candidates` without the objects of referenced files, and without the directories that leaves empty."""
     unheld = {path: [obj for obj in objects if not _held(path, obj.path.removeprefix(prefixes[path]), referenced)] for path, objects in candidates.items()}
     return {path: objects for path, objects in unheld.items() if objects}
 
@@ -130,17 +110,21 @@ def _unheld(candidates: dict[str, list[StoredObject]], prefixes: dict[str, str],
 def unreferenced(
     ds: lance.LanceDataset, directories: Sequence[RecordedBase], storage_options: StorageOptions, *, now: datetime
 ) -> dict[str, list[StoredObject]]:
-    """The objects in ``directories`` no retained version references and older than :data:`UNVERIFIED_AGE`, by directory path.
+    """The objects older than `UNVERIFIED_AGE` that no retained version of any branch references, by directory path.
 
-    The listing comes first and the manifests only for what it leaves: a directory holding nothing past the age costs one
-    listing, and one whose old files the heads still reference costs the heads' manifests and no more. Nothing is
-    unreferenced in a table one of whose heads manages its blobs (:func:`lakehouse.lancekit.features.manages_blobs`).
+    Two kinds of table answer nothing, because files no listed version names may still be live there: one that manages its
+    blobs, whose rows name blob files directly, and one that hides a deleted branch, which can still be restored.
+
+    The listing comes first, so most calls read few manifests or none.
     """
     cutoff = now - UNVERIFIED_AGE
     listed = {directory.path: list_under(directory_uri(directory), storage_options) for directory in directories}
     candidates = {path: [obj for obj in objects if obj.modified <= cutoff] for path, objects in listed.items()}
     prefixes = {directory.path: _listed_prefix(directory) for directory in directories}
     if not any(candidates.values()):
+        return {}
+    if branch_layout.hides_a_branch(ds.tags.list()):
+        log.info("maintenance_base_reclaim_awaits_a_hidden_branch", extra={"uri": ds.uri})
         return {}
     heads = list(_heads(ds))
     if any(features.manages_blobs(*features.manifest_feature_flags(head)) for head in heads):
@@ -154,7 +138,7 @@ def unreferenced(
 
 
 def reclaim(ds: lance.LanceDataset, directories: Sequence[RecordedBase], storage_options: StorageOptions, *, now: datetime) -> Reclaimed:
-    """Delete what :func:`unreferenced` finds in the table's data directories, signed by ``storage_options``.
+    """Delete what `unreferenced` finds.
 
     Raises:
         OSError: The store refused a delete; what was deleted before it stays deleted.
@@ -172,7 +156,7 @@ def reclaim(ds: lance.LanceDataset, directories: Sequence[RecordedBase], storage
 
 
 def fragments_holding_deleted_rows(ds: lance.LanceDataset, directories: Sequence[RecordedBase]) -> int:
-    """How many of ``ds``'s fragments keep a deleted row's bytes in one of ``directories``: a deletion vector over a base file."""
+    """How many fragments of `ds` have deleted rows whose bytes are still in one of `directories`."""
     owned = _owned_bases(ds, directories)
     if not owned:
         return 0

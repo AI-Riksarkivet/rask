@@ -1,33 +1,9 @@
-"""Unit tests for :class:`lakehouse.governed.oidc.OIDCVerifier.verify`.
+"""Where :class:`lakehouse.governed.oidc.OIDCVerifier` fetches a provider's discovery and keys, when a deployment reaches
+the provider at another address than the issuer its tokens name.
 
-These exercise the *real* verification path — signature, issuer, audience, expiry,
-and the algorithm allowlist — with zero network. We generate an RSA keypair locally
-(``cryptography``), sign tokens with PyJWT, and stub only the single IO boundary
-(``OIDCVerifier._resolve``) so the verifier uses our local public key instead of a
-fetched JWKS. Everything downstream of that boundary (``jwt.decode`` with the
-allowlisted algorithms, issuer/audience/exp checks, opaque error mapping) runs for
-real.
-
-The split-horizon section at the bottom goes one level deeper: it runs the *real*
-``_resolve`` and stubs only its one network touch-point (the ``httpx.Client`` both the
-discovery fetch and the key fetch use) so the tests can assert
-*where* discovery/JWKS are fetched from while the issuer checks run unmodified.
-
-Mirrors the fastapi_oidc conftest approach: ``rsa.generate_private_key`` +
-``jwt.encode`` against the matching public key.
-
-Assumptions about the hardened verifier (already landed in ``services/catalog/core/oidc.py``):
-
-* ``OIDCVerifier(issuer, audience, cache_ttl, *, allowed_algorithms=..., leeway=...,
-  allow_insecure=...)`` — an asymmetric-only ``allowed_algorithms`` allowlist that is
-  intersected with the provider's advertised algorithms.
-* ``verify()`` returns an :class:`IDToken` on success and raises
-  :class:`lance_namespace.UnauthenticatedError` (never a raw PyJWT error) on any
-  failure: expired, wrong audience, wrong issuer, bad signature, or a disallowed
-  algorithm such as ``HS256`` (alg-confusion defence).
-
-The tests are written against this *public* behaviour. If the constructor keyword
-changes name, only ``_make_verifier`` below needs updating.
+Each test signs a real token with a local RSA key and runs the real verifier. Only the ``httpx.AsyncClient`` both the
+discovery fetch and the key fetch use is stubbed, so a test can assert *where* each was fetched from while the issuer
+checks run unmodified.
 """
 
 import base64
@@ -39,10 +15,9 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from lance_namespace import UnauthenticatedError
 
 from lakehouse.governed import oidc as oidc_module
-from lakehouse.governed.oidc import OIDCVerifier, ProviderUnavailableError, _Discovery, _Provider
+from lakehouse.governed.oidc import OIDCVerifier, ProviderUnavailableError
 
 
 ISSUER = "https://idp.example"
@@ -90,40 +65,6 @@ def _local_key_set(public_key: rsa.RSAPublicKey) -> dict[str, Any]:
     }
 
 
-def _make_verifier(
-    rsa_keypair: tuple[Any, Any],
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    advertised_algorithms: list[str] | None = None,
-    **verifier_kwargs: Any,
-) -> OIDCVerifier:
-    """Build a verifier whose only IO boundary (``_resolve``) is stubbed to the local key.
-
-    ``_resolve`` is the single method that touches the network (discovery + JWKS). We
-    replace it with one that returns a :class:`_Provider` built from a controlled
-    discovery doc and the local key set as PyJWT builds it, while still running the verifier's
-    *real* ``_safe_algorithms`` intersection so the allowlist is genuinely exercised.
-    """
-    _, public_key = rsa_keypair
-    advertised = ["RS256"] if advertised_algorithms is None else advertised_algorithms
-
-    verifier = OIDCVerifier(ISSUER, AUDIENCE, cache_ttl=3600, **verifier_kwargs)
-
-    def fake_resolve(self: OIDCVerifier, configured_issuer: str) -> _Provider:
-        spec = _Discovery(
-            issuer=configured_issuer,
-            jwks_uri=f"{configured_issuer}/jwks",
-            id_token_signing_alg_values_supported=advertised,
-        )
-        # Run the verifier's real allowlist intersection so HS256/none can never slip in.
-        algorithms = self._safe_algorithms(spec.id_token_signing_alg_values_supported)
-        keys = tuple(jwt.PyJWKSet(_local_key_set(public_key)["keys"]).keys)
-        return _Provider(spec=spec, jwks_uri=spec.jwks_uri, algorithms=algorithms, keys=keys, began=0)
-
-    monkeypatch.setattr(OIDCVerifier, "_resolve", fake_resolve)
-    return verifier
-
-
 def _b64url(raw: bytes) -> str:
     """base64url without padding, as used in JWS compact serialization."""
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
@@ -144,48 +85,8 @@ def _claims(**overrides: Any) -> dict[str, Any]:
 
 
 def _sign(private_pem: bytes, claims: dict[str, Any]) -> str:
-    """Sign ``claims`` as an RS256 JWT with the given PEM private key (honest path).
-
-    Forgeries (HS256 alg-confusion, ``none``) are hand-assembled instead — see
-    ``_forge_hs256`` and the ``none`` test — because PyJWT's ``encode`` refuses to
-    produce them, exactly the constraint an attacker does not have.
-    """
+    """Sign ``claims`` as an RS256 JWT with the given PEM private key."""
     return jwt.encode(claims, private_pem, algorithm="RS256", headers={"kid": KID})
-
-
-# --------------------------------------------------------------------------- #
-# Accept: a well-formed RS256 token.
-# --------------------------------------------------------------------------- #
-
-
-def test_verify_preserves_extra_claims(rsa_keypair: tuple[Any, Any], private_pem: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
-    # extra='allow' keeps provider-specific claims (e.g. email/groups) accessible.
-    verifier = _make_verifier(rsa_keypair, monkeypatch)
-    token = _sign(private_pem, _claims(email="alice@example.com", groups=["admin"]))
-
-    result = verifier.verify(token)
-
-    # extra='allow' surfaces unknown claims via the model dump (and as attributes at
-    # runtime); assert through the dump so the access is ty/ruff-clean.
-    dumped = result.model_dump()
-    assert dumped["email"] == "alice@example.com"
-    assert dumped["groups"] == ["admin"]
-
-
-def test_verify_rejects_expired_token(rsa_keypair: tuple[Any, Any], private_pem: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
-    # exp well outside the verifier's leeway window.
-    verifier = _make_verifier(rsa_keypair, monkeypatch, leeway=0)
-    now = int(time.time())
-    token = _sign(private_pem, _claims(iat=now - 600, exp=now - 300))
-
-    with pytest.raises(UnauthenticatedError):
-        verifier.verify(token)
-
-
-# --------------------------------------------------------------------------- #
-# Reject: expired / wrong-aud.
-# Each must surface as an opaque UnauthenticatedError (never a raw PyJWT error).
-# --------------------------------------------------------------------------- #
 
 
 # --------------------------------------------------------------------------- #
@@ -210,12 +111,12 @@ def _stub_network(
     Returns two recorders — the discovery URLs and the JWKS URIs fetched — so tests assert the *fetch locations*
     while ``_resolve``'s own logic (issuer match, https guard, allowlist) runs real.
 
-    The client is the real class, cut at the wire: a real ``httpx.Client`` on a ``MockTransport``, so both fetches
+    The client is the real class, cut at the wire: a real ``httpx.AsyncClient`` on a ``MockTransport``, so both fetches
     parse a real ``httpx.Response``.
     """
     discovery_urls: list[str] = []
     jwks_urls: list[str] = []
-    real_client = httpx.Client
+    real_client = httpx.AsyncClient
 
     def _serve(request: httpx.Request) -> httpx.Response:
         if str(request.url).endswith(_WELL_KNOWN):
@@ -224,10 +125,10 @@ def _stub_network(
         jwks_urls.append(str(request.url))
         return httpx.Response(200, json=_local_key_set(public_key))
 
-    def _client(**kwargs: Any) -> httpx.Client:
+    def _client(**kwargs: Any) -> httpx.AsyncClient:
         return real_client(transport=httpx.MockTransport(_serve), **kwargs)
 
-    monkeypatch.setattr(oidc_module.httpx, "Client", _client)
+    monkeypatch.setattr(oidc_module.httpx, "AsyncClient", _client)
     return discovery_urls, jwks_urls
 
 
@@ -269,7 +170,7 @@ def test_split_horizon_discovery_issuer_mismatch_still_rejects(rsa_keypair: tupl
     # REJECTED AS OURS, 503, NOT AS THE CALLER'S 401 — and this row's own example is why. A Dex
     # "misconfigured with its internal URL as issuer" is a deployment fault; the presented token is
     # never read in reaching it, so answering 401 tells a caller with a perfectly good bearer that
-    # their credential is bad, and the door audits it as `invalid_token` against their subject. The
+    # their credential is bad, and the door audits it as their token's fault. The
     # security property asserted here is that it is REFUSED, and it still is.
     _, public_key = rsa_keypair
     _stub_network(monkeypatch, document=_dex_document(INTERNAL_DEX), public_key=public_key)

@@ -1,9 +1,6 @@
-"""A call the catalog hands its namespace backend appears in a trace, as a span named for the operation.
+"""A call to the namespace backend is a span of its own.
 
-The backend reads and writes the object store from Rust, which no Python instrumentor reaches, so without a span of
-the catalog's own a request that spent seconds in the store and one that spent none look the same in a trace.
-``catalog.core.native.call`` is the one seam every such call passes, and it opens a span per operation: a manual span
-for a domain operation the framework cannot see.
+The backend reaches the object store from Rust, where no Python instrumentation sees it.
 """
 
 from typing import TYPE_CHECKING, cast

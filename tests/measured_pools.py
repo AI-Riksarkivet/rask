@@ -1,10 +1,7 @@
-"""A memory pool of a test's own, to measure what one call allocates, held for the process.
+"""A pyarrow memory pool that measures what one call allocates.
 
-A buffer allocated from a proxy pool can outlive the test that made it (an app or Lance cache keeps it), and freed
-after its pool it dereferences freed memory, which measured as a segfault of the test process
-(docs/agents/lessons.md, "A measured pool must outlive its buffers"). So every pool is kept here for the life of the
-process, and this is the one place a test makes one: ruff refuses `pyarrow.proxy_memory_pool` elsewhere in the tests
-(`TID251`, `tests/ruff.toml`).
+Every pool is kept for the life of the process: an app or Lance cache can hold a buffer past its test, and freeing a
+buffer after its pool is gone segfaults the test process. Ruff refuses `pyarrow.proxy_memory_pool` elsewhere in the tests.
 """
 
 from collections.abc import Generator
@@ -18,7 +15,7 @@ _POOLS: list[pa.MemoryPool] = []
 
 @contextmanager
 def measured_pool() -> Generator[pa.MemoryPool]:
-    """Make a fresh proxy pool the default for the block, and give the default back after it; the pool stays alive."""
+    """Make a fresh pool pyarrow's default during the block."""
     pool = pa.proxy_memory_pool(pa.default_memory_pool())  # noqa: TID251 — the one sanctioned site, which keeps every pool
     _POOLS.append(pool)
     previous = pa.default_memory_pool()

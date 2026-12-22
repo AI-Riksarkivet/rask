@@ -1,9 +1,6 @@
-"""The mixed-file-version predicate agrees with Lance's own commit, on the installed pylance.
+"""Data files at another file version than their table's are refused exactly when Lance would mark the table as mixed.
 
-pylance 11 refused to commit data files at a version other than the table's; pylance 12 and 13 commit them
-and stamps the sticky reader flag 256. So ``describe_foreign_data_file_versions`` is the refusal rask
-now owns, and the only thing that makes it correct is agreeing with what Lance actually does. Each
-case here writes real fragments, asks the predicate, then commits and reads the flag Lance set.
+pylance commits such files and sets reader flag 256, which no operation removes, so the catalog must refuse them first.
 """
 
 import json
@@ -21,13 +18,12 @@ def _ids(*values: int) -> pa.Table:
     return pa.table({"id": pa.array(values, pa.int64())})
 
 
-@pytest.mark.parametrize("stable", [True])
 @pytest.mark.parametrize(("append_version", "table_version"), [(None, "2.2"), ("2.0", "2.2"), ("2.1", "2.0")])
 def test_the_predicate_refuses_exactly_when_lance_would_set_flag_256(
-    tmp_path: Path, table_version: Literal["2.0", "2.1", "2.2"], stable: bool, append_version: str | None
+    tmp_path: Path, table_version: Literal["2.0", "2.1", "2.2"], append_version: str | None
 ) -> None:
     uri = str(tmp_path / "t.lance")
-    lance.write_dataset(_ids(1, 2), uri, data_storage_version=table_version, enable_stable_row_ids=stable)
+    lance.write_dataset(_ids(1, 2), uri, data_storage_version=table_version, enable_stable_row_ids=True)
     written = lance.fragment.write_fragments(_ids(3), uri, data_storage_version=append_version)
     fragments = [lance.FragmentMetadata.from_json(json.dumps(f.to_json())) for f in written]
 

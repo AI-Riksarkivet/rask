@@ -1,31 +1,8 @@
-"""Every namespaced env the chart renders onto a Python service binds to a settings field.
+"""Every environment variable the chart renders under a settings prefix is one some Python service's settings read.
 
-Q17-20's general form. An env var that binds to no setting is indistinguishable from a control when
-read: three live pods carried a scoped storage identity's name in such a variable, and that one string
-was quoted in three documents as the evidence that their lane ran on a scoped storage identity. No
-service read it and no template rendered it. The identity was real, on another pod; the variable was
-decoration that three documents mistook for proof.
-
-WHAT THIS CATCHES AND WHAT IT CANNOT. That instance was live drift, which no render-time gate can
-see — Q17-17 is the row for drift. This closes the half that IS in the repo: a template that renders
-`<PREFIX>_SOMETHING` no `BaseSettings` field accepts. `extra="ignore"` is why nothing else does —
-pydantic-settings drops an unknown variable in silence, so the pod starts, the value is never read,
-and `kubectl describe` shows a setting that is not one.
-
-THE PREFIXES AND FIELDS ARE DISCOVERED, NOT LISTED. A hand-written list is the same failure one layer
-up: the next service is the one nobody adds. The apps are the ones the render runs (each Python
-container's uvicorn target names its module), their settings classes are every `BaseSettings` subclass
-that exists once those modules are imported, the shared packages' included wherever a class lives, and
-each class's `env_prefix` and `model_fields` are read off the class itself, so a new service is covered
-by existing here rather than by an edit.
-
-CHECKED AGAINST THE UNION OF EVERY CLASS, deliberately. `LANCE_` is the prefix of
-three of the catalog's settings classes; asking whether one particular class binds a name would
-accuse a variable that its own service reads perfectly well. The union under-reports and never
-falsely accuses, which is the right trade for a gate whose whole subject is "binds to NOTHING".
-
-THE PYTHON PLANE IS THE GATE'S SCOPE, as its title says: a container whose process reads no
-`BaseSettings` is checked by nothing here.
+pydantic-settings drops an unknown variable in silence, so one nothing reads looks like configuration and does nothing. A
+name is checked against all the settings classes together, since several share a prefix, so a variable set on the wrong
+service is not seen.
 """
 
 import importlib
@@ -42,27 +19,27 @@ from chart_render import containers, uvicorn_target  # noqa: E402
 from test_invariants import _rendered_docs  # noqa: E402
 
 
-#: Names under a settings prefix that a library in the process reads, so no settings class need. `LANCE_LOG` is pylance's
-#: env_logger filter, read at import (measured on pylance 13.0.0: with it set, a cleanup wrote a
-#: `lance::events::file_audit` delete line per file on stderr, [[LH-232]]).
+#: Names under a settings prefix that a library in the process reads: `LANCE_LOG` is pylance's log filter.
 _READ_BY_A_LIBRARY = frozenset({"LANCE_LOG"})
 
 
 def _app_modules() -> dict[str, bool]:
-    """The module of every uvicorn target the render runs (`catalog.main:app` -> `catalog.main`), and whether it builds
-    its app when imported: a target uvicorn calls with `--factory` builds nothing until called."""
+    """Each module the render runs with uvicorn or `python -m`, and whether importing it builds its app."""
     found: dict[str, bool] = {}
     for _, _, container in containers(tuple(_rendered_docs())):
+        argv = [str(part) for part in [*(container.get("command") or []), *(container.get("args") or [])]]
+        if "-m" in argv:
+            found.setdefault(argv[argv.index("-m") + 1], False)
         if target := uvicorn_target(container):
             found[target.split(":", 1)[0]] = "--factory" not in [*(container.get("command") or []), *(container.get("args") or [])]
     return found
 
 
 def _settings_classes() -> list[type[BaseSettings]]:
-    """Every `BaseSettings` subclass loaded once each module of a rendered app's package is imported: the settings the
-    running apps can read, a shared library's included through the modules that import it. A module that builds its app
-    at import is not imported, and a module that will not import fails the gate rather than hiding the classes it
-    defines."""
+    """Every `BaseSettings` subclass the rendered apps' packages load, a shared library's included.
+
+    A module that builds its app at import is left out.
+    """
     apps = _app_modules()
     for package_name in sorted({module.split(".", 1)[0] for module in apps}):
         package = importlib.import_module(package_name)
@@ -79,11 +56,7 @@ def _settings_classes() -> list[type[BaseSettings]]:
 
 
 def _accepted_names() -> tuple[set[str], set[str]]:
-    """`(the env prefixes the settings classes declare, every env name any of them accepts)`.
-
-    A class with no `env_prefix` (one whose fields carry their full env names as aliases)
-    declares no prefix and contributes its names to the union.
-    """
+    """The env prefixes the settings classes declare, and every env name any of them accepts."""
     prefixes: set[str] = set()
     names: set[str] = set()
     for settings_cls in _settings_classes():
@@ -106,22 +79,11 @@ def _accepted_names() -> tuple[set[str], set[str]]:
 
 
 def _rendered_env() -> list[tuple[str, str]]:
-    """`(deployment, env name)` for every workload the Python plane runs."""
-    out: list[tuple[str, str]] = []
-    for doc in _rendered_docs():
-        if doc.get("kind") not in {"Deployment", "StatefulSet"}:
-            continue
-        name = doc["metadata"]["name"]
-        spec = doc["spec"]["template"]["spec"]
-        for container in spec.get("containers", []) + (spec.get("initContainers") or []):
-            for env in container.get("env") or []:
-                out.append((name, env["name"]))
-    return out
+    """`(workload, env name)` for every variable of every rendered container."""
+    return [(workload, env["name"]) for workload, _, container in containers(tuple(_rendered_docs())) for env in container.get("env") or []]
 
 
 def test_no_rendered_env_binds_to_nothing() -> None:
-    """The gate. A `<PREFIX>_NAME` no settings class with that prefix accepts is read by nothing:
-    `extra="ignore"` drops it in silence, so the pod is healthy and the setting is decoration."""
     prefixes, names = _accepted_names()
     unbound: dict[str, set[str]] = {}
     for deployment, env in _rendered_env():

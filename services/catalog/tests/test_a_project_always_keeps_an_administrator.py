@@ -1,14 +1,7 @@
-"""A project always keeps an administrator: the authorization store arbitrates the revoke door's last-admin guard ([[LH-434]]).
+"""A project always keeps an administrator, since one nobody administers can be governed through none of its own doors.
 
-The members door refuses to revoke the last ``admin`` that reaches a person (409, code 14), since a project nobody
-administers can be governed through none of its own doors. The count is a read, so two revokes of two admins each read two and each
-passed: measured live on helm rev 16, 10 of 10 trials of two admins revoking each other at once left the project with
-no admin. The door now deletes the admin tuple and moves the project's ``admin_revision`` in one OpenFGA Write that the
-store refuses whole once another revoke moved the revision, and the loser reads again and judges the admins it finds.
-
-Every decision is the real model's, on a store of this test's own. The estate admin's ``owner`` tuple on the estate is
-seeded as the catalog's declaration grants it; everything else goes through the doors: root creates ``acme`` and grants
-the rungs, and the ``acme`` fixture says which two admins it leaves.
+Two admins revoking each other at once would each count two. So the door deletes the admin tuple and moves the project's
+`admin_revision` in one OpenFGA Write, which is refused whole once another revoke has moved the revision.
 """
 
 import asyncio
@@ -43,8 +36,11 @@ def _members(catalog: Any, caller: str) -> list[tuple[str, str]]:  # noqa: ANN40
 
 @pytest.fixture
 def acme(request: pytest.FixtureRequest, governed_catalog: Any) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """``acme`` with gina a member and two admins: alice and bob once alice has revoked root (``settled``, the
-    default, an admin revision already written), or root and alice with no revoke yet (``fresh``, no revision)."""
+    """`acme` with gina a member and two admins.
+
+    `settled`, the default: alice and bob, after alice revoked root, so an admin revision is written. `fresh`: root and
+    alice, with no revoke and no revision yet.
+    """
     catalog = governed_catalog
     fresh = getattr(request, "param", "settled") == "fresh"
     catalog.store.write((catalog.person("root"), "admin", "estate:rask"))
@@ -65,7 +61,7 @@ def acme(request: pytest.FixtureRequest, governed_catalog: Any) -> Any:  # noqa:
     indirect=["acme"],
 )
 def test_two_admins_revoking_each_other_at_once_leave_the_project_one_admin(acme: Any, pair: tuple[str, str], monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
-    # Both revokes read the project's tuples before either writes: the overlap the live trials hit.
+    # Both revokes read the project's tuples before either writes.
     read = fga_reads.read_object_tuples
     meeting = asyncio.Barrier(2)
     first_reads: list[str] = []

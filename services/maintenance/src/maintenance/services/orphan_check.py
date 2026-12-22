@@ -1,31 +1,13 @@
-"""One table's orphan check, run for the ``orphans`` task the work queue hands one replica (owner, 2026-11-09/10).
+"""One table's orphan check: find the files no live version references, and delete the ones Lance never will (ADR 0238).
 
-Each table's check is a task of its own (``maintenance.task.orphans.<uuid>``), held on a schedule of its own, and takes
-its table's claim, so it never runs beside the table's pass or another check of it (:func:`maintenance.services
-.queue_worker._claim_key`). What it costs is the table's: the keyed reads a table's pass makes, then one scan of its main dataset
-(:func:`maintenance.services.orphans.scan_dataset`), never an estate-wide listing. The check:
+Lance's cleanup lists `_transactions` and `_deletions` only up to the earliest retained manifest, so a file written above
+it, as a commit that lost its race leaves, stays for good. The check deletes such a file once the store's own clock puts
+it past `MAINTENANCE_UNREFERENCED_GRACE_SECONDS`, unless the table's policy keeps its whole history or any file of the
+scan is undecided.
 
-1. **Applies the table pass's own guards before touching anything** (:func:`maintenance.services.table_pass
-   .run_table_pass`): the location's claim still records the task's uuid, the table is not in the trash, its bucket is
-   one maintenance governs, and a ``__manifest`` row names it. A table gone or in the trash is checked no more; its
-   bytes are the trash's, and nothing in them changes what the purge deletes.
-2. **Scans the table's main dataset** for files no live version references, with an age cut: a file the store cannot
-   place before the scan began reading is no finding.
-3. **Deletes the stranded transaction and deletion files past their grace** ([[LH-642]]): the two kinds
-   ``cleanup_old_versions`` lists only up to the earliest retained manifest, so one written above it, as a commit that
-   lost its race leaves one, is never Lance's to delete. A file is deleted once the store's own clock puts it
-   ``MAINTENANCE_UNREFERENCED_GRACE_SECONDS`` old, under the table's maintain-tier vend, and only when the table's
-   policy cleans its history at all and no file of the scan is undecided.
-4. **Says when it next runs.** F is a day, C ``MAINTENANCE_ORPHAN_CHECK_CEILING_DAYS``, I the interval this check was
-   held at: a stranded or undecided file left -> F; a check that finds nothing, only files Lance reclaims itself, or
-   deletes every stranded file it found -> min(2I, C); an excluded table (a branch, MemWAL, an unsupported flag, files
-   through a base, a history or a file count past the scan's ceilings) or a bucket maintenance does not govern -> C; a
-   table no ``__manifest`` row names -> F; a read that fails raises, so the worker delivers the check again.
-
-Tables with branches, MemWAL, unsupported flags or files through a base stay unchecked (excluded): the scan subtracts
-the main branch's references from a listing, which those layouts break.
-
-Blocking S3/Lance work; the worker runs :func:`run_orphan_check` in the threadpool.
+The next check comes in a day while a stranded or undecided file is left or no manifest row names the table; at the
+ceiling for a table the scan cannot judge or a bucket maintenance does not govern; and otherwise in twice the last
+interval, up to the ceiling.
 """
 
 import logging
@@ -42,10 +24,11 @@ from lakehouse.storage.credential import StoreCredentialUnavailableError
 from lakehouse.storage.errors import StorageError
 from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.stored_objects import DELETE_BATCH, delete_objects, list_under_at
+from lakehouse.table_paths import store_place
 from maintenance.core.config import MaintenanceSettings, MaintenanceStore
 from maintenance.core.metrics import OrphanCheckOutcome, record_orphan_check, record_orphans_removed
 from maintenance.services.credentials import PassVends
-from maintenance.services.naming import PolicyOwners, row_at
+from maintenance.services.naming import row_at
 from maintenance.services.orphans import DatasetOrphanScan, OrphanFile, scan_dataset
 from maintenance.services.plan import PlanContext, resolve_plan
 from maintenance.services.queue_wire import ORPHAN_CHECK_FLOOR_HOURS, Task
@@ -54,32 +37,31 @@ from maintenance.services.table_pass import VEND_STOPS, governs, held_location, 
 
 log = logging.getLogger(__name__)
 
-#: The shortest interval between two checks of a table (owner, 2026-11-09: fixed at a day).
+#: The shortest interval between two checks of a table.
 FLOOR: Final = timedelta(hours=ORPHAN_CHECK_FLOOR_HOURS)
-#: The table directories whose unreferenced files the check deletes, by the kind the scan names a file in each: the
-#: two ``cleanup_old_versions`` lists only up to its earliest retained manifest (:mod:`maintenance.services.orphans`).
+#: The directories the check deletes from, by the scan's name for the kind of file each holds.
 _DELETED_KINDS: Final = frozendict({"transactions": "_transactions", "deletions": "_deletions"})
 
 
 class OrphanCheckIncompleteError(RuntimeError):
-    """A read the check needs failed, so it decided nothing: the worker delivers the check again."""
+    """A read the check needs failed, so it decided nothing and must run again."""
 
 
 class OrphanCheck(BaseModel):
-    """What one table's check found, and when the table is next checked (``None``: no more)."""
+    """What one table's check found, and in how long the table is next checked; `None` is never."""
 
     outcome: OrphanCheckOutcome
     next_check: timedelta | None
-    #: The unreferenced files this check deleted.
+    #: How many unreferenced files this check deleted.
     removed: int = 0
-    #: The unreferenced files past their grace this check could not delete: the catalog withheld the table's vend.
+    #: How many it left past their grace because the catalog gave it no credential for the table.
     withheld: int = 0
-    #: The table as ``__manifest`` names it, for a check that got as far as reading its name.
+    #: The table's name, once the check has read it.
     table: str | None = None
 
 
 def run_orphan_check(task: Task, settings: MaintenanceSettings, *, database: Database, now: datetime | None = None) -> OrphanCheck:
-    """One table's check (the module docstring has the rule), logged as one line and counted.
+    """Check the table `task` names, log the result as one line and count it; blocking.
 
     Raises:
         OrphanCheckIncompleteError: A read the check needs failed; nothing was decided.
@@ -88,7 +70,6 @@ def run_orphan_check(task: Task, settings: MaintenanceSettings, *, database: Dat
     try:
         checked, found = _check(task, settings, database=database, now=now)
     except (OrphanCheckIncompleteError, StoreCredentialUnavailableError) as exc:
-        # A store session that lapsed decides nothing either, at whichever read of the check it is found.
         record_orphan_check(outcome="incomplete", withheld=0)
         log.warning("maintenance_orphan_check", extra={"uuid": task.uuid, "location": task.location, "outcome": "incomplete", "reason": str(exc)})
         if isinstance(exc, OrphanCheckIncompleteError):
@@ -106,7 +87,6 @@ def _check(task: Task, settings: MaintenanceSettings, *, database: Database, now
     try:
         held = row_at(database, task.location)
     except LanceNamespaceError as exc:
-        # The catalog's database not answering decides nothing about the table.
         raise OrphanCheckIncompleteError(f"the table's row could not be read: {exc}") from exc
     if held is None or held.uuid != task.uuid:
         return OrphanCheck(outcome="gone", next_check=None), None
@@ -124,14 +104,12 @@ def _check(task: Task, settings: MaintenanceSettings, *, database: Database, now
     table = readings.table_ids.table_of(location)
     if table is None or table != held.name or readings.owners is None:
         return OrphanCheck(outcome="unnamed", next_check=FLOOR), None
-    checked, found = _decide(task, table=table, location=location, context=readings.context, owners=readings.owners, settings=settings)
+    checked, found = _decide(task, table=table, location=location, context=readings.context, settings=settings)
     return checked.model_copy(update={"table": table}), found
 
 
-def _decide(
-    task: Task, *, table: str, location: str, context: PlanContext, owners: PolicyOwners, settings: MaintenanceSettings
-) -> tuple[OrphanCheck, DatasetOrphanScan]:
-    """Scan the table ``__manifest`` names ``table`` at ``location`` and decide on what the scan found."""
+def _decide(task: Task, *, table: str, location: str, context: PlanContext, settings: MaintenanceSettings) -> tuple[OrphanCheck, DatasetOrphanScan]:
+    """Scan the table at `location`, delete what is due, and say when to check it next."""
     options = settings.storage_options()
     ceiling = timedelta(days=settings.orphan_check_ceiling_days)
     found = _scan(location, settings)
@@ -139,7 +117,7 @@ def _decide(
         return OrphanCheck(outcome="excluded", next_check=ceiling), found
     if not found.checked:
         try:
-            declared_only = not objectfs.is_lance_dataset_root(location, options)
+            declared_only = not objectfs.is_lance_dataset_root(store_place(location), options)
         except OSError as exc:
             raise OrphanCheckIncompleteError(f"whether a dataset lies at the location could not be read: {exc}") from exc
         if declared_only:
@@ -149,24 +127,24 @@ def _decide(
     undecided = [orphan for orphan in found.orphans if orphan.reclaimable_by_lance is None]
     if not stranded and not undecided:
         return OrphanCheck(outcome="reclaimable" if found.orphans else "clean", next_check=_doubled(task, ceiling)), found
-    if undecided or not resolve_plan(location, context=context, owners=owners).cleanup_enabled:
+    if undecided or not resolve_plan(context).cleanup_enabled:
         return OrphanCheck(outcome="stranded", next_check=FLOOR), found
     removed, aged = _delete_aged(location, table=table, stranded=stranded, settings=settings)
-    # A stranded file this check never deletes holds the floor too: a staged manifest is the table's pass's to reclaim
-    # (`expiry`'s staged grace), and a key outside Lance's directories is nobody's, counted as stranded in this check's log line.
+    # Some stranded files are never deleted here: a staged manifest is the table's pass's to reclaim, and nothing deletes
+    # a key outside Lance's directories. They keep the table on the shortest interval.
     if len(removed) < len(stranded):
         return OrphanCheck(outcome="stranded", next_check=FLOOR, removed=len(removed), withheld=aged - len(removed)), found
     return OrphanCheck(outcome="reclaimed", next_check=_doubled(task, ceiling), removed=len(removed)), found
 
 
 def _delete_aged(location: str, *, table: str, stranded: list[OrphanFile], settings: MaintenanceSettings) -> tuple[list[str], int]:
-    """Delete each of ``stranded`` in a directory :data:`_DELETED_KINDS` names that the store's clock puts past
-    ``MAINTENANCE_UNREFERENCED_GRACE_SECONDS``, under the table's maintain-tier vend; return the store paths deleted, and
-    how many were past their grace.
+    """Delete the `stranded` files of the deleted kinds that are past their grace.
 
-    The age is read off a listing of the directory, the store's stamp against the store's clock at the listing (ADR
-    0179), so a pod whose clock runs ahead deletes nothing an operation may still be writing. A vend the catalog does not
-    hand over deletes nothing, and the files wait for the next check.
+    A file's age is the store's stamp against the store's clock, so a pod whose clock runs ahead deletes nothing an
+    operation may still be writing (ADR 0179). Without a credential from the catalog nothing is deleted.
+
+    Returns:
+        The store paths deleted, and how many files were past their grace.
 
     Raises:
         OrphanCheckIncompleteError: The store did not answer the listing or the delete.
@@ -178,7 +156,7 @@ def _delete_aged(location: str, *, table: str, stranded: list[OrphanFile], setti
     aged: list[str] = []
     try:
         for directory in sorted({_DELETED_KINDS[orphan.kind] for orphan in stranded if orphan.kind in _DELETED_KINDS}):
-            listing = list_under_at(f"{location.rstrip('/')}/{directory}", settings.storage_options())
+            listing = list_under_at(f"{store_place(location)}/{directory}", settings.storage_options())
             for listed in listing.objects:
                 relative = f"{directory}/{listed.path.rsplit(f'/{directory}/', 1)[-1]}"
                 if relative in wanted and listed.modified + grace <= listing.at:
@@ -205,7 +183,7 @@ def _delete_aged(location: str, *, table: str, stranded: list[OrphanFile], setti
 def _scan(location: str, settings: MaintenanceStore) -> DatasetOrphanScan:
     options = settings.storage_options()
     try:
-        fs, prefix = fs_and_base(location, options)
+        fs, prefix = fs_and_base(store_place(location), options)
     except OSError as exc:
         raise OrphanCheckIncompleteError(f"object storage could not be opened: {exc}") from exc
     return scan_dataset(fs, location, prefix=prefix, storage_options=options)
@@ -221,8 +199,7 @@ def _hours(interval: timedelta | None) -> int | None:
 
 
 def _by_class(orphans: list[OrphanFile]) -> dict[str, dict[str, int]]:
-    """Counts and bytes of the orphans by class: Lance reclaims them itself, they are stranded above Lance's listing
-    floor, or the floor could not be read."""
+    """Count and bytes by class: Lance will reclaim it, stranded for good, or undecided because Lance's floor was unreadable."""
     classes: dict[str, dict[str, int]] = {}
     for orphan in orphans:
         name = "undecided" if orphan.reclaimable_by_lance is None else ("lance_will_reclaim" if orphan.reclaimable_by_lance else "stranded")
@@ -233,7 +210,6 @@ def _by_class(orphans: list[OrphanFile]) -> dict[str, dict[str, int]]:
 
 
 def _described(task: Task, checked: OrphanCheck, found: DatasetOrphanScan | None) -> dict[str, object]:
-    """The check's one log line: the table, what it found by class, why a table was excluded, and what it decided."""
     return {
         "uuid": task.uuid,
         "table": checked.table,

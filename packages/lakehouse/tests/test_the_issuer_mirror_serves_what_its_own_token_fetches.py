@@ -1,10 +1,7 @@
-"""The issuer mirror serves the cluster issuer's discovery and keys to a verifier that sends no credential ([[XC-077]]).
+"""The mirror serves the cluster issuer's discovery document and keys to OpenFGA, which sends no credential.
 
-OpenFGA fetches `<issuer>/.well-known/openid-configuration` and then its `jwks_uri` with no bearer, and the k3s
-issuer answers both 401 without one. RUN: the real app (`with TestClient`, so its lifespan builds the upstream
-client) in front of a stub issuer that, like the API server, answers 401 unless the request carries the token
-the mirror's file holds at that moment, and advertises a `jwks_uri` on another host, as k3s advertises its node
-IP. A verifier must be pointed back at the mirror for the keys, and the file is rotated between the two GETs.
+The cluster's issuer answers 401 without one and names a key address on another host, as k3s names its node's IP. The stub
+issuer here does the same.
 """
 
 import json
@@ -105,8 +102,7 @@ def test_a_verifier_with_no_credential_reads_the_discovery_and_keys_through_the_
 
 
 def test_the_mirror_is_ready_while_the_issuer_answers_it_and_never_once_it_drains(issuer: _Issuer, tmp_path: Path) -> None:
-    """`/readyz` is what the chart probes: ready while the issuer serves the mirror its discovery document, out of
-    rotation while it does not, naming nothing of the issuer's address or answer, and shutting down once it drains."""
+    """`/readyz` is what the kubelet asks. It names neither the issuer's address nor its answer."""
     app = create_app(IssuerMirrorSettings(issuer=issuer.url, public_url="http://rask-issuer-mirror:8080", token_file=str(issuer.token)))
     refused = tmp_path / "refused"
     refused.write_text("a token the issuer does not admit\n")
@@ -126,11 +122,10 @@ def test_the_mirror_is_ready_while_the_issuer_answers_it_and_never_once_it_drain
 
 
 def test_a_probe_answers_while_the_issuer_is_slow_to(issuer: _Issuer) -> None:
-    """The kubelet allows the probe a second, and the issuer may take the mirror's whole timeout: the probe answers the
-    verdict the watch last kept, and fetches nothing itself, so it has answered before the stalled issuer answers anything.
+    """The kubelet waits one second for a probe, so it is answered from what the mirror last learned of the issuer.
 
-    Judged by order, not by a clock: a worker of the offline suite was measured frozen for 1.78 s around this probe on
-    CI (2026-12-08, run of 42ed6b1e8), with the watch's own fetch answered at once and handled after the freeze."""
+    The test compares the order of the answers and no times, because a loaded host can stall for longer than that second.
+    """
     app = create_app(IssuerMirrorSettings(issuer=issuer.url, public_url="http://rask-issuer-mirror:8080", token_file=str(issuer.token)))
 
     with TestClient(app) as probe:
@@ -151,8 +146,7 @@ def test_a_probe_answers_while_the_issuer_is_slow_to(issuer: _Issuer) -> None:
     ],
 )
 def test_an_issuer_answer_that_is_not_its_document_is_the_specs_outage(issuer: _Issuer, path: str, answer: bytes, door: str) -> None:
-    """A 200 whose body is not the document (a proxy's page, a document that names no key set) is the issuer not answering:
-    the spec's 503, code 17, at the door and at the probe."""
+    """The issuer answers 200, and the body is a proxy's page or a document that names no key set."""
     settings = IssuerMirrorSettings(issuer=issuer.url, public_url="http://rask-issuer-mirror:8080", token_file=str(issuer.token))
     issuer.answers[path] = (200, answer)
 
@@ -167,8 +161,7 @@ def test_an_issuer_answer_that_is_not_its_document_is_the_specs_outage(issuer: _
 def test_an_issuer_that_refuses_the_mirror_is_the_specs_outage_and_its_address_stays_in_the_log(
     issuer: _Issuer, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The mirror answers callers with no credential, so the issuer's address and answer go to the operator's log and
-    the caller reads the spec's 503, code 17."""
+    """Anybody may call the mirror, so it tells the issuer's address to the operator's log alone."""
     url = issuer.url
     refused = tmp_path / "refused"
     refused.write_text("a token the issuer does not admit\n")
@@ -203,8 +196,7 @@ def unconfigured_logging(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def test_a_mirror_whose_own_token_cannot_be_read_says_so_and_names_no_file(
     issuer: _Issuer, tmp_path: Path, capsys: pytest.CaptureFixture[str], unconfigured_logging: None
 ) -> None:
-    """The door answers a caller with no credential, so what it says of the pod's own files stays in the log, which the
-    mirror writes to stdout in the format every lakehouse process writes."""
+    """Anybody may call the mirror, so the path of its token file goes to the log alone."""
     settings = IssuerMirrorSettings(issuer=issuer.url, public_url="http://rask-issuer-mirror:8080", token_file=str(tmp_path / "absent"))
 
     with TestClient(create_app(settings)) as verifier:

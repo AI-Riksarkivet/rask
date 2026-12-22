@@ -1,10 +1,10 @@
 """A bearer the verifier cannot use is answered 401 or 503 at the governed door, and never 500.
 
 `OIDCVerifier.verify` has exactly two refusal types, and the door every governed service authenticates at
-(`lakehouse.governed.door_caller.caller_of`) is built around them: `UnauthenticatedError` when the PRESENTED TOKEN is
-at fault (401, audited `invalid_token`), and `ProviderUnavailableError` when the IdP, or this deployment's view of it,
+(`lakehouse.governed.door_caller.caller_of`) is built around them: `RefusedTokenError` when the PRESENTED TOKEN is
+at fault (401, audited as its `TokenFault`), and `ProviderUnavailableError` when the IdP, or this deployment's view of it,
 is at fault (503, audited `verifier_unavailable`, the fault itself in the service's log and not in the answer). Any
-third type reaches the door's `except Exception` branch and is recorded as `invalid_token` against the caller, so each
+third type reaches the door's `except Exception` branch and is answered 500, so each
 503 case below also pins that its raise site uses the subclass the door catches.
 
 On PyJWT 2.15.1 / httpx 0.28.1, these paths reach the door as a type outside PyJWT's own taxonomy unless `oidc.py`
@@ -38,9 +38,10 @@ import threading
 import time
 from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from enum import StrEnum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Annotated, Final
 
 import jwt
@@ -109,6 +110,12 @@ class _Fault(StrEnum):
     BODY_CUT_SHORT = "body-cut-short"
     #: A pod killed mid-response: the reader's connection is reset while it reads the body.
     RESET_MID_BODY = "reset-mid-body"
+    #: Accepts the request and says nothing.
+    STALLED = "stalled"
+    #: Sends its body a byte at a time, so no single network wait is long.
+    DRIPPED = "dripped"
+    #: Sends the whole key set, at twice the size a document may have.
+    OVERSIZED = "oversized"
 
 
 class _IdP(BaseModel):
@@ -189,11 +196,23 @@ def idp(rsa_key: rsa.RSAPrivateKey) -> Iterator[_IdP]:
                 if fault is _Fault.RESET_MID_BODY:
                     resets.add(self.connection)
                 return
+            if fault is _Fault.DRIPPED and body is not None:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                with suppress(OSError):  # the reader hung up
+                    for byte in body:
+                        self.wfile.write(bytes([byte]))
+                        time.sleep(0.05)
+                return
+            if fault is _Fault.OVERSIZED and body is not None:
+                body += b" " * (2 * 1024 * 1024)
             self.send_response(404 if body is None else 200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body or b"")))
             self.end_headers()
-            self.wfile.write(body or b"")
+            with suppress(OSError):  # a reader that stopped at its size cap hung up
+                self.wfile.write(body or b"")
 
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002 — stdlib's own parameter name
             return
@@ -223,9 +242,9 @@ def idp(rsa_key: rsa.RSAPrivateKey) -> Iterator[_IdP]:
         server.server_close()
 
 
-def _token(idp: _IdP, key: rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey, algorithm: str, *, kid: str | None = KID) -> str:
+def _token(idp: _IdP, key: rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey, algorithm: str, *, kid: str | None = KID, **stated: object) -> str:
     now = int(time.time())
-    claims = {"iss": idp.issuer, "sub": "gina", "aud": AUDIENCE, "iat": now, "exp": now + 300}
+    claims = {"iss": idp.issuer, "sub": "gina", "aud": AUDIENCE, "iat": now, "exp": now + 300, **stated}
     return jwt.encode(claims, key, algorithm=algorithm, headers={} if kid is None else {"kid": kid})
 
 
@@ -237,12 +256,14 @@ class _Clock:
         return self.now
 
 
-def _client(idp: _IdP, *, clock: Callable[[], float] = time.monotonic) -> TestClient:
+def _client(idp: _IdP, *, clock: Callable[[], float] = time.monotonic, fetch_token_file: Path | None = None) -> TestClient:
     """A governed app wired as every governed service wires one: the problem handlers, one verifier."""
     app = FastAPI()
     install_problem_handlers(app, logging.getLogger(__name__))
+    bearer = None if fetch_token_file is None else str(fetch_token_file)
     app.state.oidc = IdpVerifier(
-        OIDCVerifier(idp.issuer, AUDIENCE, cache_ttl=300, allow_insecure=True, clock=clock), [OidcProvider(issuer=idp.issuer, idp_id="corp")]
+        OIDCVerifier(idp.issuer, AUDIENCE, cache_ttl=300, allow_insecure=True, clock=clock, fetch_token_file=bearer),
+        [OidcProvider(issuer=idp.issuer, idp_id="corp")],
     )
 
     @app.get("/gated")
@@ -538,29 +559,35 @@ def test_a_request_whose_wait_for_a_refetch_runs_out_is_told_the_idp_is_away(
 # ── the caller's fault ──────────────────────────────────────────────────────────────────────────────
 
 
-def test_a_token_signed_by_another_key_is_the_callers(idp: _IdP, stranger_key: rsa.RSAPrivateKey, audit_trail: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize(
+    ("refused", "reason"),
+    [
+        pytest.param(lambda idp, key, stranger: _token(idp, stranger, "RS256"), "bad_signature", id="signed-by-another-key"),
+        # Both the `alg` and the `kid` are the caller's to write, and RFC 8725 §3.1 uses each key with exactly one algorithm.
+        pytest.param(lambda idp, key, stranger: _token(idp, ec.generate_private_key(ec.SECP256R1()), "ES256"), "bad_signature", id="another-key-family"),
+        pytest.param(lambda idp, key, stranger: _token(idp, key, "RS256", kid=None), "unknown_key", id="names-no-key"),
+        pytest.param(lambda idp, key, stranger: _token(idp, key, "RS256", kid="unpublished"), "unknown_key", id="names-an-unpublished-key"),
+        pytest.param(lambda idp, key, stranger: _token(idp, key, "RS256", exp=1), "expired", id="expired"),
+        pytest.param(lambda idp, key, stranger: _token(idp, key, "RS256", nbf=int(time.time()) + 3600), "not_yet_valid", id="not-yet-valid"),
+        pytest.param(lambda idp, key, stranger: _token(idp, key, "RS256", aud="another-door"), "wrong_audience", id="for-another-audience"),
+        pytest.param(lambda idp, key, stranger: _token(idp, key, "RS256", iss="https://elsewhere.example.test"), "unknown_issuer", id="from-another-issuer"),
+        pytest.param(lambda idp, key, stranger: "no.token", "malformed", id="does-not-decode"),
+    ],
+)
+def test_a_refused_token_is_answered_alike_and_its_record_says_why(
+    refused: Callable[[_IdP, rsa.RSAPrivateKey, rsa.RSAPrivateKey], str],
+    reason: str,
+    idp: _IdP,
+    rsa_key: rsa.RSAPrivateKey,
+    stranger_key: rsa.RSAPrivateKey,
+    audit_trail: pytest.LogCaptureFixture,
+) -> None:
     """Refused as RFC 6750 § 3 asks of a protected resource: 401 with the scheme the caller must present."""
-    response = _client(idp).get("/gated", headers={"Authorization": f"Bearer {_token(idp, stranger_key, 'RS256')}"})
+    response = _client(idp).get("/gated", headers={"Authorization": f"Bearer {refused(idp, rsa_key, stranger_key)}"})
 
     assert (response.status_code, response.headers.get("www-authenticate")) == (401, "Bearer"), response.text
-    assert _audited_reasons(audit_trail) == ["invalid_token"]
-
-
-def test_a_token_that_names_no_kid_is_the_callers(idp: _IdP, rsa_key: rsa.RSAPrivateKey, audit_trail: pytest.LogCaptureFixture) -> None:
-    """The key set is fine; the token names no key at all."""
-    status, body = _call(idp, _token(idp, rsa_key, "RS256", kid=None))
-
-    assert status == 401, body
-    assert _audited_reasons(audit_trail) == ["invalid_token"]
-
-
-def test_a_token_whose_alg_names_another_key_family_is_the_callers(idp: _IdP, audit_trail: pytest.LogCaptureFixture) -> None:
-    """ES256 in the header, the RSA key's `kid` beside it. Both values are the caller's to write, and RFC 8725 §3.1
-    requires each key to be used with exactly one algorithm — so this is a refused token, not a fault."""
-    status, body = _call(idp, _token(idp, ec.generate_private_key(ec.SECP256R1()), "ES256"))
-
-    assert status == 401, body
-    assert _audited_reasons(audit_trail) == ["invalid_token"]
+    assert response.json()["title"] == "UnauthenticatedError"
+    assert _audited_reasons(audit_trail) == [reason]
 
 
 # ── the IdP's fault, which is ours ──────────────────────────────────────────────────────────────────
@@ -607,6 +634,26 @@ def test_a_discovery_document_that_is_not_json_is_ours(idp: _IdP, rsa_key: rsa.R
     assert _audited_reasons(audit_trail) == ["verifier_unavailable"]
 
 
+@pytest.mark.parametrize("unreadable_at", [DISCOVERY_PATH, JWKS_PATH])
+def test_a_fetch_credential_that_is_no_text_is_ours(
+    unreadable_at: str, idp: _IdP, rsa_key: rsa.RSAPrivateKey, audit_trail: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """The bearer a fetch presents is a file this deployment mounts, read again for each fetch."""
+    credential = tmp_path / "token"
+    credential.write_bytes(b"\xff" if unreadable_at == DISCOVERY_PATH else b"bearer")
+    idp.holds[DISCOVERY_PATH] = answer_discovery = threading.Event()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        answered = pool.submit(_call, idp, _token(idp, rsa_key, "RS256"), client=_client(idp, fetch_token_file=credential))
+        if unreadable_at == JWKS_PATH:
+            assert idp.holding.wait(HOLD_CEILING_SECONDS), "discovery was never asked for"
+            credential.write_bytes(b"\xff")
+            answer_discovery.set()
+        status, body = answered.result()
+
+    assert (status, _audited_reasons(audit_trail)) == (503, ["verifier_unavailable"]), body
+
+
 def test_a_key_set_url_that_redirects_is_ours_and_the_redirect_is_not_followed(
     idp: _IdP, rsa_key: rsa.RSAPrivateKey, audit_trail: pytest.LogCaptureFixture
 ) -> None:
@@ -638,12 +685,16 @@ def test_a_key_set_the_idp_drops_mid_answer_is_ours(fault: _Fault, idp: _IdP, rs
     assert _audited_reasons(audit_trail) == ["verifier_unavailable"]
 
 
-def test_a_key_set_the_idp_stalls_on_past_the_fetch_budget_is_ours(
-    idp: _IdP, rsa_key: rsa.RSAPrivateKey, audit_trail: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("fault", [_Fault.STALLED, _Fault.DRIPPED, _Fault.OVERSIZED])
+def test_a_key_set_past_the_fetch_budget_is_ours(
+    fault: _Fault, idp: _IdP, rsa_key: rsa.RSAPrivateKey, audit_trail: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A hung IdP holds the request's worker for the deployment's own fetch budget, then is the provider's 503."""
-    monkeypatch.setattr(oidc, "HTTP_FETCH_TIMEOUT_SECONDS", 0.3)
-    idp.holds[JWKS_PATH] = threading.Event()
+    """An IdP holds the request's worker for the deployment's own fetch budget at most, in time and in bytes, then is the
+    provider's 503."""
+    monkeypatch.setattr(oidc, "HTTP_FETCH_TIMEOUT_SECONDS", 0.3 if fault is not _Fault.OVERSIZED else HOLD_CEILING_SECONDS)
+    idp.faults[JWKS_PATH] = fault
+    if fault is _Fault.STALLED:
+        idp.holds[JWKS_PATH] = threading.Event()
 
     started = time.monotonic()
     status, body = _call(idp, _token(idp, rsa_key, "RS256"))

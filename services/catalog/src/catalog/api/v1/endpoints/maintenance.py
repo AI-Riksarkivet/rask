@@ -1,20 +1,7 @@
-"""The per-table maintenance doors: #75 on-demand garbage collection, and the tables maintenance has found due.
+"""The maintenance endpoints: reclaim a table's old versions, disarm its automatic cleanup, and list the tables due.
 
-``maintenance/preview`` and ``maintenance/run`` are owner-gated by the router (``can_drop`` in ``authz.rungs``: reclaiming
-version history is the drop rung, like the retention policy that schedules it). The preview never mutates; the run
-reclaims old versions with maintenance's tag exemption. Both honour ``branch``: a branch keeps its own ``_versions``,
-``_transactions`` and ``data`` under ``tree/{branch}/`` (``lance_docs/lance/format/table/branch_tag.md``), so a reclaim through a branch
-handle deletes only the branch's own files (measured on pylance 11.0.0: the parent's ``data/`` stayed byte-identical
-and still time-travelled), and an answer about one ref is never reported as another's.
-
-``GET /management/v1/maintenance/due`` lists the tables a compaction or an index optimize is due on, as the
-maintenance's passes wrote them (ADR 0162), to the callers that may maintain each. A bring-your-own job pulls it, runs
-each table's jobs in their order on its own compute, and commits through ``version/create``, which judges the result
-(``docs/MAINTENANCE-JOBS.md``).
-
-``maintenance/disarm`` makes the one commit maintenance's passes need, under the catalog's own credential, since its vend
-puts nothing of a table ([[LH-575]], :mod:`catalog.services.maintenance_commits`). It sits at the maintainer rung
-(``can_maintain``), which the maintenance identity holds and every owner keeps.
+A branch keeps its own files under `tree/{branch}/` (`lance_docs/lance/format/table/branch_tag.md`), so reclaiming
+through a branch deletes none of the parent's.
 """
 
 import logging
@@ -27,7 +14,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from catalog.api.authz import decisions, visible_pages
 from catalog.api.authz.context import AuthzContextDep
-from catalog.api.dependencies import DatabaseDep, DoorTableDep, StorageOptionsDep
+from catalog.api.dependencies import DatabaseDep, DoorTableDep, SettingsDep, StorageOptionsDep
 from catalog.schemas import DueTable, GcPreview, GcRequest, GcRunResult, MaintenanceDueResponse
 from catalog.services import maintenance, maintenance_commits, table_claims
 from lakehouse.governed import fga_ids
@@ -36,12 +23,11 @@ from lakehouse.maintenance_doors import CleanupDisarmed
 from lakehouse.records import maintenance_due
 from lakehouse.records.history_holds import HistoryWork
 from lakehouse.storage import stored_objects
+from lakehouse.table_paths import store_place
 
 
 log = logging.getLogger(__name__)
 
-#: rask's own operations, not Lance namespace ones, so they mount under `/management/v1` ([[LH-021]]) and inherit the
-#: three rungs of `api/v1/router.py`.
 table_router = APIRouter(prefix="/management/v1/table", tags=["maintenance"])
 due_router = APIRouter(prefix="/management/v1/maintenance", tags=["maintenance"])
 
@@ -49,62 +35,56 @@ due_router = APIRouter(prefix="/management/v1/maintenance", tags=["maintenance"]
 @table_router.post("/{id}/maintenance/preview")
 async def preview_maintenance(
     *,
-    id: str,
+    id: str,  # noqa: ARG001
     body: GcRequest,
     table: DoorTableDep,
     so: StorageOptionsDep,
-    branch: Annotated[str | None, Query(description="The ref to preview. Omit for main; this door reads the ref it is given.")] = None,
+    settings: SettingsDep,
+    branch: Annotated[str | None, Query(description="The branch to preview; omit for main.")] = None,
 ) -> GcPreview:
-    """Dry-run the old-version cleanup — the versions GC would reclaim + the tags protecting others. Owner-
-    gated (``can_drop``); never mutates.
+    """The old versions `maintenance/run` would delete with the same body, and the tags that protect others.
 
-    ``branch`` IS HONOURED, as on every door here (see the module header), and this is the one that
-    needs no containment argument: it mutates nothing —
-    ``preview_gc`` reads ``ds.version``, ``ds.versions()`` and the tag and child-branch pins and returns.
-
-    Previewing MAIN and labelling it the branch's answer is the failure this replaces, not a lesser
-    version of it: the caller acts on the version list, so
-    ``test_the_gc_preview_names_exactly_what_the_run_deletes.py`` compares the ANSWER, per ref, with
-    what ``/run`` deletes on that ref rather than asserting which ref the door opened."""
+    Requires `can_drop`. Changes nothing.
+    """
     ds = await run_in_threadpool(partial(table.open, so, branch=branch))
-    result = await run_in_threadpool(
+    return await run_in_threadpool(
         maintenance.preview_gc,
         ds,
         branch=branch,
         retention_days=body.retention_days,
         retain_versions=body.retain_versions,
+        readable_for=settings.vended_credential_lifetime,
     )
-    return result
 
 
 @table_router.post("/{id}/maintenance/run")
 async def run_maintenance(
     *,
-    id: str,
+    id: str,  # noqa: ARG001
     body: GcRequest,
     table: DoorTableDep,
     so: StorageOptionsDep,
-    branch: Annotated[
-        str | None, Query(description="The ref to reclaim. Omit for main; a reclaim through a branch handle is scoped to that branch's own files.")
-    ] = None,
+    settings: SettingsDep,
+    branch: Annotated[str | None, Query(description="The branch whose own versions are deleted; omit for main.")] = None,
 ) -> GcRunResult:
-    """Reclaim old versions on demand (DESTRUCTIVE; tag-pinned versions are exempt). Owner-gated
-    (``can_drop``) — the same bar as scheduling it via the retention policy.
+    """Delete the table's old versions and the files only they use. This cannot be undone.
 
-    ``branch`` IS HONOURED, and the containment is the LAYOUT's rather than this door's — see the
-    module header for the measurement.
-
-    Reclaiming MAIN's history and reporting it as the branch's is the failure this replaces, and it is
-    irreversible, so ``test_the_gc_run_reclaims_the_ref_the_request_names`` asserts what SURVIVED — the
-    parent's data files, counted before and after — rather than which ref the door opened."""
+    Requires `can_drop`. A tagged version is kept, and so is one that a credential the catalog issued may still be
+    reading. Refused with 409 (code 14) while a tag or branch of the table is being written.
+    """
     ds = await run_in_threadpool(partial(table.open, so, branch=branch))
 
     def _reclaim() -> GcRunResult:
-        # [[LH-308]] Held while Lance deletes: it reads the refs once, so a tag or branch written meanwhile could pin a
-        # version this deletes. A ref write holding it answers this request 409.
-        # [[LH-232]] Each transaction file the cleanup removes is recorded; Lance records the rest itself.
-        with table.history_held(HistoryWork.RECLAIM), stored_objects.recording_removed_transactions(branch_layout.ref_root(ds.uri, branch), so):
-            return maintenance.run_gc(ds, retention_days=body.retention_days, retain_versions=body.retain_versions, branch=branch)
+        # Lance reads the tags and branches once, so one written during the delete could pin a version it deletes.
+        # Lance's audit records every file it removes except the transaction files, which are recorded here.
+        with table.history_held(HistoryWork.RECLAIM), stored_objects.recording_removed_transactions(store_place(branch_layout.ref_root(ds.uri, branch)), so):
+            return maintenance.run_gc(
+                ds,
+                retention_days=body.retention_days,
+                retain_versions=body.retain_versions,
+                readable_for=settings.vended_credential_lifetime,
+                branch=branch,
+            )
 
     return await run_in_threadpool(_reclaim)
 
@@ -112,16 +92,16 @@ async def run_maintenance(
 @table_router.post("/{id}/maintenance/disarm")
 async def disarm_commit_path_cleanup(
     *,
-    id: str,
+    id: str,  # noqa: ARG001
     table: DoorTableDep,
     so: StorageOptionsDep,
-    branch: Annotated[str | None, Query(description="The ref to disarm. Omit for main.")] = None,
+    branch: Annotated[str | None, Query(description="The branch to disarm; omit for main.")] = None,
 ) -> CleanupDisarmed:
-    """Remove every ``lance.auto_cleanup.*`` key from the ref, so no commit on it deletes versions inside itself ([[LH-245]]).
+    """Remove every `lance.auto_cleanup.*` key from the branch's config, and answer the keys removed.
 
-    Lance runs version cleanup inside a commit whose manifest carries those keys, past every hold and with nothing
-    recording it; every door disarms its ref before it commits, and this is the backstop maintenance asks for a table no
-    door commits on. A config-only commit, made only when a key is set; the answer names the keys it removed."""
+    Requires `can_maintain`. While such a key is set, Lance deletes old versions inside an ordinary commit, whatever
+    should have kept them. A new version is committed only when a key was set.
+    """
     version, disarmed = await run_in_threadpool(partial(maintenance_commits.disarm, table, so, branch=branch))
     return CleanupDisarmed(version=version, disarmed=disarmed)
 
@@ -134,15 +114,21 @@ async def list_due_maintenance(
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
     page_token: Annotated[str | None, Query(description="Continue after this record (the previous page's `page_token`).")] = None,
 ) -> MaintenanceDueResponse:
-    """The tables a compaction or an index optimize is due on, listed to a caller holding ``can_maintain`` on each: what
-    made each due and the policy record that governed it. A record names its table as the table is named now, which a
-    rename since its pass changed; one whose table is in the trash is listed to nobody.
+    """The tables due a compaction or an index update, a page at a time, with what made each due and the policy it follows.
 
-    Paged in the order of the tables' uuids, each record a row of ``rask.maintenance_due``: the door lists the uuids and
-    reads, names and judges records only as its page fills (:func:`visible_pages.judged_page`, [[LH-562]]): a batch costs
-    one read of its records and one of its tables' rows, however long the list."""
+    The catalog runs neither job. Run each table's jobs in the order given on your own compute, and commit them through
+    `POST /v1/table/{id}/version/create`.
+
+    A table is listed when the caller holds `can_maintain` on it, under its current name. One in the trash is not listed.
+    A page may be short, or empty, while more tables follow: read on while the answer has a `page_token`.
+    """
+    authz = decisions.authorization(context)
+    maintained = await visible_pages.seen_by(authz, context, "table", relation="can_maintain")
     async with database.reading() as session:
         uuids = await maintenance_due.due_tables(session)
+    if maintained is not None:
+        among = set(maintained)
+        uuids = [table_uuid for table_uuid in uuids if fga_ids.table_object(table_uuid) in among]
     shown: dict[str, DueTable] = {}
 
     async def judged_on(batch: Sequence[str]) -> list[str | None]:
@@ -154,22 +140,21 @@ async def list_due_maintenance(
         for record, table in zip(held, tables, strict=True):
             if table is not None:
                 shown[record.uuid] = _due_view(record, table=table)
-        # Judged on the uuid each record keeps ([[LH-524]]), the object the table's grants are held by.
         return [fga_ids.table_object(table_uuid) if table_uuid in shown else None for table_uuid in batch]
 
-    page, next_token = await visible_pages.judged_page(
-        decisions.authorization(context),
+    page, next_token = await visible_pages.judged_rows(
+        authz,
         relation="can_maintain",
-        candidates=[(table_uuid, table_uuid) for table_uuid in uuids],
+        fetch=visible_pages.in_hand([(table_uuid, table_uuid) for table_uuid in uuids]),
         objects_of=judged_on,
-        page_token=page_token,
+        after=page_token or None,
         limit=limit,
     )
     return MaintenanceDueResponse(tables=[shown[table_uuid] for table_uuid in page], page_token=next_token)
 
 
 def _due_view(record: maintenance_due.DueRecord, *, table: str) -> DueTable:
-    """A record as the door shows it, naming its table ``table``."""
+    """The answer for a record, under the table's current name."""
     return DueTable(
         table=table,
         uuid=record.uuid,

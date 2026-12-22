@@ -1,10 +1,7 @@
-"""The committed-file identity reads keep every store connection they open, so a sweep reconnects for none of them.
+"""The store is asked about sixteen objects at once, and every connection is kept for the next sixteen.
 
-`lakehouse.storage.stored_objects.identities` asks the store about sixteen objects at once through one client, and a client
-returns each connection to its pool when its request ends; a connection the pool has no room for is closed, and the
-next batch connects again. Measured on the dev estate 2026-11-08 (helm revision 24): urllib3 logged `Connection pool is
-full, discarding connection: rask-rustfs. Connection pool size: 10` on every sweep tick. The store here answers each
-HEAD after a pause, so all sixteen requests are in flight together, as they are against a store across the network.
+A client's pool closes a connection it has no room for, and logs it. The store here answers after a pause, so that all
+sixteen requests are open together.
 """
 
 import logging

@@ -1,28 +1,14 @@
-"""An erasure obligation: a subject's erasure the catalog accepted for one table and holds open until it has verified it.
+"""Erasure obligations: a subject's erasure the catalog accepted for one table, open until a verification finds it done.
 
-[[LH-493]], ADR 0163. The erasure door records the obligation and answers. A bring-your-own job holding `writer` and
-`maintainer` rewrites on its own compute, each commit judged at `version/create`. The verification door judges what the
-job left (`erasure.verify`) and releases the obligation only when every head is clean and nothing but a scheduled pin
-release keeps a residual. The catalog never does the job's work and never retries it: a missed deadline is visible on
-the obligation, and nothing acts on it.
+The catalog does not erase anything itself, and nothing acts on a missed deadline (ADR 0163). The row is the record of the
+request, so nothing deletes it, even when the table ends.
 
-**ONE ROW PER OBLIGATION** (``rask.erasure_obligations``, ADR 0230 §1), kept past its table's end as the record of a
-request: nothing deletes it. A verification settles it under a row lock (:func:`settle`), so two verifications of one
-obligation cannot lose each other's write, and a released obligation never goes back to open. The release it schedules
-is written in the same transaction (:mod:`catalog.services.erasure_release`).
+The predicate names the subject and is never stored. The row holds its SHA-256, so that a verification cannot pass with a
+weaker predicate that matches nothing. A short identifier can be guessed from its digest, so the digest is wiped when the
+obligation is released.
 
-**AN OBLIGATION ON A DERIVED TABLE NAMES THE ONE IT FOLLOWS** ([[LH-332]], ADR 0178). A verification holds its obligation
-open until every table the catalog's provenance records as derived from its table holds an obligation following it, open or
-released, directly or through a chain (:func:`followed_tables`, a walk down the ``follows`` key). The link is the
-obligation's own ``follows``, never an obligation recorded on the derived table later, because one recorded there for
-another subject would release this one with its subject forgotten in that table.
-
-**THE PREDICATE IS NEVER STORED, ONLY ITS DIGEST, AND THE DIGEST GOES AT RELEASE.** The predicate names the subject
-([[LH-281]]). The row keeps the SHA-256 of its exact text so that a verification is held to the predicate the
-requester asked to erase: a job presenting a weaker one, say one nothing matches, would otherwise verify clean and
-release the obligation while the subject stays. A digest of a short identifier can be confirmed by guessing, so it binds
-rather than hides; while the obligation is open the table itself still holds what it would confirm, and the digest is
-wiped when the obligation is released.
+An obligation on a derived table names the one it follows (ADR 0178). Without that link, an obligation recorded there for
+another subject would count for this one.
 """
 
 import hashlib
@@ -44,52 +30,53 @@ from catalog.services.erasure import OPEN_OUTCOMES, ErasureReport, PinRelease, S
 from lakehouse.governed import fga_ids
 
 
-#: An obligation id as the door mints it (`uuid4().hex`): one spelling for each obligation's key.
+#: An obligation's id, the hex form of a uuid without hyphens.
 _OBLIGATION_ID: Final = re.compile(r"[0-9a-f]{32}")
 
 type ObligationState = Literal["open", "released"]
 
 
 class ErasureObligationView(BaseModel):
-    """An erasure obligation as the doors show it: its predicate's digest and its storage location stay on the record."""
+    """An erasure obligation as a reader sees it. It leaves out the predicate's digest and the table's location."""
 
-    obligation_id: str = Field(description="The obligation's id, which the verification door names.")
-    table: str = Field(description="The table's name now, or the name the obligation kept when the table is gone.")
-    table_uuid: str = Field(description="The uuid of the table the erasure was asked of (ADR 0173 §11): a rename keeps it.")
+    obligation_id: str = Field(description="The obligation's id. Name it to verify the erasure.")
+    table: str = Field(description="The table's current name.")
+    table_uuid: str = Field(description="The uuid of the table to erase from. It stays the same when the table is renamed.")
     refs: dict[str, int] = Field(
         description=(
-            "`main` and every branch the table listed when the obligation was recorded, each with its head version then: an index "
-            "segment committed after it is never taken as proof, so the job drops its indexes and rebuilds them after the release."
+            "`main` and every branch the table had when the obligation was recorded, each with its version at that time. An index "
+            "built after that version is not accepted as proof: drop the table's indexes, and rebuild them after the release."
         )
     )
-    retain_days: int = Field(description="The version history the requester keeps, in days: each verification reclaims everything older.")
+    retain_days: int = Field(
+        description=("How many days of version history to keep. A verification deletes older versions, except those a tag or a branch keeps.")
+    )
     requested_by: str | None = Field(
-        description="Who asked for the erasure: the OpenFGA user their token proved, as every grant naming them holds it (`user:` and the "
-        "principal key, percent-encoded)."
+        description="Who asked for the erasure, as `user:` and the percent-encoded principal key, the form their grants name them in."
     )
     requested_at: datetime = Field(description="When the obligation was recorded.")
-    deadline: datetime = Field(description="When the erasure is due. Nothing extends it, and nothing acts on it when it passes.")
+    deadline: datetime = Field(description="When the erasure is due. It cannot be extended, and nothing happens when it passes.")
     follows: str | None = Field(
         description=(
-            "The erasure obligation, on a table this one was derived from, that this one follows: that obligation stays open until "
-            "every table derived from its table holds one following it, directly or through a chain."
+            "The obligation this one follows, on a table that this table was derived from. That obligation stays open until every "
+            "table derived from its table has an obligation that follows it, directly or through others."
         )
     )
     overdue: bool = Field(description="True while the obligation is open past its deadline.")
-    state: ObligationState = Field(description="`open` until a verification settles it, then `released`.")
-    verified_at: datetime | None = Field(description="When the last verification ran; null before the first.")
+    state: ObligationState = Field(description="`open` until a verification finds the erasure done, then `released`.")
+    verified_at: datetime | None = Field(description="When the last verification ran. Null before the first.")
     open_surfaces: list[SurfaceResult] = Field(
         description=(
-            "Every surface the last verification left open: what the job still owes, a step that did not go through, bytes nothing rewrites, "
-            "a derived table no obligation follows this one on. Derived tables the reader may not see are counted, never named."
+            "What the last verification left open: work still to do, a step that failed, data that no rewrite reaches, or a derived "
+            "table without an obligation that follows this one. Derived tables you may not see are counted and not named."
         )
     )
-    released_at: datetime | None = Field(description="When a verification released it; null while open.")
-    release: PinRelease | None = Field(description="The release of the refs that pinned a residual, scheduled when the obligation was released.")
+    released_at: datetime | None = Field(description="When a verification released the obligation. Null while it is open.")
+    release: PinRelease | None = Field(description="The scheduled release of the branches and tags that still keep erased data readable.")
     late_derived: list[str] = Field(
         description=(
-            "The uuid of each table found derived from this table after the release, whose write was declared before it: whoever may erase "
-            "it records an obligation of its own, naming `follows`. Tables the reader may not see are left out."
+            "The uuid of each derived table that was found after the release and whose write was declared before it. Each needs an "
+            "obligation of its own that names this one in `follows`. Tables you may not see are left out."
         )
     )
 
@@ -100,38 +87,39 @@ class ErasureObligation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     obligation_id: str
-    #: The table's name when the erasure was asked of it, for the log and a table that is gone.
+    #: The table's name when the erasure was requested.
     table: str
-    #: The table's uuid (ADR 0173 §8): a verification acts on this table and no other, whatever it is named.
     table_uuid: str
-    #: The dataset root it was recorded on: a verification acts on these bytes and on no other table's.
+    #: The root of the table's dataset when the erasure was requested. A verification at another location is refused.
     location: str
-    #: SHA-256 of the predicate's exact text; ``None`` once released.
+    #: `None` once the obligation is released.
     predicate_digest: str | None
     retain_days: int
-    #: Each ref's head version when the obligation was recorded: `erasure.verify`'s ``trusted``.
+    #: The head version of `main` and each branch when the obligation was recorded.
     refs: dict[str, int]
     requested_by: str | None
     requested_at: datetime
     deadline: datetime
-    #: The obligation this one follows, on a table this one was derived from ([[LH-332]]).
+    #: The id of an obligation on a table that this one was derived from.
     follows: str | None = None
     state: ObligationState = "open"
     verified_at: datetime | None = None
     open_surfaces: list[SurfaceResult] = Field(default_factory=list)
     released_at: datetime | None = None
     release: PinRelease | None = None
-    #: Each late derived table's uuid ([[LH-541]], ADR 0183 §5), in the order the reconciler found them.
+    #: The uuids of the derived tables found after the release, in the order found.
     late_derived: list[str] = Field(default_factory=list)
 
     @property
     def object_id(self) -> str:
-        """The FGA object its table's grants are held by (``table:<uuid>``)."""
+        """The OpenFGA object that holds the table's grants."""
         return fga_ids.table_object(self.table_uuid)
 
     def view(self, now: datetime, *, table: str, hidden: Collection[str]) -> ErasureObligationView:
-        """The record as the doors show it at ``now``, naming its table ``table``, to a reader who may not see the derived
-        tables ``hidden`` keys (:func:`catalog.services.erasure.shown`)."""
+        """The obligation as a reader sees it at `now`, with `table` as the table's name.
+
+        `hidden` holds the uuids of the derived tables that the reader may not see.
+        """
         return ErasureObligationView(
             obligation_id=self.obligation_id,
             table=table,
@@ -163,20 +151,16 @@ class ErasureObligations(BaseModel):
     """One page of the obligations a caller may maintain, the earliest deadline first."""
 
     obligations: list[ErasureObligationView]
-    page_token: str | None = Field(default=None, description="Pass back to read the next page; null on the last one.")
+    page_token: str | None = Field(default=None, description="Pass it back to read the next page. Null on the last page.")
 
 
 def digest(predicate: str) -> str:
-    """The SHA-256 of ``predicate``'s exact text, the only trace of it an obligation keeps."""
+    """The SHA-256 of the exact text of `predicate`."""
     return hashlib.sha256(predicate.encode()).hexdigest()
 
 
 def _id(obligation_id: str) -> uuid.UUID:
-    """The key of the obligation ``obligation_id`` names, as the door mints it (``uuid4().hex``).
-
-    Raises:
-        InvalidInputError: ``obligation_id`` is not an id the door mints.
-    """
+    """The row's key; raises `InvalidInputError` for a text that is not an obligation's id."""
     if not _OBLIGATION_ID.fullmatch(obligation_id):
         raise InvalidInputError(f"{obligation_id!r} is not an erasure obligation id")
     return uuid.UUID(obligation_id)
@@ -205,8 +189,7 @@ def _obligation(row: Row) -> ErasureObligation:
 
 
 async def record(session: AsyncSession, obligation: ErasureObligation) -> None:
-    """Write ``obligation`` open, in ``session``'s transaction; the door asks :func:`require_followable` of what it
-    follows first."""
+    """Write `obligation` as open. Call `require_followable` first when it follows another."""
     session.add(
         Row(
             id=_id(obligation.obligation_id),
@@ -227,10 +210,10 @@ async def record(session: AsyncSession, obligation: ErasureObligation) -> None:
 
 
 async def read(session: AsyncSession, obligation_id: str) -> ErasureObligation:
-    """The obligation ``obligation_id`` names.
+    """Read one obligation.
 
     Raises:
-        InvalidInputError: ``obligation_id`` is not an id the door mints.
+        InvalidInputError: `obligation_id` is not an obligation's id.
         InvalidTableStateError: No such obligation is recorded.
     """
     row = await session.get(Row, _id(obligation_id))
@@ -240,10 +223,10 @@ async def read(session: AsyncSession, obligation_id: str) -> ErasureObligation:
 
 
 async def require_followable(session: AsyncSession, obligation_id: str) -> None:
-    """Refuse an obligation following ``obligation_id`` unless that names an obligation the catalog recorded.
+    """Refuse to follow `obligation_id` unless such an obligation is recorded.
 
     Raises:
-        InvalidInputError: ``obligation_id`` is not an obligation id, or no such obligation is recorded.
+        InvalidInputError: `obligation_id` is not an obligation's id, or no such obligation is recorded.
     """
     found = await session.exec(select(Row.id).where(col(Row.id) == _id(obligation_id)))
     if found.first() is None:
@@ -251,7 +234,7 @@ async def require_followable(session: AsyncSession, obligation_id: str) -> None:
 
 
 class ListingKey(BaseModel):
-    """Where the obligations' listing resumes: after the obligation due at ``deadline`` with id ``id``."""
+    """The last obligation of a page, for the next page to start after."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -260,31 +243,12 @@ class ListingKey(BaseModel):
 
     @classmethod
     def of(cls, obligation: ErasureObligation) -> ListingKey:
+        """The key of `obligation`."""
         return cls(deadline=obligation.deadline, id=uuid.UUID(obligation.obligation_id))
-
-    @classmethod
-    def parsed(cls, token: str) -> ListingKey:
-        """The key a page token names (``<deadline>|<id>``).
-
-        Raises:
-            InvalidInputError: It names no obligation's key.
-        """
-        deadline, _, obligation_id = token.partition("|")
-        try:
-            key = cls(deadline=datetime.fromisoformat(deadline), id=uuid.UUID(hex=obligation_id))
-        except ValueError as exc:
-            raise InvalidInputError(f"page token {token!r} names no erasure obligation") from exc
-        if key.deadline.tzinfo is None:
-            raise InvalidInputError(f"page token {token!r} names no erasure obligation")
-        return key
-
-    def token(self) -> str:
-        return f"{self.deadline.isoformat()}|{self.id.hex}"
 
 
 async def page(session: AsyncSession, *, after: ListingKey | None, size: int) -> list[ErasureObligation]:
-    """Up to ``size`` obligations after ``after``, the earliest deadline first: a keyset read
-    (``erasure_obligations_listing``)."""
+    """At most `size` obligations past `after`, the earliest deadline first."""
     found = select(Row).order_by(col(Row.deadline), col(Row.id)).limit(size)
     if after is not None:
         found = found.where(tuple_(col(Row.deadline), col(Row.id)) > tuple_(after.deadline, after.id))
@@ -292,12 +256,9 @@ async def page(session: AsyncSession, *, after: ListingKey | None, size: int) ->
 
 
 async def followed_tables(session: AsyncSession, source: str) -> set[str]:
-    """The uuids of the tables an obligation following ``source`` is recorded on, open or released: one naming it in
-    ``follows``, or naming an obligation that follows it, at any depth.
+    """The uuids of the tables with an obligation, open or released, that follows `source` directly or through others.
 
-    A chain counts because a table derived from ``source``'s through another is that other table's derived table too, and
-    its obligation names the one it was derived from directly. One walk down the ``follows`` key
-    (``erasure_obligations_following``); ``UNION`` keeps each obligation once, so the walk ends.
+    `UNION` keeps each obligation once, so the recursion ends even on a cycle.
     """
     following = select(Row.id, Row.table_uuid).where(col(Row.follows) == _id(source)).cte("following", recursive=True)
     deeper = select(Row.id, Row.table_uuid).join(following, col(Row.follows) == following.c.id)
@@ -307,14 +268,13 @@ async def followed_tables(session: AsyncSession, source: str) -> set[str]:
 
 
 async def released(session: AsyncSession) -> list[ErasureObligation]:
-    """Every released obligation, which the commit reconciler's watch reads for late derived tables."""
+    """Every released obligation, the earliest release first."""
     found = await session.exec(select(Row).where(col(Row.state) == "released").order_by(col(Row.released_at), col(Row.id)))
     return [_obligation(row) for row in found.all()]
 
 
 async def list_late_derived(session: AsyncSession, obligation_id: str, *, late: Sequence[str]) -> list[str]:
-    """List each of ``late`` on the released obligation ``obligation_id`` as a late derived table, under its row's lock;
-    answer those it did not list already.
+    """Add the tables `late`, by uuid, to a released obligation, and answer those it did not hold already.
 
     Raises:
         InvalidTableStateError: No such obligation is recorded, or it is not released.
@@ -332,11 +292,11 @@ async def list_late_derived(session: AsyncSession, obligation_id: str, *, late: 
 
 
 def require_verifiable(obligation: ErasureObligation, *, table_uuid: str, location: str, predicate: str) -> None:
-    """Refuse a verification of ``obligation`` on the table ``table_uuid`` names, at ``location``, with ``predicate``.
+    """Refuse a verification that does not match the obligation.
 
     Raises:
-        InvalidTableStateError: The obligation was recorded on another table, or it is already released.
-        InvalidInputError: ``predicate`` is not the one the obligation was recorded with.
+        InvalidTableStateError: The obligation is on another table or location, or it is already released.
+        InvalidInputError: `predicate` is not the one the obligation was recorded with.
     """
     if obligation.table_uuid != table_uuid or obligation.location != location:
         raise InvalidTableStateError(f"this table holds no erasure obligation {obligation.obligation_id}")
@@ -347,20 +307,21 @@ def require_verifiable(obligation: ErasureObligation, *, table_uuid: str, locati
 
 
 class Settled(BaseModel):
-    """The obligation as a verification left it, and whether that verification released it."""
+    """An obligation after a verification."""
 
     obligation: ErasureObligation
+    #: Whether this verification released it, and no earlier one.
     released_here: bool
 
 
 async def settle(session: AsyncSession, obligation_id: str, *, report: ErasureReport, now: datetime) -> Settled:
-    """Record what ``report`` found on the obligation, under its row's lock in ``session``'s transaction: released when
-    it settled, with the release ``report`` scheduled and its digest wiped, else open, naming every open surface.
+    """Record the result of a verification, and release the obligation when `report` found the erasure done.
 
-    A released obligation stays released whatever a later report says, so of two verifications at once one releases it.
+    A release wipes the digest. A released obligation is left as it is whatever `report` says, and the row is locked, so of
+    two verifications at once only one releases it.
 
     Raises:
-        InvalidTableStateError: The obligation is no longer recorded.
+        InvalidTableStateError: No such obligation is recorded.
     """
     row = await _locked(session, obligation_id)
     if row.state == "released":

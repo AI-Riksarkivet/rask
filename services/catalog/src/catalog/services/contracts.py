@@ -1,38 +1,18 @@
-"""A table's data contract: the columns its consumers rely on, held to on every commit (ADR 0212).
+"""A table's data contract, an ODCS v3 document whose columns every commit must keep (ADR 0212).
 
-A contract is an ODCS v3 document (Open Data Contract Standard, Bitol) its table's owner sets. The catalog keeps the
-document and enforces the part of it a commit can break, the schema: each property the contract names is a column the
-table keeps, at the type the contract states, non-nullable where the contract says ``required``. Nothing else of ODCS
-is enforced, so nothing else is accepted: a document carrying a quality rule or a service-level property is refused as
-unsupported, since the catalog scans no data and runs no timer, and a contract must not promise a check nobody runs.
+The catalog enforces the schema part of ODCS and refuses a document that states anything else, so that a contract
+promises no check that nobody runs. What each field holds a commit to:
 
-What each ODCS field becomes:
-
-- ``required: true`` is a non-nullable Lance field. Lance refuses a fragment whose schema differs from the table's,
-  nullability included, so the rows are held to it by Lance itself; the catalog holds the schema to it.
-- ``primaryKey: true`` is a field of Lance's unenforced primary key (`lance_docs/lance/format/table/index.md`
-  § Unenforced Primary Key), which Lance fixes once set and whose repeats every commit is already refused for
-  (`catalog.core.primary_keys`). ``unique`` is accepted only on such a field.
-- ``physicalType`` is the column's Arrow type as pyarrow spells it (``int64``, ``string``, ``timestamp[us, tz=UTC]``).
-  A property with nested ``properties`` is a struct, judged child by child. ``logicalType``, where stated, is held to
-  the family that type belongs to (``integer`` for ``int64``), so it is no claim the catalog leaves unchecked.
-
-A column is named by its path, so a rename of a contracted column reads as its removal. A change the contract forbids
-is made by setting a contract that no longer forbids it, under a higher major version, and then committing the change.
-
-A COMMIT IS REFUSED FOR WHAT IT BREAKS. :func:`require_kept` compares the version a commit makes with the one it
-follows and refuses a violation the commit introduces. A violation the table already had (a contract set as a commit
-landed, a branch cut from a version older than the contract) is not the next writer's: its commits land, and the
-owner mends the table or the contract.
-
-One row per table in the catalog's database (``rask.contracts``, ADR 0230), keyed by the table's uuid as everything kept
-for an object is (ADR 0173 §8), so a rename keeps it and the table's ending ends it. Every door that takes the table reads
-it with the table's other governance rows (`catalog.services.table_governance`), and a commit judges what that read found.
+- `required`: the column is non-nullable. Lance then refuses rows with a null.
+- `primaryKey`: the column is in Lance's unenforced primary key. `unique` is accepted only on such a column.
+- `physicalType`: the column's Arrow type as pyarrow writes it, such as `int64` or `timestamp[us, tz=UTC]`.
+- `logicalType`: the column's Arrow type is one of that family.
+- `properties`: the column is a struct, and each child is judged in the same way.
 """
 
 import re
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, Final, Literal
 
 import pyarrow as pa
@@ -46,9 +26,10 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from catalog.core import primary_keys
 from catalog.core.rows import ContractRow
 from catalog.services.row_locks import waiting_at_most
+from lakehouse.records.governed_objects import hold_standing
 
 
-#: The ODCS keys that state a check on data or on time. The catalog runs neither, so a document carrying one is refused.
+#: The ODCS keys that state a check on data or on time, which the catalog does not run.
 UNENFORCED_KEYS: Final = frozenset({"quality", "slaProperties", "slaDefaultElement"})
 
 _SEMVER: Final = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
@@ -57,7 +38,7 @@ type LogicalType = Literal["string", "date", "timestamp", "time", "number", "int
 
 
 class Property(BaseModel):
-    """One column the contract names: an ODCS schema property, the fields a commit can be held to."""
+    """One column the contract names."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -84,7 +65,7 @@ class Property(BaseModel):
 
 
 class SchemaObject(BaseModel):
-    """The contract's one schema object: the table."""
+    """The table the contract describes."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -95,7 +76,7 @@ class SchemaObject(BaseModel):
 
 
 class Contract(BaseModel):
-    """An ODCS v3 data contract, the subset the catalog enforces. Any other field is refused, so none is kept unenforced."""
+    """The part of an ODCS v3 data contract the catalog enforces. Any other field is refused."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -109,7 +90,7 @@ class Contract(BaseModel):
     domain: str | None = Field(default=None, max_length=255)
     dataProduct: str | None = Field(default=None, max_length=255)  # noqa: N815 — ODCS's own field name
     tags: tuple[str, ...] = ()
-    #: `schema` is a method of `BaseModel`, so the field is held under another name and read and written as ODCS spells it.
+    #: ODCS's `schema`, which is already a method of `BaseModel`.
     table: tuple[SchemaObject, ...] = Field(alias="schema", min_length=1, max_length=1)
 
     @property
@@ -122,11 +103,11 @@ class Contract(BaseModel):
         return major, minor, patch
 
     def columns(self) -> dict[str, Property]:
-        """Every column the contract names, by its path (``user.email`` for a struct's child)."""
+        """Every column the contract names, by its path (`user.email` for a struct's child)."""
         return dict(_walk(self.table[0].properties, ""))
 
     def document(self) -> dict[str, Any]:
-        """The contract as ODCS spells it."""
+        """The contract under ODCS's own field names."""
         return self.model_dump(mode="json", by_alias=True, exclude_none=True)
 
 
@@ -164,13 +145,13 @@ def _holding_nul(node: object, path: str) -> Iterator[str]:
 
 
 def parsed(document: Mapping[str, Any]) -> Contract:
-    """The contract ``document`` states, read strictly.
+    """Parse and check a contract document.
 
     Raises:
-        UnsupportedOperationError: The document states a quality rule or a service-level property, or ``unique`` on a
-            column that is no primary key: checks the catalog does not run.
-        InvalidInputError: The document is not an ODCS v3 contract of the subset the catalog enforces, or holds a NUL
-            character, which the catalog's database does not store.
+        UnsupportedOperationError: The document states a quality rule, a service-level property, or `unique` on a
+            column outside the primary key.
+        InvalidInputError: The document is not a contract of the enforced subset, or holds a NUL character, which
+            Postgres does not store.
     """
     if held := sorted(_holding_nul(document, "")):
         raise InvalidInputError(f"the contract holds a NUL character at {', '.join(held)}, which the catalog's database does not store")
@@ -203,32 +184,28 @@ def _field_at(schema: pa.Schema, path: str) -> pa.Field | None:
     return field
 
 
+#: The pyarrow predicates of the Arrow types each ODCS logical type names.
+_FAMILIES: Final[Mapping[LogicalType, tuple[Callable[[pa.DataType], bool], ...]]] = frozendict(
+    {
+        "string": (pa.types.is_string, pa.types.is_large_string, pa.types.is_string_view),
+        "integer": (pa.types.is_integer,),
+        "number": (pa.types.is_integer, pa.types.is_floating, pa.types.is_decimal),
+        "boolean": (pa.types.is_boolean,),
+        "date": (pa.types.is_date,),
+        "timestamp": (pa.types.is_timestamp,),
+        "time": (pa.types.is_time,),
+        "object": (pa.types.is_struct, pa.types.is_map),
+        "array": (pa.types.is_list, pa.types.is_large_list, pa.types.is_fixed_size_list),
+    }
+)
+
+
 def _in_family(logical: LogicalType, data_type: pa.DataType) -> bool:
-    """Whether an Arrow type is one ODCS's ``logical`` type names."""
-    types = pa.types
-    match logical:
-        case "string":
-            return types.is_string(data_type) or types.is_large_string(data_type) or types.is_string_view(data_type)
-        case "integer":
-            return types.is_integer(data_type)
-        case "number":
-            return types.is_integer(data_type) or types.is_floating(data_type) or types.is_decimal(data_type)
-        case "boolean":
-            return types.is_boolean(data_type)
-        case "date":
-            return types.is_date(data_type)
-        case "timestamp":
-            return types.is_timestamp(data_type)
-        case "time":
-            return types.is_time(data_type)
-        case "object":
-            return types.is_struct(data_type) or types.is_map(data_type)
-        case "array":
-            return types.is_list(data_type) or types.is_large_list(data_type) or types.is_fixed_size_list(data_type)
+    return any(names(data_type) for names in _FAMILIES[logical])
 
 
 def violations(contract: Contract, schema: pa.Schema) -> list[str]:
-    """What ``schema`` breaks of ``contract``, one sentence per column; empty when it keeps every contracted column."""
+    """What `schema` breaks of `contract`, one sentence for each breach. A renamed column reads as a missing one."""
     found: list[str] = []
     key = primary_keys.declared_key(schema)
     for path, prop in contract.columns().items():
@@ -253,12 +230,19 @@ def violations(contract: Contract, schema: pa.Schema) -> list[str]:
 
 
 def require_kept(contract: Contract | None, before: pa.Schema | None, after: pa.Schema, *, door: str) -> None:
-    """Refuse a commit that breaks the table's ``contract``: one whose schema ``after`` drops, renames, retypes or
-    loosens a contracted column that the schema it follows, ``before``, kept. A violation ``before`` already had is not
-    this commit's, so it is not refused for it.
+    """Refuse a commit that adds a breach of the table's contract.
+
+    A breach the table already had does not block its writers. A table can have one when its contract was set while a
+    commit landed, or on a branch cut from a version older than the contract.
+
+    Args:
+        contract: The table's contract, or `None` where it has none.
+        before: The schema of the version the commit follows.
+        after: The schema the commit makes.
+        door: The name of the operation, for the message.
 
     Raises:
-        InvalidTableStateError: The commit introduces a violation of the contract.
+        InvalidTableStateError: `after` breaks the contract where `before` kept it.
     """
     if contract is None:
         return
@@ -271,7 +255,7 @@ def require_kept(contract: Contract | None, before: pa.Schema | None, after: pa.
 
 
 class ContractRecord(BaseModel):
-    """The contract a table holds, who set it and when, and the row's version a later set compares."""
+    """A table's contract as stored. `version` counts the row's changes; the contract's own version is in `document`."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -286,7 +270,7 @@ class ContractRecord(BaseModel):
 
 
 def _breaks(standing: Contract, asked: Contract) -> list[str]:
-    """What ``asked`` no longer promises of what ``standing`` promised."""
+    """The promises of `standing` that `asked` drops."""
     now = asked.columns()
     lost: list[str] = []
     for path, prop in standing.columns().items():
@@ -301,11 +285,11 @@ def _breaks(standing: Contract, asked: Contract) -> list[str]:
 
 
 def require_evolves(standing: Contract | None, asked: Contract) -> None:
-    """Refuse a contract that takes back a promise of the one standing without a higher major version, or whose version
-    does not move forward.
+    """Refuse a new contract whose version does not fit its change.
 
     Raises:
-        InvalidInputError: The version went backwards, stayed while the document changed, or a breaking change kept its major.
+        InvalidInputError: The document changed without a higher version, or drops a promise without a higher major
+            version.
     """
     if standing is None or standing.document() == asked.document():
         return
@@ -326,7 +310,7 @@ def _record(row: Mapping[str, Any]) -> ContractRecord:
 
 
 async def held(session: AsyncSession, table_uuid: str) -> ContractRecord | None:
-    """The contract the table ``table_uuid`` holds, or ``None``."""
+    """The table's contract, or `None`."""
     row = (await session.exec(select(ContractRow).where(col(ContractRow.table_uuid) == uuid.UUID(table_uuid)))).first()
     return None if row is None else _record(row.model_dump())
 
@@ -334,15 +318,20 @@ async def held(session: AsyncSession, table_uuid: str) -> ContractRecord | None:
 async def keep(
     session: AsyncSession, table_uuid: str, *, contract: Contract, document: Mapping[str, Any], actor: str | None, seen: ContractRecord | None
 ) -> ContractRecord:
-    """Record ``contract`` as the table's, kept as the ``document`` it was read from so a read answers what was set, over
-    ``seen``, the contract this transaction read, only as :func:`require_evolves` allows. A first contract is inserted
-    and a later one replaces the row only while its version is still ``seen``'s, so of two sets at once one lands and
-    the other is told to set again.
+    """Store `contract` as the table's. Of two sets made at once, one lands and the other is refused.
+
+    Args:
+        session: The transaction `seen` was read in.
+        table_uuid: The table.
+        contract: The parsed contract.
+        document: What it was parsed from, which is stored and answered as it was sent.
+        actor: Who sets it.
+        seen: The contract the table had when this transaction read it, or `None`.
 
     Raises:
-        InvalidInputError: The contract does not evolve from the one the table holds.
-        ConcurrentModificationError: Another set landed since ``seen`` was read, or holds the table's row longer than a
-            set waits.
+        InvalidInputError: The contract's version does not fit its change (`require_evolves`).
+        ConcurrentModificationError: The table was dropped, the contract changed after `seen` was read, or another
+            request held the table's row for too long.
     """
     require_evolves(seen.contract() if seen is not None else None, contract)
     key = uuid.UUID(table_uuid)
@@ -360,8 +349,10 @@ async def keep(
             .values(document=dict(document), version=seen.version + 1, set_by=actor, set_at=func.now())
             .returning(*_COLUMNS)
         )
-    # A set holds the table's row across its own read of the table, so another waits for it only so long.
+    # Another set may hold the table's row while it reads the table from the store, so the wait is bounded.
     async with waiting_at_most(session, what=f"the contract of table {table_uuid}"):
+        if not await hold_standing(session, key):
+            raise ConcurrentModificationError(f"table {table_uuid} ended while its contract was set; nothing was set")
         row = (await session.exec(statement)).mappings().first()
     if row is None:
         raise ConcurrentModificationError(f"the contract of table {table_uuid} changed while it was set; set it again")
@@ -369,7 +360,7 @@ async def keep(
 
 
 async def forget(session: AsyncSession, table_uuid: str) -> ContractRecord | None:
-    """Delete the table's contract; the one it held, or ``None``."""
+    """Delete the table's contract and return it, or `None` where it had none."""
     deleted = await session.exec(delete(ContractRow).where(col(ContractRow.table_uuid) == uuid.UUID(table_uuid)).returning(*_COLUMNS))
     row = deleted.mappings().first()
     return None if row is None else _record(row)

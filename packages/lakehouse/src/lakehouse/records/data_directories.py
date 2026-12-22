@@ -1,18 +1,10 @@
-"""A table's own directories on its data bases, and the one rule for which of them ending the table deletes ([[LH-286]]).
+"""The directories a table keeps data in outside its own location, and which of them go when the table is deleted.
 
-A table spreading its fragments over approved data bases keeps them in a directory of its own beneath each base
-([[LH-252]]). Its base record names the directory and a row of ``rask.data_directories`` holds it for the table, so no
-other table writes or reads there (:mod:`lakehouse.records.table_rows`). Those bytes are the table's storage as much as
-its root is, and once its bases are forgotten no maintenance pass and no purge finds them again: both read a table's
-directories off its bases. So every path that ends a table with its bytes, the catalog's destructive drops and purging
-cascades and maintenance's purge, deletes the table's directories before its bases go, and the table's row last
-(:func:`delete_table_directories`, then :func:`lakehouse.records.base_registry.forget_base_record`).
+The order of a deletion is the directories, then the table's base record, then its row. The record names the directories,
+so bytes left there after it is gone are never found again.
 
-ONLY A DIRECTORY THE TABLE HOLDS IS DELETED: a ``data`` entry on a plain base whose row names the table's uuid
-(:func:`claimed_by`). A directory no row holds, or another table's, as an approved base itself is where a record was
-written before [[LH-252]], is left to whoever's bytes it holds, and the table still ends. By uuid, never by name
-([[LH-575]]): a table registered under a dropped table's name shares the name and none of its bytes. The directory rows
-end with the table's row, so a retry of an ending that stopped before it still finds them.
+A directory is deleted only where its row in `rask.data_directories` holds the table's uuid. A name would not do, since a
+later table may have the name of a dropped one.
 """
 
 import logging
@@ -26,6 +18,7 @@ from lakehouse.records import table_rows
 from lakehouse.records.base_registry import BaseRecord, BaseRole, RecordedBase, read_base_record
 from lakehouse.storage.options import StorageOptions
 from lakehouse.storage.stored_objects import delete_objects, list_under
+from lakehouse.table_paths import store_place
 
 
 __all__ = [
@@ -43,7 +36,7 @@ log = logging.getLogger(__name__)
 
 
 class Deleted(BaseModel):
-    """What one delete of a table's data directories took."""
+    """How much was deleted."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -52,20 +45,19 @@ class Deleted(BaseModel):
 
 
 def recorded_directories(record: BaseRecord | None) -> list[RecordedBase]:
-    """The table's own data directories, as its bases name them: ``data`` entries on a plain base."""
+    """The data directories a base record names, whether the table holds them or not."""
     if record is None:
         return []
     return [entry for entry in record.entries if entry.role is BaseRole.DATA and not entry.is_dataset_root]
 
 
 def directory_uri(directory: RecordedBase) -> str:
-    """Where ``directory`` is listed: its path in the store its entry names."""
-    return key_uri(directory.store, directory.path)
+    """The directory's place, for the functions of `lakehouse.storage`."""
+    return store_place(key_uri(directory.store, directory.path))
 
 
 def claimed_by(database: Database, directory: RecordedBase, uuid: str) -> bool:
-    """Whether the table ``uuid`` holds ``directory`` now: what maintenance may reclaim in, and what ending the table
-    deletes. Blocking: asked from a thread, as a pass and an ending run.
+    """Whether the table holds the directory, so that files in it may be deleted for the table. Blocks.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -74,7 +66,7 @@ def claimed_by(database: Database, directory: RecordedBase, uuid: str) -> bool:
 
 
 def directories_to_end(database: Database, location: str, *, uuid: str) -> list[RecordedBase]:
-    """The data directories ending the table ``uuid`` at ``location`` deletes; its bases' others are left, logged.
+    """The data directories to delete with the table. Those its record names but it does not hold are logged and left.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -87,7 +79,7 @@ def directories_to_end(database: Database, location: str, *, uuid: str) -> list[
 
 
 def delete_directories(directories: list[RecordedBase], storage_options: StorageOptions) -> Deleted:
-    """Delete every object in ``directories`` by key, which writes no directory marker ([[LH-535]]).
+    """Delete every object in the directories.
 
     Raises:
         OSError: The store refused a delete; what was deleted before it stays deleted.
@@ -103,9 +95,7 @@ def delete_directories(directories: list[RecordedBase], storage_options: Storage
 
 
 def delete_table_directories(database: Database, location: str, *, uuid: str, storage_options: StorageOptions) -> Deleted:
-    """Delete the data directories the table ``uuid`` at ``location`` holds, leaving the bases that name them.
-
-    For a path whose commit point comes after the delete, so a failure leaves the table, and its bases, to the retry.
+    """Delete the data directories the table holds, and keep the record that names them, so that a failure can be retried.
 
     Raises:
         OSError: The store refused a delete.

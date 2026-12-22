@@ -1,10 +1,15 @@
-"""Shared FastAPI dependencies (Annotated type aliases)."""
+"""Shared FastAPI dependencies, and how a name reaches the warehouse it lives in.
+
+A name's first segment is its warehouse. Dependencies that do no blocking work are `async`, because FastAPI runs a plain
+function in the thread pool, where it would wait behind every request's store calls.
+"""
 
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
 from typing import Annotated, Final, cast, overload
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.concurrency import run_in_threadpool
@@ -25,7 +30,7 @@ from catalog.core.lineage_emit import LineageEmitter, OriginatorBoundEmitter, is
 from catalog.core.namespace import NO_WAREHOUSE, NamespaceConnections
 from catalog.core.run_context import RunContext
 from catalog.core.vending import CredentialVendor
-from catalog.services import object_uuids, table_claims, warehouses
+from catalog.services import object_uuids, roles, table_claims, warehouses
 from catalog.services.events_owed import OwedEvent
 from catalog.services.owed_control import CatalogControl
 from catalog.services.table_claims import DoorTable, ResolvedTable
@@ -46,9 +51,7 @@ log = logging.getLogger(__name__)
 
 
 async def request_settings() -> Settings:
-    """The process's settings as a request's dependency: async, so reading the cached settings takes no thread from the
-    pool the blocking doors share. ``get_settings`` stays the cached loader every other caller reads; a test hands the
-    app its own settings by overriding this function."""
+    """The process's settings. A test overrides this function to give the app its own."""
     return get_settings()
 
 
@@ -56,15 +59,14 @@ SettingsDep = Annotated[Settings, Depends(request_settings)]
 
 
 async def get_database(request: Request) -> Database:
-    """The catalog's database, which the lifespan opened: a door opens its one transaction on it
-    (:meth:`Database.writing` or :meth:`Database.reading`) and passes the session down."""
+    """The catalog's database, opened at startup."""
     return app_wire(request, "database", Database)
 
 
 DatabaseDep = Annotated[Database, Depends(get_database)]
 
 
-#: What ``getattr`` answers for a wire the lifespan never set, told apart from the ``None`` a lifespan sets for "off".
+#: The startup never set the attribute. `None` means that it set the feature off.
 _UNSET: Final = sentinel("_UNSET")
 
 
@@ -76,25 +78,15 @@ def app_wire[T](owner: Request | FastAPI, name: str, kind: type[T]) -> T: ...
 def app_wire[T](owner: Request | FastAPI, name: str, kind: type[T], *, none_is_off: bool) -> T | None: ...
 
 
-def app_wire[T](owner: Request | FastAPI, name: str, kind: type[T], *, none_is_off: bool = False) -> T | None:
-    """What the lifespan wired onto ``app.state`` as ``name``: an emitter, the credential vendor, the connections.
+def app_wire[T](owner: Request | FastAPI, name: str, kind: type[T], *, none_is_off: bool = False) -> T | None:  # noqa: ARG001
+    """What the startup put on `app.state` as `name`.
 
-    Off is what a setting says, and the lifespan wires the explicit off object for it (`catalog.main._build`), so a
-    missing wire is a catalog that did not start the way it serves, never "off" ([[XC-219]]; `decisions.wired` states
-    the same rule for the authorization client, [[LH-237]]). Read as off, a write would commit, announce to nobody and
-    answer 200, and an event never emitted is one no notifier can repair. The ERROR line names the wire, since the
-    caller's 500 is redacted.
-
-    ``none_is_off`` names a wire whose off value the lifespan sets as ``None`` (the bus of a process the chart names no
-    bus, the signing holder of a catalog that does not sign, the authorization client with authorization off): there
-    ``None`` is the answer, and only a wire never set is the fault. A request reads it through its ``Request``; a
-    background task or a tick, which has none of its own, through the app.
-
-    ``kind`` names what the lifespan wires there, for the reader's type; it is not checked, so a test may wire a
-    stand-in of its own.
+    A missing attribute is an error and never means "off". Taken as off, a write would commit without its event, which
+    nothing sends later. Pass `none_is_off` for a feature whose off value is `None`. `kind` only types the result and is
+    not checked, so a test may put a stand-in there.
 
     Raises:
-        InternalError: Nothing is wired as ``name``, or ``None`` is, where ``None`` is not that wire's off value.
+        InternalError: The attribute was never set, or is `None` without `none_is_off`.
     """
     state = owner.state if isinstance(owner, FastAPI) else owner.app.state
     wire = getattr(state, name, _UNSET)
@@ -105,28 +97,23 @@ def app_wire[T](owner: Request | FastAPI, name: str, kind: type[T], *, none_is_o
 
 
 class ServedWarehouse(BaseModel):
-    """Where a warehouse's names are served from, whether every operation beneath it is suspended, and its tenant."""
+    """Where a warehouse is served from, whether it is deactivated, and its project."""
 
     model_config = ConfigDict(frozen=True)
 
     root_uri: str
-    #: The object store the root is reached at; ``None`` is the estate's ([[LH-067]]).
+    #: The object store of the root. `None` is the catalog's own.
     endpoint: str | None = None
     deactivated: bool = False
-    #: The project that owns the warehouse; ``None`` for the estate's own, which no project owns.
+    #: `None` for the estate's own warehouse, which no project owns.
     project: str | None = None
 
 
 async def _resolve_warehouse_root(request: Request, settings: Settings, warehouse_id: str) -> ServedWarehouse | None:
-    """Where warehouse ``warehouse_id`` is served from (:func:`_read_warehouse_root`), read once per request.
-
-    A request resolves a warehouse once and every later resolution of it in the same request reads that answer: a
-    listing of N tables resolves each through its first segment, and N reads of one warehouse record per listing grew
-    with the namespace. Live across requests, so a deactivation is in force from the next request.
-    """
-    roots: dict[str, ServedWarehouse] | None = getattr(request.state, _REQUEST_ROOTS, None)
-    if roots is None:
-        roots = {}
+    """Where a warehouse is served from, read once per request, so a deactivation takes effect at the next request."""
+    kept = cast("dict[str, ServedWarehouse] | None", getattr(request.state, _REQUEST_ROOTS, None))  # Starlette's state is untyped
+    roots: dict[str, ServedWarehouse] = {} if kept is None else kept
+    if kept is None:
         setattr(request.state, _REQUEST_ROOTS, roots)
     if (resolved := roots.get(warehouse_id)) is not None:
         return resolved
@@ -136,24 +123,18 @@ async def _resolve_warehouse_root(request: Request, settings: Settings, warehous
     return resolved
 
 
-#: Where :func:`_resolve_warehouse_root` keeps the roots a request resolved, on that request's own state.
+#: The attribute of `request.state` that holds the warehouses the request has resolved.
 _REQUEST_ROOTS = "warehouse_roots"
 
 
 async def _read_warehouse_root(request: Request, settings: Settings, warehouse_id: str) -> ServedWarehouse | None:
-    """Where the warehouse a name's first segment names is served from ([[LH-593]], ADR 0206), or ``None``.
+    """Where a warehouse is served from, or `None` when there is no such warehouse.
 
-    The estate's own warehouse is served from ``settings.root`` and has no row. ``None`` is a first segment that names no
-    warehouse that stands: its names are served from no catalog (:data:`catalog.core.namespace.NO_WAREHOUSE`), so a caller
-    is answered for one exactly as for any absent name and learns nothing about which warehouses exist.
-
-    The endpoint rides along because the same row answers it ([[LH-067]]), and the connection builder judges it
-    ([[LH-205]]). A deactivated warehouse is answered as one: who is told so is the reader's to decide
-    (:func:`require_active_warehouse`), since the status is itself something a caller holding nothing must not learn.
+    The estate's own warehouse is served from `settings.root` and has no row. A deactivated warehouse is returned like any
+    other, because a caller with no grants on it must not learn its status.
 
     Raises:
-        ServiceUnavailableError: The catalog's database did not answer. Reading that as "no such warehouse" would answer a
-            tenant's name as absent on an outage.
+        ServiceUnavailableError: The database did not answer.
     """
     if warehouse_id == settings.estate_warehouse:
         return ServedWarehouse(root_uri=settings.root)
@@ -167,16 +148,16 @@ async def _read_warehouse_root(request: Request, settings: Settings, warehouse_i
 
 
 def names_a_registered_warehouse(warehouse_id: str) -> bool:
-    """Whether ``warehouse_id`` is spelled as a registered warehouse's id may be; the estate's own is judged by its caller."""
+    """Whether `warehouse_id` has the spelling of a registered warehouse's id. The estate's own need not have it."""
     return CONTROL_ID_RE.fullmatch(warehouse_id) is not None
 
 
 async def require_active_warehouse(request: Request, settings: Settings, warehouse_id: str) -> ServedWarehouse | None:
-    """Where warehouse ``warehouse_id`` is served from, refusing one that is deactivated; ``None`` for no warehouse.
+    """Where a warehouse is served from, or `None` when there is no such warehouse.
 
     Raises:
-        PermissionDeniedError: The warehouse is deactivated, which suspends every operation beneath it. The status
-            is read on every request, so a deactivation is in force from the next one.
+        PermissionDeniedError: The warehouse is deactivated.
+        ServiceUnavailableError: The database did not answer.
     """
     served = await _resolve_warehouse_root(request, settings, warehouse_id)
     if served is not None and served.deactivated:
@@ -187,45 +168,38 @@ async def require_active_warehouse(request: Request, settings: Settings, warehou
 async def namespace_for_root(
     request: Request, settings: Settings, root_uri: str, *, endpoint: str | None = None, plane: StorePlane = "metadata"
 ) -> LanceNamespace:
-    """The (cached) namespace connection rooted at ``root_uri`` — one per warehouse bucket.
+    """The cached connection to the warehouse at `root_uri`.
 
-    PUBLIC on purpose — the warehouse/namespace lifecycle endpoints resolve bucket-rooted connections
-    through it — and every caller must pair it with a warehouse deactivation-status gate, or a
-    quarantined warehouse's bucket stays reachable through that caller.
-
-    KEYED ON ``(root, endpoint)``, not on the root alone ([[LH-067]]). A root is immutable but an
-    endpoint is caller-owned and may be corrected, and a root-only key would serve the connection built
-    against the OLD store for the life of the process — an open against the wrong endpoint, which reads
-    as a missing table rather than as stale configuration. And on the key pair in force, so a rotation
-    builds anew ([[XC-082]], :class:`catalog.core.namespace.NamespaceConnections`). In the threadpool,
-    because a build reaches the store."""
+    Security: this does not check whether the warehouse is deactivated, so the caller must. The cache is keyed on the
+    endpoint as well as the root, because a warehouse's endpoint can be corrected.
+    """
     return await run_in_threadpool(partial(_connections(request).connection, settings, root=root_uri, endpoint=endpoint, plane=plane))
 
 
 async def estate_namespace(request: Request, settings: Settings) -> LanceNamespace:
-    """The connection rooted at the estate's own root, under the key pair in force. In the threadpool, as above."""
+    """The cached connection to the estate's own root."""
     return await run_in_threadpool(_connections(request).connection, settings)
 
 
 def _connections(request: Request) -> NamespaceConnections:
-    """The connections the lifespan published on ``app.state``."""
     return app_wire(request, "connections", NamespaceConnections)
 
 
 async def get_namespace(request: Request, settings: SettingsDep) -> LanceNamespace:
-    """The directory catalog this request's ``{id}`` is served from: its first segment's warehouse ([[LH-593]]).
+    """The connection to the warehouse of the request's `{id}`.
 
-    Settings come by injection, never by calling the provider: FastAPI keys ``app.dependency_overrides`` on the
-    dependency callable, so a body call would opt this dependency out of an override every ``SettingsDep`` route takes.
+    Raises:
+        PermissionDeniedError: The warehouse is deactivated.
+        ServiceUnavailableError: The database did not answer.
     """
     return await _catalog_at(request, settings, await _route_for(request, settings))
 
 
 async def _catalog_at(request: Request, settings: Settings, served: ServedWarehouse | None) -> LanceNamespace:
-    """The directory catalog a warehouse is ``served`` from, or the one that holds nothing.
+    """The connection to a warehouse, or for `None` one that holds nothing, so the name is answered as absent.
 
-    A first segment naming no warehouse is never read in the estate's own catalog: a row standing there under that
-    segment would answer for it, with every table beneath it.
+    The estate's own root would be wrong there: a row in it under that name would answer for a warehouse that does not
+    exist.
     """
     if served is None:
         return NO_WAREHOUSE
@@ -235,10 +209,9 @@ async def _catalog_at(request: Request, settings: Settings, served: ServedWareho
 
 
 async def _route_for(request: Request, settings: Settings) -> ServedWarehouse | None:
-    """Where this request's ``{id}`` is served from, or ``None`` when its first segment names no warehouse.
+    """The warehouse of the request's `{id}`, or `None` when there is none.
 
-    A collection route carries no id, and the root namespace's id is the delimiter alone, which parses to no segment:
-    both are served from the estate's own catalog.
+    A route without an id, and the root namespace, are served from the estate's own root.
     """
     object_id = request.path_params.get("id")
     segments = parse_identifier(object_id) if object_id else []
@@ -248,13 +221,7 @@ async def _route_for(request: Request, settings: Settings) -> ServedWarehouse | 
 
 
 async def get_namespace_root(request: Request, settings: SettingsDep) -> str:
-    """The root the request's namespace connection is rooted at: its warehouse's.
-
-    The register door needs it to judge a location it has not attached yet ([[LH-279]]): the backend
-    resolves a relative location against exactly this root, so the location-exclusivity rule has to
-    ask the same one. Resolved through the same routing as :func:`get_namespace`, so the two cannot
-    disagree about which root a request lands in.
-    """
+    """The root of the request's warehouse, against which the backend resolves a relative location."""
     resolved = await _route_for(request, settings)
     return settings.root if resolved is None else resolved.root_uri
 
@@ -263,23 +230,21 @@ NamespaceRootDep = Annotated[str, Depends(get_namespace_root)]
 
 
 async def namespace_for_warehouse(request: Request, settings: Settings, warehouse_id: str) -> LanceNamespace:
-    """The directory catalog of ONE warehouse, for a caller holding a name rather than a request ``{id}``.
-
-    A collection route (``GET /v1/table``) and a tick carry no ``{id}`` for :func:`get_namespace` to route by, so they
-    resolve each name's first segment here, through the same lookup and connection cache the id routes use.
+    """The connection to one warehouse, for a caller that has its id and no request `{id}`.
 
     Raises:
         PermissionDeniedError: The warehouse is deactivated.
+        ServiceUnavailableError: The database did not answer.
     """
     return await _catalog_at(request, settings, await require_active_warehouse(request, settings, warehouse_id))
 
 
 async def namespace_for_table(request: Request, settings: Settings, segments: list[str]) -> LanceNamespace:
-    """The directory catalog the table ``segments`` names lives in, for a caller holding a table's name (a location
-    claim's holder): its first segment's warehouse's, or the estate's own for a name of one segment.
+    """The connection to a table's warehouse, or to the estate's own root for a name of one segment.
 
     Raises:
         PermissionDeniedError: The warehouse is deactivated.
+        ServiceUnavailableError: The database did not answer.
     """
     if len(segments) > 1:
         return await namespace_for_warehouse(request, settings, segments[0])
@@ -290,19 +255,20 @@ NamespaceDep = Annotated[LanceNamespace, Depends(get_namespace)]
 
 
 def declared_base_judge(settings: Settings, database: Database) -> BaseJudge:
-    """The judge every door and the lifespan judge a declared base with: governed storage is the catalog's roots and the
-    buckets the warehouse registry holds."""
+    """What decides whether a table may declare a base, given the storage the catalog governs."""
     return BaseJudge.from_settings(settings, database, held=partial(_bucket_held, database))
 
 
 def governed_storage(settings: Settings, database: Database) -> GovernedStorage:
-    """The storage the catalog governs, as :func:`declared_base_judge` reads it: its roots and the registry's buckets."""
+    """The storage the catalog governs: its own roots and every registered warehouse's bucket."""
     return GovernedStorage.from_settings(settings, held=partial(_bucket_held, database))
 
 
 def _bucket_held(database: Database, bucket: str) -> bool:
-    """Whether a warehouse holds ``bucket``, a deleted one whose bucket keeps its bytes included, asked from the thread a
-    judge runs on. A create's claim holds it for no warehouse yet, so it governs nothing beneath it."""
+    """Whether a warehouse holds `bucket`. Blocking, so call it from a worker thread.
+
+    True also for a deleted warehouse whose files remain, and false while a warehouse is only being created on it.
+    """
     return database.read_blocking(partial(_holds, bucket=bucket))
 
 
@@ -312,19 +278,17 @@ async def _holds(session: AsyncSession, *, bucket: str) -> bool:
 
 
 def warehouse_object(settings: FgaSettings, warehouse_id: str) -> str | None:
-    """The FGA object the warehouse a name's first segment names is governed as, or ``None`` for a segment no warehouse id can be."""
+    """The OpenFGA object of a warehouse, registered or not, or `None` for a string that cannot be a warehouse's id."""
     if warehouse_id == settings.estate_warehouse:
         return settings.fga_default_warehouse_object
     return fga_ids.warehouse_object(warehouse_id) if names_a_registered_warehouse(warehouse_id) else None
 
 
 class Resolver:
-    """The objects a request's names are governed as, each name resolved once per request (ADR 0173 §7, [[LH-524]]).
+    """Resolves names to objects, each name once per request.
 
-    A door is addressed by name and its grants are held by the uuid that name resolves to, so the router's authorization,
-    the write judge and the door itself read ONE resolution of a name: a rename or a re-create landing between two
-    resolutions would have the door act on a table other than the one it authorized. Each name is resolved through the
-    connection of the warehouse its first segment names, the one :func:`get_namespace` builds for the request's own ``{id}``.
+    Security: a request must resolve every name through this. Requests give names and grants are held by uuid, so if a
+    name were resolved twice, a rename in between would make the request act on another table than it was authorized on.
     """
 
     def __init__(self, request: Request, settings: Settings) -> None:
@@ -346,37 +310,34 @@ class Resolver:
         return self._settings
 
     async def _connection(self, segments: list[str]) -> LanceNamespace:
-        # A deactivated warehouse's names still resolve here: the router asks OpenFGA about the object a name
-        # resolves to before anyone is told the warehouse is suspended (`route_guard.authorize`), so a caller holding
-        # nothing on it is answered as for any other name.
+        # A deactivated warehouse is not refused here: only a caller that OpenFGA admits may learn that it is.
         return await _catalog_at(self._request, self._settings, await _resolve_warehouse_root(self._request, self._settings, segments[0]))
 
     async def project_of(self, warehouse_id: str) -> str | None:
-        """The tenant owning warehouse ``warehouse_id``, or ``None`` for the estate's own warehouse or an id no warehouse
-        holds: a name's project is its first segment's warehouse's ([[LH-593]]), read as the request routes it."""
+        """The project of a warehouse, or `None` for the estate's own or when there is no such warehouse."""
         served = await _resolve_warehouse_root(self._request, self._settings, warehouse_id)
         return served.project if served is not None else None
 
     async def warehouse_root(self, warehouse_id: str) -> str | None:
-        """The root warehouse ``warehouse_id`` is served from, read as the request routes it; ``None`` for an id no
-        warehouse that stands holds."""
+        """The root of a warehouse, or `None` when there is no such warehouse."""
         served = await _resolve_warehouse_root(self._request, self._settings, warehouse_id)
         return served.root_uri if served is not None else None
 
     async def require_active_warehouse(self, warehouse_id: str) -> None:
-        """Refuse a name in a deactivated warehouse, asked once the caller is known to be admitted at the door.
+        """Refuse a deactivated warehouse. Call it only after the caller is authorized, since the refusal tells its status.
 
         Raises:
             PermissionDeniedError: The warehouse is deactivated.
+            ServiceUnavailableError: The database did not answer.
         """
         await require_active_warehouse(self._request, self._settings, warehouse_id)
 
     async def database(self) -> Database:
-        """The catalog's database, which a table's row is read from."""
+        """The catalog's database."""
         return await get_database(self._request)
 
     async def table(self, segments: list[str], *, ns: LanceNamespace | None = None) -> ResolvedTable:
-        """The table ``segments`` names, resolved to its location and the row holding it (``ns``: the connection to read it through)."""
+        """The table's location and row. `ns` is the connection to read through, when the caller has one."""
         key = tuple(segments)
         if not segments:
             return ResolvedTable(segments=[])
@@ -386,47 +347,54 @@ class Resolver:
         return self._tables[key]
 
     async def table_now(self, segments: list[str]) -> ResolvedTable:
-        """The table ``segments`` names as the store holds it now, resolved afresh: for a judgement that orders its own
-        reads, which this request's earlier resolution of the name would not."""
+        """Like `table`, but read now and not from what the request resolved before."""
         return await run_in_threadpool(table_claims.resolve, await self._connection(segments), await get_database(self._request), list(segments))
 
     async def namespace_properties(self, segments: list[str], *, ns: LanceNamespace | None = None) -> dict[str, str] | None:
-        """The properties of the namespace ``segments`` names, or ``None`` when no namespace has that name (``ns``: the
-        connection to read it through): its uuid and the run rule it declares, which the router, the write judge and an
-        event's uuids read from this one description."""
+        """The namespace's properties, with its uuid and run rule among them, or `None` when no namespace has the name."""
         key = tuple(segments)
         if key not in self._namespaces:
             connection = ns if ns is not None else await self._connection(segments)
             self._namespaces[key] = await run_in_threadpool(object_uuids.namespace_properties, connection, list(segments))
         return self._namespaces[key]
 
+    def hide_namespace(self, segments: list[str]) -> None:
+        """Resolve the name to nothing for the rest of the request, whether or not a namespace the caller cannot see has it."""
+        self._namespaces[tuple(segments)] = None
+
     async def namespace_uuid(self, segments: list[str], *, ns: LanceNamespace | None = None) -> str | None:
-        """The uuid of the namespace ``segments`` names, or ``None`` when no namespace has that name (or for the root)
-        (``ns``: the connection to read it through).
+        """The namespace's uuid, or `None` for the root and when no namespace has the name.
 
         Raises:
-            UnidentifiedNamespaceError: The namespace carries no uuid, which no door leaves.
+            UnidentifiedNamespaceError: The namespace has no uuid.
         """
         if not segments:
             return None
         properties = await self.namespace_properties(segments, ns=ns)
         return None if properties is None else object_uuids.recorded_namespace_uuid(properties, list(segments))
 
+    async def ancestor_uuids(self, segments: list[str]) -> list[str]:
+        """The uuids of the namespaces above a table, outermost first.
+
+        Raises:
+            UnidentifiedNamespaceError: One of them has no uuid.
+        """
+        uuids = [await self.namespace_uuid(segments[:depth]) for depth in range(1, len(segments))]
+        return [uuid for uuid in uuids if uuid is not None]
+
     async def namespace_uuid_now(self, segments: list[str]) -> str | None:
-        """:meth:`namespace_uuid` as the store holds it now, read afresh: for a judgement of a change this request's
-        earlier read of the name may predate."""
+        """Like `namespace_uuid`, but read now and not from what the request resolved before."""
         properties = await run_in_threadpool(object_uuids.namespace_properties, await self._connection(segments), list(segments))
         return None if properties is None else object_uuids.recorded_namespace_uuid(properties, list(segments))
 
     async def object(self, kind: str, segments: list[str]) -> str | None:
-        """The FGA object ``kind`` ``segments`` names (``table:<uuid>``, ``namespace:<uuid>``), or ``None`` when nothing has that name.
+        """The OpenFGA object of a table or namespace, or `None` when nothing has the name.
 
-        A namespace name of one segment is a warehouse ([[LH-593]]), governed as ``warehouse:<id>`` whether or not one
-        is registered under it: asked about a warehouse that is not there, OpenFGA answers as it does for one the
-        caller holds nothing on.
+        A namespace of one segment is a warehouse, and gets its object even when no such warehouse exists. OpenFGA then
+        answers as for one the caller has no grants on, so the caller cannot tell the two apart.
 
         Raises:
-            UnidentifiedObjectError: The object carries no uuid, which no door leaves.
+            UnidentifiedObjectError: The object has no uuid.
         """
         if kind == "table":
             resolved = await self.table(segments)
@@ -437,42 +405,57 @@ class Resolver:
         return None if uuid is None else fga_ids.namespace_object(uuid)
 
     async def trashed(self, kind: TrashKind, segments: list[str]) -> list[TrashRecord]:
-        """The trash records of every ``kind`` object dropped under the name ``segments``, oldest drop first (ADR 0173 §9).
-
-        A trash door stays addressed by name, and several dropped objects may have held it: the request's ``?uuid=``
-        names one, and then only its record is among them.
-        """
+        """The objects in the trash that were dropped under a name, oldest first, or only the one `?uuid=` names."""
         key = (kind, tuple(segments))
         if key not in self._trashed:
             canonical = fga_ids.canonical_object_id(segments)
             async with (await get_database(self._request)).reading() as session:
                 records = await trash.named(session, canonical, kind=kind)
-            wanted = self._request.query_params.get("uuid")
-            self._trashed[key] = [record for record in records if wanted in (None, record.uuid)]
+            self._trashed[key] = [record for record in records if self.wanted_uuid in (None, record.uuid)]
         return self._trashed[key]
 
-    async def trashed_as_transaction(self, segments: list[str]) -> list[TrashRecord]:
-        """The trash record a transaction id ``<table id>$<uuid>`` names: a recoverable drop's (ADR 0146), or none.
+    @property
+    def wanted_uuid(self) -> str | None:
+        """The request's `?uuid=`, if any."""
+        return self._request.query_params.get("uuid")
 
-        A drop that keeps its bytes for the purge answers its record's uuid as the spec's transaction id, so its deletion
-        is tracked through DescribeTransaction on the dropped table's name.
+    async def dropped_to_revoke_on(self, kind: str, segments: list[str]) -> list[TrashRecord]:
+        """The objects in the trash that a revoke by name may mean.
+
+        Empty when an object has the name now and the request gives no `?uuid=`, since the revoke then means that object.
+
+        Raises:
+            UnidentifiedObjectError: The object that has the name has no uuid.
+        """
+        if kind not in ("table", "namespace"):
+            return []
+        if self.wanted_uuid is None and await self.object(kind, segments) is not None:
+            return []
+        return await self.trashed("table" if kind == "table" else "namespace", segments)
+
+    async def role_project(self, role_id: str) -> str | None:
+        """The project of the role with this uuid, spelled exactly as in its grants, or `None` when there is no such role."""
+        async with (await get_database(self._request)).reading() as session:
+            return {str(role): project for role, project in (await roles.projects_of(session, [UUID(role_id)])).items()}.get(role_id)
+
+    async def trashed_as_transaction(self, segments: list[str]) -> list[TrashRecord]:
+        """The dropped table that the transaction id `<table id>$<uuid>` names, if any.
+
+        A recoverable drop answers the table's uuid as its transaction id, and `DescribeTransaction` follows the deletion.
         """
         if len(segments) < 2:
             return []
         return [record for record in await self.trashed("table", segments[:-1]) if record.uuid == segments[-1]]
 
     def admit_trashed(self, kind: TrashKind, segments: list[str], records: list[TrashRecord]) -> None:
-        """Record which of :meth:`trashed` the request's authorization let its caller act on."""
+        """Record which objects in the trash the caller was authorized to act on."""
         self._admitted[(kind, tuple(segments))] = records
 
     async def admitted_trash(self, kind: TrashKind, segments: list[str]) -> list[TrashRecord]:
-        """The trashed objects under the name ``segments`` that this request's caller may act on.
-
-        Those the router's authorization admitted, or every one where authorization is off. A request authorization
-        admitted none for, with authorization on, acts on none: no door reaches this unauthorized.
+        """The objects in the trash under a name that the caller may act on. All of them when OpenFGA is off.
 
         Raises:
-            InternalError: Authorization is on and decided nothing about this name's trash.
+            InternalError: OpenFGA is on and `admit_trashed` was not called for this name.
         """
         key = (kind, tuple(segments))
         if key in self._admitted:
@@ -482,21 +465,14 @@ class Resolver:
         return await self.trashed(kind, segments)
 
 
-#: A trash door's ``?uuid=``: which of the objects dropped under its name it acts on (ADR 0173 §9, [[LH-525]]). Declared
-#: on each trash door for its contract; :meth:`Resolver.trashed` reads it, so the router's authorization and the door
-#: judge the same candidates.
+#: Declared by each trash endpoint so that it is documented. `Resolver.trashed` reads the value.
 TrashedUuidQuery = Annotated[
     str | None, Query(description="The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them.")
 ]
 
 
 async def get_resolver(request: Request, settings: SettingsDep) -> Resolver:
-    """This request's :class:`Resolver`: FastAPI solves one dependency once per request, so every reader shares it.
-
-    A coroutine, as every dependency here that only reads what the process already holds is: FastAPI runs a plain
-    function in the thread pool, where it queues behind the store calls of every other request ([[XC-204]], measured
-    2026-11-24: eleven thread-pool calls for one describe, six of them such dependencies).
-    """
+    """This request's one `Resolver`. FastAPI caches it, so everything in the request shares it."""
     return Resolver(request, settings)
 
 
@@ -504,26 +480,20 @@ ResolverDep = Annotated[Resolver, Depends(get_resolver)]
 
 
 async def get_resolved_table(request: Request, ns: NamespaceDep, resolver: ResolverDep) -> ResolvedTable:
-    """The table the request's ``{id}`` names, resolved once to its location and that location's claim (ADR 0173 §7).
-
-    The resolution the router's authorization read, when it read one, so a door acting on it never resolves the name
-    again.
-    """
+    """The table that the request's `{id}` names, as it was resolved for the authorization."""
     return await resolver.table(parse_identifier(request.path_params["id"]), ns=ns)
 
 
 ResolvedTableDep = Annotated[ResolvedTable, Depends(get_resolved_table)]
 
 
-async def get_door_table(ns: NamespaceDep, settings: SettingsDep, resolved: ResolvedTableDep, *, database: DatabaseDep) -> DoorTable:
-    """The table the request's ``{id}`` resolved to, as a door reading or writing its data or metadata acts on it
-    ([[LH-530]]). It reads the catalog's database only where a commit judges what governs it (`DoorTable.contract`), so a
-    door that commits nothing does not need the database."""
-    return _door_table(ns, settings, resolved, database=database)
+async def get_door_table(ns: NamespaceDep, settings: SettingsDep, resolved: ResolvedTableDep, *, database: DatabaseDep, request: Request) -> DoorTable:
+    """The table that the request's `{id}` names, ready to be read or written."""
+    return _door_table(ns, settings, resolved, database=database, request=request)
 
 
-def _door_table(ns: LanceNamespace, settings: Settings, resolved: ResolvedTable, *, database: Database) -> DoorTable:
-    """A door's table, which records the author of each write it commits (ADR 0187)."""
+def _door_table(ns: LanceNamespace, settings: Settings, resolved: ResolvedTable, *, database: Database, request: Request) -> DoorTable:
+    # The header is read off the request so that it does not become a documented parameter of every endpoint.
     return DoorTable(
         ns,
         table_claims.claims_of(settings, database),
@@ -531,13 +501,15 @@ def _door_table(ns: LanceNamespace, settings: Settings, resolved: ResolvedTable,
         judge=declared_base_judge(settings, database),
         file_commit=door_commit_filer(settings, database),
         database=database,
+        originator=originator_hint(request.headers.get("x-lance-originator")),
     )
 
 
 def door_commit_filer(settings: Settings, database: Database) -> table_claims.CommitFiler | None:
-    """What a door files a commit it is about to make with, in the catalog's ``database``
-    (`catalog.services.table_claims.commit_filer`); ``None`` where the commit reconciler's timer is off, since nothing
-    would read a filing or remove it."""
+    """What files each commit before it is made.
+
+    `None` when the commit reconciler is off, since nothing would then read or remove what is filed.
+    """
     return table_claims.commit_filer(database) if settings.commit_reconcile_period_seconds else None
 
 
@@ -545,29 +517,23 @@ DoorTableDep = Annotated[DoorTable, Depends(get_door_table)]
 
 
 async def get_transaction_table(ns: NamespaceDep, settings: SettingsDep, resolver: ResolverDep, *, database: DatabaseDep, request: Request) -> DoorTable:
-    """The table the request's transaction ``{id}`` (``<table id>$<transaction>``) names, as its door acts on it ([[LH-221]]).
-
-    The resolution the router's authorization read, as for every table door.
+    """The table of the request's transaction id, `<table id>$<transaction>`.
 
     Raises:
         InvalidInputError: The id names no table.
     """
     resolved = await resolver.table(transaction_table(parse_identifier(request.path_params["id"])), ns=ns)
-    return _door_table(ns, settings, resolved, database=database)
+    return _door_table(ns, settings, resolved, database=database, request=request)
 
 
 TransactionTableDep = Annotated[DoorTable, Depends(get_transaction_table)]
 
 
 async def get_data_namespace(request: Request, settings: SettingsDep, ns: NamespaceDep) -> LanceNamespace:
-    """The request's namespace connection under the DATA plane's object-store bounds ([[LH-247]]).
+    """The request's connection with the timeouts for moving rows.
 
-    For the native operations that move rows (`/query`, `count_rows`, inserts, merges, index builds,
-    `analyze_plan`): the metadata connection's whole-request bound would cut off a legitimate transfer
-    (`CatalogReadBounds`). It is the data twin OF the connection :func:`get_namespace` resolved, found by
-    identity, so it follows the same warehouse routing without a second registry read, and a connection
-    the catalog did not build (a test's override) is handed back unchanged. The registry itself is a wire
-    (:func:`app_wire`), so a catalog with none is refused rather than served on the metadata plane's bounds.
+    Use it for queries, inserts, merges and index builds. The time limit of the ordinary connection would cut off a long
+    transfer. A connection the catalog did not build, such as a test's, is returned as it is.
     """
     twin = await run_in_threadpool(_connections(request).data_twin, settings, ns)
     return twin or ns
@@ -577,10 +543,10 @@ DataNamespaceDep = Annotated[LanceNamespace, Depends(get_data_namespace)]
 
 
 async def get_fga_client(request: Request) -> OpenFgaClient | None:
-    """The OpenFGA client the lifespan wired (``app.state.fga``), ``None`` where authorization is off.
+    """The OpenFGA client, or `None` when authorization is off.
 
-    One place that knows where the client lives, injected like ``NamespaceDep``. A client never wired is a catalog that
-    did not start the way it serves (`app_wire`), never read as off.
+    Raises:
+        InternalError: The startup did not set one.
     """
     return app_wire(request, "fga", OpenFgaClient, none_is_off=True)
 
@@ -589,35 +555,23 @@ FgaClientDep = Annotated[OpenFgaClient | None, Depends(get_fga_client)]
 
 
 async def get_storage_options(settings: SettingsDep) -> StorageOptions:
-    """Object-store options (S3 credentials, region) for direct pylance access, under the DATA plane's bounds.
-
-    Every door opens its pylance handle with these and reads or writes rows through it, and a handle's
-    object-store bounds are fixed when it opens, so they are the data plane's (`CatalogReadBounds`). A
-    door's first store call is the metadata connection's describe, which finds a silent store first.
-    """
+    """The object store options for opening a dataset, with the timeouts for moving rows, which are fixed at the open."""
     return settings.storage_options(plane="data")
 
 
 StorageOptionsDep = Annotated[StorageOptions, Depends(get_storage_options)]
 
 
-#: The longest an originator claim may be. A notifier keys a recipient's durable state by it, so an unbounded
-#: header would be an unbounded key in somebody else's durable state.
+#: Characters. Whoever consumes the events may use the value as a key.
 _MAX_ORIGINATOR = 128
 
 
 def originator_hint(raw: str | None) -> str | None:
-    """Reduce a caller-supplied ``x-lance-originator`` header to a person's subject, or ``None``.
+    """The person named by the `x-lance-originator` header, or `None` when it does not name one.
 
-    A TARGETING hint and nothing else: it never authorizes, because a notifier re-derives
-    every recipient's visibility at delivery, so at worst a forged value puts a row in an inbox whose
-    owner can already see the run's outputs. That is what makes an unverified header sound here — and
-    it is also why the value must still be a PERSON. A userset (``role:<id>#assignee``), a wildcard, a
-    ``user:``-prefixed object id and a role literal each address either everyone or nobody; the estate
-    has addressed a recipient literally named ``*`` before.
-
-    Dropped rather than coerced, on the same reasoning the project facet uses: an omitted originator
-    reaches the author and no one else, while a repaired one could reach the wrong person.
+    Security: the header is not verified. It only suggests whom to notify, and must never authorize anything. A role, a
+    wildcard or a value that is too long is dropped and never repaired, because a repaired value could reach the wrong
+    person.
     """
     if raw is None:
         return None
@@ -631,37 +585,49 @@ async def get_lineage_emitter(
     request: Request,
     x_lance_originator: Annotated[str | None, Header()] = None,
 ) -> LineageEmitter:
-    """The lineage emitter built in the app lifespan, bound to THIS request's originator claim.
-
-    The emitter is app-scoped and shared by every concurrent request; the claim is per-request. Binding
-    them in a frozen wrapper keeps the transport shared without letting one caller's identity ride onto
-    another caller's event.
-    """
+    """The app's lineage emitter, wrapped so that this request's originator goes on this request's events only."""
     return OriginatorBoundEmitter(inner=app_wire(request, "lineage_emitter", LineageEmitter), originator=originator_hint(x_lance_originator))
 
 
 LineageEmitterDep = Annotated[LineageEmitter, Depends(get_lineage_emitter)]
 
 
-async def get_run(request: Request) -> RunContext | None:
-    """The run the request's spec Context names (:mod:`catalog.core.run_context`), or ``None``.
+async def get_run(
+    *,
+    run_id: Annotated[str | None, Header(alias=run_context.RUN_ID_HEADER, description="The id of the run that writes, a UUID.")] = None,
+    job_namespace: Annotated[
+        str | None, Header(alias=run_context.JOB_NAMESPACE_HEADER, description="The namespace of the run's job. Required with a run id.")
+    ] = None,
+    job: Annotated[str | None, Header(alias=run_context.JOB_HEADER, description="The name of the run's job. Required with a run id.")] = None,
+    inputs: Annotated[
+        str | None,
+        Header(
+            alias=run_context.INPUTS_HEADER,
+            description=f"The tables the run read, at most {run_context.MAX_INPUTS}: a JSON array of "
+            '`{"table": [<id segment>, ...], "version": <n>, "branch": <name>}`. Leave out `branch` for the main branch.',
+        ),
+    ] = None,
+) -> RunContext | None:
+    """The run that the request's headers name, or `None`.
 
-    Read from the request rather than declared as ``Header`` parameters, so the Context headers stay out of the
-    spec operations' published contract.
+    Each header is a string here, so that `run_context` alone judges its value and words the refusal.
     """
-    return run_context.from_headers(request.headers)
+    named = {
+        run_context.RUN_ID_HEADER: run_id,
+        run_context.JOB_NAMESPACE_HEADER: job_namespace,
+        run_context.JOB_HEADER: job,
+        run_context.INPUTS_HEADER: inputs,
+    }
+    return run_context.from_headers({name: value for name, value in named.items() if value is not None})
 
 
 RunDep = Annotated[RunContext | None, Depends(get_run)]
 
 
 class ObjectUuids:
-    """Reads the uuids a door's events name a table or namespace by (ADR 0173 §10), through the connection of its first segment's warehouse.
+    """Looks up the uuids that events name tables and namespaces by.
 
-    Per request, because the routing is: an event names inputs that may live in another warehouse than the table the
-    door wrote. Every namespace is read as the request's ``resolver`` described it, so one request's events name each
-    namespace by one reading, the one its doors were judged on. Best-effort like the events it serves: what cannot be read
-    is ``None``, and nothing raises into a door whose act has already happened.
+    What cannot be read is `None`, because the change the event tells of has already been made and must not fail.
     """
 
     def __init__(self, request: Request, settings: Settings, *, resolver: Resolver) -> None:
@@ -672,14 +638,14 @@ class ObjectUuids:
     async def _connection(self, segments: list[str]) -> LanceNamespace | None:
         try:
             return await namespace_for_warehouse(self._request, self._settings, segments[0])
-        except BaseException as exc:  # noqa: BLE001 — an unroutable namespace is a uuid the event goes without, a native panic too
+        except BaseException as exc:  # a Rust panic too: the event goes without the uuid
             if not is_fault(exc):
                 raise
             log.info("event_uuids_unrouted", extra={"segments": segments, "error": str(exc)[:300]})
             return None
 
     async def table(self, segments: list[str], *, location: str | None = None, uuid: str | None = None) -> DatasetUuids:
-        """A table's uuid and its namespace's: ``uuid`` when the door resolved one, else the row at ``location``, else the name's."""
+        """A table's uuid and its namespace's. The table's is `uuid` if given, else that of `location`, else of the name."""
         ns = await self._connection(segments) if segments else None
         if ns is None:
             return DatasetUuids(table_uuid=uuid)
@@ -688,17 +654,13 @@ class ObjectUuids:
         return DatasetUuids(table_uuid=table_uuid, namespace_uuid=await self._namespace_uuid(segments[:-1], ns=ns))
 
     async def _namespace_uuid(self, segments: list[str], *, ns: LanceNamespace) -> str | None:
-        """The uuid of the namespace ``segments`` names, as the request described it (``ns``: the connection to read it
-        through), or ``None`` for the root, a warehouse's own name, a namespace that is gone, or a failed read.
-
-        A one-segment name is a warehouse ([[LH-593]]), governed as ``warehouse:<id>``: the uuid its row in its own catalog
-        carries names no object an event's reader could look up, so an event names none for it.
-        """
+        """The uuid of a namespace, or `None` for the root, a warehouse, one that is gone, or a failed read."""
+        # One segment is a warehouse, which is identified by its id.
         if len(segments) < 2:
             return None
         try:
             properties = await self._resolver.namespace_properties(segments, ns=ns)
-        except BaseException as exc:  # noqa: BLE001 — an event is announced without what it cannot read, a native panic too
+        except BaseException as exc:  # a Rust panic too: the event goes without the uuid
             if not is_fault(exc):
                 raise
             log.info("event_namespace_uuid_unread", extra={"namespace": segments, "error": str(exc)[:300]})
@@ -706,20 +668,20 @@ class ObjectUuids:
         return uuid_of(properties)
 
     async def branch_identifier(self, segments: list[str], branch: str) -> str | None:
-        """The incarnation of the table's ``branch`` now, read off the location its name resolves to; ``None`` when unread."""
+        """The identifier of a branch, which a branch made again under the name does not share. `None` when unread."""
         ns = await self._connection(segments) if segments else None
         if ns is None:
             return None
         try:
             resolved = await run_in_threadpool(table_claims.resolve, ns, await get_database(self._request), segments)
-        except BaseException as exc:  # noqa: BLE001 — an unresolved input is an incarnation the event goes without, a native panic too
+        except BaseException as exc:  # a Rust panic too: the event goes without the identifier
             if not is_fault(exc):
                 raise
             log.info("event_branch_identifier_unresolved", extra={"segments": segments, "error": str(exc)[:300]})
             return None
         if resolved.location is None:
             return None
-        # `tables.versions.branch_identifier` reads best-effort and answers None on any failure, so this raises nothing.
+        # `versions.branch_identifier` answers `None` on any failure.
         return await run_in_threadpool(versions.branch_identifier, resolved.location, self._settings.storage_options(plane="data"), segments, branch=branch)
 
     async def namespace(self, segments: list[str]) -> ControlUuids:
@@ -730,14 +692,14 @@ class ObjectUuids:
         return ControlUuids(object_uuid=await self._namespace_uuid(segments, ns=ns), namespace_uuid=await self._namespace_uuid(segments[:-1], ns=ns))
 
     async def namespace_of(self, name: str) -> str | None:
-        """The uuid of the namespace the table or namespace ``name`` is in; ``None`` for a warehouse's own name or a failed read."""
+        """The uuid of the namespace that holds a table or namespace, or `None` when a warehouse holds it or a read failed."""
         segments = [segment for segment in parse_identifier(name) if segment][:-1]
         ns = await self._connection(segments) if segments else None
         return None if ns is None else await self._namespace_uuid(segments, ns=ns)
 
 
 async def get_object_uuids(request: Request, settings: SettingsDep, resolver: ResolverDep) -> ObjectUuids:
-    """This request's :class:`ObjectUuids`, reading through this request's :class:`Resolver`."""
+    """This request's `ObjectUuids`."""
     return ObjectUuids(request, settings, resolver=resolver)
 
 
@@ -745,16 +707,11 @@ ObjectUuidsDep = Annotated[ObjectUuids, Depends(get_object_uuids)]
 
 
 class UuidNamingControlEmitter:
-    """The app's control emitter, naming each event's table or namespace by its uuids (ADR 0173 §10, [[LH-524]]).
+    """The app's control emitter, which fills in the uuids an event does not have.
 
-    A door names a table or namespace by the uuid object it resolved (``object_id``, ``table:<uuid>``) and its name
-    (``object_name``). One place rather than every door fills what the door did not set: ``object_uuid`` from
-    ``object_id`` when it names a uuid object, and the uuid of the namespace the object is in, read by name after the
-    door acted. A door that ends its object or moves it (a drop, a deregister, a rename) reads that uuid before it acts
-    and sets it, and it stands. An object no uuid identifies is named by its name ([[LH-534]]) and keeps no ``object_uuid``.
-
-    The namespace's uuid is read through the store, so an event owed in a door's transaction is :meth:`named` before
-    that transaction opens; :meth:`owe` and :meth:`seal` fill only what the event's own ``object_id`` says.
+    The namespace's uuid is looked up by name, so a request that drops or moves an object must read it before the change
+    and set it on the event. The lookup reads the store, so call `named` before opening the transaction that calls `owe`:
+    `owe` and `seal` fill in only what the event's own `object_id` says.
     """
 
     def __init__(self, inner: CatalogControl, uuids: ObjectUuids) -> None:
@@ -781,13 +738,13 @@ class UuidNamingControlEmitter:
 
 
 def _names_by_name(event: CatalogControlEvent) -> bool:
-    """Whether ``event`` names a table or a namespace, by its uuid object and its name."""
+    """Whether `event` is about a table or namespace and gives its name."""
     kind = event.object_id.partition(":")[0]
     return kind in ("table", "namespace") and event.object_name is not None
 
 
 def _with_own_uuid(event: CatalogControlEvent) -> CatalogControlEvent:
-    """``event`` with the ``object_uuid`` its own ``object_id`` names, where it names a table or namespace by a uuid."""
+    """`event` with `object_uuid` taken from its `object_id`, when that holds a uuid."""
     key = event.object_id.partition(":")[2]
     if _names_by_name(event) and event.object_uuid is None and is_spelled_as_a_uuid(key):
         return event.model_copy(update={"object_uuid": key})
@@ -795,13 +752,12 @@ def _with_own_uuid(event: CatalogControlEvent) -> CatalogControlEvent:
 
 
 def control_emitter_of(request: Request, uuids: ObjectUuids) -> CatalogControl:
-    """The control-plane change-event emitter built in the app lifespan, the off one where emission is off, naming each
-    object it announces by its uuid."""
+    """The app's control emitter, wrapped to fill in uuids."""
     return UuidNamingControlEmitter(app_wire(request, "control_emitter", CatalogControl), uuids)
 
 
 async def get_control_emitter(request: Request, uuids: ObjectUuidsDep) -> CatalogControl:
-    """:func:`control_emitter_of` the request, as a dependency."""
+    """This request's control emitter."""
     return control_emitter_of(request, uuids)
 
 
@@ -813,9 +769,7 @@ def _utc_now() -> datetime:
 
 
 async def get_clock() -> Callable[[], datetime]:
-    """The wall clock a door reads a deadline from: the erasure door sets a release's due time by it. A tick is no
-    request and takes its own (``catalog.api.ticks.Tick``'s ``clock``), so a test moves a door with an override of this
-    and a tick with that argument."""
+    """The clock, in UTC, that deadlines are set from. A test overrides this function to move the time."""
     return _utc_now
 
 
@@ -823,7 +777,7 @@ ClockDep = Annotated[Callable[[], datetime], Depends(get_clock)]
 
 
 async def get_vendor(request: Request) -> CredentialVendor:
-    """The credential vendor built in the app lifespan, the Mode B one (no direct credentials) where vending is off."""
+    """The credential vendor. When vending is off it is one that gives out no credentials."""
     return app_wire(request, "vendor", CredentialVendor)
 
 

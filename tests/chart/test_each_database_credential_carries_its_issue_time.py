@@ -1,11 +1,7 @@
-"""Each credential ESO delivers a pool on the catalog's database reaches its pods with the time it was issued, and every
-pod that reads it is told the refresh it is renewed at ([[LH-614]]).
+"""Each database credential reaches its pods with the time it was issued, and its pods are told how often it is renewed.
 
-A pool exports when its credential was issued, from the stamp beside its files (`lakehouse.database.CREDENTIAL_ISSUED_FILE`),
-and the refresh its environment gives it, and `DatabaseCredentialNotRenewed` pages when the one is older than two of the
-other. A Secret written without the stamp, or a volume that projects the credential without it, leaves that alert blind,
-and a refresh other than ESO's pages a healthy pool or misses a stalled one. The ExternalSecret writes ESO's ``now`` at
-the render that calls the generator, which is the issue.
+The alert `DatabaseCredentialNotRenewed` compares the two: without the time it never fires, and with a wrong interval it
+pages for a healthy pool or misses a stalled one. The ExternalSecret writes `now` when it asks for the credential.
 """
 
 from lakehouse.database import CREDENTIAL_ISSUED_FILE

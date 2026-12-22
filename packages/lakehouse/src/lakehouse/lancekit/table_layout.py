@@ -1,39 +1,11 @@
-"""The table objects a writer-tier credential may write, the one it may never write, and the refs no vended credential
-writes ([[LH-202]], [[LH-229]], [[LH-490]], [[XC-084]]).
+"""Which of a table's objects a writer may put, which no vended credential may write, and which are the table's own.
 
-`lance_docs/lance/format/table/layout.md` fixes a dataset's layout: data files under ``data/``, manifests under
-``_versions/``, transaction files under ``_transactions/``, deletion files under ``_deletions/``, indices
-under ``_indices/``, branch and tag pointers under ``_refs/``, each branch's own files under
-``tree/<branch>/`` and the MemWAL under its own directory (``_mem_wal/``, or ``_<dir id>_mem_wal/``). Its ``_blobs/``
-(Managed blob payloads) and ``_bt/`` (fragment-tree objects) are written only under ``FLAG_MANAGED_BLOBS`` and
-``FLAG_FRAGMENT_TREE``. pylance 14.0.3 writes the first for a table whose schema metadata asks for it (measured
-2026-11-17), every door refuses that key, and ``version/create`` refuses a commit turning either flag on, so no tier
-grants a put there; every tier reads them under ``<prefix>/*``.
-
-A writer-tier client is a managed-versioning writer (ADR 0157): it writes everything a commit needs except
-the commit itself. Measured with stock pylance 13.0.0 against the development object store through
-a namespace advertising ``managed_versioning=true`` (LH-469, #594): a create and an append put
-``data/<file>.lance``, ``_transactions/<n>-<uuid>.txn`` and the staged ``_versions/<n>.manifest-<uuid>``, and
-the namespace finalized ``_versions/<n>.manifest``; the writer fails without the transaction grant. Delete and
-update stage ``_deletions/``, and an index build stages ``_indices/<uuid>/``
-(``lance_docs/ns_catalog/namespace/supported-catalogs/lance-dir.md`` § CreateTableVersion).
-
-A branch commit stages the same files under ``tree/<branch>/`` with the credential the table's main
-``DescribeTable`` vended: measured on pylance 13.0.0, a stock client sends no branch on ``DescribeTable`` and opens
-a branch from main's handle, so the table's write credential reaches every branch's directory (``tree/*``), as
-``can_write_data`` on the table writes every branch. ``_refs/`` is never granted, because Lance lists it with a
-delimiter listing that reads a child prefix as a ref (``rust/lance/src/dataset/refs.rs`` at v13.0.0).
-
-The final manifest is denied explicitly rather than left out of the allow-list, at any depth: ``_versions/*.manifest-*``
-also matches ``<n>.manifest-<uuid>.manifest``, which pylance reads as a final manifest (measured: one planted there
-left the table unopenable, "multiple manifest naming schemes"), and ``tree/*`` matches every branch's own
-``_versions/``. Lance finds a ref's manifests by listing its ``_versions/`` recursively and reading each object's file
-name (``rust/lance-table/src/io/commit.rs`` at v13.0.0), so the Deny covers every key whose name ends in
-``.manifest``. ``_refs/`` and main's version hint are granted nothing.
-
-The catalog's vending door reads this module, so what a vended credential may write is named in one place.
+A writer stages everything a commit needs, and only the catalog puts the final manifest, which is what commits a version.
+The layout is `lance_docs/lance/format/table/layout.md`. Nothing is granted under `_blobs/` or `_bt/`, because the catalog
+refuses commits that turn on the features that use them.
 """
 
+from collections.abc import Iterable
 from typing import Final
 
 from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER
@@ -43,24 +15,37 @@ __all__ = [
     "BRANCH_STAGING_GLOB",
     "FINAL_MANIFEST_GLOB",
     "REFS_GLOB",
+    "VERSIONS_DIR",
     "WRITER_PUT_GLOBS",
+    "are_the_tables_own",
 ]
 
 
-#: Where a client writes data files (and blob sidecars beneath them).
 _DATA_DIR: Final = "data"
 
-#: The object globs a writer-tier credential may put, relative to the ref it writes (the table, or ``tree/<branch>``).
+#: The directory that makes a prefix a Lance dataset.
+VERSIONS_DIR: Final = "_versions"
+
+#: What a writer may put, relative to the table's root or to a branch's `tree/<branch>`.
 WRITER_PUT_GLOBS: Final = (f"{_DATA_DIR}/*", "_versions/*.manifest-*", "_transactions/*", "_deletions/*", "_indices/*")
 
-#: What the table's own writer-tier credential may also put: every branch's files, which a stock client stages with it.
+#: Every branch's files. The table's own write credential covers them, because a stock client writes a branch with it.
 BRANCH_STAGING_GLOB: Final = f"{BRANCH_CONTAINER}/*"
 
-#: A final manifest at any depth, in both naming schemes, which only the catalog writes: putting one commits a version.
+#: A final manifest at any depth. Deny it explicitly: `_versions/*.manifest-*` also matches
+#: `<n>.manifest-<uuid>.manifest`, which Lance reads as a final manifest, and `tree/*` covers each branch's `_versions/`.
 FINAL_MANIFEST_GLOB: Final = "*.manifest"
 
-#: Every tag and branch pointer, ``_refs/tags/`` and ``_refs/branches/`` (``lance_docs/lance/format/table/branch_tag.md``),
-#: which no vended credential puts or deletes. A tag exempts its version from ``cleanup_old_versions`` and a branch keeps
-#: the files it references (``lance_docs/lance/guide/tags_and_branches.md``), so a credential that could write one could
-#: pin a version an erasure removes, and one that could delete one could unpin a version a hold keeps.
+#: Every tag and branch pointer. A tag keeps its version from cleanup, so whoever writes one could keep data that an
+#: erasure removes, and whoever deletes one could release a version under a hold.
 REFS_GLOB: Final = "_refs/*"
+
+
+def are_the_tables_own(names: Iterable[str], *, laid_out: bool) -> bool:
+    """Whether the objects at a table's location, named relative to it, are the table's to destroy.
+
+    A directory the catalog laid out (``laid_out``, ``<namespace root>/<table uuid>``) is its table's whatever it holds: a
+    write that failed before its manifest leaves data files there and no `_versions/`. A registered location is a path its
+    registrar gave, so only a dataset in it shows that the objects are the table's.
+    """
+    return laid_out or any(name.split("/")[0] == VERSIONS_DIR for name in names)

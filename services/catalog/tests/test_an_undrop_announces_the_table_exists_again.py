@@ -1,11 +1,6 @@
-"""LH-144: an undrop announces that each table it re-registers exists again.
+"""An undrop announces that each table it restores exists again.
 
-A recoverable drop emits `drop_table`, and lineage stamps the dataset DROP from it; the reconcile then
-skips it, because absence on storage is the expected state of a dropped table. The undrop re-registers
-the bytes, and without a CREATE fact of its own the table stayed dropped for the sweep: a live, governed
-table with no back-fill, no loss detection and no freshness check, and nothing saying so. The live
-catalog runs a 7-day grace period, so every drop there is recoverable. Both undrop doors now send the
-same versionless `register_table` marker the register door sends, at the location the trash record kept.
+A drop is announced too, so a follower that hears nothing of the undrop keeps a live table marked as dropped.
 """
 
 import logging
@@ -41,10 +36,8 @@ from tests.catalog_settings import catalog_settings
 from tests.door_tables import judged
 
 
-pytest.importorskip("lance")
-
-#: A person the dev Dex's password connector reports: `sub` is Dex's packing of its user id with the connector id,
-#: and the principal is the user id under the idp id `local` maps to.
+#: A person as Dex reports one: `sub` packs the user id with the connector id, and the principal is the user id under the
+#: idp id `local` maps to.
 _SUB = "CiQwOGE4Njg0Yi1kYjg4LTRiNzMtOTBhOS0zY2QxNjYxZjU0NjY"
 _CALLER = person("08a8684b-db88-4b73-90a9-3cd1661f5466", sub=_SUB)
 NS = "lance_catalog$zone"
@@ -87,7 +80,7 @@ def client(tmp_path: Path, emitted: list[dict[str, Any]], monkeypatch: pytest.Mo
         application.include_router(door.spec_router)
         application.include_router(door.management_router)
     control.mkdir(exist_ok=True)
-    settings = catalog_settings(control_root=str(control), trash_grace_days=7, estate_warehouse="lance_catalog", root=str(tmp_path / "data"))
+    settings = catalog_settings(control_root=str(control), trash_grace_days=7, root=str(tmp_path / "data"))
     for dependency, value in (
         (SettingsDep, settings),
         (NamespaceDep, ns),
@@ -111,7 +104,7 @@ def client(tmp_path: Path, emitted: list[dict[str, Any]], monkeypatch: pytest.Mo
     async def _record(_emitter: Any, marker: Any) -> None:  # noqa: ANN401 — the emitter, and the LineageMarker the door files
         emitted.append(marker.model_dump())
 
-    # Each undrop sends from the filing it files first ([[LH-576]]).
+    # Each undrop files its announcement before it sends it.
     monkeypatch.setattr(announcing, "seal_marker", _record)
     with TestClient(application) as test_client:
         yield test_client

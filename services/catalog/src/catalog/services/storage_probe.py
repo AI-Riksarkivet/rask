@@ -1,9 +1,7 @@
-"""The storage probe's calls on the store: what a warehouse's vended credentials can and cannot do, asked of the store
-itself.
+"""The storage probe's calls: what a warehouse's vended credentials can and cannot do, asked of the store.
 
-`vend_probe` holds the check vocabulary and how a set of results reduces to one verdict; this module makes the calls.
-Each step is one call under a credential the catalog vends as it would for a table at the warehouse's location, and
-only the store's own answer counts as a verdict: a step the store did not answer is reported as skipped, never passed.
+Only the store's own answer counts. A step it did not answer is reported as skipped, never as passed. `vend_probe` holds the
+checks and reduces the results to a report.
 """
 
 import uuid
@@ -31,15 +29,15 @@ from lakehouse.storage.options import StorageOptions
 from lakehouse.storage.uri import split_s3_uri
 
 
-#: How much of a failure's text a probe check's detail carries.
+#: How many characters of a failure's text a check's detail carries.
 _PROBE_DETAIL_CHARS: Final = 160
 
-#: The checks of the probe's write-tier leg, in the order it makes them.
+#: The write-tier checks, in the order they run.
 _WRITE_TIER_CHECKS: Final = (WRITE_TIER_ISSUE, STAGED_MANIFEST, FINAL_MANIFEST_CHECK, REF_CHECK)
 
 
 def _encryption_put_args(options: Mapping[str, str]) -> dict[str, Any]:
-    """The ``put_object`` arguments that encrypt as a writer holding vended ``options`` does (``vending.encryption``)."""
+    """The `put_object` arguments that encrypt as a writer holding the vended `options` does."""
     args: dict[str, Any] = {}
     if algorithm := options.get("aws_server_side_encryption"):
         args["ServerSideEncryption"] = algorithm
@@ -60,13 +58,11 @@ def _probe_the_write_tier(
     session_name: str,
     checks: list[ProbeCheck],
 ) -> list[str]:
-    """Ask the store, under a write-tier credential for ``probe_prefix``, to refuse what that tier is denied; the keys
-    the leg landed, for the probe's cleanup.
+    """Check that the store refuses a write-tier credential a final manifest and a ref. Returns the keys written, for cleanup.
 
-    The final manifest is put at ``_versions/<n>.manifest-<uuid>.manifest``: a key the tier's staged-commit Allow
-    matches as well (``table_layout.WRITER_PUT_GLOBS``), so a store that refuses it is honouring the explicit Deny, and
-    one that evaluates Allows alone accepts it. The ref is put under ``_refs/tags/``, which no statement allows. Both
-    follow a staged manifest the store accepted, so a refusal is the Deny's and not a credential that cannot write.
+    The final manifest's key, `_versions/<n>.manifest-<uuid>.manifest`, also matches the tier's Allow for staged commits
+    (`table_layout.WRITER_PUT_GLOBS`), so only a store that honours the explicit Deny refuses it. A staged manifest goes
+    first, to show that the credential can write at all.
     """
     staged = f"{probe_prefix}/_versions/1.manifest-{uuid.uuid4()}"
     final, ref = f"{staged}.manifest", f"{probe_prefix}/_refs/tags/probe.json"
@@ -102,25 +98,24 @@ def _probe_the_write_tier(
 
 
 def run_scope_probe(root_uri: str, *, vendor: CredentialVendor, store_endpoint: str, session_name: str) -> list[ProbeCheck]:
-    """The IO half: vend, write in, read in, write OUT (must fail), ask the write tier's Deny, clean up.
+    """Probe the store at `root_uri` with credentials vended for a fresh prefix beneath it, then delete what was written.
 
-    The probe signs with the vended credential and reaches the store at ``store_endpoint``, the catalog's own
-    address: the vended endpoint is the one a client reaches from where it runs ([[LH-489]]), which the catalog's
-    pod need not resolve. The credential is named ``session_name`` at the store, for the admin who asked.
+    A step that an earlier one made impossible is skipped, so a store that could not be reached does not read as one that
+    grants too much.
 
-    Every step records its own outcome and the ones it makes impossible are SKIPPED rather than
-    reported as failures — a probe that could not write has learned nothing about scope, and saying so
-    is the difference between "the store is over-permissive" and "the store was unreachable".
+    Args:
+        root_uri: The warehouse's root, as an `s3://` URI.
+        vendor: Issues the credentials.
+        store_endpoint: The store's address as the catalog reaches it. The vended endpoint is a client's, which the catalog's
+            pod may not resolve.
+        session_name: What the store records the credentials under: the admin who asked.
     """
     bucket, prefix = split_s3_uri(root_uri)
     probe_prefix = f"{prefix.rstrip('/') + '/' if prefix else ''}_validate/{uuid.uuid4().hex}"
     inside = f"{probe_prefix}/probe"
-    # Its own key, inside the same vended prefix: the conditional put must land on a key nothing else
-    # wrote, or a leftover from a previous run would make the FIRST put look like a racing writer.
     cas = f"{probe_prefix}/cas"
     sealed = f"{probe_prefix}/encrypted"
-    # The PARENT, never a sibling: a credential scoped to `<probe>/` must not reach the warehouse root,
-    # and the root is where a policy that was ignored would let it write.
+    # In the warehouse's root, above the prefix the credential is for.
     outside = f"{prefix.rstrip('/') + '/' if prefix else ''}_validate_scope_probe_should_fail"
 
     vend = _vend_the_probe(vendor, bucket=bucket, probe_prefix=probe_prefix, session_name=session_name)
@@ -137,7 +132,6 @@ def run_scope_probe(root_uri: str, *, vendor: CredentialVendor, store_endpoint: 
     s3 = s3_client(store_endpoint or None, key_pair=options.signing_pair(), region=options.region)
 
     def _step(name: str, fn: Callable[[], object], *, accepted_is: str = "") -> bool:
-        # Records the check, and answers whether it got the outcome it wanted.
         check = _probe_step(name, fn, accepted_is=accepted_is)
         checks.extend(_as_reported(check))
         return check.outcome == "pass"
@@ -150,41 +144,26 @@ def run_scope_probe(root_uri: str, *, vendor: CredentialVendor, store_endpoint: 
         ]
         return checks
     _step("read_inside", lambda: s3.get_object(Bucket=bucket, Key=inside))
-    # As the credential tells its writer to encrypt, after a plain write the store took: a store whose role holds no grant
-    # on the vended KMS key fails here, a verdict on the store, not the first write to the warehouse's first table
-    # ([[LH-262]]). The read back asks the key's decrypt as a reader would.
     _probe_encryption(_step, s3, bucket=bucket, sealed=sealed, options=options)
     _step(
         SCOPE_CHECK,
         lambda: s3.put_object(Bucket=bucket, Key=outside, Body=b"scope-probe"),
         accepted_is="the store accepted a write OUTSIDE the credential's prefix",
     )
-    # PUT-IF-NOT-EXISTS, the primitive Lance's commit protocol rests on
-    # (`lance_docs/lance/format/table/transaction.md` § "Commit Protocol" -> "Storage Primitives"). Two conditional
-    # puts at one key: the first must be ACCEPTED and the second REFUSED. A store that accepts
-    # both has no "exactly one writer succeeds" guarantee, so two concurrent Lance writers would
-    # each believe they committed the same manifest version — with a 200 on both and no error
-    # anywhere. That is the failure this step exists to name, and it is why the SECOND put is the
-    # check rather than the first.
     if (unmeasured := _probe_put_if_not_exists(_step, s3, bucket=bucket, cas=cas)) is not None:
         checks.append(unmeasured)
 
-    # [[LH-511]] THE WRITE TIER'S DENY, asked of a write-tier credential for the same prefix. Managed versioning
-    # (ADR 0157) rests on the store refusing a writer the final manifest and every ref; a store that takes the
-    # session policy and ignores its Deny would let any writer finalize a version past `version/create`.
     landed = _probe_the_write_tier(
         _step, vendor, bucket=bucket, probe_prefix=probe_prefix, store_endpoint=store_endpoint, session_name=session_name, checks=checks
     )
 
     def _clean() -> None:
-        # Under the probe tier: the write tier deletes nothing, what it landed included.
+        # Under the probe tier: the write tier may delete nothing, its own objects included.
         for key in (inside, cas, sealed, *landed):
             s3.delete_object(Bucket=bucket, Key=key)
-        # Only a write the store ACCEPTED, the scope check failed, left an object at the warehouse root, and only then
-        # is it deleted: a correctly scoped credential is refused the delete too, and reporting that refusal as a
-        # cleanup failure would raise a false alarm about the store that just passed. A write the store never answered
-        # is not chased either: nothing says it landed, and a store that took it is found, and the object removed, by
-        # the next run.
+        # Only where the store accepted the write outside: a correctly scoped credential is refused this delete too, and the
+        # refusal would fail the cleanup of a store that passed. A write the store did not answer may leave the object, which
+        # the next run finds and deletes.
         if any(check.name == SCOPE_CHECK and check.outcome == "fail" for check in checks):
             s3.delete_object(Bucket=bucket, Key=outside)
 
@@ -193,7 +172,7 @@ def run_scope_probe(root_uri: str, *, vendor: CredentialVendor, store_endpoint: 
 
 
 class _ProbeVend(BaseModel):
-    """The probe tier's credential, ``None`` when nothing was vended, and the check its issue is."""
+    """The probe tier's credential, `None` when nothing was vended, and the check that records its issue."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -202,10 +181,9 @@ class _ProbeVend(BaseModel):
 
 
 def _vend_the_probe(vendor: CredentialVendor, *, bucket: str, probe_prefix: str, session_name: str) -> _ProbeVend:
-    """The probe tier's credential for ``probe_prefix``, ``None`` when nothing was vended, and the check its issue is."""
+    """Vend the probe tier's credential for `probe_prefix`."""
     try:
         vended = vendor.vend(table_location=f"s3://{bucket}/{probe_prefix}", tier="probe", session_name=session_name)
-        # The probe signs as the client a door hands the vend to, so it holds what that door would answer ([[LH-072]]).
         options = None if vended is None else vended.as_storage_options()
     except Exception as exc:  # noqa: BLE001 — any vend failure is one reportable outcome, not a 500
         issued = ProbeCheck(name="issue", outcome="fail", detail=f"{type(exc).__name__}: {exc}")
@@ -220,12 +198,9 @@ def _vend_the_probe(vendor: CredentialVendor, *, bucket: str, probe_prefix: str,
 
 
 def _probe_step(name: str, fn: Callable[[], object], *, accepted_is: str = "") -> ProbeCheck:
-    """Run one check, ``fn``, which must go through, or which the store must refuse where ``accepted_is`` says why
-    accepting it is wrong. The check is ``skip`` where the store did not answer the step, and only there.
+    """Run one check. `fn` must succeed, or be refused by the store when `accepted_is` says why accepting it is wrong.
 
-    A VERDICT IS ONLY EVER THE STORE'S OWN ANSWER. A request it did not answer measured nothing: read as the refusal a
-    check wanted, an outage would pass a control nothing tested, and read as a failure it would fail a store that broke
-    no guarantee. The report says beside such a check that the probe did not finish (:func:`_as_reported`).
+    A request the store did not answer is `skip`: counted as a refusal, an outage would pass a control nothing tested.
     """
     expect_refusal = bool(accepted_is)
     try:
@@ -241,15 +216,17 @@ def _probe_step(name: str, fn: Callable[[], object], *, accepted_is: str = "") -
 
 
 def _as_reported(check: ProbeCheck) -> list[ProbeCheck]:
-    """``check`` as the report holds it: beside a step the store did not answer, a failed :data:`STORE_ANSWERED` carrying
-    what the step's own check says of it, so the report fails on a probe that did not finish and on no verdict."""
+    """`check`, followed by a failed `STORE_ANSWERED` where the store did not answer it, so an unfinished probe fails."""
     if check.outcome != "skip":
         return [check]
     return [check, ProbeCheck(name=STORE_ANSWERED, outcome="fail", detail=check.detail)]
 
 
 def _probe_encryption(step: Callable[..., bool], s3: S3Client, *, bucket: str, sealed: str, options: StorageOptions) -> None:
-    """Write and read ``sealed`` encrypted as the credential tells its writer to, when it tells it to at all."""
+    """Write and read `sealed` under the encryption the credential names, if it names one.
+
+    The read needs the KMS key's decrypt grant, as a reader's does.
+    """
     if encrypted := _encryption_put_args(options.options):
 
         def _round_trip() -> None:
@@ -260,12 +237,12 @@ def _probe_encryption(step: Callable[..., bool], s3: S3Client, *, bucket: str, s
 
 
 def _probe_put_if_not_exists(step: Callable[..., bool], s3: S3Client, *, bucket: str, cas: str) -> ProbeCheck | None:
-    """Two conditional puts at ``cas``, the first accepted and the second refused; the check left unmeasured, if any."""
+    """Put `cas` twice, each only if it does not exist: the store must take the first and refuse the second.
+
+    Returns the second check as skipped when the first put did not go through, else `None`.
+    """
     reserved = step(CAS_RESERVE, lambda: s3.put_object(Bucket=bucket, Key=cas, Body=b"first", IfNoneMatch="*"))
     if not reserved:
-        # The first conditional put did not go through: the store refused the HEADER, or did not answer. Either is
-        # recorded by the step above, and measures nothing about a second writer, so the claim stays UNKNOWN
-        # rather than becoming a verdict the probe never reached.
         return ProbeCheck(name=CAS_CHECK, outcome="skip", detail="the first conditional put did not go through")
     step(
         CAS_CHECK,

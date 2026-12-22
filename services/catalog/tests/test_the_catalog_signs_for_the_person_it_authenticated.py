@@ -1,28 +1,7 @@
-"""The catalog signs every event it emits as itself, declaring the person it authenticated, and withholds what it cannot sign.
+"""The catalog signs its events as itself and declares the person it authenticated, whose credential it does not hold.
 
-[[LH-064]], [[XC-078]]. Every catalog event is authored by the signed-in PERSON, and the service holds no credential of
-theirs, so it signs as ITSELF and DECLARES the subject it acts for: an attestation ("the catalog authenticated this person
-and says so"), never a claim that the person signed. A create that commits no rows is a DatasetEvent and an insert a RunEvent,
-and both carry the author, so both are signed. The control events the same writes publish name the person as their actor (the OpenFGA
-user they are) and are signed the same way. A write nobody authenticated has no author, and a signature on a lineage event with none could
-never verify, so that event goes out unsigned; its control events name no actor, which is the catalog acting for itself,
-so they are signed with no delegation.
-
-DRIVEN THROUGH THE REAL APP over HTTP, on a real `dir` namespace, because the claim spans the whole wiring: the secret
-store, the lifespan that builds the holder, the emitters it is handed, and the door that stamps the author. A test of an
-emitter alone passes with a lifespan that never gives it a key. The secret store is answered by the suite's double and
-the connection to the bus is a recording stand-in, so what the verifier sees is exactly what the catalog put on the bus.
-
-A SIGNER WITHOUT ITS KEY TAKES NO WRITE IT WOULD ANNOUNCE. A write's announcement is signed after its Lance commit, so a
-catalog that cannot sign refuses the write first, ServiceUnavailable, and commits nothing it could not announce
-([[XC-095]], owner 2026-10-17); the pod reports not ready meanwhile. An event it cannot sign is owed nowhere either, so
-the relay finds nothing of it to deliver.
-
-A CONTROL EVENT THE BUS DID NOT TAKE IS DELIVERED BY THE RELAY AS THE CATALOG SIGNED IT. Every control event is a row the
-catalog owes the bus, signed when it is written: one whose change is a row of the catalog's database in that change's
-transaction, any other right after its change (ADR 0230 §7). The catalog's start hands the relay the connection its
-emitters publish on and the identity they sign as, so the tick verifies each owed row against the keys the catalog
-publishes and sends it, as written, on that connection ([[XC-199]]).
+An announcement is signed after its Lance commit, so a catalog without its key refuses the write before it commits. An
+event the bus did not take is a row the catalog owes it, already signed, which the relay verifies and sends as written.
 """
 
 import json
@@ -65,27 +44,27 @@ from tests.secret_store_double import SecretStoreDouble
 from tests.traces import trace_id_of
 
 
-#: The catalog's own service account, whose principal it signs as on the estate (`lance.saSubject`).
+#: The principal of the catalog's service account, which it signs as.
 CATALOG_ACCOUNT = "system:serviceaccount:default:rask-sa-catalog"
 CATALOG = f"kubernetes~{CATALOG_ACCOUNT}"
-#: The OpenFGA user that principal is, which a control event names as its actor: a user id holds one `:` only.
+#: That principal as an OpenFGA user, which a control event names as its actor. A user id holds one `:` only.
 CATALOG_USER = "user:kubernetes~system%3Aserviceaccount%3Adefault%3Arask-sa-catalog"
-#: The principal of a person the dev Dex's password connector reports, under the idp id `local` maps to.
+#: The principal of a person who signed in with a password.
 PERSON = "dex~08a8684b-db88-4b73-90a9-3cd1661f5466"
-#: The OpenFGA user that person is.
+#: That person as an OpenFGA user.
 PERSON_USER = "user:dex~08a8684b-db88-4b73-90a9-3cd1661f5466"
 ARROW_STREAM = {"content-type": ARROW_STREAM_MEDIA_TYPE}
 LINEAGE_TOPIC = "lineage.events.v1"
 
 
 def _person(key: str) -> PersonPrincipal:
-    """The verified caller `key` names, as the catalog's person door resolves it."""
+    """The verified caller `key` names."""
     principal = Principal.parse(key)
     return PersonPrincipal(principal=principal, claims=IDToken(iss="https://dex", sub=principal.subject, aud="lance", exp=1, iat=1))
 
 
 class _Published:
-    """One identity's public keys, as lineage would read them."""
+    """The public keys one identity publishes."""
 
     def __init__(self, *keys: str) -> None:
         self._keys = keys
@@ -102,12 +81,12 @@ def _rows(count: int = 3) -> bytes:
 
 
 def _on(bus: BusDouble, topic: str) -> list[dict[str, Any]]:
-    """The events the catalog published on ``topic``, each as it signed it."""
+    """The events the catalog published on `topic`."""
     return [sent.event for sent in bus.sent if sent.topic == topic]
 
 
 def _control_verdict(event: dict[str, Any], public: str) -> tuple[str, str | None] | RefusalReason:
-    """Who a door holding the catalog's published key finds signed a control event, or the reason it refuses it."""
+    """Who signed a control event and for whom, or why a reader holding the catalog's public key refuses it."""
     try:
         verified = verify_control_signature(event, source=_Published(public), signers=frozenset({CATALOG}), delegators=frozenset({CATALOG}))
     except SignatureError as exc:
@@ -128,13 +107,10 @@ def bus() -> BusDouble:
 def boot(  # noqa: PLR0913 — the fixtures a booted, signing catalog stands on
     tmp_path: Path, two_stores: Any, secret_store: SecretStoreDouble, bus: BusDouble, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[Boot]:
-    """Boot the real catalog with signing configured: `boot(seed, keys, token)` answers the running client. `keys` is
-    None where the catalog reads no published list (it stops at a seed the store does not serve).
+    """Boot the catalog with signing configured: `boot(seed, keys, token)` answers the running client.
 
-    The order is the one `tests/integration/conftest.py::real_ns_client` documents: env, then the settings cache, then
-    the app imported inside the fixture. `token` is what the catalog's door resolves for the caller: a subject, or None
-    for a write nobody authenticated. Both lanes are on, as the chart deploys them, and the relay publishes what is owed
-    at once; the catalog's store identity is its projected token, exchanged on the module's moto STS.
+    `keys` is None where the catalog never reads a published list, because the store does not serve its seed. `token` is
+    the caller, or None for a write nobody authenticated. The relay publishes what is owed at once.
     """
     projected = tmp_path / "projected-rask-object-store-token"
     projected.write_text("projected-for-rask-object-store")
@@ -149,7 +125,6 @@ def boot(  # noqa: PLR0913 — the fixtures a booted, signing catalog stands on
         "LANCE_CONTROL_EMIT_ENABLED": "true",
         "RASK_BUS_URL": "nats://bus.test:4222",
         "RASK_BUS_USER": "catalog",
-        "LANCE_EVENTS_RELAY_GRACE_SECONDS": "0",
     }
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -161,6 +136,7 @@ def boot(  # noqa: PLR0913 — the fixtures a booted, signing catalog stands on
     from catalog.core.config import get_settings
 
     monkeypatch.setattr(main, "bus_session", session_holding(bus))
+    monkeypatch.setattr("catalog.api.events_relay.GRACE_SECONDS", 0)
     get_settings.cache_clear()
     with ExitStack() as stack:
 
@@ -168,7 +144,7 @@ def boot(  # noqa: PLR0913 — the fixtures a booted, signing catalog stands on
             secret_store.hold(f"signing-key-{signing_key_name(CATALOG)}", seed)
             if keys is not None:
                 secret_store.hold(f"signing-public-{signing_key_name(CATALOG)}", keys)
-            # The key every announcement's run id is derived under ([[LH-497]]), read from the same store.
+            # The key every announcement's run id is derived under, read from the same store.
             secret_store.hold("commit-id-key", {"key": "ab" * 32})
             namespace = connect("dir", {"root": str(tmp_path / "warehouse")})
             main.app.dependency_overrides[get_namespace] = lambda: namespace
@@ -181,7 +157,7 @@ def boot(  # noqa: PLR0913 — the fixtures a booted, signing catalog stands on
     get_settings.cache_clear()
 
 
-#: A caller's own trace, as W3C Trace Context's example writes one: what every record the request causes must name.
+#: The caller's own trace, which every record the request causes must name.
 _TRACE: Final = "4bf92f3577b34da6a3ce929d0e0e4736"
 _TRACED: Final = {"traceparent": f"00-{_TRACE}-00f067aa0ba902b7-01"}
 
@@ -212,7 +188,7 @@ def test_every_event_a_write_causes_is_signed_as_the_catalog_for_the_subject_it_
     verified = [verify_signature(event, source=_Published(pair.public), signers=frozenset({CATALOG}), delegators=frozenset({CATALOG})) for event in lineage]
     assert shapes == {"DatasetEvent", "RunEvent"}, f"the writes did not announce both event shapes: {sorted(shapes)}"
     assert {(v.identity, v.on_behalf_of) for v in verified} == {(CATALOG, on_behalf_of)}
-    # A control event's actor is the OpenFGA user of the principal the door resolved, so the catalog declares it even for itself.
+    # A control event names its actor even where that is the catalog itself.
     assert {event["action"]: _control_verdict(event, pair.public) for event in _on(bus, CONTROL_TOPIC)} == {
         "namespace_created": (CATALOG, actor),
         "table_created": (CATALOG, actor),
@@ -222,9 +198,9 @@ def test_every_event_a_write_causes_is_signed_as_the_catalog_for_the_subject_it_
 def test_a_write_nobody_authenticated_is_announced_unsigned_and_its_control_events_signed_as_the_catalog(
     boot: Boot, bus: BusDouble, event_signer: Any, catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A drop is announced too, its marker sent unsigned as the write's are and filed as no row of events owed, which the
-    relay could never verify as the catalog's own. Each commit's provenance is written beside its unsigned announcement;
-    one the database does not take is counted, not only logged."""
+    """A lineage event with no author cannot be signed so that it verifies. It is not owed as a row either, since the relay
+    would refuse it. Provenance the database does not take is counted.
+    """
     from catalog.services import owed_publisher
 
     exported = Exported()
@@ -245,7 +221,7 @@ def test_a_write_nobody_authenticated_is_announced_unsigned_and_its_control_even
     with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
         filed = superuser.execute("SELECT count(*) FROM rask.events_owed WHERE topic = 'lineage'").fetchone()
     assert filed == (0,), "an unsigned marker was filed as a row the relay could never verify"
-    # The create's and the insert's provenance, which the database refused; the drop names no version.
+    # The create's and the insert's. A drop has no version to record.
     assert exported.points("catalog.provenance.unrecorded") == [({}, 2)]
     assert {event["action"]: _control_verdict(event, pair.public) for event in _on(bus, CONTROL_TOPIC)} == {
         "namespace_created": (CATALOG, None),
@@ -257,8 +233,7 @@ def test_a_write_nobody_authenticated_is_announced_unsigned_and_its_control_even
 def test_a_control_event_the_catalog_announced_reaches_the_feed_of_the_replica_following_the_topic(
     boot: Boot, bus: BusDouble, event_signer: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each replica follows the topic it announces on, so what a write announced is in the feed its console polls once
-    the bus hands it back: verified, under an enforcing door, against the keys the catalog publishes ([[CTL-32]])."""
+    """The replica reads the event off the topic's stream and serves it only once its signature verifies."""
     for name, value in {
         "RASK_SIGNATURE_DOORS": "enforce",
         "RASK_EVENT_SIGNERS": [CATALOG],
@@ -282,9 +257,9 @@ def test_a_control_event_the_catalog_announced_reaches_the_feed_of_the_replica_f
 def test_every_event_and_commit_a_write_causes_carries_the_trace_of_the_request_that_caused_it(
     boot: Boot, bus: BusDouble, event_signer: Any, tmp_path: Path
 ) -> None:
-    """[[XC-048]], ADR 0209: the request's W3C trace is the one id that joins it to what it caused. Each event goes out in
-    an envelope naming that trace (CloudEvents' distributed tracing extension), and each commit a door makes records it
-    as ``rask.traceparent``, which the reconcile announces a lost announcement under."""
+    """The trace is the one id that joins a request to what it caused. A commit records it as `rask.traceparent`, so that an
+    announcement that was lost can be made again under it.
+    """
     pair = event_signer(CATALOG)
     client = boot(SecretStoreDouble.held({"seed": pair.seed}), SecretStoreDouble.held({"keys": pair.public}), _person(PERSON))
 
@@ -303,7 +278,7 @@ def test_every_event_and_commit_a_write_causes_carries_the_trace_of_the_request_
 
 
 def _relayed(client: TestClient) -> Any:
-    """One tick of the relay of events owed, on the catalog's own loop, as its timer runs it."""
+    """One tick of the relay, on the catalog's own loop as its timer runs it."""
     from catalog import main
     from catalog.api import events_relay
     from catalog.api.ticks import Tick
@@ -316,10 +291,9 @@ def _relayed(client: TestClient) -> Any:
 def test_a_change_whose_event_the_bus_did_not_take_reaches_it_as_the_catalog_signed_it_when_the_relay_runs(
     boot: Boot, bus: BusDouble, event_signer: Any
 ) -> None:
-    """A namespace's policy is a row, its event owed in the set's transaction; the namespace is made in the store, its
-    event owed right after, and so is a commit's announcement, owed right after its Lance commit. None reaches the bus at
-    its door, and the relay delivers each, in the order they were written, under its own id as its message id, signed for
-    the person and in the request's trace."""
+    """A policy's event is owed in the policy's own transaction. A namespace's and a commit's are owed right after the change
+    in the store. The relay sends all of them in the order they were written, each under its own id.
+    """
     pair = event_signer(CATALOG)
     client = boot(SecretStoreDouble.held({"seed": pair.seed}), SecretStoreDouble.held({"keys": pair.public}), _person(PERSON))
     bus.failing = TimeoutError("the bus did not answer")
@@ -342,17 +316,16 @@ def test_a_change_whose_event_the_bus_did_not_take_reaches_it_as_the_catalog_sig
     ]
     assert [sent.message_id for sent in bus.sent] == [sent.envelope["id"] for sent in bus.sent]
     assert (tick.sent, tick.refused, tick.backlog.owed if tick.backlog else None) == (4, 0, 0), tick
-    # Written and delivered in the trace of the request that made it, not in the relay tick's own ([[XC-048]], ADR 0209).
+    # The trace is the request's, where the relay's tick has one of its own.
     assert [trace_id_of(sent.envelope["traceparent"]) for sent in bus.sent] == [_TRACE] * 4
 
 
-#: Another identity the estate lists as a signer, whose signature is no authority over the catalog's own rows.
+#: Another identity the estate lists as a signer, which may not sign for the catalog.
 MAINTENANCE = "kubernetes~system:serviceaccount:default:rask-sa-maintenance"
 
 
 def _arranged_row(database_url: str, event: dict[str, Any], *, under: str | None = None) -> str:
-    """Write ``event`` as a row owed past every door, as a writer of the table other than the catalog could, under its own
-    id or the id ``under``, on the lineage lane where it is a lineage event; the row's id."""
+    """Write `event` straight into the table of events owed, under its own id or `under`, and answer the row's id."""
     from lakehouse.events.cloud_events import control_envelope, lineage_envelope
     from lakehouse.events.owed_rows import owed_body
 
@@ -366,9 +339,7 @@ def _arranged_row(database_url: str, event: dict[str, Any], *, under: str | None
 
 
 def _forged(case: str, pair: Any, other: Any) -> dict[str, Any]:  # noqa: ANN401 — the root conftest's EventSigner
-    """A control event naming the person, as ``case`` forges it: unsigned, signed by another listed identity, signed by
-    the catalog and altered after, or signed by the catalog and left as it was (a replay, told only by its row's id); or a
-    table's lifecycle marker, as a door files one on the lineage lane, signed by another listed identity."""
+    """An event naming the person, forged as `case` says. A replay is a genuine event under another row's id."""
     if case == "a-marker-another-signer":
         from datetime import UTC, datetime
 
@@ -403,12 +374,9 @@ def _forged(case: str, pair: Any, other: Any) -> dict[str, Any]:  # noqa: ANN401
 def test_the_relay_publishes_only_rows_this_catalog_signed(  # noqa: PLR0913 — the booted catalog, its database and the case
     boot: Boot, bus: BusDouble, event_signer: Any, catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    """A row proves nothing about who wrote it: one the catalog did not sign (unsigned, another identity's, altered after
-    signing, or a signed event under a row id of its own, which would go out as a new message), on the control lane or
-    the lineage lane a door's filed markers ride, is refused, listed at the refused events door and never published,
-    while the genuine row behind it is sent.
-    While the keys the catalog publishes cannot be read, the pass stops, nothing is refused, and the row is sent once they
-    can be."""
+    """A row does not prove who wrote it. One the catalog did not sign is refused and listed, and the genuine row behind it
+    is still sent. While the catalog's published keys cannot be read, the pass stops and refuses nothing.
+    """
     from catalog import main
     from lakehouse.events.published_keys import PublishedKeys
 
@@ -439,8 +407,9 @@ def test_the_relay_publishes_only_rows_this_catalog_signed(  # noqa: PLR0913 —
 
 
 def test_a_row_backed_change_whose_event_cannot_be_signed_is_refused_and_not_made(boot: Boot, event_signer: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A change whose own record is a row commits with its event or not at all: a key lost after the signing gate let the
-    write through answers the gate's own 503, and the change is not there."""
+    """The key is lost after the check at the start of the request let the write through. The change and its event are one
+    transaction, so neither is made.
+    """
     from catalog import main
     from lakehouse.governed.signing_key import SIGNING_STATE, SigningKeyUnavailableError
 
@@ -460,8 +429,7 @@ def test_a_row_backed_change_whose_event_cannot_be_signed_is_refused_and_not_mad
 
 
 def test_the_catalogs_readiness_shows_the_state_of_the_connection_it_publishes_on(boot: Boot, event_signer: Any) -> None:
-    """The bus verdict is the state of the connection this catalog holds, whatever a new connection would be told: no
-    server exists at the address the catalog is named here, and the connection it holds is up."""
+    """No server exists at the bus address the catalog is given here, and the connection it holds is up."""
     pair = event_signer(CATALOG)
     client = boot(SecretStoreDouble.held({"seed": pair.seed}), SecretStoreDouble.held({"keys": pair.public}), _person(PERSON))
 
@@ -473,23 +441,19 @@ def test_the_catalogs_readiness_shows_the_state_of_the_connection_it_publishes_o
 
 
 def _made_natively(root: Path, table: list[str], database_url: str) -> None:
-    """``table`` made on the `dir` root directly, as nothing that announces would make it, in a namespace made the same
-    way."""
+    """Make `table` and its namespace in the store directly, so that nothing is announced."""
     namespace = connect("dir", {"root": str(root)})
     namespace.create_namespace(CreateNamespaceRequest(id=table[:-1]))
     namespace.create_table(CreateTableRequest(id=table), _rows())
-    # The row recording its uuid, which every table the catalog makes holds (ADR 0173 §6) and a write door records under.
+    # Every table the catalog makes has a row with its uuid, which a write records under.
     location = str(namespace.describe_table(DescribeTableRequest(id=table)).location)
     seeding.put_table(database_url, str(uuid.uuid4()), name="$".join(table), location=location, laid_out=False)
 
 
 def _version(root: Path, table: list[str]) -> int | None:
-    """The version ``table`` is at on the `dir` root, or None when it does not exist.
+    """The version `table` is at in the store, or None when it does not exist.
 
-    A root no write has reached holds no ``__manifest``, and the `dir` backend answers a read of a child namespace there
-    NamespaceNotFoundError, so the table does not exist either. The catalog writes the warehouse root's index first from
-    a background boot task (the estate warehouse's row, `catalog.main._ensure_estate_warehouse`), so after a refused
-    write the index may or may not exist yet when this reads.
+    A boot task writes the root's `__manifest` in the background. Until it has, the namespace is reported missing.
     """
     try:
         return connect("dir", {"root": str(root)}).describe_table(DescribeTableRequest(id=table, load_detailed_metadata=True)).version
@@ -510,7 +474,7 @@ def _version(root: Path, table: list[str]) -> int | None:
             id="a-namespace-whose-name-holds-a-question-mark",
         ),
         pytest.param("POST", "/v1/table/lance_catalog$db$t/insert", ["lance_catalog", "db", "t"], (503, 17), 1, id="an-insert-it-would-announce"),
-        # A DELETE is a write whatever it names: a project named like a read action is not read as one.
+        # A DELETE is a write, though this project is named like a read action.
         pytest.param("DELETE", "/management/v1/projects/list", ["list", "t"], (503, 17), None, id="a-delete-of-an-object-named-like-a-read"),
     ],
 )
@@ -525,8 +489,7 @@ def test_a_catalog_without_its_key_takes_no_write(  # noqa: PLR0913 — the door
     version: int | None,
     catalog_database: PostgresDatabase,
 ) -> None:
-    """Every write is one it would announce, and each is refused before it commits, so the table stays at its version and
-    a namespace is never made."""
+    """Each write is refused before it commits, since the catalog could not announce it."""
     client = boot(httpx.Response(500), None, _person(PERSON))
     if version is not None:
         _made_natively(tmp_path / "warehouse", table, catalog_database.url)
@@ -537,14 +500,13 @@ def test_a_catalog_without_its_key_takes_no_write(  # noqa: PLR0913 — the door
 
     assert (written.status_code, written.json().get("code")) == answer, written.text
     assert _version(tmp_path / "warehouse", table) == version
-    # Nothing at the door and nothing from the relay: an event the catalog could not sign is owed nowhere.
+    # Nothing from the request and nothing from the relay.
     assert bus.sent == [], f"a catalog without its key announced {len(bus.sent)} events"
     assert (readiness.status_code, sorted(readiness.json()["components"])) == (503, ["bus", "database", "namespace", "secret-store", "signing", "store"])
 
 
 def _maintenances(case: str, maintenance: Any) -> dict[str, Any]:  # noqa: ANN401 — the root conftest's EventSigner
-    """An event maintenance signed as itself, as its emitters write one owed: its purge's control event or a pass's run
-    report, each speaking for nobody; or a catalog action it signed, which is not its to sign."""
+    """An event maintenance signed as itself: its purge's, a pass's run report, or a catalog action it may not sign."""
     from datetime import UTC, datetime
 
     from maintenance.core.lineage_emit import build_maintenance_event
@@ -580,13 +542,10 @@ def test_the_relay_publishes_a_row_maintenance_signed_only_for_what_its_role_may
     case: str,
     published: bool,
 ) -> None:
-    """Maintenance publishes nothing: it writes each event it signed as an owed row, and the relay sends one whose signer
-    holds the role its action names (ADR 0230 §9), verified against the keys maintenance publishes. Its purge and its run
-    reports go out as written, under their own ids; a catalog action it signed is refused and listed, as it would be
-    refused at every door."""
+    """Maintenance writes the events it signed as rows, and the catalog's relay sends them for it."""
     monkeypatch.setenv("RASK_CONTROL_SIGNER_ROLES", json.dumps({"catalog": [CATALOG], "maintenance": [MAINTENANCE]}))
     pair, maintenance = event_signer(CATALOG), event_signer(MAINTENANCE)
-    if published:  # a catalog action's signer is judged by its role before any key of maintenance's is read
+    if published:  # a refused signer is refused by its role, before its keys are read
         secret_store.hold(f"signing-public-{signing_key_name(MAINTENANCE)}", SecretStoreDouble.held({"keys": maintenance.public}))
     client = boot(SecretStoreDouble.held({"seed": pair.seed}), SecretStoreDouble.held({"keys": pair.public}), _person(PERSON))
     owed = _arranged_row(catalog_database.url, _maintenances(case, maintenance))

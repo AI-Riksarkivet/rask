@@ -1,16 +1,7 @@
-"""A stock client commits on a branch on the live estate ([[LH-490]], ADR 0164).
+"""A job with the `writer` relation appends, deletes and updates on a table's branch with stock pylance.
 
-The table's owner creates a branch through the spec's `CreateTableBranch` (`lance_docs/ns_catalog/spec.yaml`). A job
-holding only `writer` on the table's namespace then appends, deletes and updates on the branch with stock pylance
-through the namespace: it opens the branch from the table's own `DescribeTable`, stages each commit under
-`tree/<branch>/` on the credential that describe vended, and the catalog judges and finalizes it at `version/create`
-with `branch`. Main stays at its version. A commit the judge refuses leaves the branch at its version and answers a
-typed spec error, and the store refuses the job's credential a final manifest on the branch and a ref.
-
-The Dex users are `byo_scenario`'s and the scratch tenant is `scratch_tenant`'s; the tenant is deleted at the end.
-
-Run with `bash scripts/e2e_live.sh tests/e2e-py/test_a_stock_client_commits_on_a_branch.py`, which discovers every
-address from the release, or `make e2e-byo-branch` with the addresses set.
+It stages each commit under `tree/<branch>/` on the credential the catalog vends, and the catalog checks and finishes it at
+`version/create`.
 """
 
 from collections.abc import Iterator
@@ -31,7 +22,7 @@ pytestmark = [
     pytest.mark.skipif(not (CATALOG and DEX), reason="set LANCE_E2E_CATALOG_URL and LANCE_E2E_DEX (a deployed estate)"),
 ]
 
-#: The field metadata that makes ``id`` the table's (unenforced) primary key, which the judge holds every commit to.
+#: Makes `id` the table's primary key. Lance does not enforce it, and the catalog checks every commit against it.
 _PRIMARY_KEY = {"lance-schema:unenforced-primary-key": "true"}
 
 
@@ -51,18 +42,18 @@ def _rows(dataset: lance.LanceDataset) -> list[tuple[int, str]]:
 
 
 def _branch(identity: Identity, table_id: list[str]) -> lance.LanceDataset:
-    """The head of ``work``, opened as a stock client opens it: the table's own ``DescribeTable``, then the ref."""
+    """The newest version of the branch `work`, opened with stock pylance."""
     return lance.dataset(namespace_client=identity.namespace(), table_id=table_id).checkout_version(("work", None))
 
 
 def _staged_manifests(store: Any, bucket: str, versions: str) -> list[str]:
-    """The keys of the staged manifests (``<n>.manifest-<uuid>``) under ``versions``."""
+    """The keys of the staged manifests (`<n>.manifest-<uuid>`) under `versions`."""
     listed = store.list_objects_v2(Bucket=bucket, Prefix=versions).get("Contents", [])
     return [str(item["Key"]) for item in listed if ".manifest-" in str(item["Key"])]
 
 
 def _put_refused(store: Any, bucket: str, key: str) -> str:
-    """The store's error code for a put of ``key`` on the vended credential, or ``""`` when the put lands."""
+    """The store's error code for a put of `key` on the vended credential, or `""` when the put lands."""
     try:
         store.put_object(Bucket=bucket, Key=key, Body=b"not a manifest")
     except ClientError as exc:
@@ -82,10 +73,8 @@ def test_a_stock_client_commits_on_a_branch_and_main_is_unchanged(tenant: Tenant
         data_storage_version="2.2",
         enable_stable_row_ids=True,
     )
-    tenant.tables.append(table)
     admin.namespace().create_table_branch(lance_namespace.CreateTableBranchRequest(id=table_id, name="work"))
 
-    # 1. The writer commits on the branch with stock pylance, each commit staged under tree/work/ on its vended credential.
     lance.write_dataset(_keyed([4], ["d"]), _branch(job, table_id), mode="append")
     _branch(job, table_id).delete("id = 2")
     _branch(job, table_id).update({"v": "'A'"}, where="id = 1")
@@ -94,7 +83,7 @@ def test_a_stock_client_commits_on_a_branch_and_main_is_unchanged(tenant: Tenant
     main = lance.dataset(namespace_client=job.namespace(), table_id=table_id)
     assert (main.version, _rows(main)) == (1, [(1, "a"), (2, "b"), (3, "c")])
 
-    # 2. A commit the judge refuses (a key the branch holds) leaves the branch at its version and answers a typed error.
+    # The branch already holds this key, so the catalog refuses the commit and the branch stays at its version.
     with pytest.raises(OSError):
         lance.write_dataset(_keyed([1], ["again"]), _branch(job, table_id), mode="append")
     store, bucket, prefix = vended_store(job, table_id)
@@ -104,6 +93,6 @@ def test_a_stock_client_commits_on_a_branch_and_main_is_unchanged(tenant: Tenant
     assert (answer.status_code, answer.json().get("code")) == (400, 13), answer.text
     assert _branch(job, table_id).version == 4
 
-    # 3. The store refuses the writer's credential a final manifest on the branch and a ref.
+    # Only the catalog may write a final manifest or a ref, so the store refuses the writer's credential both.
     assert _put_refused(store, bucket, f"{prefix}/tree/work/_versions/{(1 << 64) - 1 - 9}.manifest") == "AccessDenied"
     assert _put_refused(store, bucket, f"{prefix}/_refs/branches/forged.json") == "AccessDenied"

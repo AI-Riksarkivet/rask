@@ -1,11 +1,4 @@
-"""A tenant warehouse as its create door leaves one, for a test that arranges one without the door: its bucket on the
-estate's store, its row in the catalog's database, and its own row in the directory catalog at its bucket's root.
-
-A warehouse is served from its bucket's root and nowhere else, so a test that reads or writes beneath one runs against
-an object store, the root conftest's ``moto_url``. Its bucket is named uniquely unless the record names one: a moto
-server's backends are process-global, so a bucket a test before this one filled on the same worker would answer this
-test's reads.
-"""
+"""A tenant warehouse as its create door leaves it, without calling the door. The test needs an object store, `moto_url`."""
 
 from collections.abc import Mapping
 from secrets import token_hex
@@ -20,8 +13,11 @@ from tests import seeding
 
 
 def serve_warehouse(database_url: str, settings: Settings, record: Mapping[str, Any]) -> WarehouseRecord:
-    """Provision ``record``'s warehouse as its create door does, on the store and the database ``settings`` and
-    ``database_url`` name; the warehouse as its row reads."""
+    """Make `record`'s bucket, its row in the catalog's database and its row in the directory catalog at the bucket's root.
+
+    A bucket `record` does not name gets a unique name: moto's buckets are process-global, so a reused name would show
+    this test another test's objects.
+    """
     served = seeding.warehouse({"bucket": f"{record['id']}-{token_hex(4)}", **record})
     warehouses.provision_bucket(served.bucket, settings.storage_options(), warehouse_id=served.id, claim=warehouses.BucketClaim.HELD)
     seeding.put_warehouse(database_url, served.model_dump(mode="json"))
@@ -30,5 +26,5 @@ def serve_warehouse(database_url: str, settings: Settings, record: Mapping[str, 
 
 
 def catalog_of(settings: Settings, warehouse: WarehouseRecord) -> LanceNamespace:
-    """The directory catalog at the root of ``warehouse``'s bucket, opened as the catalog opens a warehouse's."""
+    """The directory catalog at the root of `warehouse`'s bucket."""
     return connect("dir", settings.namespace_properties(root=warehouse.root_uri))

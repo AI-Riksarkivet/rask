@@ -63,8 +63,6 @@ spec:
             - { name: otlp-token, mountPath: {{ dir $otlpToken }}, readOnly: true }
             {{- end }}
       volumes:
-        # The operator's identity at the catalog: a token for the catalog's audience alone, short-lived and replaced by
-        # the kubelet, which the catalog maps to the account the estate declaration grants `operator`.
         - name: catalog-token
           projected:
             sources:

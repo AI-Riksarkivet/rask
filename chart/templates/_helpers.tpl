@@ -275,6 +275,10 @@ spec:
 {{- if .Values.auth.enabled }}{{- list "catalog" | toJson }}{{- else }}[]{{- end -}}
 {{- end -}}
 
+{{- define "lance.issuerMirrored" -}}
+{{- if and (not .Values.auth.serviceAccountIssuerPublic) (or .Values.openfga.enabled .Values.objectStore.enabled) }}true{{ end -}}
+{{- end -}}
+
 {{- define "lance.objectStoreClients" -}}
 {{- $clients := list -}}
 {{- range (include "lance.objectStoreIdentities" . | fromJsonArray) }}
@@ -294,8 +298,9 @@ spec:
 {{- define "lance.platformEgress" -}}
 {{- $v := .Values -}}
 {{- $rows := list -}}
-{{- $api := include "lance.tokenVerifiers" . | fromJsonArray -}}
-{{- if and $v.auth.issuerMirror.enabled (or $v.openfga.enabled $v.objectStore.enabled) }}{{- $api = append $api "issuer-mirror" }}{{- end -}}
+{{- $api := list -}}
+{{- if not $v.auth.serviceAccountIssuerPublic }}{{- $api = include "lance.tokenVerifiers" . | fromJsonArray }}{{- end -}}
+{{- if include "lance.issuerMirrored" . }}{{- $api = append $api "issuer-mirror" }}{{- end -}}
 {{- if $v.openbao.enabled }}{{- $api = append $api "openbao" }}{{- end -}}
 {{- if not (include "rask.isRealDeployment" .) }}{{- $api = append $api "bus-signer" }}{{- end -}}
 {{- if $api -}}
@@ -321,6 +326,14 @@ spec:
 {{- end -}}
 {{- if and $v.auth.enabled (not $v.dex.enabled) -}}
 {{- $rows = append $rows (dict "name" "issuer" "value" "auth.oidc.egress" "rules" $v.auth.oidc.egress "reaches" "the platform's IdP at auth.oidc.issuer" "components" (include "lance.tokenVerifiers" . | fromJsonArray)) -}}
+{{- end -}}
+{{- if $v.auth.serviceAccountIssuerPublic -}}
+{{- $readers := include "lance.tokenVerifiers" . | fromJsonArray -}}
+{{- if $v.openfga.enabled }}{{- $readers = append $readers "authorization-controller" }}{{- end -}}
+{{- if $v.objectStore.enabled }}{{- $readers = append $readers "rustfs" }}{{- end -}}
+{{- if $readers -}}
+{{- $rows = append $rows (dict "name" "service-account-issuer" "value" "auth.serviceAccountIssuerEgress" "rules" $v.auth.serviceAccountIssuerEgress "reaches" "the cluster's public ServiceAccount issuer at auth.serviceAccountIssuer" "components" $readers) -}}
+{{- end -}}
 {{- end -}}
 {{- if include "rask.isRealDeployment" . -}}
 {{- $rows = append $rows (dict "name" "bus" "value" "nats.egress" "rules" $v.nats.egress "reaches" "the platform's NATS bus at nats.url" "components" (include "lance.busClients" . | fromJsonArray)) -}}
@@ -506,7 +519,7 @@ spec:
 {{- $mark := dict "rask.dev/release" .Release.Name -}}
 {{- $out := list -}}
 {{- if $v.maintenance.enabled -}}
-{{- $queue := required "maintenance.queue is unset — upgrade with --reset-then-reuse-values, not --reuse-values" $v.maintenance.queue -}}
+{{- $queue := required "maintenance.queue is unset: upgrade with --reset-then-reuse-values, not --reuse-values" $v.maintenance.queue -}}
 {{- $ackWait := mul (int (required "maintenance.queue.ackWaitSeconds is required" $queue.ackWaitSeconds)) 1000000000 -}}
 {{- $lastDelivery := add1 (int (required "maintenance.queue.maxDeliver is required" $queue.maxDeliver)) -}}
 {{- $out = append $out (dict "stream" "MAINTENANCE_TASKS" "name" "maintenance-worker" "config" (dict
@@ -622,6 +635,11 @@ topologySpreadConstraints:
         app.kubernetes.io/component: {{ . }}
 {{- end -}}
 
+{{- define "rask.headerLimitArgs" -}}
+- "--http=h11"
+- "--h11-max-incomplete-event-size=65536"
+{{- end -}}
+
 {{- define "rask.proxyHeaderArgs" -}}
 {{- $cidr := .Values.forwardedAllowIps | default "127.0.0.1" -}}
 {{- if eq (toString $cidr) "*" -}}
@@ -633,9 +651,8 @@ topologySpreadConstraints:
 {{- end -}}
 
 {{/*
-The kubelet's probes of a lakehouse app, on the container port named `probes`: a server of the probes' own on a thread of
-its own (`lakehouse.process.probe_server`), so a probe does not wait behind a burst of requests on the serving loop
-(XC-204: 300 requests at once held a probe on the serving port for over two seconds, past these timeouts).
+The kubelet's probes of a lakehouse app. The port `probes` is served by a thread of its own: on the serving port a burst of
+requests holds a probe past these timeouts.
 */}}
 {{- define "lance.appProbes" -}}
 {{/**/}}
@@ -652,18 +669,6 @@ livenessProbe:
   initialDelaySeconds: 10
   periodSeconds: 20
   timeoutSeconds: 3
-  failureThreshold: 3
-{{- end -}}
-
-{{- define "lance.tcpProbes" -}}
-readinessProbe:
-  tcpSocket: { port: {{ . }} }
-  initialDelaySeconds: 5
-  periodSeconds: 10
-livenessProbe:
-  tcpSocket: { port: {{ . }} }
-  initialDelaySeconds: 10
-  periodSeconds: 20
   failureThreshold: 3
 {{- end -}}
 
@@ -735,7 +740,7 @@ securityContext:
 
 {{- printf "%s:%s" $name (required "image.tag must be set" ($override | default $i.tag)) -}}
 {{- else -}}
-{{- $repo := required "image.repository must be set to a registry (e.g. ghcr.io/<org>/<repo>) — or set image.localImages=true if the images are side-loaded into the node (make k3s-import). A bare name resolves to Docker Hub and will ImagePullBackOff." $i.repository -}}
+{{- $repo := required "image.repository must be set to a registry (e.g. ghcr.io/<org>/<repo>), or set image.localImages=true if the images are side-loaded into the node (make k3s-import). A bare name resolves to Docker Hub and will ImagePullBackOff." $i.repository -}}
 {{- if $digest -}}
 {{- printf "%s/%s@%s" $repo $name $digest -}}
 {{- else -}}
@@ -798,17 +803,12 @@ securityContext:
 {{- toPrettyJson (dict "Version" "2012-10-17" "Statement" $statements) -}}
 {{- end -}}
 
-{{- /* A bucket the catalog makes for a warehouse carries that warehouse's mark, the bucket tag `rask.warehouse`, which
-the catalog reads before it takes a bucket that already stands and writes on one it makes or adopts
-(`catalog.services.warehouses.provision_bucket`); no vended session names a bucket action, so only the catalog writes it. */ -}}
+{{- /* The tagging actions are for the bucket tag `rask.warehouse`, which marks a bucket as one warehouse's. */ -}}
 {{- define "lance.objectStorePolicy.catalog" -}}
-{{- toJson (list (dict "Sid" "TheWholeDataPlaneItGoverns" "Effect" "Allow" "Action" (list "s3:ListBucket" "s3:GetBucketLocation" "s3:ListAllMyBuckets" "s3:GetObject" "s3:PutObject" "s3:DeleteObject" "s3:AbortMultipartUpload" "s3:CreateBucket" "s3:DeleteBucket" "s3:GetBucketTagging" "s3:PutBucketTagging") "Resource" (list "arn:aws:s3:::*" "arn:aws:s3:::*/*"))) -}}
+{{- toJson (list (dict "Sid" "TheWholeDataPlaneItGoverns" "Effect" "Allow" "Action" (list "s3:ListBucket" "s3:ListBucketVersions" "s3:GetBucketLocation" "s3:ListAllMyBuckets" "s3:GetObject" "s3:PutObject" "s3:DeleteObject" "s3:DeleteObjectVersion" "s3:AbortMultipartUpload" "s3:CreateBucket" "s3:DeleteBucket" "s3:GetBucketTagging" "s3:PutBucketTagging") "Resource" (list "arn:aws:s3:::*" "arn:aws:s3:::*/*"))) -}}
 {{- end -}}
 
-{{- /* Each governed bucket's event configuration is read by the hourly audit (`maintenance.services.bucket_events`): the
-action RustFS 1.0.3 checks is `s3:GetBucketNotification`, on the bucket's own resource (measured 2026-11-10). The governed
-buckets include every warehouse bucket the catalog creates at runtime, which no render can name, so it is granted on the
-buckets as the estate's reads already are. */ -}}
+{{- /* Every bucket is granted because the catalog creates warehouse buckets at runtime, which no render can name. */ -}}
 {{- define "lance.objectStorePolicy.maintenance" -}}
 {{- toJson (list
   (dict "Sid" "ListAccountForReconcileDriftReport" "Effect" "Allow" "Action" (list "s3:ListAllMyBuckets") "Resource" (list "arn:aws:s3:::*"))
@@ -826,6 +826,33 @@ buckets as the estate's reads already are. */ -}}
 - { name: {{ $prefix }}_S3_SESSION_SECONDS, value: {{ required "objectStore.identity.sessionSeconds is how long each store session lasts" $identity.sessionSeconds | quote }} }
 {{- end -}}
 
+{{- define "lance.objectStoreCaFile" -}}/etc/rask/object-store-ca/ca.crt{{- end -}}
+
+{{- define "lance.objectStoreCaConfigMap" -}}
+{{- $ca := .Values.objectStore.ca | default dict -}}
+{{- if $ca.configMap -}}
+{{- if .Values.objectStore.enabled }}{{- fail "objectStore.ca names the CA of the platform's object store, and objectStore.enabled reads the development store, which serves plain HTTP inside the namespace: unset one of them" }}{{- end -}}
+{{- if not $ca.key }}{{- fail "objectStore.ca.key names the key of the ConfigMap objectStore.ca.configMap that holds the CA bundle" }}{{- end -}}
+{{- $ca.configMap -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "lance.objectStoreCa" -}}
+{{- $root := index . 0 -}}{{- $part := index . 1 -}}
+{{- $file := include "lance.objectStoreCaFile" $root -}}
+{{- with include "lance.objectStoreCaConfigMap" $root -}}
+{{- if eq $part "env" }}
+- { name: RASK_S3_CA_BUNDLE, value: {{ $file | quote }} }
+- { name: SSL_CERT_FILE, value: {{ $file | quote }} }
+{{- else if eq $part "mounts" }}
+- { name: object-store-ca, mountPath: {{ dir $file }}, readOnly: true }
+{{- else }}
+- name: object-store-ca
+  configMap: { name: {{ . | quote }}, items: [{ key: {{ $root.Values.objectStore.ca.key | quote }}, path: {{ base $file }} }] }
+{{- end }}
+{{- end -}}
+{{- end -}}
+
 {{- define "lance.extraStoreIdentities" -}}
 {{- $root := . -}}
 {{- $own := include "lance.serviceAccounts" . | fromJsonArray -}}
@@ -838,10 +865,8 @@ buckets as the estate's reads already are. */ -}}
 {{- toJson $names -}}
 {{- end -}}
 
-{{- /* objectStore.provisioning.clients as `[{subject, policy}]` and `buckets`, each checked: the subject a ServiceAccount
-outside the release's namespace and held by no other entry, a bucket no lakehouse bucket and no other client's, a prefix
-inside the client's own buckets. Each policy is its object actions on its prefixes, and `s3:ListBucket` on each of its
-buckets only for keys its prefixes match (the `s3:prefix` condition, measured on RustFS 1.0.3 2026-10-18). */ -}}
+{{- /* `objectStore.provisioning.clients`, checked, as JSON: `buckets`, `owners` (`<bucket>=<client>`) and `identities`
+(`{subject, policy}`). A policy lists only the keys its prefixes match. */ -}}
 {{- define "lance.storeClients" -}}
 {{- $root := . -}}
 {{- $clients := .Values.objectStore.provisioning.clients | default dict -}}
@@ -853,7 +878,7 @@ buckets only for keys its prefixes match (the `s3:prefix` condition, measured on
 {{- range $client, $entry := $clients }}
 {{- $own := $entry.buckets | default list -}}
 {{- range $own }}
-{{- /* `rustfs` is a name the store reserves for itself and refuses as a bucket (rustfs@1.0.3:crates/ecstore/src/bucket/utils.rs:26-65). */ -}}
+{{- /* RustFS 1.0.3 reserves the bucket name `rustfs`. */ -}}
 {{- if or (has . $lakehouse) (eq . "rustfs") }}{{- fail (printf "objectStore.provisioning.clients.%s: bucket %q is the lakehouse's, which no client is granted" $client .) }}{{- end -}}
 {{- if has . $buckets }}{{- fail (printf "objectStore.provisioning.clients.%s: bucket %q is declared by another client" $client .) }}{{- end -}}
 {{- $buckets = append $buckets . -}}{{- $owners = append $owners (printf "%s=%s" . $client) -}}
@@ -874,7 +899,7 @@ buckets only for keys its prefixes match (the `s3:prefix` condition, measured on
 {{- $bucket := first (splitList "/" .) -}}{{- $key := trimPrefix (printf "%s/" $bucket) . -}}
 {{- if or (not (has $bucket $own)) (eq $key "") (eq $key .) }}{{- fail (printf "objectStore.provisioning.clients.%s.policies.%s: prefix %q is not a key pattern in one of the client's own buckets" $client $name .) }}{{- end -}}
 {{- $resources = append $resources (printf "arn:aws:s3:::%s" .) -}}
-{{- /* A listing of `x/` sends that prefix, which `x/*` does not match on the store (a trailing `*` matches no empty suffix there), so a key pattern under a folder grants the folder's own listing too. */ -}}
+{{- /* RustFS does not match the prefix `x/` against `x/*`, so the folder's own prefix is granted beside the pattern. */ -}}
 {{- $listedKeys := ternary (list (trimSuffix "*" $key) $key) (list $key) (and (hasSuffix "/*" $key) (ne $key "*")) -}}
 {{- $_ := set $keys $bucket (concat (get $keys $bucket | default list) $listedKeys) -}}
 {{- end -}}
@@ -884,7 +909,7 @@ buckets only for keys its prefixes match (the `s3:prefix` condition, measured on
 {{- if $listed }}
 {{- range $index, $bucket := keys $keys | sortAlpha }}{{- $patterns := get $keys $bucket -}}
 {{- $listing := dict "Sid" (printf "ListBucket%d" $index) "Effect" "Allow" "Action" (list "s3:ListBucket") "Resource" (list (printf "arn:aws:s3:::%s" $bucket)) -}}
-{{- /* A prefix of the whole bucket lists it unconditioned: `StringLike` on `s3:prefix` matches no listing that sends no prefix. */ -}}
+{{- /* `StringLike` on `s3:prefix` refuses a listing that sends no prefix, so a grant on the whole bucket carries no condition. */ -}}
 {{- if not (has "*" $patterns) }}{{- $_ := set $listing "Condition" (dict "StringLike" (dict "s3:prefix" $patterns)) }}{{- end -}}
 {{- $statements = append $statements $listing -}}
 {{- end -}}
@@ -918,9 +943,11 @@ buckets only for keys its prefixes match (the `s3:prefix` condition, measured on
 - { name: RASK_SA_ISSUER, value: {{ required "auth.serviceAccountIssuer names the issuer of the cluster's ServiceAccount tokens, which every door verifies a service's token against; with none, no service account is admitted and no refusal says why" $root.Values.auth.serviceAccountIssuer | quote }} }
 - { name: RASK_SA_AUDIENCE, value: {{ printf "rask-%s" $door }} }
 - { name: RASK_SA_MAX_TOKEN_SECONDS, value: {{ $root.Values.auth.serviceAccountMaxTokenSeconds | quote }} }
+{{- if not $root.Values.auth.serviceAccountIssuerPublic }}
 - { name: RASK_SA_FETCH_TOKEN_FILE, value: /var/run/secrets/rask/sa-fetch/token }
 - { name: RASK_SA_CA_FILE, value: /var/run/secrets/rask/sa-fetch/ca.crt }
-{{- else }}
+{{- end }}
+{{- else if not $root.Values.auth.serviceAccountIssuerPublic }}
 {{- include "lance.saFetch" $part }}
 {{- end }}
 {{- end -}}
@@ -1104,10 +1131,10 @@ buckets only for keys its prefixes match (the `s3:prefix` condition, measured on
 {{- end }}
 {{- end -}}
 
-{{- define "lance.fgaListObjectsDeadline" -}}
-{{- $deadline := toString .Values.auth.fgaListObjectsDeadline }}
+{{- define "lance.fgaListDeadline" -}}
+{{- $deadline := toString .Values.auth.fgaListDeadline }}
 {{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?s$" $deadline) }}
-{{- fail (printf "auth.fgaListObjectsDeadline is %q: give it in seconds with an `s`, as `3s`" $deadline) }}
+{{- fail (printf "auth.fgaListDeadline is %q: give it in seconds with an `s`, as `3s`" $deadline) }}
 {{- end }}
 {{- $deadline }}
 {{- end -}}
@@ -1117,7 +1144,8 @@ buckets only for keys its prefixes match (the `s3:prefix` condition, measured on
 - { name: RASK_FGA_ENABLED, value: "true" }
 {{- if include "lance.isFgaWriter" (list $root $name) }}
 - { name: RASK_FGA_API_URL, value: {{ include "lance.openfgaUrl" $root | quote }} }
-- { name: RASK_FGA_LIST_OBJECTS_DEADLINE_SECONDS, value: {{ trimSuffix "s" (include "lance.fgaListObjectsDeadline" $root) | quote }} }
+- { name: RASK_FGA_LIST_DEADLINE_SECONDS, value: {{ trimSuffix "s" (include "lance.fgaListDeadline" $root) | quote }} }
+- { name: RASK_FGA_TIMEOUT_SECONDS, value: {{ required "auth.fgaTimeoutSeconds is required" $root.Values.auth.fgaTimeoutSeconds | quote }} }
 {{- include "lance.governedFgaPins" $root }}
 {{- end }}
 {{- include "lance.fgaCredential" (list $root "env" $name) }}
@@ -1368,7 +1396,7 @@ activeDeadlineSeconds: {{ include "lance.bootstrapJobDeadlineSeconds" . }}
 
 {{- define "lance.logLevelEnv" -}}
 {{- $root := index . 0 -}}
-- { name: RASK_LOG_LEVEL, value: {{ required "observability.logLevel is unset — upgrade with --reset-then-reuse-values, not --reuse-values" $root.Values.observability.logLevel | quote }} }
+- { name: RASK_LOG_LEVEL, value: {{ required "observability.logLevel is unset: upgrade with --reset-then-reuse-values, not --reuse-values" $root.Values.observability.logLevel | quote }} }
 {{- end -}}
 
 {{- define "lance.fileAuditEnv" -}}

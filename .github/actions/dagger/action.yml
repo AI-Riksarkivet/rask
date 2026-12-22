@@ -1,11 +1,10 @@
 name: Dagger CLI and engine
-description: Installs the Dagger CLI pinned to the module's engineVersion, from an archive checked against a digest committed here, and warms the engine, retrying the engine pull only.
+description: Installs the Dagger CLI at the module's engineVersion, checked against a digest in this repository, and starts the engine, retrying the engine pull alone.
 runs:
   using: composite
   steps:
-    # NO SCRIPT FETCHED AT RUN TIME ([[XC-202]]). The release job's token pushes packages, so whatever this step runs could
-    # publish in rask's name: scripts/dagger.sh fetches the archive of the module's engineVersion and holds it to the
-    # sha256 committed there, so a changed archive fails the check instead of running. The jobs call `dagger` from PATH.
+    # No install script is fetched at run time: the release job's token can push packages, so whatever this step runs could
+    # publish in rask's name. scripts/dagger.sh checks the archive against the sha256 committed there.
     - name: Install Dagger CLI (the module's engineVersion, digest-checked)
       shell: bash
       run: |
@@ -14,12 +13,8 @@ runs:
         ln -sfn "$(bash scripts/dagger.sh --path)" "$RUNNER_TEMP/bin/dagger"
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
         "$RUNNER_TEMP/bin/dagger" version
-    # STARTING THE ENGINE IS A NETWORK CALL, and it was failing often enough to make CI's verdict about the weather.
-    # Measured 2026-09-24: four Dagger jobs across two runs died on `start engine: failed to pull image ... read: connection
-    # reset by peer` from registry.dagger.io, while that same manifest answered 200 from elsewhere. Warming the engine in its
-    # own step keeps the retry on the PULL and off the work: a genuine failure still fails on the last attempt, with its own
-    # error, and a test that fails is never retried into passing. Five attempts over ~150s, because three over ~30s was
-    # measured too short the same day (a 504 outlasted it).
+    # Starting the engine pulls its image, and registry.dagger.io resets connections often enough to fail jobs. The retry is a
+    # step of its own, so a test that fails is never run again. Three attempts over 30 s were too few (measured 2026-09-24).
     - name: Warm the Dagger engine
       shell: bash
       env:
@@ -27,7 +22,7 @@ runs:
       run: |
         for attempt in 1 2 3 4 5; do
           if dagger core version; then exit 0; fi
-          echo "!! engine start failed (attempt $attempt/5) — retrying" >&2
+          echo "!! engine start failed (attempt $attempt/5), retrying" >&2
           sleep $((attempt * 15))
         done
         dagger core version

@@ -1,18 +1,9 @@
-"""The write judge: the one decision every catalog write door asks before it writes (ADR 0156 C8, ADR 0211).
+"""The decision every write door asks for before it writes: the caller's grant, then the namespace's run rule.
 
-It asks the rung the route declares, and only then reads the namespace's run rule, so a caller without the rung
-learns nothing about the namespace path it named. Every decision is audited with the rule it was taken under.
-
-THE RUN RULE. A namespace may declare the reserved property ``rask.requires_run = "true"``, once, at create, by the
-project's admin; every namespace beneath it inherits it, and nothing reads it from a name. A write that adds data to a
-table under such a namespace names the run that produced it and the inputs it read (:mod:`catalog.core.run_context`,
-ADR 0156 C2): a catalog door reads them from the request's Context and stamps them into its commit, a stock client
-writes them into its staged manifest. A door that reads no run from the request's Context (``update``,
-``add_columns``), or that attaches bytes written elsewhere (``register``), is refused there, because its commit would
-name no run. Every named input, under the rule or not, names a table the committer may read (``can_read_data``): naming
-a table one cannot read as an input would launder it into the derived table's lineage, and an erasure names a derived
-table by what its commits declared (ADR 0183). The judge answers allow or refuse before a write. A staged manifest's content is judged by ``catalog.services.managed_versions`` (LH-471), which hands its run
-here.
+The grant comes first, so a caller without it learns nothing about the namespace it named. A namespace may declare
+`rask.requires_run = "true"` at create, which binds every namespace beneath it (ADR 0211): a write that adds data there
+names the run that made it and the inputs it read, and a door that cannot carry a run is refused. Every named input must
+be a table the caller may read, under the rule or not, or naming it would put it in the derived table's lineage.
 """
 
 import logging
@@ -29,45 +20,41 @@ from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 
 log = logging.getLogger(__name__)
 
-#: The reserved namespace property that declares the run rule. `rask.` is the platform's prefix
-#: (`core/provenance_guard.py`), and this is the one key in it a client may name, and only an admin.
+#: The namespace property that declares the run rule: the one reserved key a namespace create may name.
 REQUIRES_RUN_PROPERTY: Final = "rask.requires_run"
 
-#: The one value it takes: a namespace that does not require a run declares nothing.
+#: The one value the property takes.
 REQUIRED: Final = "true"
 
-#: The write doors that add data and stamp the request's run into their commit.
+#: The doors that add data and stamp the request's run into their commit.
 STAMPING_DOORS: Final = frozenset({"create", "insert", "merge_insert"})
 
-#: The write doors that land data and commit no run: ``update`` and ``add_columns`` read none from the request's Context,
-#: and ``register`` attaches bytes written elsewhere ([[LH-463]]).
+#: The doors that land data and carry no run into a commit.
 UNSTAMPABLE_DATA_DOORS: Final = frozenset({"update", "add_columns", "register"})
 
-#: Ask one rung, raising the spec's typed refusal on a denial. ``None`` when FGA is off.
+#: Asks for one grant and raises the spec's error when the caller lacks it.
 type RungCheck = Callable[["Rung"], Awaitable[None]]
 
-#: Refuse a run whose inputs do not each name a table the committer may read, with the spec's typed refusal.
+#: Raises the spec's error unless every input of the run names a table the caller may read.
 type InputsCheck = Callable[[RunContext], Awaitable[object]]
 
-#: The properties of the namespace a name names, ``None`` when no namespace has that name: the request's own description
-#: of it (``catalog.api.dependencies.Resolver.namespace_properties``), so the judge reads what the router read.
+#: Reads the properties of the namespace with this name; `None` when there is none.
 type NamespaceProperties = Callable[[list[str]], Awaitable[Mapping[str, str] | None]]
 
 
 class Named(BaseModel):
-    """A table or namespace by its name: the object its grants are held by is what that name resolves to (ADR 0173 §8)."""
+    """A table or namespace by its name. Its grants belong to the object the name resolves to (ADR 0173)."""
 
     model_config = ConfigDict(frozen=True)
 
     kind: Literal["table", "namespace"]
     segments: tuple[str, ...]
-    #: The door acts on an object the trash may hold under this name (undrop, tasks), so a name no live object holds
-    #: resolves to the trashed one's uuid.
+    #: Whether a name no live object holds resolves to the trashed object that held it.
     in_trash: bool = False
 
 
 class Rung(BaseModel):
-    """One relation asked on one object: a table or namespace by its name, or an object no name resolves to (a warehouse)."""
+    """One relation asked on one object: a table or namespace by its name, or another object by its OpenFGA id."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -76,24 +63,24 @@ class Rung(BaseModel):
 
 
 class Write(BaseModel):
-    """What a write door is about to do, named by its route.
-
-    ``op`` is the route suffix (``insert``, ``create``, ``rename``) and ``obj`` the object written, by its name, for the
-    audit. ``rung`` is what the route maps declare for it, asked on the parent namespace for a create; it is ``None``
-    for a vend, whose rungs the vend door has already asked. ``table`` is the table the
-    write lands in, which for a rename is the destination.
-    """
+    """What a write door is about to do."""
 
     model_config = ConfigDict(frozen=True)
 
+    #: The route's suffix: `insert`, `create`, `rename`.
     op: str
+    #: The object written, by its name, for the audit.
     obj: str
+    #: The grant the route declares; `None` for a vend, whose door has asked already.
     rung: Rung | None
+    #: The table the write lands in, a rename's destination included.
     table: tuple[str, ...]
-    #: The run the request's Context names.
+    #: The run the request names in its headers.
     run: RunContext | None = None
-    #: The table a rename moves, whose run rule the destination's is compared with.
+    #: The table a rename moves.
     moved_from: tuple[str, ...] = ()
+    #: What a rename also asks, on the namespace its table lands in.
+    landing: Rung | None = None
 
 
 class Judgement(BaseModel):
@@ -105,11 +92,10 @@ class Judgement(BaseModel):
 
 
 def declares_requires_run(properties: Mapping[str, str] | None) -> bool:
-    """Whether a namespace's ``properties`` declare the run rule.
+    """Whether a new namespace's `properties` declare the run rule.
 
     Raises:
-        InvalidInputError: ``rask.requires_run`` holds another value than ``"true"``, or another key sits under a prefix
-            only the platform writes. ``rask.requires_run`` is the one such key a namespace create may name.
+        InvalidInputError: The property has another value than `"true"`, or another reserved key is named.
     """
     if not properties:
         return False
@@ -128,24 +114,20 @@ def declares_requires_run(properties: Mapping[str, str] | None) -> bool:
 
 
 async def declared_on(properties: NamespaceProperties, namespace: Sequence[str]) -> bool:
-    """Whether namespace ``namespace`` itself declares the run rule (a namespace that does not exist declares nothing)."""
+    """Whether `namespace` itself declares the run rule; one that does not exist declares nothing.
+
+    Raises:
+        InternalError: The stored value is one the create door refuses. Allowing it would judge the write under no rule.
+    """
     value = ((await properties(list(namespace))) or {}).get(REQUIRES_RUN_PROPERTY)
     if value is not None and value != REQUIRED:
-        # Only the create door writes the key and it refuses this value, so a stored one is not a caller's
-        # mistake. Allowing would judge the write under no rule at all.
         raise InternalError(f"namespace {list(namespace)!r} stores {REQUIRES_RUN_PROPERTY}={value!r}, which the create door refuses")
     return value is not None
 
 
 async def requires_run(properties: NamespaceProperties, namespace: Sequence[str]) -> bool:
-    """Whether the namespace path ``namespace`` requires a run: any namespace on it, the shallowest first, declares it.
-
-    The walk starts at the first namespace inside the warehouse. The name's first segment is the warehouse, whose row no
-    door can give the rule: every namespace door but a read refuses a one-segment id 400
-    (``request_reads._require_a_name_inside_a_warehouse``), and only the catalog writes that row
-    (``warehouses.ensure_catalog_row``), with no property but its uuid. A namespace that does not exist declares nothing;
-    the door that needs it answers its own 404.
-    """
+    """Whether `namespace` or any namespace above it declares the run rule."""
+    # The first segment is the warehouse, which no door lets declare the rule.
     for depth in range(2, len(namespace) + 1):
         if await declared_on(properties, namespace[:depth]):
             return True
@@ -153,25 +135,31 @@ async def requires_run(properties: NamespaceProperties, namespace: Sequence[str]
 
 
 async def judge(op: Write, *, caller: str, check: RungCheck | None, inputs: InputsCheck, properties: NamespaceProperties) -> Judgement:
-    """Allow ``op`` or refuse it with the spec's typed error.
+    """Allow `op` or refuse it with the spec's error, and audit the run rule's decision.
 
-    ``check`` asks the rung (``None`` with FGA off, when no rung exists to ask). ``inputs`` judges the inputs a stamping
-    door's run names. ``properties`` reads a namespace on the table's path, and is only awaited once the rung allowed.
-
-    A rename commits nothing, so no run can reach it: one that moves a table into a namespace requiring a run from one
-    that does not is refused, because it would place data there that no run produced.
+    Args:
+        op: The write.
+        caller: The caller's subject, for the audit.
+        check: Asks for the grant; `None` when authorization is off.
+        inputs: Judges the inputs the run names.
+        properties: Reads a namespace's properties. Called only once every grant the write asks is held.
 
     Raises:
-        PermissionDeniedError: The caller lacks the rung the route declares.
-        UnauthenticatedError: FGA is on and nobody is signed in (raised by ``check``).
+        PermissionDeniedError: The caller lacks a grant the write asks.
+        UnauthenticatedError: Nobody is signed in and authorization is on.
+        InvalidInputError: The write breaks the run rule, or names an input the caller may not read.
+        UnsupportedOperationError: The door cannot carry the run the rule requires.
     """
-    if check is not None and op.rung is not None:
-        await check(op.rung)
+    if check is not None:
+        # Both before the run rule is read: its refusal would tell a caller without them that the namespace exists.
+        for rung in (op.rung, op.landing):
+            if rung is not None:
+                await check(rung)
     required = await _requires_run_for(properties, op.table)
     try:
         await _judge_under_the_run_rule(op, required=required, inputs=inputs, properties=properties)
     except InvalidInputError, UnsupportedOperationError:
-        # The rung's own denial is audited where it is asked; this is the rule's, or an input the committer may not read.
+        # `check` audits its own denial.
         audit(AuditAction.WRITE_JUDGE, AuditOutcome.DENY, subject=caller, resource=op.obj, op=op.op, requires_run=str(required).lower())
         raise
     audit(AuditAction.WRITE_JUDGE, AuditOutcome.ALLOW, subject=caller, resource=op.obj, op=op.op, requires_run=str(required).lower())
@@ -179,12 +167,12 @@ async def judge(op: Write, *, caller: str, check: RungCheck | None, inputs: Inpu
 
 
 async def _judge_under_the_run_rule(op: Write, *, required: bool, inputs: InputsCheck, properties: NamespaceProperties) -> None:
-    """Refuse ``op`` where the run rule, read as ``required``, does not admit it.
+    """Refuse `op` where the run rule does not admit it.
 
     Raises:
-        InvalidInputError: A rename into a namespace that requires a run from one that does not, or a stamping door's
-            write that names no run or an input the committer may not read.
-        UnsupportedOperationError: A door that cannot carry a run, under a namespace that requires one.
+        InvalidInputError: A rename moves the table under the rule from outside it, or the write names no run or an input
+            the caller may not read.
+        UnsupportedOperationError: The door cannot carry a run, and one is required.
     """
     if op.moved_from and required and not await _requires_run_for(properties, op.moved_from):
         raise InvalidInputError(
@@ -197,23 +185,20 @@ async def _judge_under_the_run_rule(op: Write, *, required: bool, inputs: Inputs
             "a commit; write the rows with create, insert or merge_insert and the run in the request's Context"
         )
     if op.op in STAMPING_DOORS:
-        await judge_run(required, op.run, inputs=inputs, names=f"the request's Context headers {RUN_ID_HEADER} and {INPUTS_HEADER}")
+        await judge_run(op.run, required=required, inputs=inputs, names=f"the request's Context headers {RUN_ID_HEADER} and {INPUTS_HEADER}")
 
 
 async def _requires_run_for(properties: NamespaceProperties, table: Sequence[str]) -> bool:
-    """Whether the namespace path table ``table`` lies in requires a run."""
     return await requires_run(properties, table[:-1]) if len(table) > 1 else False
 
 
-async def judge_run(required: bool, run: RunContext | None, *, inputs: InputsCheck, names: str) -> None:
-    """Refuse a data write under the run rule that names no run and inputs, and any write naming an input that is not a
-    table the committer may read.
+async def judge_run(run: RunContext | None, *, required: bool, inputs: InputsCheck, names: str) -> None:
+    """Refuse a data write that names no run and inputs where they are `required`, or an input the caller may not read.
 
-    ``names`` says where the caller puts the run, for the refusal.
+    `names` tells the caller where to put the run, in the refusal.
 
     Raises:
-        InvalidInputError: ``required`` and the write names no run, or no input; or a named input is not a table the
-            committer may read (raised by ``inputs``).
+        InvalidInputError: The run or its inputs are missing, or `inputs` refused one.
     """
     if required and (run is None or not run.inputs):
         raise InvalidInputError(

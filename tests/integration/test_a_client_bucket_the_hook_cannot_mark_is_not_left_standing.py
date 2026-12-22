@@ -1,10 +1,7 @@
-"""A client's bucket the provisioning hook cannot mark is removed, so the next run starts from no bucket.
+"""`scripts/rustfs_admin.py` creates a client's bucket and then marks it. When the mark fails it removes the bucket, because
+every later run refuses an unmarked one.
 
-`scripts/rustfs_admin.py` creates a client's bucket and then marks it as that client's, two calls. A bucket left standing
-unmarked is one every later run refuses, by the rule that keeps a warehouse's bucket from a client's identity, so an
-upgrade would fail until someone tagged or removed it by hand. The store here is a moto server whose tagging call is made
-to fail once: RustFS 1.0.3 refuses no tag value (measured 2026-12-06, a 1 MB value included), so the refusal cannot be
-staged on the real store the `rustfs-provisioning` lane runs.
+The store is moto with a tagging call that fails once: RustFS 1.0.3 refuses no tag value, so it cannot stage this.
 """
 
 import uuid

@@ -1,16 +1,6 @@
-"""One cached `helm template` the chart gates can share.
+"""The `helm template` renders the chart tests share, and the readers of what they hold.
 
-WHY A SEAM AND NOT A FIFTEENTH SUBPROCESS. [[XC-037]] counts ~20 test files that each roll their own
-`subprocess` render; rendering the chart costs a process and ~2.3 MB of YAML, and the suite pays it
-once per caller. A gate added with its own private helper makes that row grow while it is open, so
-this module exists for new gates to render THROUGH and for the existing ones to migrate onto.
-
-CACHED ON THE VERBATIM FLAG TUPLE, which is what makes sharing worth anything: two gates asking for the
-same overlay get one process between them. `functools.cache` is per-process, so under `-n 16
---dist loadfile` each worker renders once — still N processes instead of N x callers.
-
-PARSED WITH `chart_yaml.FAST_LOADER` for the reason that module states: ~57% of `tests/unit`'s wall
-clock was attributed to the pure-Python parser, and the C loader returns equal documents.
+A render is cached by its exact flags and shared between tests, so none may change a document it is handed.
 """
 
 import copy
@@ -30,38 +20,22 @@ from tests.chart.chart_yaml import FAST_LOADER
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 
-#: The bus a render names ([[XC-129]]): NATS JetStream is a prerequisite rask never installs, so every client dials
-#: this address.
+#: The platform's services as a render names them, and the address its operator states for each in the network policies.
+#: Every address is of a documentation range and used once, so none can be mistaken for another peer.
 NATS_URL = "tls://bus.example.com:4222"
-
-#: The API server's address as a platform states it to the NetworkPolicy ([[XC-143]]): a documentation range, so no
-#: other peer a render holds can be mistaken for it.
 API_SERVER_CIDR = "192.0.2.10/32"
-
-#: The platform's secret store a production render names ([[XC-149]]), and its address as the platform states it to the
-#: NetworkPolicy: a documentation range no other peer shares.
 SECRET_STORE_URL = "https://vault.example.com:8200"
 SECRET_STORE_CIDR = "198.51.100.20/32"
-
-#: The platform's S3 (its STS answers at the same address), its IdP and its bus as a production render names them
-#: ([[XC-202]]), and the address the platform states to the NetworkPolicy for each: documentation ranges no other peer
-#: shares.
 OBJECT_STORE_URL = "https://s3.example.com"
 OBJECT_STORE_CIDR = "203.0.113.20/32"
 ISSUER_URL = "https://auth.example.com/dex"
 ISSUER_CIDR = "203.0.113.30/32"
 BUS_CIDR = "198.51.100.30/32"
-#: The platform's Postgres a production render names for the catalog's database (ADR 0230), and its address as the
-#: platform states it.
 POSTGRES_HOST = "pg.example.com"
 POSTGRES_CIDR = "198.51.100.40/32"
 
-#: The prerequisites a render names: the API the chart checks through `.Capabilities`, the External Secrets Operator
-#: ([[XC-004]]), the NATS bus's address ([[XC-129]]), and the platform's Gateway the routes attach
-#: to (ADR 0165). Under `networkPolicy.enabled` the egress to
-#: the API server, the telemetry backend, an external OpenFGA and, on a real deployment, the platform's store, bus and IdP is
-#: the platform's to state too ([[XC-143]], [[XC-202]]). A cluster-less render names the cluster it targets. Without them
-#: every render refuses.
+#: What the platform must already provide, without which the chart refuses to render: the External Secrets Operator's APIs,
+#: the bus, the Gateway the routes attach to, and the egress its operator states.
 PREREQ_ARGS: tuple[str, ...] = (
     "--api-versions", "external-secrets.io/v1/ExternalSecret",
     "--api-versions", "generators.external-secrets.io/v1alpha1/Password",
@@ -76,13 +50,11 @@ PREREQ_ARGS: tuple[str, ...] = (
     "--set-json", f'auth.oidc.egress=[{{"to":[{{"ipBlock":{{"cidr":"{ISSUER_CIDR}"}}}}],"ports":[{{"protocol":"TCP","port":443}}]}}]',
 )  # fmt: skip
 
-#: Observability ON with the backend an operator names ([[XC-127]]): off by default, it renders the
-#: fleet's OTLP export only with an endpoint to send to. A gate of a pod's telemetry wiring states it.
+#: Telemetry export on, which is off by default and needs an endpoint.
 OBSERVABILITY_SETS: tuple[str, ...] = ("observability.enabled=true", "observability.export.endpoint=http://otlp.example.com:4318/v1/otlp")
 OBSERVABILITY_ARGS: tuple[str, ...] = tuple(arg for value in OBSERVABILITY_SETS for arg in ("--set", value))
 
-#: Every input the chart refuses to render without: the fail-closed OIDC guard's issuer and the prerequisites. Every
-#: caller needs them and none of them is testing those guards.
+#: Every input the chart refuses to render without: the issuer and the prerequisites.
 OIDC_ARGS: tuple[str, ...] = (
     "--set-string", f"auth.oidc.issuer={ISSUER_URL}",
     *PREREQ_ARGS,
@@ -91,8 +63,7 @@ OIDC_ARGS: tuple[str, ...] = (
 #: The local-development overlay: side-loaded images, the object store on.
 DEFAULT_ARGS: tuple[str, ...] = ("--set", "image.localImages=true", "--set", "objectStore.enabled=true")
 
-#: The production overlay with the inputs its fail-closed guards refuse to render without, the set
-#: `scripts/prod_render_check.sh` supplies.
+#: The production overlay with the inputs it refuses to render without, as `scripts/prod_render_check.sh` supplies them.
 PROD_ARGS: tuple[str, ...] = (
     "-f", str(REPO / "deploy/values-prod.yaml"),
     "--set", "signing.provisioned=true",
@@ -101,6 +72,7 @@ PROD_ARGS: tuple[str, ...] = (
     "--set-string", "observability.export.endpoint=https://otlp.example.com:4318/v1/otlp",
     "--set-string", "auth.fgaApiUrl=https://fga.example.com",
     "--set-string", "auth.oidc.idpId=corp",
+    "--set-string", "auth.bootstrapAdmin=corp~estate-admin",
     "--set-json", 'auth.oidc.connectors={"ldap":"corp"}',
     "--set-string", f"objectStore.externalEndpoint={OBJECT_STORE_URL}",
     "--set-string", f"openbao.externalAddr={SECRET_STORE_URL}",
@@ -110,34 +82,36 @@ PROD_ARGS: tuple[str, ...] = (
     # `--set-json`, so a gate's later `--set-json route.hostnames=[]` replaces it: helm applies every `--set` after every `--set-json`.
     "--set-json", 'route.hostnames=["lance.example.com"]',
     "--set", "image.repository=ghcr.io/example/rask",
-    # A real deployment names every first-party build it runs ([[XC-164]]); the release pins them.
     "--set-string", "image.tags.lance-rest-catalog=1.2.3",
     "--set-string", "image.tags.web-console=1.2.3",
 )  # fmt: skip
 
+#: A cluster whose ServiceAccount issuer anyone may read, as a managed cluster's is.
+PUBLIC_SA_ISSUER_URL = "https://oidc.cluster.example.com/id/rask"
+PUBLIC_SA_ISSUER_CIDR = "203.0.113.40/32"
+PUBLIC_SA_ISSUER_ARGS: tuple[str, ...] = (
+    "--set", "auth.serviceAccountIssuerPublic=true",
+    "--set-string", f"auth.serviceAccountIssuer={PUBLIC_SA_ISSUER_URL}",
+    "--set-json", f'auth.serviceAccountIssuerEgress=[{{"to":[{{"ipBlock":{{"cidr":"{PUBLIC_SA_ISSUER_CIDR}"}}}}],"ports":[{{"protocol":"TCP","port":443}}]}}]',
+)  # fmt: skip
+
 
 def render_chart_text(chart: pathlib.Path, *extra: str) -> str:
-    """Helm's raw stdout for the chart at ``chart`` under `OIDC_ARGS` plus ``extra``, uncached.
+    """Helm's raw stdout for the chart at `chart` under `OIDC_ARGS` plus `extra`, uncached.
 
-    For a gate that renders a modified COPY of the chart: no `--set` reaches a file the chart reads with `.Files.Get`,
-    and no other gate can share a copy's render.
+    For a changed copy of the chart, which a test needs because no `--set` reaches a file the chart reads with
+    `.Files.Get`.
     """
     helm = shutil.which("helm") or str(REPO / ".localbin/helm")
     if not pathlib.Path(helm).exists():
-        pytest.skip("helm not available")
+        pytest.fail("helm is on neither the PATH nor .localbin: run `make bootstrap`")
     argv = [helm, "template", "rask", str(chart), *OIDC_ARGS, *extra]
     return subprocess.run(argv, capture_output=True, text=True, check=True).stdout  # noqa: S603
 
 
 @functools.cache
 def render_text(*extra: str) -> str:
-    """Helm's RAW stdout for this overlay — the bytes Helm itself stores in the release Secret.
-
-    Separate from `render` because parsing is lossy in the one dimension the size gate cares about:
-    `yaml.safe_load` drops every comment, so a budget computed from re-serialized documents measures a
-    manifest that does not exist and can never fail. Measured 2026-09-21, that mistake made the gate
-    pass with three un-converted templates restored.
-    """
+    """Helm's raw stdout for this overlay, with the comments that parsing drops."""
     return render_chart_text(REPO / "chart", *extra)
 
 
@@ -156,11 +130,7 @@ def by_source(*extra: str) -> tuple[tuple[str, dict], ...]:
 
 @functools.cache
 def render(*extra: str) -> tuple[dict, ...]:
-    """Every mapping document the chart renders under `OIDC_ARGS` plus `extra`.
-
-    Returns a tuple rather than a list because the result is cached and shared: a caller that sorted or
-    popped a list in place would corrupt the next gate's render.
-    """
+    """Every mapping document the chart renders under `OIDC_ARGS` plus `extra`."""
     return tuple(doc for doc in yaml.load_all(render_text(*extra), Loader=FAST_LOADER) if isinstance(doc, dict))
 
 
@@ -168,13 +138,11 @@ def render(*extra: str) -> tuple[dict, ...]:
 def render_fixture(name: str, *extra: str) -> tuple[dict, ...]:
     """Every mapping document a development fixture (`deploy/fixtures/<name>`) renders, as `scripts/fixtures.sh` installs it.
 
-    The rask chart installs no engine and no prerequisite (ADR 0153); `make k3s-up` installs them from fixtures, so a gate
-    about what the deployed engine or bus carries reads the fixture's render. A fixture's own chart renders offline (its
-    dependencies vendored by `make k3s-deps`); an upstream one (`REPO` in its fixture.env) is fetched from that repository.
+    A fixture whose fixture.env names a `REPO` is fetched from that repository; the others render offline.
     """
     helm = shutil.which("helm") or str(REPO / ".localbin/helm")
     if not pathlib.Path(helm).exists():
-        pytest.skip("helm not available")
+        pytest.fail("helm is on neither the PATH nor .localbin: run `make bootstrap`")
     fixture = REPO / "deploy/fixtures" / name
     env = dict(line.split("=", 1) for line in (fixture / "fixture.env").read_text().splitlines() if "=" in line and not line.startswith("#"))
     source = [env["CHART"], "--repo", env["REPO"], "--version", env["VERSION"]] if env.get("REPO") else [str(fixture / env["CHART"])]
@@ -186,8 +154,7 @@ def render_fixture(name: str, *extra: str) -> tuple[dict, ...]:
 
 @functools.cache
 def render_operator(*extra: str) -> tuple[dict, ...]:
-    """Every mapping document the operator's chart (`operator/charts/rask-operator`) renders, with the two values it requires
-    set, plus ``extra``. Its release is its own, beside the lakehouse's (ADR 0235)."""
+    """Every mapping document the operator's chart renders, with the two values it requires set, plus `extra`."""
     helm = shutil.which("helm") or str(REPO / ".localbin/helm")
     required = ("--set-string", "image.tag=1.2.3", "--set-string", "catalog.url=http://rask-catalog.rask.svc:2333")
     argv = [helm, "template", "rask-operator", str(REPO / "operator/charts/rask-operator"), "--namespace", "rask-operator", *required, *extra]
@@ -207,11 +174,7 @@ def pod_template(doc: dict) -> dict | None:
 
 
 def containers(docs: tuple[dict, ...]) -> list[tuple[str, str, dict]]:
-    """`(workload, container_name, container)` for every first-class workload shape.
-
-    Init containers are included: they run in the same cgroup and against the same limit, so a baseline
-    that skipped them would exempt exactly the containers that do the heavy one-shot work.
-    """
+    """`(workload, container_name, container)` for every container of every workload, init containers included."""
     found: list[tuple[str, str, dict]] = []
     for doc in docs:
         template = pod_template(doc)
@@ -225,8 +188,7 @@ def containers(docs: tuple[dict, ...]) -> list[tuple[str, str, dict]]:
 
 
 def uvicorn_target(container: dict) -> str | None:
-    """The `module:attribute` a container's uvicorn serves, read off its whole command line (`args` carry it, behind
-    `uvicorn` or the tracer that execs it), or None for a container that runs no uvicorn."""
+    """The `module:attribute` a container's uvicorn serves, or None for a container that runs no uvicorn."""
     argv = [str(part) for part in [*(container.get("command") or []), *(container.get("args") or [])]]
     if "uvicorn" not in argv:
         return None
@@ -234,8 +196,7 @@ def uvicorn_target(container: dict) -> str | None:
 
 
 def env_of(container: dict) -> dict[str, str]:
-    """The container's `name: value` env pairs. `valueFrom` entries are omitted deliberately — a gate
-    reading a rendered literal cannot see what a secret reference resolves to at run time."""
+    """The container's `name: value` env pairs; a `valueFrom` entry has no value in a render and is left out."""
     return {e["name"]: e["value"] for e in container.get("env") or [] if "value" in e}
 
 
@@ -278,9 +239,8 @@ def store_identities(docs: tuple[dict, ...]) -> dict[str, str]:
 
 
 def with_dev_store(docs: tuple[dict, ...]) -> tuple[dict, ...]:
-    """rask's render plus the dev store that runs its seed: the openbao fixture's objects, each container that runs one of
-    rask's scripts (`sh /seed/<script>`) given that script's text, as the pod runs it ([[XC-131]]). Unchanged when rask
-    renders no seed."""
+    """rask's render plus the openbao fixture's objects, each container that runs a seed script (`sh /seed/<script>`) given
+    that script's text. Unchanged when rask renders no seed."""
     scripts = seed_scripts(docs)
     if not scripts:
         return docs
@@ -297,10 +257,7 @@ def with_dev_store(docs: tuple[dict, ...]) -> tuple[dict, ...]:
 
 
 def nats_users(docs: tuple[dict, ...]) -> dict[str, tuple[frozenset[str], frozenset[str]]]:
-    """Each static NATS user the dev OpenBao's seed issues, as (publish, subscribe) permissions; empty when the render issues none.
-
-    Read off the seed script rask renders, so it is the table as the chart passes it to nsc (values.yaml `nats.auth.users`).
-    """
+    """Each static NATS user the dev OpenBao's seed issues, as (publish, subscribe) permissions; empty when it issues none."""
     issued: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
     for user, publish, subscribe in _NATS_USER.findall(seed_scripts(docs).get("open-and-seed.sh", "")):
         issued[user] = (frozenset(publish.split(",")), frozenset(subscribe.split(",")))
@@ -364,7 +321,7 @@ def retired_consumers(docs: tuple[dict, ...]) -> tuple[set[tuple[str, str]], str
 
 
 def captures(subject: str, declared: str) -> bool:
-    """Whether the NATS subject pattern ``declared`` matches ``subject``: `*` is one token, a final `>` one or more."""
+    """Whether the NATS subject pattern `declared` matches `subject`: `*` is one token, a final `>` one or more."""
     wanted, tokens = declared.split("."), subject.split(".")
     for index, token in enumerate(wanted):
         if token == ">":

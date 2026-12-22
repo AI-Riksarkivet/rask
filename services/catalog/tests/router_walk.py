@@ -1,9 +1,7 @@
-"""The routes the catalog serves under its router guard, walked off the composed app, and which of them the guard decides.
+"""The routes the catalog serves under its router guard, and which of them the guard decides.
 
 `catalog.api.authz.route_guard.authorize` decides a door before its handler runs when the door names an `{id}` under a guarded
-resource, or is a batch door read off its body; it authenticates every other route and leaves it to its handler. The
-two suites that walk the router split it on that line: `test_an_undeclared_door_is_refused.py` drives the doors it
-decides, `test_a_door_the_router_leaves_open_decides_for_itself.py` the rest.
+resource, or is a batch door read off its body; it authenticates every other route and leaves it to its handler.
 """
 
 import re
@@ -23,8 +21,7 @@ PARAM = re.compile(r"\{(\w+)(?::\w+)?\}")
 def mounted() -> Iterator[tuple[str, APIRoute]]:
     """Every route under the router guard, with the path it is mounted at.
 
-    `iter_route_contexts` rather than `api_router.routes`: this FastAPI keeps included routers as opaque wrappers, and a
-    walk over them finds nothing and passes by iterating nothing.
+    `api_router.routes` holds included routers as opaque wrappers in this FastAPI, so a walk over it finds nothing.
     """
     app = FastAPI()
     app.include_router(api_router)

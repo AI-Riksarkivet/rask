@@ -1,5 +1,4 @@
-"""Provenance as the catalog's own rows (ADR 0231): each announced commit with its run and inputs, the links a walk reads,
-the inputs a door declared before a commit that is not settled yet, and where each table named in them was last seen.
+"""Provenance: each announced commit, the links between tables, the inputs declared before a commit, and the tables named.
 
 Revision ID: 0008
 """
@@ -29,8 +28,7 @@ def _commits() -> None:
     op.create_table(
         "provenance",
         sa.Column("table_uuid", sa.Uuid, primary_key=True),
-        # '' is main; a branch is its name, and its incarnation tells a branch created again under the name apart, since
-        # a recreated branch numbers its versions again.
+        # '' is main. The incarnation tells a branch from an earlier one of the same name, whose version numbers it repeats.
         sa.Column("ref", sa.Text(collation="C"), primary_key=True),
         sa.Column("incarnation", sa.Text(collation="C"), primary_key=True),
         sa.Column("version", sa.BigInteger, primary_key=True),
@@ -41,7 +39,6 @@ def _commits() -> None:
         sa.Column("job", sa.Text, nullable=True),
         sa.Column("committed_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("event_id", sa.Text(collation="C"), nullable=True),
-        # Nothing queries inside them: a walk reads the links, and a commit is read whole by its key.
         sa.Column("inputs", JSONB, nullable=False),
         sa.Column("recorded_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.CheckConstraint("ref <> '' OR incarnation = ''", name="provenance_main_has_no_incarnation"),
@@ -50,7 +47,7 @@ def _commits() -> None:
         sa.CheckConstraint("jsonb_typeof(inputs) = 'array' AND jsonb_array_length(inputs) <= 64", name="provenance_inputs"),
         schema=SCHEMA,
     )
-    # Written once and never changed: the catalog's role inserts a commit and reads it, and holds nothing more on it.
+    # No UPDATE or DELETE: the record of a commit never changes.
     grant("SELECT, INSERT", "provenance", to="catalog")
 
 
@@ -60,8 +57,7 @@ def _links() -> None:
         sa.Column("out_table", sa.Uuid, primary_key=True),
         sa.Column("in_table", sa.Uuid, primary_key=True),
         sa.Column("first_declared_at", sa.DateTime(timezone=True), nullable=False),
-        # The newest commit that declared the link, which keys its row of `provenance`; none for a clone's link, which no
-        # version commit declares.
+        # The newest commit that declared the link. Null for a clone's link, which no commit declares.
         sa.Column("last_ref", sa.Text(collation="C"), nullable=True),
         sa.Column("last_incarnation", sa.Text(collation="C"), nullable=True),
         sa.Column("last_version", sa.BigInteger, nullable=True),
@@ -73,23 +69,21 @@ def _links() -> None:
         ),
         schema=SCHEMA,
     )
-    # A downstream walk reads the links by their input; an upstream one by their output, which the key leads with.
     op.create_index("provenance_links_by_input", "provenance_links", ["in_table", "out_table"], schema=SCHEMA)
-    # A link is a fact about history once a commit confirmed it, so none is ever deleted.
+    # No DELETE: an erasure follows the links, and one removed would hide a derived table from it.
     grant("SELECT, INSERT, UPDATE", "provenance_links", to="catalog")
 
 
 def _declared() -> None:
     op.create_table(
         "provenance_declared",
-        # One filing a commit, shared by its attempts, so an attempt that declares again writes nothing new.
+        # One per commit, shared by its retries.
         sa.Column("filing", sa.Uuid, primary_key=True),
         sa.Column("in_table", sa.Uuid, primary_key=True),
         sa.Column("out_table", sa.Uuid, nullable=False),
         sa.Column("declared_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         schema=SCHEMA,
     )
-    # A commit's confirmation and the reconcile's drop read a table's declarations by its output.
     op.create_index("provenance_declared_by_output", "provenance_declared", ["out_table", "in_table"], schema=SCHEMA)
     grant("SELECT, INSERT, DELETE", "provenance_declared", to="catalog")
 
@@ -98,7 +92,7 @@ def _tables() -> None:
     op.create_table(
         "provenance_tables",
         sa.Column("table_uuid", sa.Uuid, primary_key=True),
-        # The location's claim names the table's current name while it records the uuid; a rename never moves a location.
+        # A rename never moves a table's location, so the current name can be found by it.
         sa.Column("location", sa.Text, nullable=True),
         sa.Column("name", sa.Text, nullable=False),
         sa.Column("seen_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),

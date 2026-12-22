@@ -1,9 +1,7 @@
-"""[[LH-639]] A ref's commit turn is a row of the catalog's database, so one commit holds it whichever replica asked.
+"""A ref's commit turn is a row of the catalog's database, so one commit holds it whichever replica asked.
 
-Each replica is a pool of its own on the test's database, as the catalog's, reporting an application name of its own so
-the server tells their sessions apart. Every race is staged on the database: the test holds a lock on a connection of its
-own and waits until the server shows the replica's session waiting on it (`tests.catalog_sessions`), never by sleeping.
-A turn's lapse is moved on the database's clock, as the take judges it.
+Each replica here is a pool of its own. A race is staged by holding a lock until the server shows the replica's session
+waiting on it, and a turn lapses by the database's clock, which alone judges it.
 """
 
 import threading
@@ -45,8 +43,8 @@ def table(postgres_database: PostgresDatabase) -> str:
 def replicas(
     postgres: PostgresServer, postgres_database: PostgresDatabase, catalog_credential: IssuedCredential, tmp_path: Path
 ) -> Iterator[tuple[OpenedPool, OpenedPool]]:
-    """Two replicas of the catalog on the test's database, ``A`` with a pool of two connections: its ref's watch reads on
-    one while a thread past the seats reads on the other."""
+    """Two replicas of the catalog on the test's database. `A` has two connections: its watch reads on one while a thread
+    past the seats reads on the other."""
     with (
         opened_pool(postgres, postgres_database, tmp_path / "a", catalog_credential, role=ROLES.catalog, application_name=_A, pool_size=2) as a,
         opened_pool(postgres, postgres_database, tmp_path / "b", catalog_credential, role=ROLES.catalog, application_name=_B) as b,
@@ -55,8 +53,7 @@ def replicas(
 
 
 def _in_a_thread[R](call: Callable[[], R], *, done: threading.Semaphore | None = None) -> tuple[threading.Thread, list[R | BaseException]]:
-    """``call`` started on a thread of its own, and the list its answer or what it raised lands in; ``done`` is released
-    once it has."""
+    """Start `call` on a thread, and return the thread and the list its answer or error lands in. `done` is released then."""
     outcome: list[R | BaseException] = []
 
     def run() -> None:
@@ -85,8 +82,8 @@ def _holder(database: PostgresDatabase, table_uuid: str) -> tuple[str, float] | 
 def test_a_take_beaten_by_another_replica_waits_out_that_turn_and_holds_the_next(
     replicas: tuple[OpenedPool, OpenedPool], postgres_database: PostgresDatabase, table: str
 ) -> None:
-    """Replica A's take meets the turn replica B holds while B's row is locked: once the lock goes, A's upsert finds B's
-    turn live and takes nothing, so A waits, reading the row, and only after B releases does A hold the next turn."""
+    """A's upsert waits on B's locked row, then finds B's turn live and takes nothing. A holds the next turn only after B
+    releases its own."""
     a, b = (TableTurns(database=replica.database, table_uuid=table) for replica in replicas)
     held_by_b = b.take(None)
     with psycopg.connect(postgres_database.url) as row_lock, psycopg.connect(postgres_database.url, application_name="test-table-lock") as table_lock:
@@ -110,8 +107,8 @@ def test_a_take_beaten_by_another_replica_waits_out_that_turn_and_holds_the_next
 
 
 def test_a_writer_handed_its_turn_by_another_replica_finds_it_kept(replicas: tuple[OpenedPool, OpenedPool], table: str) -> None:
-    """A turn replica B handed a stock writer is the one replica A reads, so the writer's retry through A finalizes next:
-    A's wait for the doors' turn finds it kept under the writer's token and under no other, and gone once B releases it."""
+    """B hands a stock writer the turn and the writer retries through A, which must find it kept under the writer's token and
+    no other, or the writer could not finalize."""
     (replica_a, _), (a, b) = replicas, (TableTurns(database=replica.database, table_uuid=table) for replica in replicas)
     writer = Writer(caller="dex~alice", transaction=str(uuid.uuid4()))
     b.hand(None, writer)
@@ -128,9 +125,8 @@ def test_a_writer_handed_its_turn_by_another_replica_finds_it_kept(replicas: tup
 def test_a_holder_that_never_releases_stalls_the_ref_for_its_hold_on_the_databases_clock(
     replicas: tuple[OpenedPool, OpenedPool], postgres_database: PostgresDatabase, table: str
 ) -> None:
-    """A turn is taken for :data:`HOLD` on the database's clock, and once that clock passes it another replica's take
-    overwrites it with no sweep and no release: a holder that crashed stalls the ref's writers for its hold at most. The
-    take is a hand, which waits for nothing, so a turn not judged lapsed is refused at once."""
+    """A holder that crashed stalls the ref's writers for `HOLD` at most: the next take overwrites its row, with no sweep. The
+    take here is one that never waits, so a turn not judged lapsed would be refused at once."""
     a, b = (TableTurns(database=replica.database, table_uuid=table) for replica in replicas)
     abandoned = b.take(None)
     taken_for = _holder(postgres_database, table)
@@ -152,10 +148,8 @@ def test_a_holder_that_never_releases_stalls_the_ref_for_its_hold_on_the_databas
 def test_a_wait_past_the_seats_is_refused_and_waiters_in_the_loop_are_not(
     replicas: tuple[OpenedPool, OpenedPool], postgres_database: PostgresDatabase, table: str
 ) -> None:
-    """A thread waiting for a turn holds one of the request threads, so past :data:`COMMIT_TURN_THREAD_WAITERS` of them a thread reads
-    the row once and is refused while another commit holds it. A door awaiting the wait in the loop holds no thread and
-    no seat, so however many wait, none is refused; all of them, and the seated threads, return once the turn is released.
-    """
+    """A waiting thread holds one of the request threads, so only `COMMIT_TURN_THREAD_WAITERS` may wait at once. A door that
+    awaits in the event loop holds no thread, so any number of those may wait."""
     (replica_a, _), (a, b) = replicas, (TableTurns(database=replica.database, table_uuid=table) for replica in replicas)
     held_by_b = b.take(None)
     answered = threading.Semaphore(0)
@@ -197,9 +191,8 @@ async def _one(session: AsyncSession) -> int:
 def test_a_waiter_on_a_node_up_past_two_to_the_24_seconds_serves_its_loop_and_ends_at_its_deadline(
     replicas: tuple[OpenedPool, OpenedPool], postgres_database: PostgresDatabase, table: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``monotonic`` counts from the node's boot, and past 2**24 s (about 194 days) a nanosecond added to a reading leaves
-    it unchanged. A thread waiting on a turn another replica holds throughout returns at its deadline, with the turn
-    still held, and the pool's loop it parks on answers another read while it waits."""
+    """`monotonic` counts from the node's boot, and past 2**24 s (about 194 days) adding a nanosecond to a reading leaves it
+    unchanged. The waiter must still return at its deadline, and the pool's loop must answer another read meanwhile."""
     real = time.monotonic
     monkeypatch.setattr(commit_turns, "monotonic", lambda: real() + 20_000_000)
     (replica_a, _), (a, b) = replicas, (TableTurns(database=replica.database, table_uuid=table) for replica in replicas)

@@ -1,55 +1,7 @@
-"""Criterion 5, the estate resilient, on the shared tenant (XC-095).
+"""Each test takes one dependency of a deployed release down, writes while it is gone, and brings it back.
 
-Resilience is recovering to a CORRECT state, not only answering again. Each drill takes one dependency of the release
-down, drives the doors a pipeline uses while it is gone, brings it back, and ends by holding the estate to the readings
-criteria 1 and 4 hold the scenario to (`correctness`):
-
-- every version of the drill's table is a commit the pipeline made, carrying exactly the run it named and who committed
-  it, no write refused while the dependency was gone landed, and no run landed twice;
-- the catalog's provenance door answers exactly one edge for each input those versions name.
-
-The drills, and what each outage must look like while it lasts:
-
-1. The object store. A write through the catalog's own door is refused ServiceUnavailable (503, code 17) within the
-   bound the catalog's own store timeouts set, and never lands while the store is gone. No answer, or no door reached,
-   is a failure: a catalog that did not answer or was not there is not one that refused.
-2. OpenFGA, the authorization decision. A governed write answers ServiceUnavailable at its authorization check: never an
-   allow, and never a deny, which would read as a missing grant (`lakehouse.governed.fga_resilience`).
-3. The bus, held down past the window a service's own NATS client reconnects for. Commits and grants go on landing while
-   NATS is gone, each announcement a row the catalog owes the bus, which the catalog's relay of events owed sends once
-   NATS answers again. The outage closes each service's connection for good, and each opens another in-process once the bus
-   answers again (`lakehouse.events.bus`): no pod of the catalog restarts, its relay publishes what it holds, and every
-   consumer delivers again: the catalog's control feed takes the grant made while the bus was gone, and the maintenance
-   worker's commit lane, where the release runs it, settles every announcement.
-4. The issuer. A door verifies a bearer offline against the issuer's key set, which it holds for 300 s
-   (`lakehouse.governed.oidc`): an existing token is accepted while the door holds the keys, answered
-   ServiceUnavailable once a door must fetch them and cannot (never Unauthenticated, the caller is not at fault), and
-   accepted again when the issuer is back, with no restart.
-5. The secret store, sealed in place. The catalog goes on signing with the key it holds for as long as the login the
-   store last admitted it under stands (ADR 0203), so a write it can still announce lands. Once that login has run out
-   it drops the key at its next re-read, and from then refuses every write it would announce, ServiceUnavailable,
-   before committing it: a write it cannot announce never lands. The store's contents survive the seal, so nothing is
-   minted again.
-6. The catalog itself, its process killed with SIGKILL while pipelines commit concurrently through `version/create`.
-   Lance's put-if-not-exists of each `_versions/` manifest (`lance_docs/lance/format/table/transaction.md` § Commit Protocol) keeps one
-   history: every acknowledged commit landed once, a commit whose answer the kill lost landed at most once, and no run
-   landed twice.
-
-THE DRILL TABLES live in a namespace the module makes in the shared tenant's warehouse, beside the scenario's raw and
-cleaned rather than in them, as criterion 2's matrix does, so criteria 1 and 4 read only what the scenario made. The pipeline
-holds `writer` there and owns each table it makes. Every commit names a run whose input is the namespace's source table
-at version 1, so every version has an edge to hold the provenance door to. A drill's outage ends in a `finally`, so a
-drill that fails hands the release back with what it took down serving again.
-
-WHAT IS NOT CLAIMED, and why. A commit whose writer never got its answer may lack its announcement: a kill between the
-Lance commit and its row of events owed loses it until the commit reconcile finds it (LH-497), so such a version is held to at most one
-edge, never two. The service-account issuer is the cluster's API server, which no drill can take down without the
-cluster. The seal is held past the catalog's login and one re-read of its signing key (`chaos.signer_drop_seconds`) and
-no longer, so what every other reader of the store does across a longer seal is not driven here.
-
-A drill runs only when its run asks for it with `--chaos` (`conftest.py`): the e2e-stack lane does on every push, against
-its throwaway cluster, and the deployed release only when invoked explicitly, with `bash scripts/e2e_live.sh -m phase1
---require-live --chaos`.
+Answering again is not enough. A test ends by checking that Lance holds just the commits the pipeline was told landed,
+and that the catalog's provenance matches them. The tests run only with `--chaos`, since they stop the release's services.
 """
 
 import os
@@ -78,26 +30,20 @@ from lakehouse.governed.fga_ids import user_object
 from maintenance.services.queue_wire import ARRIVALS_CONSUMER, ARRIVALS_STREAM
 
 
-#: The spec's code for a door that cannot answer now (`lance_docs/ns_catalog/spec.yaml`, `ErrorResponse.code`).
+#: The Lance Namespace error code for a service that cannot answer now.
 SERVICE_UNAVAILABLE = 17
-#: How long an announcement may take to land once its dependency is back: the catalog's relay of events owed ticks every
-#: 60 s, and its commit reconcile records a commit whose answer was lost.
+#: How long the estate may take to be correct again. The catalog sends the announcements it still owes every 60 s.
 RECOVERY_SECONDS = chaos.SETTLE_SECONDS
-#: How long the bus stays down: past the window a service's own NATS client goes on reconnecting for, since a client
-#: that is still reconnecting holds its subscriptions and resumes them once the bus is back, so a shorter outage never
-#: asks a service to open a connection of its own again. `LANCE_E2E_BUS_OUTAGE_SECONDS` names a longer one, for a read
-#: of what the estate does across an outage of minutes.
+#: How long the bus stays down. A NATS client that is still reconnecting when the bus returns resumes its subscriptions, so
+#: only an outage longer than its reconnect window makes a service open a new connection.
 BUS_OUTAGE_SECONDS = max(float(os.environ.get("LANCE_E2E_BUS_OUTAGE_SECONDS", "0")), chaos.RECONNECT_WINDOW_SECONDS + 30.0)
-#: What a stock client says of a commit whose answer it lost, which may have landed, and of a request no door answered,
-#: which committed nothing (measured on pylance 13.0.0 with the catalog killed under concurrent appends).
+#: What pylance says of a commit whose answer it lost. The commit may have landed.
 COMMIT_RESULT_UNKNOWN = "the commit may or may not have been applied"
+#: What pylance says of a request nothing answered. It committed nothing.
 NO_DOOR = "Failed to execute request"
-#: What a stock client says of a commit Lance gave up on after rebasing it over its concurrent writers' commits, which
-#: committed nothing (`lance_docs/lance/format/table/transaction.md` § Commit Algorithm). The kill drill's writers resume together once the
-#: catalog is back, and on the e2e-stack lane's runner one exhausted its retries (run 39063208675: "Too many concurrent
-#: writers. Attempted 5 times, but failed on retry_timeout of 30.000 seconds.").
+#: What pylance says of a commit Lance gave up on after its retries against other writers. It committed nothing.
 CONTENDED = "Too many concurrent writers"
-#: How many kills the kill drill may spend before one meets a commit in flight: a kill can land between two commits.
+#: How many times the catalog may be killed before one kill meets a commit under way. A kill can fall between two.
 KILLS = 3
 
 pytestmark = [
@@ -109,7 +55,7 @@ pytestmark = [
 
 
 class Refusal(BaseModel):
-    """A write a door did not take: the HTTP status and spec code its answer carried, both none when no door answered."""
+    """A request that was not served: its answer's HTTP status and error code, or neither when no answer came."""
 
     status: int | None
     code: int | None
@@ -117,8 +63,10 @@ class Refusal(BaseModel):
 
 
 class Drills:
-    """The drills' namespace on the shared tenant, its source table, and what the pipeline did there: every commit it
-    was told landed, and every run whose write it never got an answer for."""
+    """The module's own namespace in the shared tenant, and what the pipeline did there.
+
+    `commits` holds every commit the pipeline was told landed, and `unanswered` every run whose write got no answer.
+    """
 
     def __init__(self, tenant: Tenant) -> None:
         self.tenant = tenant
@@ -130,35 +78,36 @@ class Drills:
         self._lock = threading.Lock()
 
     def build(self) -> None:
-        """Make the namespace, grant the pipeline `writer` on it, and have the pipeline make the source table."""
+        """Make the namespace and the source table that every later run names as its input."""
         admin = self.tenant.admin
         scenario.ok(admin.http.post(f"{CATALOG}/v1/namespace/{self.namespace}/create", json={}, timeout=60))
         self.grant(self.pipeline.principal, "writer")
         self._commit(self.source, range(4), NamedRun(job="c5-source"), mode="create")
 
     def grant(self, principal: str, relation: str) -> None:
-        """The tenant's admin grants ``relation`` on the namespace, which the catalog announces on the control lane."""
+        """Grant `relation` on the namespace as the tenant's admin. The catalog announces it on the bus."""
         grant = {"user": principal, "relation": relation}
         scenario.ok(self.tenant.admin.http.post(f"{CATALOG}/management/v1/namespace/{self.namespace}/access/grant", json=grant, timeout=60))
 
     def run(self, table: list[str]) -> NamedRun:
-        """A fresh run of the pipeline's job for ``table``, reading the source table at version 1."""
+        """A new run of the pipeline's job for `table`, which read the source table at version 1."""
         return NamedRun(job=f"c5-{table[-1]}", inputs=[{"table": self.source, "version": 1}])
 
     def make(self, name: str) -> list[str]:
-        """A table the pipeline makes in the namespace with a stock client, its first commit naming a run."""
+        """Create a table in the namespace with a stock client."""
         table = [*self.namespace.split("$"), name]
         self._commit(table, range(4), self.run(table), mode="create")
         return table
 
     def append(self, table: list[str], ids: range) -> Commit:
-        """A stock client's append, staged on the credential the catalog vends and committed through `version/create`."""
+        """Append with a stock client, which writes the files itself and commits through the catalog."""
         return self._commit(table, ids, self.run(table), mode="append")
 
     def try_append(self, table: list[str], ids: range) -> Commit | None:
-        """A stock append that may fail the way an outage fails it: the commit, or ``None`` when no door took it or its
-        answer was lost, the second with its run recorded as unanswered, since it may still have landed. Any other
-        failure raises: a door's refusal or a client's error is not what an outage looks like."""
+        """Append with a stock client; `None` when it fails as an outage makes it fail. Any other failure raises.
+
+        A run whose answer was lost is kept as unanswered, since its commit may have landed.
+        """
         run = self.run(table)
         try:
             return self._commit(table, ids, run, mode="append")
@@ -172,9 +121,10 @@ class Drills:
             return None
 
     def insert(self, table: list[str], ids: range, *, within: float) -> Commit | Refusal:
-        """An insert through the catalog's own door, the run named in the spec Context: the commit, or the refusal. No
-        answer within ``within`` is a refusal too, and its run is recorded as unanswered: a door that never answered may
-        still commit."""
+        """Insert through the catalog's own door, waiting `within` seconds for an answer.
+
+        A run that got no answer in time is kept as unanswered, since the catalog may still commit it.
+        """
         run = self.run(table)
         try:
             answer = self.pipeline.http.post(
@@ -195,8 +145,10 @@ class Drills:
         return self._record(table, int(answer.json()["version"]), run, operation="insert")
 
     def describe(self, table: list[str]) -> int | Refusal:
-        """The version the catalog's DescribeTable reports for ``table`` as the pipeline, or the refusal. The version is
-        filled only when the request asks for detailed metadata."""
+        """The version at which the catalog describes `table` to the pipeline, or the refusal.
+
+        The catalog gives a version only when detailed metadata is asked for.
+        """
         try:
             described = self.pipeline.namespace().describe_table(ln.DescribeTableRequest(id=table, vend_credentials=False, load_detailed_metadata=True))
         except ln.LanceNamespaceError as error:
@@ -205,8 +157,11 @@ class Drills:
         return int(described.version)
 
     def describe_at_the_door(self, table: list[str]) -> int | Refusal:
-        """DescribeTable sent raw, so a refusal carries the door's own code: pylance's client answers code 17 for a host it
-        cannot reach as well, and the issuer drill must tell the door's verdict from no door at all."""
+        """The same as `describe`, over plain HTTP.
+
+        The namespace client also reports code 17 for a host it cannot reach, which here must not pass for the catalog's
+        own refusal.
+        """
         try:
             answer = self.pipeline.http.post(
                 f"{CATALOG}/v1/table/{'$'.join(table)}/describe", json={"vend_credentials": False, "load_detailed_metadata": True}, timeout=60
@@ -218,9 +173,11 @@ class Drills:
         return int(answer.json()["version"])
 
     def serving(self, table: list[str]) -> None:
-        """Wait until the catalog is back in rotation, through one readiness probe of the kubelet's, and describes
-        ``table`` to the pipeline again. One answered request is not recovery: a replica that failed its probes during
-        the outage can still leave rotation after it answers."""
+        """Wait until the catalog has stayed ready for a whole readiness probe and describes `table` again.
+
+        One answered request is not enough: a replica that failed its probes during the outage can still be taken out of
+        service after it answers.
+        """
         steady = chaos.readiness_period(chaos.CATALOG) + 2.0
         chaos.held(chaos.catalog_in_rotation, "the catalog did not stay in rotation", steady=steady, within=RECOVERY_SECONDS)
         chaos.until(lambda: isinstance(self.describe(table), int), f"the catalog did not describe {table} again", within=RECOVERY_SECONDS)
@@ -243,23 +200,23 @@ class Drills:
         return self._record(table, written.version, run)
 
     def _record(self, table: list[str], version: int, run: NamedRun, *, operation: str | None = None) -> Commit:
-        """Keep a commit the pipeline was told landed; ``operation`` is what the catalog door that made it stamps, and none
-        for a stock client's commit."""
+        """Keep a commit the pipeline was told landed.
+
+        `operation` is what the catalog's door stamps on a commit it makes, and `None` for a stock client's.
+        """
         commit = Commit(table="$".join(table), version=version, run=run, operation=operation)
         with self._lock:
             self.commits.append(commit)
         return commit
 
     def granted_in_the_control_feed(self, principal: str, relation: str) -> bool:
-        """Whether the catalog's control feed (`GET /management/v1/events`, read by the tenant's admin, the estate's) holds
-        the grant of ``relation`` on the namespace to ``principal``: the catalog read it off the control stream."""
+        """Whether the catalog's control feed, which it fills from the bus, shows this grant on the namespace."""
         try:
             answer = self.tenant.admin.http.get(f"{CATALOG}/management/v1/events", params={"since": 0}, timeout=30)
         except requests.ConnectionError:
             return False
         if answer.status_code == 503:
-            # The catalog reads its feed off the bus on a connection of its own, which comes back a reconnect after the
-            # bus does (nats-py tries every 2 s): until then the door answers 503, which is "not yet", not a refusal.
+            # The catalog's own connection returns a little after the bus does, and until then the feed answers 503.
             return False
         events = scenario.ok(answer)["events"]
         return any(
@@ -271,11 +228,10 @@ class Drills:
         )
 
     def assert_correct(self, tables: Iterable[list[str]]) -> None:
-        """The estate as criterion 1 reads it, over ``tables``.
+        """Check Lance's history of `tables` and the catalog's provenance against what the pipeline did.
 
-        Lance holds exactly the commits the pipeline was told landed, plus any whose answer was lost, each at most once;
-        the catalog's provenance door answers one edge for each input an acknowledged commit names, and at most one for a
-        commit whose answer was lost (LH-497).
+        A commit whose answer was lost may have landed, at most once. It may lack its provenance, since a catalog killed
+        right after the commit had not yet recorded that it owes an announcement.
         """
         names = ["$".join(table) for table in tables]
         author = self.pipeline.principal
@@ -296,10 +252,10 @@ class Drills:
 
 
 def _outage_failure(error: Exception) -> Literal["lost", "refused"] | None:
-    """How a stock commit failed because its door was gone or could not answer: its answer lost, or no door took it, or
-    Lance gave up on the burst of writers the outage left waiting; or ``None``, a failure no outage explains. The client
-    folds all three into its errors' text, so the text is what is read. A refusal committed nothing, and Lance's history
-    is the check of that: a refused write that landed is a version no commit was acknowledged for."""
+    """How an outage made a stock commit fail: its answer was lost, or it committed nothing. `None` for any other failure.
+
+    pylance tells these apart only in the text of its errors.
+    """
     text = str(error)
     if COMMIT_RESULT_UNKNOWN in text:
         return "lost"
@@ -309,7 +265,7 @@ def _outage_failure(error: Exception) -> Literal["lost", "refused"] | None:
 
 
 def _refused(probe: Commit | Refusal | int) -> bool:
-    """Whether a door answered ``probe`` ServiceUnavailable: 503 with the spec's code 17, never a silence or no door."""
+    """Whether the catalog itself answered that it is unavailable. A missing answer does not count."""
     return isinstance(probe, Refusal) and (probe.status, probe.code) == (503, SERVICE_UNAVAILABLE)
 
 
@@ -321,6 +277,7 @@ def drills(byo_tenant: Tenant) -> Drills:
 
 
 def test_an_object_store_outage_refuses_a_write_and_the_estate_recovers_correct(drills: Drills) -> None:
+    """The catalog must refuse the write itself, within the time its own store timeouts allow."""
     table = drills.make("store")
     bound = chaos.store_outage_answer_bound()
 
@@ -335,6 +292,7 @@ def test_an_object_store_outage_refuses_a_write_and_the_estate_recovers_correct(
 
 
 def test_an_authorization_outage_refuses_a_governed_write_and_the_estate_recovers_correct(drills: Drills) -> None:
+    """The catalog must answer that it is unavailable. A 403 would tell the caller that a grant is missing."""
     table = drills.make("authz")
 
     with chaos.scaled_to_zero(Workload(kind="deployment", name=chaos.OPENFGA)):
@@ -347,11 +305,15 @@ def test_an_authorization_outage_refuses_a_governed_write_and_the_estate_recover
 
 
 def test_a_bus_outage_loses_no_announcement_restarts_no_pod_and_the_estate_recovers_correct(drills: Drills) -> None:
-    """Every consumer delivers again: the catalog's control lane by its control feed taking the grant made while the bus
-    was gone, and the maintenance worker's commit lane, where the release declares it, by its consumer's ack floor."""
+    """Commits and grants made while the bus is gone still land, and are announced once it is back.
+
+    The grant must then reach the catalog's own feed, and maintenance must handle every announcement if the release
+    declares its consumer.
+    """
     table = drills.make("bus")
     grantee = f"{drills.pipeline.principal.split('~', 1)[0]}~c5-grantee-{uuid.uuid4().hex[:8]}"
     before = chaos.container_restarts(chaos.BUS_CLIENTS)
+    commit_lane = bus.declared(ARRIVALS_STREAM, ARRIVALS_CONSUMER)
 
     with chaos.scaled_to_zero(Workload(kind="statefulset", name=chaos.BUS)):
         down_since = time.monotonic()
@@ -366,7 +328,7 @@ def test_a_bus_outage_loses_no_announcement_restarts_no_pod_and_the_estate_recov
     )
     drills.serving(table)
     drills.append(table, range(12, 16))
-    if bus.declared(ARRIVALS_STREAM, ARRIVALS_CONSUMER):
+    if commit_lane:
         bus.wait_until_acked(ARRIVALS_STREAM, (ARRIVALS_CONSUMER,), bus.last_seq(ARRIVALS_STREAM), within=RECOVERY_SECONDS)
 
     assert [commit.version for commit in while_gone] == [2, 3]
@@ -375,6 +337,10 @@ def test_a_bus_outage_loses_no_announcement_restarts_no_pod_and_the_estate_recov
 
 
 def test_an_issuer_outage_keeps_an_existing_token_while_a_door_holds_its_keys_and_refuses_it_once_the_door_must_fetch_them(drills: Drills) -> None:
+    """The catalog keeps the issuer's keys in memory, so a restart makes it fetch them.
+
+    A token it then cannot check is answered as unavailable, since the caller did nothing wrong.
+    """
     catalog = Workload(kind="deployment", name=chaos.CATALOG)
     table = drills.make("issuer")
     chaos.restarted(catalog)
@@ -394,13 +360,19 @@ def test_an_issuer_outage_keeps_an_existing_token_while_a_door_holds_its_keys_an
 
 
 def test_a_sealed_secret_store_is_ridden_through_until_the_catalogs_login_runs_out_and_the_estate_recovers_correct(drills: Drills) -> None:
+    """The catalog signs with the key it holds until its login to the secret store has run out.
+
+    From then it cannot sign an announcement, so it refuses every write before committing it.
+    """
     table = drills.make("secrets")
 
     with chaos.sealed_store():
         ridden = drills.insert(table, range(4, 8), within=RECOVERY_SECONDS)
-        chaos.until(lambda: not chaos.catalog_signs(), "the catalog still held its signing key with its store sealed", within=chaos.signer_drop_seconds())
+        chaos.until(
+            lambda: chaos.catalog_signing() == {False}, "the catalog still held its signing key with its store sealed", within=chaos.signer_drop_seconds()
+        )
         refused = drills.insert(table, range(8, 12), within=RECOVERY_SECONDS)
-    chaos.until(chaos.catalog_signs, "the catalog did not sign again once its store was unsealed", within=RECOVERY_SECONDS)
+    chaos.until(lambda: chaos.catalog_signing() == {True}, "the catalog did not sign again once its store was unsealed", within=RECOVERY_SECONDS)
     drills.serving(table)
     drills.append(table, range(12, 16))
 
@@ -410,6 +382,7 @@ def test_a_sealed_secret_store_is_ridden_through_until_the_catalogs_login_runs_o
 
 
 def test_a_catalog_killed_mid_commit_keeps_one_history_and_the_estate_recovers_correct(drills: Drills) -> None:
+    """Four writers append to one table while the catalog is killed, again until one of them loses an answer."""
     catalog = Workload(kind="deployment", name=chaos.CATALOG)
     table = drills.make("kill")
     named = "$".join(table)
@@ -425,7 +398,7 @@ def test_a_catalog_killed_mid_commit_keeps_one_history_and_the_estate_recovers_c
         return [run.run_id for run in drills.unanswered if run.job == f"c5-{table[-1]}"]
 
     def writing(holds: Callable[[], bool]) -> Callable[[], bool]:
-        """``holds``, unless a writer failed the way no outage explains, which then fails the drill with its own error."""
+        """`holds`, which raises a writer's own error once a writer has failed for a reason no outage explains."""
 
         def check() -> bool:
             if failed:

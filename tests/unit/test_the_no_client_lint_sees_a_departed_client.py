@@ -1,15 +1,6 @@
-"""The no-client lint refuses a departed client's name, though no tree in the repository holds that client ([[XC-193]]).
+"""The lint that keeps client names out of the lakehouse also knows the clients whose code has left this repository.
 
-The lint learns a hosted client's name from that client's tree, and a client that has left the repository has none, so
-the lint carries the departed names as a list of its own. Measured 2026-11-06 at `0faa294c3`: with only the names read
-off the tree, `make lint` and CI's lint leg passed while lakehouse files named departed clients' accounts and images.
-
-Driven on a tree of the test's own, which holds the console and no client: a lakehouse test names departed clients in
-each position a name takes (an account, an image, an object, a module, a path inside a client's tree, a departed tree's
-path, a former zone of the console, a plain name), the retired notifications inbox and its SMTP relay ([[XC-195]]), and
-the console, which is the lakehouse's own UI and no client, and uses the same words in ordinary English, which the lint
-must let through. The console's tree is the lakehouse's, so a departed client named there is refused too, and so is one
-named in an overlay and in a file holding a byte that is not UTF-8.
+`_SUITE` names them in every form a name takes, and also uses the same words as plain English, which must pass.
 """
 
 from pathlib import Path
@@ -19,8 +10,6 @@ import pytest
 
 from tests.script_module import script
 
-
-_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
 _SUITE = """\
 ACCOUNT = "rask-sa-flows"

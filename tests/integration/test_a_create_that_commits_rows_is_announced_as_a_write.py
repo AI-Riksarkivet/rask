@@ -1,14 +1,7 @@
-"""A create that commits rows is announced as a write; a create that commits none stays a dataset change ([[LH-492]]).
+"""A create that commits rows is announced on the commit feed as a write, and one that commits none as a dataset change.
 
-A table's first version can hold rows: the catalog's own `create` door writes the Arrow body it is sent, and a stock
-client's `write_dataset(mode="create")` stages v1 and finalizes it through `version/create` (ADR 0157). The version a
-write made is carried only by a run's output (`docs/COMMIT-EVENTS.md`), so a create announced as a `DatasetEvent`, which
-names no run, hides v1's rows from a follower acting on writes and leaves v1 with no author's write in lineage.
-
-Driven over real sockets: the real catalog app on a real `dir` namespace announces each commit on the commit topic, and
-this test follows it at the catalog's commit feed (`GET /management/v1/commit-events`, ADR 0231). The
-verified caller is a stand-in (`authenticate` answers the person `dex~alice`), because who is signed in is not the claim; that the
-announcement carries the caller as its author is.
+Only a run event carries the version a write made, so a follower would miss the first version's rows if a create that
+wrote them were announced as a dataset change.
 """
 
 from collections.abc import Callable, Generator
@@ -53,7 +46,7 @@ DOORS: dict[str, Callable[[str, pa.Table], None]] = {"create": _through_the_crea
 
 @contextmanager
 def _signed_in(name: str) -> Generator[None]:
-    """Every request to the catalog authenticated as ``name``, signed in through Dex."""
+    """Authenticate every request to the catalog as `name`, without a token."""
     from catalog.api.security import authenticate
     from catalog.main import app
 
@@ -66,7 +59,7 @@ def _signed_in(name: str) -> Generator[None]:
 
 
 def _feed(catalog_url: str) -> list[dict[str, Any]]:
-    """The OpenLineage event of every announcement the commit feed serves, from its newest page on until a page serves none."""
+    """Every OpenLineage event on the commit feed, oldest first."""
     seen: list[dict[str, Any]] = []
     cursor = 0
     with httpx.Client(base_url=catalog_url, timeout=60) as catalog:
@@ -79,7 +72,7 @@ def _feed(catalog_url: str) -> list[dict[str, Any]]:
 
 
 def _facets(event: dict[str, Any]) -> dict[str, Any]:
-    """Where the catalog's `rask_lance` and `rask_author` facets sit: on the run, or on the dataset of a dataset change."""
+    """The facets holding `rask_lance` and `rask_author`: the run's, or the dataset's in a dataset change."""
     return event["run"]["facets"] if "run" in event else event["dataset"]["facets"]
 
 

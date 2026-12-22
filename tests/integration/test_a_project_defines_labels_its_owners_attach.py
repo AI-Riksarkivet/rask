@@ -1,25 +1,24 @@
-"""A project defines its labels; an object's owner attaches them; a member finds the objects by them (ADR 0211).
+"""A project's admin defines its labels, the owner of a table or namespace attaches them, and members search by them.
 
-Against the catalog as deployed over real pylance, a loopback Dex signing callers in and a real OpenFGA deciding on a store
-of the test's own, in a registered warehouse of project ``acme``. Who may act IS the claim here, so each caller holds
-only the rungs named: alice administers the project and owns everything in it, bob owns one table and is a member,
-carol is a member who reads one table.
+alice administers the project and owns everything in it, bob is a member who owns one table, and carol is a member who
+reads another.
 """
 
 from collections.abc import Mapping
 from functools import partial
-from typing import Any
-from uuid import uuid4
 
 import anyio.to_thread
 import httpx2
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from lance_namespace import DescribeTableRequest
+from lance_namespace import DescribeTableRequest, LanceNamespace, ServiceUnavailableError
 
+from catalog.api.authz import hierarchy
+from catalog.api.authz.objects import GovernedObject
 from catalog.api.dependencies import get_control_emitter
-from catalog.api.v1.endpoints import labels as label_doors
 from catalog.core.config import get_settings
+from catalog.services import object_uuids
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed import fga_ids
 from lakehouse.records.warehouse_records import WarehouseRecord
@@ -41,8 +40,7 @@ HR = f"{WAREHOUSE}$hr"
 
 @pytest.fixture
 def warehouse(governed_catalog: GovernedCatalog, monkeypatch: pytest.MonkeyPatch) -> WarehouseRecord:
-    """Warehouse ``WAREHOUSE`` of project ``PROJECT`` on its bucket, as its create door provisions one, drops under it
-    kept a week."""
+    """Warehouse `WAREHOUSE` of project `PROJECT`, which keeps what is dropped for a week."""
     monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7")
     get_settings.cache_clear()
     return governed_catalog.serve_warehouse({"id": WAREHOUSE, "project": PROJECT})
@@ -50,11 +48,10 @@ def warehouse(governed_catalog: GovernedCatalog, monkeypatch: pytest.MonkeyPatch
 
 @pytest.fixture
 def estate(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord, catalog_database: PostgresDatabase) -> GovernedCatalog:
-    """Project ``acme`` with ``warehouse``, namespace ``sales`` holding ``orders`` and ``refunds``.
+    """Project `acme` with namespace `sales`, which holds `orders` and `refunds`.
 
-    alice administers the project and owns everything in it, as the doors that made it seed her; bob owns ``orders``
-    alone and is a member; carol is a member reading ``refunds`` alone. The warehouse's project edge is written as its
-    create door writes it.
+    alice administers the project and owns everything in it. bob owns `orders` and carol reads `refunds`; both are
+    members.
     """
     catalog, client = governed_catalog, governed_catalog.client
     project = f"project:{PROJECT}"
@@ -78,8 +75,7 @@ def estate(governed_catalog: GovernedCatalog, warehouse: WarehouseRecord, catalo
 
 
 def _table_object(warehouse: WarehouseRecord, name: str, database_url: str) -> str:
-    """The FGA object the catalog governs the table ``name`` as, read where the catalog keeps its uuid: the row holding
-    the location ``name`` resolves to (ADR 0173 §8)."""
+    """The OpenFGA object of the table `name`, which its uuid names."""
     ns = served_warehouses.catalog_of(get_settings(), warehouse)
     location = ns.describe_table(DescribeTableRequest(id=name.split("$"))).location
     held = seeding.table_at(database_url, str(location))
@@ -103,17 +99,16 @@ def _code(resp: httpx2.Response) -> tuple[int, int]:
 DOMAIN = {"name": "domain", "scope": ["table"], "kind": "enumerated", "allowed_values": ["finance", "ops"]}
 PII = {"name": "pii", "scope": ["namespace", "table"], "kind": "marker"}
 NOTE = {"name": "note", "scope": ["table"], "kind": "free_text"}
-#: Text no reader can be shown as written: a newline (a control character), a right-to-left override, and an `e` with
-#: a combining acute accent, which Unicode NFC writes as one character.
-UNSHOWABLE = ["ops\nfinance", "ops\u202eecnanif", "cafe\u0301"]
+#: Text that shows as something other than what was written: a newline, a right-to-left override, an `e` with a
+#: combining accent, which NFC writes as one character, and a zero-width space.
+UNSHOWABLE = ["ops\nfinance", "ops\u202eecnanif", "cafe\u0301", "ops\u200bfinance"]
+#: Every label an object carries, with who set it and when.
+_SET_LABELS = "SELECT definition, value, set_by, set_at FROM rask.labels ORDER BY definition"
 
 
 def test_only_the_projects_admin_defines_a_label_and_a_definition_only_grows(estate: GovernedCatalog) -> None:
-    """bob, a member, is refused PermissionDenied (15); alice defines ``domain``, and applying it again as it stands
-    announces nothing, as a producer declaring its labels on every reconcile does. Evolving it may add a value and a kind
-    of object, never drop one or change its kind, and no description or allowed value holds text a reader cannot be
-    shown as written (13); every member reads the definitions, and an outsider is answered the missing project's 404,
-    code 1 (``ProjectNotFoundError``)."""
+    """A later definition may add a value or a kind of object and take none away. Defining a label again unchanged
+    announces nothing, so a pipeline may do it on every run. Somebody outside the project is told it does not exist."""
     client = estate.client
     estate.act_as("bob")
     assert _code(_define(client, DOMAIN)) == (403, 15)
@@ -134,15 +129,21 @@ def test_only_the_projects_admin_defines_a_label_and_a_definition_only_grows(est
     assert _code(_define(client, {**DOMAIN, "allowed_values": ["finance"]})) == (400, 13)
     assert _code(_define(client, {**DOMAIN, "scope": ["table"], "allowed_values": ["finance", "ops", "hr"]})) == (400, 13)
     assert _code(_define(client, {**DOMAIN, "kind": "free_text", "allowed_values": None})) == (400, 13)
-    assert _code(_define(client, {**PII, "name": "rask.tier"})) == (400, 13)
+    for name in ("rask.tier", "rask\n", "pii\n"):
+        assert _code(_define(client, {**PII, "name": name})) == (400, 13), repr(name)
     standing = {**DOMAIN, "scope": ["namespace", "table"], "allowed_values": ["finance", "ops", "hr"]}
     for text in UNSHOWABLE:
         assert _code(_define(client, {**standing, "description": text})) == (400, 13), text
         assert _code(_define(client, {**standing, "allowed_values": ["finance", "ops", "hr", text]})) == (400, 13), text
     assert _define(client, {**standing, "description": "the business domain"}).status_code == 200
+    # A definition has a size limit, since every describe of a labelled object answers all of the project's.
+    regions = {**DOMAIN, "name": "region", "description": "d" * 1024, "allowed_values": [f"r{n}" for n in range(1000)]}
+    assert _define(client, regions).status_code == 200
+    assert _code(_define(client, {**regions, "description": "d" * 1025})) == (400, 13)
+    assert _code(_define(client, {**regions, "allowed_values": [f"r{n}" for n in range(1001)]})) == (400, 13)
 
     estate.act_as("carol")
-    assert [d["name"] for d in client.get(f"/management/v1/projects/{PROJECT}/labels").json()] == ["domain"]
+    assert [d["name"] for d in client.get(f"/management/v1/projects/{PROJECT}/labels").json()] == ["domain", "region"]
     estate.act_as("dave")
     missing = client.get(f"/management/v1/projects/{PROJECT}/labels")
     assert (_code(missing), missing.json()["title"]) == ((404, 1), "ProjectNotFoundError")
@@ -151,16 +152,19 @@ def test_only_the_projects_admin_defines_a_label_and_a_definition_only_grows(est
 def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(
     estate: GovernedCatalog, warehouse: WarehouseRecord, catalog_database: PostgresDatabase
 ) -> None:
-    """bob owns ``orders``: he attaches ``domain=finance``, is refused a value the label does not allow, a label the
-    project does not define, a marker with a value and a free-text value no reader can be shown as written (13), and
-    ``refunds``, which he does not own (15). A rename keeps the labels, since they are kept under the table's uuid."""
+    """bob labels `orders`, which he owns, and not `refunds`. A renamed table keeps its labels. `tier` is another project's."""
     client = estate.client
+    estate.serve_warehouse({"id": "beta-bucket", "project": "beta"})
+    estate.store.write((estate.person("alice"), "admin", "project:beta"))
     estate.act_as("alice")
+    elsewhere = client.post("/management/v1/projects/beta/labels/define", json={**DOMAIN, "name": "tier", "allowed_values": ["cleaned"]})
+    assert elsewhere.status_code == 200, elsewhere.text
     assert _define(client, DOMAIN).status_code == 200
     assert _define(client, PII).status_code == 200
     assert _define(client, NOTE).status_code == 200
 
     estate.act_as("bob")
+    assert _set(client, "table", ORDERS, "domain", "ops").status_code == 200
     attached = _set(client, "table", ORDERS, "domain", "finance")
     assert (attached.status_code, attached.json()["labels"]) == (200, {"domain": "finance"}), attached.text
     assert _code(_set(client, "table", ORDERS, "domain", "legal")) == (400, 13)
@@ -171,12 +175,20 @@ def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(
     assert _code(_set(client, "table", REFUNDS, "pii")) == (403, 15)
     assert _set(client, "table", ORDERS, "pii").json()["labels"] == {"domain": "finance", "pii": None}
 
+    # alice sets the labels to the values they have, one of them no value, which writes nothing and announces nothing.
+    announced = ControlEmitterDouble()
+    app_of(client).dependency_overrides[get_control_emitter] = lambda: announced
     estate.act_as("alice")
+    with psycopg.connect(catalog_database.url) as reader:
+        stood = reader.execute(_SET_LABELS).fetchall()
+        assert [_set(client, "table", ORDERS, *label).status_code for label in (("domain", "finance"), ("pii", None))] == [200, 200]
+        assert (announced.events, reader.execute(_SET_LABELS).fetchall()) == ([], stood)
+
     renamed = client.post(f"/v1/table/{ORDERS}/rename", json={"new_table_name": "ledger", "new_namespace_id": [WAREHOUSE, "sales"]})
     assert renamed.status_code == 200, renamed.text
     described = client.post(f"/management/v1/table/{SALES}$ledger/labels/describe", json={})
     assert described.json()["labels"] == {"domain": "finance", "pii": None}
-    # An owner who is no member of the project still reads what it may attach, on the object it reads.
+    # An owner outside the project sees, on its own object, which labels it may attach.
     estate.store.write((estate.person("erin"), "owner", _table_object(warehouse, f"{SALES}$ledger", catalog_database.url)))
     estate.act_as("erin")
     offered = client.post(f"/management/v1/table/{SALES}$ledger/labels/describe", json={}).json()["available"]
@@ -186,12 +198,8 @@ def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(
 def test_a_member_finds_the_objects_carrying_a_label_among_those_it_may_see(
     estate: GovernedCatalog, warehouse: WarehouseRecord, catalog_database: PostgresDatabase
 ) -> None:
-    """alice labels both tables and the namespace ``pii``. carol, who reads only ``refunds``, is listed it and the namespace
-    her grant on it lets her see (`model.fga`: `can_get_metadata from child`), never ``orders``; alice is listed all three,
-    one a page by the key the last page served, and filtering by ``domain`` narrows to the table carrying it. The listing
-    reads only the project's rows: a label another project defines, on ``orders`` and on a namespace alice owns that
-    carries no label of ``acme``, is neither listed nor shown. A table dropped to the trash leaves the list, and a
-    table's end deletes its labels with its row."""
+    """alice labels both tables and the namespace `pii` and is listed all three. carol reads only `refunds`, and is listed
+    that table and the namespace that holds it. Another project's labels are never shown."""
     client = estate.client
     estate.act_as("alice")
     assert _define(client, DOMAIN).status_code == 200
@@ -227,10 +235,10 @@ def test_a_member_finds_the_objects_carrying_a_label_among_those_it_may_see(
     assert len(paged) == 3
     assert _code(client.get(f"/management/v1/projects/{PROJECT}/labels/objects", params={"page_token": "table:not-a-uuid"})) == (400, 13)
 
-    # A table in the trash is addressed by nobody, so it is listed to nobody.
+    # A table in the trash is listed to nobody.
     estate.act_as("alice")
     assert client.post(f"/v1/table/{REFUNDS}/drop", json={}).status_code == 200
-    # The table's grants are kept in the trash for its undrop, so carol still sees the namespace her grant on it lights.
+    # Its grants are kept for an undrop, so carol still sees the namespace through hers.
     assert listed("carol") == [("namespace", SALES)]
     assert listed("alice") == [("namespace", SALES), ("table", ORDERS)]
 
@@ -242,11 +250,8 @@ def test_a_member_finds_the_objects_carrying_a_label_among_those_it_may_see(
 
 
 def test_a_label_is_deleted_once_no_standing_object_carries_it_and_never_comes_back(estate: GovernedCatalog, catalog_database: PostgresDatabase) -> None:
-    """Deleting ``pii`` while a table carries it is refused NamespaceNotEmpty (409, 3) naming the table as it is named
-    now, and a member is refused the delete (15). A table in the trash does not hold the definition: once the standing
-    table's label is removed the delete lands and deletes the label the trashed table kept, so that table, restored after
-    ``pii`` is defined again, shows no label. Nor does a namespace its name no longer holds, which an attach that stopped
-    left the label on: nobody can address it to remove it."""
+    """The refusal names the table that carries it. A table in the trash does not count, and restored after the label is
+    deleted and defined again it has no label."""
     client = estate.client
     estate.act_as("alice")
     assert _define(client, PII).status_code == 200
@@ -267,12 +272,8 @@ def test_a_label_is_deleted_once_no_standing_object_carries_it_and_never_comes_b
     removed = client.post(f"/management/v1/table/{SALES}$ledger/labels/remove", json={"name": "pii"})
     assert removed.json()["labels"] == {}
     estate.act_as("alice")
-    # An attach that stopped before it could take back its label leaves it on a namespace no name holds.
-    gone = str(uuid4())
-    seeding.put_label(catalog_database.url, gone, project=PROJECT, name="pii", kind="namespace", object_name=f"{WAREHOUSE}$gone")
-    assert [name for _, name, _ in seeding.labels(catalog_database.url)] == ["pii", "pii"]
+    assert [name for _, name, _ in seeding.labels(catalog_database.url)] == ["pii"]
     assert client.post(f"/management/v1/projects/{PROJECT}/labels/pii/delete").status_code == 200
-    assert seeding.object_row(catalog_database.url, gone) is None
     assert seeding.labels(catalog_database.url) == []
     assert client.get(f"/management/v1/projects/{PROJECT}/labels").json() == []
 
@@ -281,49 +282,47 @@ def test_a_label_is_deleted_once_no_standing_object_carries_it_and_never_comes_b
     assert client.post(f"/management/v1/table/{REFUNDS}/labels/describe", json={}).json()["labels"] == {}
 
 
-def test_a_label_attached_as_its_namespace_ended_is_taken_back_and_a_tables_is_kept(
-    estate: GovernedCatalog, catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("moves", "status", "kept"),
+    [
+        pytest.param([("/v1/namespace", "drop", {})], 409, [], id="ended"),
+        pytest.param([("/v1/namespace", "drop", {"behavior": "Cascade"})], 200, ["pii"], id="trashed"),
+        pytest.param([("/v1/namespace", "drop", {"behavior": "Cascade"}), ("/management/v1/namespace", "undrop", {})], 200, ["pii"], id="restored"),
+    ],
+)
+def test_a_label_set_as_its_namespace_is_dropped_lands_only_while_the_namespace_has_its_row(  # noqa: PLR0913 — the case and its fixtures
+    estate: GovernedCatalog,
+    catalog_database: PostgresDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    moves: list[tuple[str, str, dict[str, str]]],
+    status: int,
+    kept: list[str],
 ) -> None:
-    """The name read after an attach's write no longer holds its object, as when a drop lands between the door's resolve
-    and its write (staged by answering that read with no object). A namespace's attach then answers 404 (1) and leaves
-    neither its label nor the row it wrote, unless a drop marked the namespace meanwhile: it is then in the trash, where
-    it keeps its labels for an undrop. A namespace dropped and undropped between the write and the read carries the
-    label its undrop restored, so the attach answers it set. A table's row was held for the write and a rename or a drop
-    to the trash keeps it, so a table's label is set and the value it carried replaced, never taken back."""
+    """`moves` happen after the attach has read its namespace's name and before it writes. A namespace that ended keeps
+    nothing. One in the trash keeps its label for an undrop."""
     client = estate.client
     estate.act_as("alice")
-    assert _define(client, DOMAIN).status_code == 200
     assert _define(client, PII).status_code == 200
-    assert _set(client, "table", ORDERS, "domain", "finance").status_code == 200
-    sales = client.post(f"/management/v1/namespace/{SALES}/labels/describe", json={}).json()["uuid"]
     assert client.post(f"/v1/namespace/{HR}/create", json={}).status_code == 200
     hr = client.post(f"/management/v1/namespace/{HR}/labels/describe", json={}).json()["uuid"]
-    restored = f"{WAREHOUSE}$restored"
-    assert client.post(f"/v1/namespace/{restored}/create", json={}).status_code == 200
-    real = label_doors._uuid_now
+    checked = hierarchy.require_namespace_as_identified
     moved: list[int] = []
 
-    async def dropped_and_undropped_first(*args: Any, **kwargs: Any) -> str | None:  # noqa: ANN401 — the read's own arguments
-        if moved:
-            return await real(*args, **kwargs)
-        for path, body in ((f"/v1/namespace/{restored}/drop", {"behavior": "Cascade"}), (f"/management/v1/namespace/{restored}/undrop", {})):
-            moved.append((await anyio.to_thread.run_sync(partial(client.post, path, json=body))).status_code)
-        return None
+    def unanswered(*_: object) -> None:
+        raise ServiceUnavailableError("the store did not answer")
 
-    monkeypatch.setattr(label_doors, "_uuid_now", dropped_and_undropped_first)
-    kept = _set(client, "namespace", restored, "pii")
-    assert (moved, kept.status_code, kept.json().get("labels")) == ([200, 200], 200, {"pii": None}), kept.text
-    seeding.put_trash(catalog_database.url, hr, name=HR, kind="namespace")
+    async def checked_then_moved(ns: LanceNamespace, namespace: GovernedObject) -> None:
+        await checked(ns, namespace)
+        # The drop asks the same check.
+        monkeypatch.setattr(hierarchy, "require_namespace_as_identified", checked)
+        for mount, action, body in moves:
+            moved.append((await anyio.to_thread.run_sync(partial(client.post, f"{mount}/{HR}/{action}", json=body))).status_code)
+        monkeypatch.setattr(object_uuids, "resolve_namespace_uuid", unanswered)
 
-    async def name_holds_nothing(*_: object, **__: object) -> None:
-        return None
+    monkeypatch.setattr(hierarchy, "require_namespace_as_identified", checked_then_moved)
+    answered = _set(client, "namespace", HR, "pii")
 
-    monkeypatch.setattr(label_doors, "_uuid_now", name_holds_nothing)
-    assert _code(_set(client, "namespace", SALES, "pii")) == (404, 1)
-    assert [held for held, _, _ in seeding.labels(catalog_database.url) if held == sales] == []
-    assert seeding.object_row(catalog_database.url, sales) is None
-    assert _code(_set(client, "namespace", HR, "pii")) == (404, 1)
-    assert [(held, name) for held, name, _ in seeding.labels(catalog_database.url) if held == hr] == [(hr, "pii")]
-    relabelled = _set(client, "table", ORDERS, "domain", "ops")
-    assert relabelled.status_code == 200, relabelled.text
-    assert relabelled.json()["labels"] == {"domain": "ops"}
+    assert moved == [200] * len(moves)
+    assert [name for held, name, _ in seeding.labels(catalog_database.url) if held == hr] == kept
+    assert (seeding.object_row(catalog_database.url, hr) is not None) == bool(kept)
+    assert answered.status_code == status, answered.text

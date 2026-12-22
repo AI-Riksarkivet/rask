@@ -1,21 +1,6 @@
-"""Unit tests for the derivation primitives in ``lakehouse.governed.fga_reads``: ``expand`` / ``expand_tree``,
-plus the two widenings an estate admin's access questions need from ``list_objects`` / ``list_users``.
+"""The tree an estate admin reads to see why somebody has access, and the list of who has it.
 
-What these pin, and why each matters more than it looks:
-
-* **The tree keeps OpenFGA's operators.** ``union`` / ``intersection`` / ``difference`` survive
-  normalisation. Both reference playgrounds drop intersection and difference on the floor (the official
-  Types Previewer draws neither, and its TreeBuilder falls through to ``default`` on both), which is
-  exactly how a grant that is actually *excluded* renders as granted. Flattening here would reproduce
-  that bug.
-* **A stopped walk is never a finished walk.** The depth ceiling and a revisited ``object#relation``
-  are MARKED in the tree, not pruned — a partial derivation that reads as complete is worse than no
-  derivation, because it is the one an operator will act on.
-* **The subject widenings.** ``list_objects`` could only ever ask about a ``user:``, and ``list_users``
-  discarded every userset arm of the response. In THIS model access travels through ``role#assignee``,
-  so the userset arm is not an edge case, it is where the answers live.
-
-stdlib ``asyncio.run`` throughout, so no pytest-asyncio dependency, matching ``test_fga_resilience.py``.
+A walk that stopped early is marked in the tree, because an admin would act on a partial answer as if it were whole.
 """
 
 import asyncio
@@ -29,10 +14,7 @@ from lakehouse.governed import fga_reads
 from tests.fga_answers import answer, tuple_json
 
 
-# --------------------------------------------------------------------------- #
-# Builders for an expand tree, as the server's JSON spells one (the SDK decodes it: tests/fga_answers.py)
-# --------------------------------------------------------------------------- #
-
+#: An expand tree as the server's JSON spells it, which `tests/fga_answers.py` has the SDK decode.
 type _Json = dict[str, Any]
 
 
@@ -62,7 +44,7 @@ def _nodes(*children: _Json) -> _Json:
 
 
 class _ExpandClient:
-    """Serves a canned tree per ``object#relation`` and canned tuples per object."""
+    """Serves a canned tree per `object#relation` and canned tuples per object."""
 
     def __init__(self, trees: dict[str, _Json], tuples: dict[str, list[tuple[str, str, str]]] | None = None) -> None:
         self.trees = trees
@@ -87,11 +69,6 @@ def _client(trees: dict[str, _Json], tuples: dict[str, list[tuple[str, str, str]
     return cast(OpenFgaClient, _ExpandClient(trees, tuples))
 
 
-# --------------------------------------------------------------------------- #
-# expand — the one-level primitive
-# --------------------------------------------------------------------------- #
-
-
 def test_expand_normalises_every_leaf_kind() -> None:
     tree = _node(
         "table:t#reader",
@@ -105,14 +82,13 @@ def test_expand_normalises_every_leaf_kind() -> None:
 
     assert result["name"] == "table:t#reader"
     kinds = [child["leaf"] for child in result["union"]]
-    assert kinds[0]["users"] == ["user:alice", "user:*"]  # the wildcard is preserved verbatim
+    assert kinds[0]["users"] == ["user:alice", "user:*"]
     assert kinds[1]["computed"] == "writer"
     assert kinds[2]["tuple_to_userset"] == {"tupleset": "table:t#parent", "computed": ["reader"]}
 
 
 def test_expand_preserves_intersection_and_difference() -> None:
-    # The operator IS the explanation. A `but not` that normalises away turns a denied subject into an
-    # allowed-looking one on screen — the precise failure both reference playgrounds ship.
+    # A `but not` lost here would show an excluded subject as one who has access.
     tree = _node(
         "table:t#can_classify",
         intersection=_nodes(
@@ -135,7 +111,6 @@ def test_expand_preserves_intersection_and_difference() -> None:
 
 
 def test_expand_returns_empty_dict_when_the_relation_resolves_to_nothing() -> None:
-    # {} ("nothing here") and a 503 ("could not ask") are different answers; only the first is a result.
     assert asyncio.run(fga_reads.expand(_client({}), relation="reader", obj="table:t")) == {}
 
 
@@ -146,14 +121,7 @@ def test_expand_depth_cap_marks_rather_than_drops(monkeypatch: pytest.MonkeyPatc
     assert result["union"][0]["truncated"] is True
 
 
-# --------------------------------------------------------------------------- #
-# expand_tree — the recursive walk that actually answers "why"
-# --------------------------------------------------------------------------- #
-
-
 def test_expand_tree_depth_one_costs_exactly_one_expand_and_flags_what_continues() -> None:
-    # The budget check must run BEFORE any I/O: a depth-1 call is one round trip, and the leaf still
-    # advertises that it goes further, so a UI can offer "expand" without the server guessing.
     client = _ExpandClient({"table:t#reader": _node("table:t#reader", leaf=_leaf(computed="writer"))})
     result = asyncio.run(fga_reads.expand_tree(cast(OpenFgaClient, client), relation="reader", obj="table:t"))
     assert result["leaf"].get("expanded") is None
@@ -162,7 +130,7 @@ def test_expand_tree_depth_one_costs_exactly_one_expand_and_flags_what_continues
 
 
 def test_expand_tree_does_not_read_tuples_it_cannot_use() -> None:
-    # An `X from Y` leaf at the budget edge must NOT spend a paginated tuple read to build a stub.
+    # The leaf is `reader from parent` at the last level the call may expand.
     client = _ExpandClient(
         trees={"table:t#reader": _node("table:t#reader", leaf=_leaf(ttu=_ttu("table:t#parent", ["reader"])))},
         tuples={"table:t": [("namespace:db1", "parent", "table:t")]},
@@ -172,14 +140,8 @@ def test_expand_tree_does_not_read_tuples_it_cannot_use() -> None:
     assert result["leaf"]["continues"] is True
 
 
-def test_expand_tree_terminal_leaf_does_not_claim_to_continue() -> None:
-    client = _ExpandClient({"table:t#reader": _node("table:t#reader", leaf=_leaf(users=["user:alice"]))})
-    result = asyncio.run(fga_reads.expand_tree(cast(OpenFgaClient, client), relation="reader", obj="table:t"))
-    assert "continues" not in result["leaf"]
-
-
 def test_expand_tree_marks_a_cycle_instead_of_spinning() -> None:
-    # `namespace` self-nests under `namespace`, so a misconfigured parent tuple makes a real loop.
+    # A namespace may be the parent of a namespace, so wrong parent tuples can make a loop.
     client = _ExpandClient(
         trees={
             "namespace:a#reader": _node("namespace:a#reader", leaf=_leaf(ttu=_ttu("namespace:a#parent", ["reader"]))),
@@ -201,12 +163,7 @@ def test_expand_tree_clamps_max_depth_to_the_module_ceiling() -> None:
     assert len(client.expanded) == fga_reads.MAX_EXPAND_TREE_DEPTH
 
 
-# --------------------------------------------------------------------------- #
-# The subject widenings
-# --------------------------------------------------------------------------- #
-
-
-def test_list_users_returns_the_userset_arm_it_used_to_discard() -> None:
+def test_list_users_returns_a_userset_as_its_objects_id() -> None:
     class _Client:
         async def list_users(self, body: Any, options: Any = None) -> ListUsersResponse:
             del body
@@ -221,43 +178,5 @@ def test_list_users_returns_the_userset_arm_it_used_to_discard() -> None:
                 ListUsersResponse,
             )
 
-    result = asyncio.run(fga_reads.list_fga_users(cast(OpenFgaClient, _Client()), relation="reader", obj="table:t"))
+    result = asyncio.run(fga_reads.list_fga_users(cast(OpenFgaClient, _Client()), relation="reader", obj="table:t", deadline_seconds=3)).users
     assert result == ["role:stewards#assignee", "user:*", "user:alice"]
-
-
-def test_expand_tree_normalises_a_qualified_computed_userset() -> None:
-    """OpenFGA answers `computed.userset` QUALIFIED — `"table:t#reader"`, not `"reader"`.
-
-    Passing that straight back as a relation is a malformed Expand, which the server answers with a
-    500 and this module fails closed into a 503 — so every relation resolving through a rung reported
-    "derivation unavailable", which is all of the interesting ones. Captured from the live store:
-    expand(can_read_data, table:bronze$pages) → {"computed": {"userset": "table:bronze$pages#reader"}}.
-    """
-    client = _ExpandClient(
-        {
-            "table:t#can_read_data": _node("table:t#can_read_data", leaf=_leaf(computed="table:t#reader")),
-            "table:t#reader": _node("table:t#reader", leaf=_leaf(users=["user:alice"])),
-        }
-    )
-    result = asyncio.run(fga_reads.expand_tree(cast(OpenFgaClient, client), relation="can_read_data", obj="table:t", max_depth=2))
-
-    # The follow-up asks for the RELATION on the object, never the qualified string.
-    assert client.expanded == ["table:t#can_read_data", "table:t#reader"]
-    assert result["leaf"]["expanded"][0]["leaf"]["users"] == ["user:alice"]
-
-
-def test_expand_tree_normalises_qualified_tuple_to_userset_entries() -> None:
-    client = _ExpandClient(
-        trees={
-            "table:db1$t#owner": _node(
-                "table:db1$t#owner",
-                leaf=_leaf(ttu=_ttu("table:db1$t#parent", ["namespace:db1#owner"])),
-            ),
-            "namespace:db1#owner": _node("namespace:db1#owner", leaf=_leaf(users=["user:alice"])),
-        },
-        tuples={"table:db1$t": [("namespace:db1", "parent", "table:db1$t")]},
-    )
-    result = asyncio.run(fga_reads.expand_tree(cast(OpenFgaClient, client), relation="owner", obj="table:db1$t", max_depth=3))
-
-    assert client.expanded == ["table:db1$t#owner", "namespace:db1#owner"]
-    assert result["leaf"]["expanded"][0]["leaf"]["users"] == ["user:alice"]

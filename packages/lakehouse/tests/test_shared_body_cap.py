@@ -1,12 +1,7 @@
 """A body over the cap is refused before a handler buffers it, with the spec's problem body.
 
-The catalog wraps its app in `BodySizeLimitMiddleware` (`catalog/main.py`), so a multi-GB Arrow-IPC write cannot reach
-a buffer. The cap is a DoS ceiling, not a business rule: it stops a multi-GB body reaching a buffer, and a route that
-wants a tighter bound states it itself.
-
-The refusal is built by pure-ASGI middleware, which answers before the body is buffered and so cannot raise into the
-problem handlers; it spells the spec's `INVALID_INPUT` itself, because `body_limit` stays importable without the
-Lance-Namespace extra, and a generated client validating the body requires that `code`.
+The cap keeps a write of many gigabytes out of memory. The middleware answers before the problem handlers can, so it
+builds the body itself.
 """
 
 from collections.abc import Iterator
@@ -63,8 +58,8 @@ def test_a_body_at_the_cap_is_served() -> None:
     ],
 )
 def test_a_chunked_body_over_the_cap_is_refused_while_it_streams(path: str) -> None:
-    """With no Content-Length the fast path cannot fire, so the streaming byte counter refuses it: a 413 whoever reads the
-    body, the handler itself or FastAPI for a body the route declares, which answers a failed read with its own 400."""
+    """No Content-Length tells the size, so the bytes are counted as they arrive. When FastAPI reads the body for the route,
+    it would answer a failed read with a 400 of its own."""
 
     def stream() -> Iterator[bytes]:
         for _ in range(4):

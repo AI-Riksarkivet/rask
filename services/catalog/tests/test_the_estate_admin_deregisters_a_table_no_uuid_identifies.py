@@ -1,12 +1,7 @@
-"""[[LH-534]] A table no uuid identifies is the estate admin's to deregister, through the spec's own door.
+"""Some rights are the estate admin's, because the object they are asked on can hold no grant of its own.
 
-A table's grants are held by the uuid its location's claim records (ADR 0173 §8), so a ``__manifest`` row at a location
-no claim names holds none, and every door that resolves its name answers 409 code 19. Such a row was measured live on
-2026-10-24 (helm rev 10): ``lh528-85958d7b-bronze$moved``, a row at ``held``, where neither bytes nor a claim lie. Its deregister asks the
-estate admin's verb for it, ``can_deregister_unidentified_table`` on the estate root, in place of ``can_deregister``, which no tuple can hold
-for it, and refuses anyone else as it refuses a name that holds nothing. A deregister deletes no byte.
-
-The real catalog app over a real ``dir`` namespace, each decision OpenFGA's on a store of this test's own.
+Grants are held by uuid, so nobody can hold one on a name in `__manifest` that has no uuid. The estate's own warehouse
+belongs to no project, so no project's admin decides there.
 """
 
 import logging
@@ -36,7 +31,7 @@ def test_only_the_estate_admin_deregisters_a_table_no_uuid_identifies(
     removed = catalog.client.post("/v1/table/lance_catalog$db$lost/deregister", headers=catalog.bearer("root"), json={})
     described = catalog.client.post("/v1/table/lance_catalog$db$lost/describe", headers=catalog.bearer("alice"), json={})
 
-    # Any other door answers the table's state, a known one with a way out, not a fault of the server.
+    # Any other door answers the table's state, which the estate admin can end.
     assert (unidentified.status_code, unidentified.json().get("code"), unidentified.json().get("type", "").rsplit("/", 1)[-1]) == (
         409,
         19,
@@ -48,7 +43,7 @@ def test_only_the_estate_admin_deregisters_a_table_no_uuid_identifies(
         200,
         404,
     )
-    # The trail names the estate verb each decision was made on, the refusal first.
+    # The audit trail names the estate's right that each decision was made on.
     assert [
         (record.__dict__["audit.outcome"], record.__dict__["audit.relation"])
         for record in caplog.records
@@ -56,9 +51,8 @@ def test_only_the_estate_admin_deregisters_a_table_no_uuid_identifies(
     ] == [(AuditOutcome.DENY, "can_deregister_unidentified_table"), (AuditOutcome.ALLOW, "can_deregister_unidentified_table")]
 
 
-def test_only_the_estate_admin_declares_a_tier_on_a_namespace_no_project_owns(governed_catalog: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """The run rule is declared by the namespace's project admin (ADR 0211); the estate's own warehouse belongs to no project,
-    so its run rule is the estate admin's, asked as its own verb on the estate root. Both may create a namespace there."""
+def test_only_the_estate_admin_declares_the_run_rule_on_a_namespace_no_project_owns(governed_catalog: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
+    """Both callers may create a namespace there. Elsewhere the run rule is declared by the project's admin."""
     catalog = governed_catalog
     catalog.store.write(
         (catalog.person("root"), "owner", "estate:rask"),

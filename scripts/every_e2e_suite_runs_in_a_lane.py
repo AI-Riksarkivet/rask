@@ -1,14 +1,9 @@
 """Every e2e suite runs in a CI lane or says why none runs it: fail on a marker no lane selects and no reason excuses.
 
-A suite whose marker every lane leaves out passes on every push and runs nowhere (docs/agents/lessons.md, "An unrun lane
-rots silently"). The lanes are the pytest calls over `tests/e2e-py` that `.github/workflows/ci.yml` reaches: those in
-`scripts/e2e_stack.sh` while a step runs `make e2e-ci`, and those in the body of a `.dagger/*.go` function a step calls.
-Each is collected as it runs, through pytest
-itself with its own `-m` expression and flags, so the conftest's deselection of `chaos`, `soak` and `load` without
-their flag applies as it does in the lane; this module is the plugin that records each selected test's markers. A
-registered marker no lane selects passes only when its description in `pyproject.toml` says `runs in no CI lane:` and
-why. Every `E2E_SUITES` entry in the Makefile must name a registered marker, and every registered marker must be
-carried by a test. Run by `make lint` and `dagger call lint`.
+A lane is a pytest call over `tests/e2e-py` that `ci.yml` reaches, in `scripts/e2e_stack.sh` or in a `.dagger/*.go`
+function. Each is collected by pytest with the lane's own arguments, and this module is also the pytest plugin that
+records what a collection kept. A marker no lane selects passes only when its description in `pyproject.toml` says
+`runs in no CI lane:` and why.
 """
 
 import argparse
@@ -34,12 +29,11 @@ ROOT = Path(__file__).resolve().parent.parent
 SUITE_DIR = "tests/e2e-py"
 STACK_SCRIPT = Path("scripts/e2e_stack.sh")
 DAGGER_DIR = Path(".dagger")
-#: The phrase a marker's description carries when no lane runs it, followed by the reason.
 NO_LANE = "runs in no CI lane:"
-#: Where the plugin half of this module writes the markers of the tests a collection selected.
+#: The environment variable that names the file the plugin half writes to.
 OUT_ENV = "RASK_LANE_MARKERS_OUT"
 
-#: A pytest call over the suite in the stack script: what follows the suite's directory on a line that is no comment.
+#: The arguments after the suite's directory, on a line that is no comment.
 STACK_CALL = re.compile(rf"^(?!\s*#).*?{re.escape(SUITE_DIR)}\s+(.*)$", re.MULTILINE)
 #: A bash array assignment, `NAME=(a b)`, which a call may expand as `"${NAME[@]}"`.
 ARRAY = re.compile(r"^\s*([A-Z_]+)=\(([^)]*)\)", re.MULTILINE)
@@ -49,9 +43,7 @@ DAGGER_SELECTION = re.compile(r'"-m",\s*"([^"]+)"')
 DAGGER_FLAG = re.compile(r'"(--chaos|--load)"')
 #: Where a function of the Dagger module begins; an exported one is called by its name in kebab case.
 DAGGER_FUNCTION = re.compile(r"^func (?:\([^)]*\) )?(\w+)\(")
-#: How a CI step runs the stack script.
 STACK_TARGET = re.compile(r"\bmake\s+e2e-ci\b")
-#: Where a shell command's arguments end.
 END_OF_ARGS = frozenset({"||", "&&", ";", "then", "\\", "|"})
 
 
@@ -63,8 +55,8 @@ def pytest_collection_finish(session: pytest.Session) -> None:
 
 
 def stack_lanes(script: str, scratch: Path) -> list[list[str]]:
-    """The arguments of each pytest call over the suite in the stack script, its arrays expanded and its variables a
-    path under `scratch` (a drive kept or soaked: collection reads neither)."""
+    """The arguments of each pytest call in the stack script. A shell variable becomes a path under `scratch`, which collection
+    never reads."""
     arrays = {name: shlex.split(body) for name, body in reversed(ARRAY.findall(script))}
     lanes: list[list[str]] = []
     for found in STACK_CALL.finditer(script):
@@ -83,13 +75,11 @@ def stack_lanes(script: str, scratch: Path) -> list[list[str]]:
 
 
 def runs_the_stack(workflow: str) -> bool:
-    """Whether a step of the workflow runs the stack script."""
     return any(STACK_TARGET.search(step.get("run", "")) for job in yaml.safe_load(workflow)["jobs"].values() for step in job.get("steps", []))
 
 
 def dagger_lanes(sources: Sequence[str], called: set[str]) -> list[list[str]]:
-    """The `-m` expression of each pytest call in the body of a Dagger function CI calls, with the opt-in flags its line
-    passes."""
+    """The `-m` expression and opt-in flags of each pytest call in a Dagger function named in `called`."""
     lanes: list[list[str]] = []
     for source in sources:
         function = ""
@@ -103,8 +93,7 @@ def dagger_lanes(sources: Sequence[str], called: set[str]) -> list[list[str]]:
 
 
 def selected_markers(root: Path, argv: Sequence[str], out: Path) -> list[set[str]]:
-    """The markers of each test a collection of the suite under `argv` keeps, collected by pytest in a process of its own
-    that writes them to `out`."""
+    """The markers of each test pytest keeps under `argv`. Raises `RuntimeError` when the collection fails."""
     collected = subprocess.run(  # noqa: S603
         [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-p", Path(__file__).stem, SUITE_DIR, *argv],
         cwd=root,
@@ -125,7 +114,7 @@ def registered_markers(pyproject: str) -> dict[str, str]:
 
 
 def make_suites(makefile: str) -> list[str]:
-    """The suites `E2E_SUITES` lists, each spelled as its marker."""
+    """The Makefile's `E2E_SUITES`, each spelled as its marker."""
     found = re.search(r"^E2E_SUITES\s*=\s*(.*)$", makefile, re.MULTILINE)
     return [suite.replace("-", "_") for suite in found[1].split()] if found else []
 

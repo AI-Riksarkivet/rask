@@ -1,28 +1,7 @@
-"""A base probe the credential can never pass is CONFIGURATION, not an incident, and says so once.
+"""A base maintenance's credential may not read is logged once per process, without a stack trace.
 
-[[LH-163]]. `gather_compaction_bases` probes every base a manifest declares and records a failure as
-the unknown it is — "unknown resolves to refusal", which is correct and stays. What was wrong is how
-it reported one particular failure: a PERMISSION DENIAL was logged at WARNING with a full stack trace,
-on every dataset, on every pass.
-
-MEASURED on the running sweep 2026-09-15: **134 rendered tracebacks in a single pass, every one of
-them `base='s3://lance-catalog/models/' denied=True`** — the same base, the same credential, the same
-answer. `rask-maintenance` signs with a scoped key that cannot read the model-registry prefix, so the
-probe can never succeed.
-
-WHY ONCE PER PROCESS IS THE EXACT SHAPE rather than merely a quieter one. A denial is the answer of
-the policy on the identity the service signs as, so it is deterministic for a given base: reporting it
-again tells the reader nothing that was not in the first line. A rotation replaces that identity's key
-and keeps its policy ([[XC-082]]); a changed policy arrives by rollout, which is a new process and
-therefore a fresh report.
-
-AND A TRANSIENT FAILURE MUST KEEP ITS TRACEBACK, which is the half that makes this safe: a store
-outage, a malformed URI or a bug in the probe is exactly the case where the stack matters. Only the
-denial — the one failure whose cause is fully named by its own classification — loses it.
-
-The cost of getting this wrong is not tidiness. That pass carried 315 refusals that were CORRECT (the
-shallow-clone protection), and 134 stack traces of a permanent misconfiguration sitting beside them is
-how a reader learns to scroll past the whole category.
+The store's policy answers the same for every dataset that declares the base. Any other failure of the probe may pass, so
+it is logged each time with its traceback.
 """
 
 import logging
@@ -42,12 +21,7 @@ class _Ref:
 
 
 class _Carrier:
-    """A `FragmentCarrier` whose manifest declares one base and whose fragments read cleanly.
-
-    `_ds` raises rather than returning a stub: `manifest_base_path_refs` is monkeypatched in every
-    test here, so nothing may reach the real manifest seam — and a test double that quietly answered
-    would hide the day that stopped being true.
-    """
+    """A `FragmentCarrier` with no fragments; its bases come from the patched `manifest_base_path_refs`."""
 
     @property
     def _ds(self) -> object:
@@ -59,7 +33,7 @@ class _Carrier:
 
 @pytest.fixture(autouse=True)
 def _a_cold_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each test starts having reported nothing — the set is process-scoped by design."""
+    """Each test starts having reported nothing."""
     monkeypatch.setattr(features, "_REPORTED_BASE_DENIALS", set())
 
 
@@ -76,22 +50,17 @@ def _gather(monkeypatch: pytest.MonkeyPatch, probe, *, base: str = "s3://lance-c
     return features.gather_compaction_bases(cast("features.FragmentCarrier", _Carrier()), probe)
 
 
-def test_a_denial_is_reported_once_however_many_datasets_declare_it(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    """THE DEFECT: 134 datasets declaring one unreadable base produced 134 stack traces."""
+def test_a_denial_is_reported_once_per_base_however_many_datasets_declare_it(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING, logger=features.__name__):
-        for _ in range(5):
-            _gather(monkeypatch, _probe_denied)
+        for _ in range(3):
+            _gather(monkeypatch, _probe_denied, base="s3://lance-catalog/models/")
+        _gather(monkeypatch, _probe_denied, base="s3://other-bucket/archive/")
 
-    denials = [r for r in caplog.records if "denied" in r.message or "denial" in r.message]
-    assert len(denials) == 1, f"a permanent denial was reported {len(denials)} times: {[r.message for r in denials]}"
+    denials = [(r.__dict__["base"], r.exc_info) for r in caplog.records if r.message == "compaction_base_probe_denied"]
+    assert denials == [("s3://lance-catalog/models/", None), ("s3://other-bucket/archive/", None)]
 
 
 def test_a_transient_failure_keeps_its_traceback_and_repeats(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    """The half that makes the silence safe: only the denial is de-duplicated.
-
-    A store outage or a probe bug is exactly where the stack matters, and it is NOT deterministic for
-    the life of the process — so it is reported every time, with `exc_info`, as before.
-    """
     with caplog.at_level(logging.WARNING, logger=features.__name__):
         for _ in range(3):
             _gather(monkeypatch, _probe_broken)
@@ -101,22 +70,8 @@ def test_a_transient_failure_keeps_its_traceback_and_repeats(monkeypatch: pytest
 
 
 def test_the_refusal_is_unchanged_by_any_of_this(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Logging is all that moved. `unknown resolves to refusal` is the guard, and it still holds.
-
-    Pinned because a de-duplication bug that also dropped the evidence would silently PERMIT the
-    rewrite these bases exist to refuse — the failure direction that costs a clone its reason to exist.
-    """
+    """A denied base stays unknown, which refuses the compaction; without that evidence a clone would be rewritten as a full copy."""
     gathered = _gather(monkeypatch, _probe_denied)
 
     assert [b.probed_dataset_root for b in gathered.bases] == [None], "the unknown was resolved to something"
     assert [b.probe_denied for b in gathered.bases] == [True], "the denial evidence was lost"
-
-
-def test_two_different_bases_are_each_reported(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    """Per BASE, not one line for the whole process — a second unreadable prefix is its own news."""
-    with caplog.at_level(logging.WARNING, logger=features.__name__):
-        _gather(monkeypatch, _probe_denied, base="s3://lance-catalog/models/")
-        _gather(monkeypatch, _probe_denied, base="s3://other-bucket/archive/")
-
-    denials = [r for r in caplog.records if "denied" in r.message or "denial" in r.message]
-    assert len(denials) == 2, f"a second unreadable base was swallowed by the first: {len(denials)}"

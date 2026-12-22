@@ -1,9 +1,7 @@
-"""The policy that governs a table, read in one query of the catalog's database (ADR 0230): the table's own, else its
-nearest namespace's, else its project's where that policy names the table's bucket, the project being the one whose
-warehouse holds that bucket, else none, and maintenance's global defaults apply.
+"""Which maintenance policy governs a table. Its project is the one whose warehouse holds the table's bucket.
 
-Driven on the test's own database through maintenance's pool, acting as maintenance's base role, which may read the
-policies and change none.
+Where none is kept, maintenance's own defaults apply. The read runs as maintenance's database role, so a missing grant
+fails it.
 """
 
 from functools import partial
@@ -33,8 +31,7 @@ _PROJECT_ELSEWHERE = {"kind": "project", "id": "acme", "buckets": ["acme-archive
     [
         pytest.param([_OWN, _OUTER_NAMESPACE, _INNER_NAMESPACE, _PROJECT], True, 1, id="its-own-beats-every-other"),
         pytest.param([_OUTER_NAMESPACE, _INNER_NAMESPACE, _PROJECT], True, 3, id="its-nearest-namespaces-beats-an-outer-one-and-its-projects"),
-        pytest.param([_PROJECT], True, 4, id="its-projects-where-it-names-the-bucket"),
-        pytest.param([_PROJECT_ELSEWHERE], True, None, id="none-where-its-projects-names-another-bucket"),
+        pytest.param([_PROJECT_ELSEWHERE], True, 4, id="its-projects-whichever-bucket-it-was-set-with"),
         pytest.param([_PROJECT], False, None, id="none-where-no-warehouse-holds-its-bucket"),
         pytest.param([], True, None, id="none-where-none-is-kept"),
     ],

@@ -1,19 +1,7 @@
-"""[[LH-243]] A write that would repeat a table's primary key is refused at every door that lands rows.
+"""A write that would repeat a table's primary key is refused, whether the repeat is in its own rows or in the table.
 
-Lance declares a primary key in field metadata and enforces it on no write (measured on pylance 12.0.0:
-create, append and an unmatched merge-insert all commit a repeated key), while the first merge whose
-source repeats a key the target holds is refused `Ambiguous merge inserts are prohibited` from then on.
-One repeated `id` therefore wedges every downstream full-sync merge. The doors hold the key instead:
-within the rows a write carries, and against the rows the table holds when the write lands.
-
-Driven through the real catalog app on a real pylance ``dir`` backend, through the doors that write rows
-server-side: ``/create``, ``/insert``, ``/merge_insert`` and ``/update``. Two inserts racing one new key must land it once,
-whether or not they name a run in their Context ([[LH-225]]). A merge whose ``on`` is not the key, or holds more than the
-key, inserts every source row its fields leave unmatched, and an update may set a key column, so each door's commit is
-judged as ``version/create`` judges a stock client's: its new rows within themselves and against the rows it carries
-([[LH-540]]).
-A client-written commit is judged at ``version/create``
-(``services/catalog/tests/test_a_stock_client_commits_every_operation_through_version_create.py``).
+Lance records a primary key and checks it on no write. Once a key is repeated it refuses every merge that carries it as
+ambiguous, so the catalog's doors must keep keys unique, also when two inserts race.
 """
 
 import threading
@@ -30,7 +18,7 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
 
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
-TABLE = "lance_catalog$lh243$t"
+TABLE = "lance_catalog$keyed$t"
 _SCHEMA = pa.schema([pa.field("id", pa.int64(), nullable=False, metadata={"lance-schema:unenforced-primary-key": "true"}), pa.field("v", pa.string())])
 
 type Act = Callable[[TestClient, str], list[httpx2.Response]]
@@ -59,7 +47,7 @@ def _update(client: TestClient, predicate: str, column: str, value: str) -> http
 
 
 def _files_no_version_names(location: str) -> tuple[list[str], list[str]]:
-    """The transaction files and data files under the table at ``location`` that no version of it names."""
+    """The transaction files and data files at `location` that no version of the table names."""
     root = Path(location.removeprefix("file://"))
     dataset = lance.dataset(location)
     versions = [v["version"] for v in dataset.versions()]
@@ -90,7 +78,7 @@ def _two_inserts_of_one_new_key(client: TestClient, _location: str, context: dic
     [
         pytest.param(lambda c, _l: [_create(c, 5, 5)], False, [400], None, id="fresh-create-repeats-within"),
         pytest.param(lambda c, _l: [_create(c, 5, 5, mode="Overwrite")], True, [400], [1, 2], id="overwrite-repeats-within"),
-        # [[LH-424]] A Create over a written table is the create's conflict before any judgement of its rows.
+        # The table exists, so a Create is refused for that before its rows are read.
         pytest.param(lambda c, _l: [_create(c, 5, 5)], True, [409], [1, 2], id="create-over-a-written-table-repeats-within"),
         pytest.param(lambda c, _l: [_insert(c, 5, 5)], True, [400], [1, 2], id="insert-repeats-within"),
         pytest.param(lambda c, _l: [_insert(c, 2, 5)], True, [400], [1, 2], id="insert-repeats-a-held-key"),
@@ -99,7 +87,7 @@ def _two_inserts_of_one_new_key(client: TestClient, _location: str, context: dic
         pytest.param(lambda c, _l: [_merge(c, 1, on=("id", "v"), v="x")], True, [400], [1, 2], id="merge-on-the-key-and-another-column-inserts-a-held-key"),
         pytest.param(lambda c, _l: [_update(c, "id = 2", "id", "1")], True, [400], [1, 2], id="update-sets-a-held-key"),
         pytest.param(_two_inserts_of_one_new_key, True, [200, 400], [1, 2, 9], id="racing-inserts-land-a-new-key-once"),
-        # A run in the Context sends an insert through the stamped commit, which must keep the key check across the race.
+        # An insert that names a run is committed another way, which must check the key in a race too.
         pytest.param(
             lambda c, location: _two_inserts_of_one_new_key(
                 c, location, {"x-rask-run-id": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07", "x-rask-job-namespace": "pipelines", "x-rask-job": "nightly"}
@@ -114,7 +102,7 @@ def _two_inserts_of_one_new_key(client: TestClient, _location: str, context: dic
 def test_a_write_repeating_the_primary_key_is_refused_and_the_table_keeps_each_key_once(
     real_ns_client: TestClient, act: Act, seeded: bool, statuses: list[int], ids: list[int] | None
 ) -> None:
-    assert real_ns_client.post("/v1/namespace/lance_catalog$lh243/create", json={}).status_code == 200
+    assert real_ns_client.post("/v1/namespace/lance_catalog$keyed/create", json={}).status_code == 200
     location = ""
     before = None
     if seeded:
@@ -134,19 +122,18 @@ def test_a_write_repeating_the_primary_key_is_refused_and_the_table_keeps_each_k
     if before is not None and all(a.status_code >= 400 for a in answers):
         assert lance.dataset(location).version == before, "a refused write still minted a version"
     if seeded and ids is not None:
-        assert _files_no_version_names(location) == ([], []), "a refused write left files no version of the table names ([[LH-564]])"
+        assert _files_no_version_names(location) == ([], []), "a refused write left files no version of the table names"
 
 
 def test_a_merge_inserting_a_held_key_nested_in_a_struct_is_refused(real_ns_client: TestClient) -> None:
-    """A key on a field inside a struct is judged against the rows the commit carries too: Lance's merge cannot key on a
-    nested field, and the judge reads it through the scanner instead."""
+    """Lance's merge cannot match on a field inside a struct, so the catalog looks such a key up with a scan."""
     key = pa.field("id", pa.int64(), nullable=False, metadata={"lance-schema:unenforced-primary-key": "true"})
     schema = pa.schema([pa.field("s", pa.struct([key]), nullable=False), pa.field("v", pa.string())])
 
     def rows(*pairs: tuple[int, str]) -> bytes:
         return encode_arrow_stream(pa.table({"s": [{"id": i} for i, _ in pairs], "v": [v for _, v in pairs]}, schema=schema))
 
-    assert real_ns_client.post("/v1/namespace/lance_catalog$lh243/create", json={}).status_code == 200
+    assert real_ns_client.post("/v1/namespace/lance_catalog$keyed/create", json={}).status_code == 200
     created = real_ns_client.post(f"/v1/table/{TABLE}/create", content=rows((1, "v1"), (2, "v2")), headers=ARROW)
     assert created.status_code == 200, created.text
     location = str(created.json()["location"])

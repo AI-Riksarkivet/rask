@@ -1,20 +1,7 @@
-"""A door that asks whether a table is only declared judges the table's own storage ([[LH-528]]).
+"""A table is only declared when its own location holds no committed manifest, whatever Lance's `dir` backend answers.
 
-The spec answers "only declared" by storage: ``include_declared=false`` lists "only tables with storage components"
-(`lance_docs/ns_catalog/spec.yaml:2356-2367`), and ``is_only_declared`` is false for a table that has them
-(`spec.yaml:2926-2934`). The `dir` backend judges it by probing ``_versions/`` under ``base_path.join(location)``, and
-object_store's ``Path::join`` appends one segment, percent-encoding ``/`` and every non-ASCII byte, so for a table
-registered at ``db-outside/held`` it probes a key that does not exist and answers that the table has no storage
-(measured on pylance 13.0.0). A door that believes it leaves the table out of a listing, describes it as only declared
-with none of its metadata, writes into it on a create and deregisters it on the rollback, and answers a rename 404.
-
-A table holds a version when a committed manifest, ``{version}.manifest`` or ``{u64::MAX - version:020}.manifest``
-(`lance_docs/lance/format/table/transaction.md` § Manifest Naming Schemes), lies under the location DescribeTable answers. A staged
-``{version}.manifest-{uuid}`` (`lance_docs/ns_catalog/namespace/supported-catalogs/lance-dir.md:292`), which a refused
-stock commit leaves behind, is no version.
-
-The real catalog app over a real `dir` namespace on pylance. The backend's own detailed describe of the table's twin at a
-single-segment location, which it judges right, is what a detailed describe of the nested table must answer.
+The backend looks in the wrong place for a table registered at a location of several segments and calls it only declared
+(pylance 13). A door that believed it would hide the table from listings, or write into it on a create.
 """
 
 import datetime as dt
@@ -41,17 +28,15 @@ from tests import served_warehouses
 from tests.postgres_server import PostgresDatabase
 
 
-#: Where the table registered at a nested location lives, relative to its warehouse's root. A non-ASCII segment, which
-#: DescribeTable answers percent-encoded and the store keeps decoded.
+#: A nested location, relative to its warehouse's root. Its non-ASCII segment is percent-encoded in a describe's answer
+#: and not in the store's key.
 _NESTED = "db-outside/räksmörgås"
 
 
 def _every_stored_type() -> pa.Table:
-    """One row with a column of every Arrow type pylance 13.0.0 stores at file version 2.2, and every extension it keeps.
+    """One row with a column of every Arrow type and extension pylance 13 stores at file version 2.2.
 
-    Measured: ``decimal32``, ``decimal64``, ``interval`` and ``union`` are refused by Lance, so no table holds them. An
-    extension Lance keeps is answered as its storage type with its name and parameters in the field's metadata, nested
-    in a list or a struct too, and ``arrow.json`` is stored as ``lance.json``.
+    Lance refuses `decimal32`, `decimal64`, `interval` and `union`, so they are left out.
     """
     uuids = pa.array([uuid.uuid4().bytes], pa.uuid())
     columns = {
@@ -103,14 +88,14 @@ def _every_stored_type() -> pa.Table:
 
 
 class Held(BaseModel):
-    """The catalog over a real `dir` root, holding the tables every case asks about."""
+    """The catalog, and the tables every case asks about."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     client: TestClient
-    #: Where each table lives, as DescribeTable answers it, by the name it answers to after a case: a rename keeps the location.
+    #: Each table's location by the name it has after a case. A rename keeps the location.
     locations: dict[str, str]
-    #: The backend's own detailed describe of the twin at a single-segment location.
+    #: The backend's detailed describe of the twin, which it gets right, and which `held`'s describe must equal.
     twin_schema: dict[str, Any]
 
 
@@ -122,10 +107,11 @@ def _ok(client: TestClient, path: str, **kwargs: Any) -> dict[str, Any]:  # noqa
 
 @pytest.fixture
 def held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moto_url: str, catalog_database: PostgresDatabase) -> Iterator[Held]:
-    """The catalog as the estate runs it: ``wh-a$db`` is a namespace in warehouse ``wh-a``, whose root is its own bucket's,
-    never the catalog's default root. In it ``wh-a$db$held`` is registered over data at a nested location,
-    ``wh-a$db$twin`` over the same data at a single-segment one, ``wh-a$db$decl`` is declared, and ``wh-a$db$staged`` is
-    declared with a first commit staged and never finalized."""
+    """A catalog whose namespace `wh-a$db` holds four tables.
+
+    `held` is registered at a nested location, `twin` over the same data at a location of one segment, `decl` is declared,
+    and `staged` is declared with a first commit staged and never finalized.
+    """
     default_root, registry = tmp_path / "default", tmp_path / "registry"
     for directory in (default_root, registry):
         directory.mkdir()
@@ -144,7 +130,6 @@ def held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moto_url: str, catalog
     from catalog.main import app
 
     with TestClient(app) as client:
-        # The warehouse as its create door provisions it, and a namespace in it.
         settings = get_settings()
         served = served_warehouses.serve_warehouse(catalog_database.url, settings, {"id": "wh-a", "project": "acme"})
         backend = served_warehouses.catalog_of(settings, served)
@@ -162,7 +147,7 @@ def held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moto_url: str, catalog
         _ok(client, "/v1/table/wh-a$db$twin/register", json={"location": "twin"})
         _ok(client, "/v1/table/wh-a$db$decl/declare", json={})
         staged = _ok(client, "/v1/table/wh-a$db$staged/declare", json={})["location"]
-        # A refused stock commit leaves its manifest staged under its version and a uuid; the bytes are a manifest Lance wrote.
+        # A refused commit of a stock client leaves a manifest named by its version and a uuid, which is no version.
         fs, twin = fs_and_base(f"{served.root_uri}/twin", store)
         (written,) = [info.path for info in fs.get_file_info(pafs.FileSelector(f"{twin}/_versions")) if info.path.endswith(".manifest")]
         _fs, staged_base = fs_and_base(staged, store)
@@ -267,8 +252,7 @@ _EXIST_OK = {"params": {"mode": "exist_ok"}, "content": _ROWS, "headers": {"Cont
 def test_a_door_answers_a_table_by_its_own_storage(
     held: Held, method: str, path: str, sent: dict[str, Any], status: int, answers: Callable[[Held], dict[str, Any]], named: str
 ) -> None:
-    """Each door answers the nested table as one holding a version and the staged declaration as one holding none, and
-    each table still lives at its location after."""
+    """The nested table holds a version and the staged one none, and each is still at its location afterwards."""
     answer = held.client.request(method, path, **sent)
 
     assert answer.status_code == status, answer.text

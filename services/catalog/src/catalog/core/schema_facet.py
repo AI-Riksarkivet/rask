@@ -1,29 +1,19 @@
-"""Render an Arrow/Lance schema into OpenLineage ``SchemaDatasetFacet`` fields.
-
-A blob-v2 column is labelled ``"blob"`` (not its verbose extension storage type), a fixed-size vector as
-``"array<elem>"``, binary as ``"binary"``, and a JSON column as ``"json"`` — so the feed and a forwarded
-graph backend show meaningful column types for multimodal tables (``payload : blob``, ``embedding : array<float>``,
-``thumbnail : binary``, ``alignments_json : json``) instead of the raw pyarrow repr.
-"""
+"""Renders an Arrow schema as the fields of an OpenLineage `SchemaDatasetFacet`, with short names for the column types."""
 
 import pyarrow as pa
 
 from catalog.core.blobs import is_blob_field
 
 
-#: Extension names a JSON column can carry. ``pa.json_()`` reads back as ``arrow.json``; Lance's own
-#: docs name the storage extension ``lance.json`` (it stores the value as JSONB either way). pyarrow 24
-#: has no ``pa.types.is_json`` predicate, so match the extension name directly.
+#: The extension names of a JSON column: `pa.json_()` reads back as the first, Lance documents the second.
 _JSON_EXTENSION_NAMES = frozenset({"arrow.json", "lance.json"})
 
-#: The ``fields`` of an OpenLineage ``SchemaDatasetFacet`` — one ``{"name", "type"}`` (optionally
-#: ``"description"``) dict per column, in wire-JSON form. One alias so the catalog's emitter, its data plane and this
-#: renderer name the same shape once instead of repeating ``list[dict[str, str]]`` across signatures.
+#: One `{"name", "type"}` dict a column, as they go on the wire.
 type SchemaFields = list[dict[str, str]]
 
 
 def type_label(field: pa.Field) -> str:
-    """A concise lineage type label — blob/vector/binary/json specialised, else the pyarrow repr."""
+    """The column's type for lineage: `blob`, `json`, `binary` or `array<item>`, else pyarrow's own spelling."""
     if is_blob_field(field):
         return "blob"
     dtype = field.type
@@ -37,5 +27,5 @@ def type_label(field: pa.Field) -> str:
 
 
 def facet_fields(schema: pa.Schema) -> SchemaFields:
-    """The ``fields`` of an OpenLineage ``SchemaDatasetFacet`` — ``[{"name", "type"}]`` per column."""
+    """The facet's `fields` for `schema`, one a top-level column."""
     return [{"name": field.name, "type": type_label(field)} for field in schema]

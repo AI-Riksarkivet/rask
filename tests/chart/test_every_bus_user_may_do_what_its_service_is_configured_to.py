@@ -1,33 +1,11 @@
-"""Every bus user may do what its service is configured to, on its own connection, and no more ([[XC-078]], [[XC-199]]).
+"""The bus permission table grants each service exactly what its pods are configured to do.
 
-The bus admits a client by the user it connects as (values.yaml `nats.auth`), and a missing allowance fails closed and
-quietly: a refused pull is asked again for as long as the pod runs, a publish with no inbox times out and stays staged,
-and the pod stays Ready throughout. So the table the dev seed issues is held here to what each render configures.
-
-A SERVICE'S OWN CONNECTION ([[XC-199]], `lakehouse.events.bus`). Each service connects as the bus user its pod is named
-(`RASK_BUS_USER`), a session user: it holds no bus credential, and presents the ServiceAccount token its pod projects
-for the bus's audience, so the signer's table (`<release>-nats-permissions`) must bind that user to the pod's own
-ServiceAccount, the pod must project that token where `RASK_BUS_TOKEN_FILE` names it, and no bus Secret may be mounted;
-its acknowledgements arrive under `_INBOX_<user>`, which the table must grant to it and to no other user; and it
-believes a duplicate acknowledgement only after reading the stored message back, so it holds the read of exactly the
-streams that take what it publishes. Maintenance's work queue connects the same way, as its own user.
-
-ITS LANE. A service takes its deliveries from a durable consumer the stream Job declares. The user that pulls one holds
-its pull and its settling (`$JS.API.CONSUMER.MSG.NEXT.<stream>.<consumer>`, `$JS.ACK.<stream>.<consumer>.>`), no other
-user holds either, and no user holds them for a consumer the render does not declare. The catalog serves its commit
-feed from LINEAGE and follows its control topic on CATALOG_CONTROL by reading each stream by sequence, its end from the
-leader and its messages in batches, so its user holds both reads of exactly the streams it serves and no other user holds
-a batched read; and no user but the stream Job's may create a consumer anywhere or answer one's flow control.
-
-Besides the deployed overlays this renders the ones whose publishers and lanes differ from theirs. No pod of rask's
-mounts a bus credential, the stream Job included, which presents its token as `admin`; the NATS fixture (a prerequisite
-rask never installs) mounts its server config, nats-box's static `monitor` creds and its stand-in signer's keys as
-files, so each must be one an ExternalSecret writes from the store. What the bus itself admits and refuses under the
-table is the `nats-auth` lane's.
+A missing grant fails quietly: a refused pull is asked again for as long as the pod runs, a publish with no inbox times out,
+and the pod stays Ready. A service holds no bus credential. It connects as a session user, by its pod's ServiceAccount
+token, and a signer checks that token against the same table.
 """
 
 import json
-import pathlib
 import posixpath
 import re
 import subprocess
@@ -45,10 +23,11 @@ from tests.chart.chart_render import DEFAULT_ARGS, OIDC_ARGS, render
 from tests.chart.test_no_chart_owned_manifest_renders_a_null import _overlays
 
 
-REPO = pathlib.Path(__file__).resolve().parents[2]
 _POLICY_PATH = re.compile(r'path "[^"/]+/data/([^"]+)"')
 #: The JetStream API call that reads one stored message of a stream, before the stream's name.
 _READ_BACK = "$JS.API.STREAM.MSG.GET."
+#: The JetStream API call that answers a stream's state, its first and last sequence among it, before the stream's name.
+_STATE = "$JS.API.STREAM.INFO."
 #: The JetStream API call that reads a stream's messages in batches, before the stream's name.
 _BATCHED = "$JS.API.DIRECT.GET."
 #: The call a user pulls a durable consumer with, and the subject it settles each delivery on, before `<stream>.<consumer>`.
@@ -68,10 +47,7 @@ _WORKERS = frozenset(
         (queue_wire.ARRIVALS_STREAM, queue_wire.ARRIVALS_CONSUMER),
     }
 )
-#: The renders whose publishers and lanes differ from the deployed overlays': maintenance with no write-event lane (its
-#: worker pulls no announcement), the catalog with its control lane switched off, and a real deployment, whose store and
-#: signer are the platform's. Maintenance publishes on no connection of its own (ADR 0230 §9), so its emit flags change
-#: no bus user.
+#: Renders whose services publish or read something other than the deployed overlays' do.
 _OTHER_PUBLISHERS = [
     ("no-write-event-lane", (*DEFAULT_ARGS, "--set", "maintenance.arrivalEnabled=false")),
     ("no-control-lane", (*DEFAULT_ARGS, "--set", "catalog.controlEmit=false")),
@@ -82,8 +58,7 @@ type Users = dict[str, tuple[frozenset[str], frozenset[str]]]
 
 
 def _configured_to_publish(env: dict[str, str]) -> set[str]:
-    """The topics a pod's environment has its service publish on a connection of its own: each service's own switch,
-    and the topic variable or the control lane's one topic beside it."""
+    """The topics a pod's environment has its service publish."""
     topics: set[str] = set()
     if env.get("LANCE_LINEAGE_EMIT_ENABLED") == "true":
         topics.add(env["RASK_LINEAGE_TOPIC"])
@@ -95,9 +70,11 @@ def _configured_to_publish(env: dict[str, str]) -> set[str]:
 
 
 def _session_problems(doc: dict, container: dict, user: str, sessions: dict, token: str = "RASK_BUS_TOKEN_FILE") -> list[str]:
-    """A pod connecting as ``user`` holds no bus credential: the signer's table binds the user to the pod's own
-    ServiceAccount, the pod projects its token for the table's audience where ``token`` names it, a service is told the
-    session the table grants (`RASK_BUS_SESSION_SECONDS`, which it refreshes by), and no bus Secret is mounted."""
+    """What would keep a pod from connecting as the session user `user`, or what bus credential it holds.
+
+    The variable `token` names the file of the token it presents. A service renews its session by the length it is told,
+    so that must be the length the signer grants.
+    """
     workload = f"{doc['kind']}/{doc['metadata']['name']}"
     pod = (chart_render.pod_template(doc) or {})["spec"]
     env = chart_render.env_of(container)
@@ -125,9 +102,11 @@ def _session_problems(doc: dict, container: dict, user: str, sessions: dict, tok
 
 
 def _own_connection_problems(docs: tuple[dict, ...], users: Users, streams: dict[str, str]) -> list[str]:
-    """Every service the render names a bus user connects with settings its process accepts, as a session user the signer
-    admits for its own ServiceAccount, under an inbox no other user reads; and it may publish exactly the topics its pods
-    are configured to, and read back exactly the streams that take them."""
+    """What is wrong with each service's connection to the bus, or with what its user may publish.
+
+    A service believes a duplicate acknowledgement only after reading the stored message back, so its user may read exactly
+    the streams that take what it publishes.
+    """
     sessions = chart_render.bus_sessions(docs)
     problems: list[str] = []
     configured: dict[str, set[str]] = defaultdict(set)
@@ -176,15 +155,14 @@ def _own_connection_problems(docs: tuple[dict, ...], users: Users, streams: dict
 
 
 def _named(docs: tuple[dict, ...], container_name: str) -> dict[str, str]:
-    """The environment of the one container called ``container_name``; empty when the render holds none."""
+    """The environment of the one container called `container_name`; empty when the render holds none."""
     found = [chart_render.env_of(container) for _, name, container in chart_render.containers(docs) if name == container_name]
     return found[0] if len(found) == 1 else {}
 
 
 def _lane_problems(docs: tuple[dict, ...], users: Users) -> list[str]:
-    """Each consumer the stream Job declares is pulled and settled by its service's user and by no other, no user holds
-    a pull on a consumer the render does not declare, and only the catalog, where it follows its control topic, may
-    create a consumer beside the stream Job."""
+    """What is wrong with who may take deliveries: each declared consumer is its own service's alone, and only the stream
+    Job's user may create one."""
     problems: list[str] = []
     declared = chart_render.bus_consumers(docs)
     for stream, name in sorted(declared):
@@ -209,10 +187,8 @@ def _lane_problems(docs: tuple[dict, ...], users: Users) -> list[str]:
 
 
 def _stream_reader_problems(catalog: dict[str, str], users: Users) -> list[str]:
-    """The catalog reads the streams it serves by sequence, the stream's end from its leader and the messages in batches
-    (`lakehouse.events.bus.Bus.read`, `Bus.follow`): LINEAGE for its commit feed always, and CATALOG_CONTROL where it
-    follows its control topic. Its user holds both reads of exactly those streams, and no other user holds a batched read
-    of a stream (a key-value bucket's reads are its own)."""
+    """What is wrong with who may read a stream by sequence, which is the catalog alone: the commit feed's stream always,
+    and the control topic's where it follows that. A key-value bucket's reads are not judged."""
     reader = catalog.get("RASK_BUS_USER")
     reads = {commit_events.STREAM} | ({control_lane.STREAM} if catalog.get("LANCE_CONTROL_EMIT_ENABLED") == "true" else set())
     batched = {
@@ -224,8 +200,8 @@ def _stream_reader_problems(catalog: dict[str, str], users: Users) -> list[str]:
     if (held := {user: streams for user, streams in batched.items() if streams}) != expected:
         problems.append(f"the users that may read a stream in batches are {held}, and the catalog ({reader}) serves {sorted(reads)}")
     publish = users.get(reader or "", (frozenset(), frozenset()))[0]
-    if missing := sorted(stream for stream in reads if f"{_READ_BACK}{stream}" not in publish):
-        problems.append(f"{reader} reads {missing} and may not ask their leader for the stream's last message")
+    if missing := sorted(call for stream in reads for call in (f"{_READ_BACK}{stream}", f"{_STATE}{stream}") if call not in publish):
+        problems.append(f"{reader} reads {sorted(reads)} and may not ask their leader how far they go: it holds no {missing}")
     return problems
 
 
@@ -234,9 +210,7 @@ def test_every_bus_user_may_do_what_its_service_is_configured_to_and_no_more(lab
     try:
         docs = render(*overlay, *OIDC_ARGS)
     except subprocess.CalledProcessError as exc:
-        # SURFACE HELM'S OWN WORDS. The chart REFUSES this combination at render, so an overlay that
-        # reintroduces it fails here — and a bare CalledProcessError shows a 400-character argv and
-        # none of the message written to explain the fix. Measured while mutation-checking this gate.
+        # A bare CalledProcessError shows the command line and none of helm's message.
         pytest.fail(f"the {label} overlay no longer renders:\n{(exc.stderr or exc.stdout or '').strip()[:800]}")
     users = chart_render.bus_users(docs)
     assert users, f"under the {label} overlay the render declares no bus user, so no service can connect"
@@ -258,7 +232,7 @@ def _fields(external_secret: dict) -> set[str]:
 
 
 def _granted(docs: tuple[dict, ...], policy: str) -> set[str]:
-    """The store keys a policy rask renders lets its holder read: its `policy-<name>.json` in `<release>-secret-store-identities`."""
+    """The store keys a policy the chart renders lets its holder read."""
     document = json.loads(chart_render.store_identities(docs).get(f"policy-{policy}.json", '{"path": {}}'))
     return {match.group(1) for path in document["path"] if (match := _POLICY_PATH.match(f'path "{path}"'))}
 
@@ -297,11 +271,9 @@ def _credential_mounts(docs: tuple[dict, ...]) -> dict[str, dict[str, str]]:
     ],
 )
 def test_every_nats_credential_a_pod_mounts_is_a_file_an_external_secret_writes_from_the_store(release: str, expected: set[str]) -> None:
-    """No pod of rask's mounts a bus credential: both phases of the stream Job connect as the session user `admin`,
-    presenting the token they project for the bus's audience, by the name the signer admits. The NATS fixture
-    (deploy/fixtures/nats) in operator mode mounts its server config, nats-box's static `monitor` creds and its stand-in
-    signer's keys, written by its own ExternalSecrets from rask's dev store ([[XC-129]]). Each file is written from keys the
-    dev seed provides and the store's policy lets ESO read, so a pod that mounts it starts."""
+    """A pod whose mounted Secret nobody writes never starts, so each is written from keys the store holds and lets the
+    External Secrets Operator read. The chart's own pods mount none: both phases of the stream Job connect as the session
+    user `admin`."""
     rask = render(*DEFAULT_ARGS)
     seeded = {f"nats-user-{user}" for user in chart_render.nats_users(rask)} | {"nats-server", "nats-route", "nats-callout"}
     readable = _eso_reads(rask)
@@ -387,23 +359,19 @@ _CAT = ("--set", "services.catalog.appId=cat")
     ],
 )
 def test_a_service_whose_bus_user_cannot_take_its_own_connection_fails_the_render(sets: tuple[str, ...], refusal: str) -> None:
-    """A service connects to the bus as the user its app id names, a session user bound to the pod's own ServiceAccount.
-    A user the table does not declare is admitted by no signer, and one granted only the shared inbox is handed no
-    acknowledgement, so each publish would time out and stay staged with the pod Ready; a lakehouse user takes its
-    ServiceAccount from the chart, a client's row may bind no lakehouse identity and not the shared `default`, and a
-    session must fit inside the token it is granted for: the render refuses each."""
+    """Deployed, a user the table does not declare is admitted by no signer, and one with only the shared inbox receives no
+    acknowledgement, so its publishes time out while the pod stays Ready. A client's row that bound a lakehouse
+    ServiceAccount would give the lakehouse's pods the client's grants."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render(*DEFAULT_ARGS, *sets)
-    # A schema refusal is worded by helm, and its wording differs between releases (3.16.4, the lanes' pin: "Must be
-    # less than or equal to 599"; 3.22.0: "maximum: got 600, want 599"), so it is read as the value and the bound it
-    # names. Every other refusal is the chart's own `fail` text, read whole.
+    # Helm words a schema refusal differently between releases (3.16.4: "Must be less than or equal to 599"; 3.22.0:
+    # "maximum: got 600, want 599"), so only the value and the bound are read. Every other refusal is the chart's own text.
     value, _, bound = refusal.partition(":")
     assert (value in refused.value.stderr and bound in refused.value.stderr) if bound.isdigit() else refusal in refused.value.stderr
 
 
 def _fixture_operator_mode(docs: tuple[dict, ...]) -> dict[str, object]:
-    """What the NATS fixture renders for a session user to connect: TLS on the client port from a CA it publishes, the
-    default sentinel in the server's config, and the stand-in signer with the TokenReview rights it checks tokens by."""
+    """What the NATS fixture renders for a session user to connect by."""
     by = {(doc.get("kind"), doc["metadata"]["name"]): doc for doc in docs}
     [conf] = [doc["data"]["nats.conf"] for doc in docs if doc.get("kind") == "ConfigMap" and doc["metadata"]["name"] == "rask-nats-config"]
     auth = by.get(("ExternalSecret", "rask-nats-auth"))
@@ -424,10 +392,8 @@ def _fixture_operator_mode(docs: tuple[dict, ...]) -> dict[str, object]:
 
 
 def test_the_fixture_bus_admits_session_users_only_in_operator_mode() -> None:
-    """In operator mode the NATS fixture serves TLS on its client port from a CA it makes and publishes as `rask-nats-ca`,
-    hands every connection without a NATS JWT to the auth callout (`default_sentinel`), and runs the stand-in signer: two
-    replicas under a ServiceAccount of its own bound to `system:auth-delegator`, hardened, reading rask's permission table
-    and dialling the bus over TLS. Off, it renders none of them."""
+    """The server hands a connection that brings no NATS credential to the stand-in signer (`default_sentinel`), which has
+    the cluster review the ServiceAccount token. The token crosses the wire, so the client port serves TLS."""
     on = _fixture_operator_mode(chart_render.render_fixture("nats", "--set", "nats.auth.server=true"))
     off = _fixture_operator_mode(chart_render.render_fixture("nats"))
 

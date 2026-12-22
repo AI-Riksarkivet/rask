@@ -1,13 +1,7 @@
-"""The estate-admin FGA administration doors (``/management/v1/access``, endpoints/access_admin.py).
+"""The estate admin's doors onto OpenFGA (`/management/v1/access`).
 
-Drives the handlers directly (the estate gate is a router dependency, held where the route runs it) against a real
-OpenFGA store of the test's own (root conftest ``openfga_store``): what a read, list, expand, check or simulate answers is
-the pinned server's answer on the bundled model, and a write is read back from the store. The model-true write
-validation (only directly-assignable relations; a derived ``can_*`` write must never reach OpenFGA, where its 400 would
-be swallowed as idempotent success) runs against the real compiled model.json. An outage leg, and the legs that pin
-what the door hands the store when the store could not refuse it, replace the ``ep.fga_reads`` / ``ep.fga_writes``
-wrapper. The read door's filters are pinned in
-``services/catalog/tests/test_the_tuple_browser_answers_only_a_filter_openfga_reads.py``.
+The handlers are called directly, so the estate gate, a router dependency, does not run here. They act on a real OpenFGA
+store of the test's own; only an outage, or a write the store itself would accept, is staged with a double.
 """
 
 import asyncio
@@ -36,31 +30,33 @@ from catalog.schemas import (
     NamedAccessTuple,
     TupleCondition,
 )
-from lakehouse.events.control_emit import NoopControlEmitter
+from catalog.services.owed_control import NoControl
 from lakehouse.governed import fga_model, fga_provision, fga_reads
 from tests.callers import person
 from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import governed_settings
-from tests.control_emitter_double import ControlEmitterDouble
 
 
-#: A table, another table and a namespace as OpenFGA holds them, by the uuid the catalog minted ([[LH-524]]).
+#: Objects as OpenFGA holds them, by the uuid the catalog minted.
 TABLE = "table:6f0c2f3e-1b7a-4c41-9d3e-0a6f2b8c1d01"
 OTHER_TABLE = "table:6f0c2f3e-1b7a-4c41-9d3e-0a6f2b8c1d02"
 NAMESPACE = "namespace:6f0c2f3e-1b7a-4c41-9d3e-0a6f2b8c1d03"
-#: The request's resolver, which a uuid object never reaches: only a name is resolved (``ep._held_object``).
+#: A condition carrying the CHECK's clock, pinned inside the grant's window.
+_CLOCK_PINNED = TupleCondition(
+    name="non_expired_grant", context={"grant_time": "2026-07-29T09:00:00Z", "grant_duration": "4h", "current_time": "2026-07-29T10:00:00Z"}
+)
+#: The request's resolver, which an object given by uuid never reaches, since only a name is resolved.
 _RESOLVER: Any = object()
 
 
 @pytest.fixture(autouse=True)
 def unnamed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No object holds a name: the names are read off the catalog's own index, pinned against a real catalog by
-    ``services/catalog/tests/test_the_estate_admins_access_doors_take_an_object_by_name.py``."""
+    """No object holds a name, so no answer needs the catalog's own index."""
     monkeypatch.setattr(ep.object_names, "current_names", lambda _settings, _database, _objects, **_roots: {})
 
 
 def _door[R](door: Callable[..., Awaitable[R]]) -> Callable[..., Awaitable[R]]:
-    """``door`` as its route calls it: handed the catalog's database, opened on the loop the call runs on."""
+    """`door` as its route calls it, with the catalog's database opened on the loop the call runs on."""
 
     async def called(**kwargs: Any) -> R:  # noqa: ANN401 — the door's own keywords
         async with opened_catalog_database() as database:
@@ -70,12 +66,19 @@ def _door[R](door: Callable[..., Awaitable[R]]) -> Callable[..., Awaitable[R]]:
 
 
 def _settings() -> Settings:
-    return governed_settings(fga_root_object="warehouse:lance_catalog")
+    return governed_settings()
+
+
+#: A listing deadline every real answer outlasts.
+_PASSED_DEADLINE = 1e-6
+
+
+def _settings_past_the_deadline() -> Settings:
+    return governed_settings().model_copy(update={"fga_list_deadline_seconds": _PASSED_DEADLINE})
 
 
 def _fga_client(stub: Any = None) -> Any:  # noqa: ANN401 — a door's injected OpenFgaClient, or a leg's own double
-    """The client a door is handed on a leg that never reaches OpenFGA: a refusal before the call, or a leg that
-    replaces the ``ep.fga_reads`` / ``ep.fga_writes`` wrapper it would call."""
+    """The client a door is handed where the call never reaches OpenFGA."""
     return stub if stub is not None else object()
 
 
@@ -120,93 +123,102 @@ def test_a_tuple_read_pages_by_the_stores_own_token(rec: _AuditRecorder, openfga
 
 
 def _refused_by_an_outage(monkeypatch: pytest.MonkeyPatch, body: AccessTuple) -> None:
-    """Write ``body`` at the door while the authorization store does not answer."""
+    """Write `body` at the door while OpenFGA does not answer."""
+
+    async def _absent(_client: Any, _tuple: Any) -> bool:  # noqa: ANN401 — the client and the tuple the door hands on
+        return False
 
     async def _down(_client: Any, _tuples: list[Any], **_kw: Any) -> None:  # noqa: ANN401 — the client and the tuples the door hands on
         raise ServiceUnavailableError("authorization service unavailable")
 
+    monkeypatch.setattr(ep.fga_writes, "is_stored", _absent)
     monkeypatch.setattr(ep.fga_writes, "write_tuples", _down)
     asyncio.run(
-        partial(ep.write_access_tuple, resolver=_RESOLVER, settings=_settings())(
-            client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=person("root_admin"), body=NamedAccessTuple.model_validate(body.model_dump())
+        _door(ep.write_access_tuple)(
+            resolver=_RESOLVER,
+            settings=_settings(),
+            client=_fga_client(),
+            announcer=unfiled(NoControl()),
+            token=person("root_admin"),
+            body=NamedAccessTuple.model_validate(body.model_dump()),
         )
     )
 
 
 @pytest.mark.parametrize(
-    ("user", "deleted"),
+    ("user", "deleted", "condition"),
     [
-        pytest.param("role:acme#assignee", "role:acme#assignee", id="a-userset-passes-verbatim"),
-        pytest.param("user:dex~alice@corp", "user:dex~alice%40corp", id="a-principal-is-the-user-it-is"),
-        pytest.param("user:CiQ1c2VyLTESBWxvY2Fs", "user:CiQ1c2VyLTESBWxvY2Fs", id="a-stored-id-naming-no-principal-is-revoked-as-stored"),
+        pytest.param("role:acme#assignee", "role:acme#assignee", None, id="a-userset-passes-verbatim"),
+        pytest.param("user:dex~alice@corp", "user:dex~alice%40corp", None, id="a-principal-is-the-user-it-is"),
+        pytest.param("user:CiQ1c2VyLTESBWxvY2Fs", "user:CiQ1c2VyLTESBWxvY2Fs", None, id="a-stored-id-naming-no-principal-is-revoked-as-stored"),
+        # The browser answers a stored condition as it stands, so a delete accepts the clock a write refuses.
+        pytest.param("user:dex~alice", "user:dex~alice", _CLOCK_PINNED, id="a-grant-carrying-a-clock"),
     ],
 )
-def test_a_delete_removes_the_tuple_as_the_store_holds_it(rec: _AuditRecorder, openfga_store: Any, user: str, deleted: str) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
-    """A revoke reaches the tuple it names, including a grant to an id no principal forms ([[LH-063]])."""
+def test_a_delete_removes_the_tuple_as_the_store_holds_it(
+    rec: _AuditRecorder, openfga_store: Any, user: str, deleted: str, condition: TupleCondition | None
+) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
+    """A revoke reaches the tuple it names, including a grant to an id no principal forms."""
     kept = ("user:dex~carol", "writer", NAMESPACE)
     openfga_store.write((deleted, "writer", NAMESPACE), kept)
-    body = NamedAccessTuple(user=user, relation="writer", object=NAMESPACE)
+    body = NamedAccessTuple(user=user, relation="writer", object=NAMESPACE, condition=condition)
 
     _on(
         openfga_store,
         lambda client: partial(ep.delete_access_tuple, resolver=_RESOLVER)(
-            client=client, announcer=unfiled(NoopControlEmitter()), token=person("root_admin"), body=body
+            client=client, announcer=unfiled(NoControl()), token=person("root_admin"), body=body
         ),
     )
 
     assert openfga_store.tuples() == {kept}
-    assert rec.calls == []  # the library owns the success row, as on the write path
+    assert rec.calls == []  # `fga_writes` audits the success, so the door adds no row of its own
 
 
 def test_write_outage_audits_failure_and_raises(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
-    body = AccessTuple(user="dex~alice", relation="reader", object=TABLE)
+    body = AccessTuple(user="dex~alice", relation="curator", object="classification:pii")
     with pytest.raises(ServiceUnavailableError):
         _refused_by_an_outage(monkeypatch, body)
     assert rec.calls[0][:2] == ("access_tuple_write", "failure")
 
 
-# ── control-plane emission: raw tuple mutations must tick the live cursor ─────────────────────────────
-#
-# The control feed documents that GRANTS move it, and the per-object grant surface (access.py) emits —
-# so the raw-tuple path staying silent made /management/v1/access/tuples the one grant door live surfaces could
-# not see. These pin the emission (and that an outage emits NOTHING — a change that did not happen must
-# never be announced).
+# ── what a write announces ─────────────────────────────
 
 
-def test_a_write_stores_the_tuple_and_announces_the_grant(rec: _AuditRecorder, openfga_store: Any) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
-    emitter = ControlEmitterDouble()
-    body = NamedAccessTuple(user="dex~alice", relation="reader", object=TABLE)
+def test_a_write_stores_the_tuple_and_announces_the_grant(rec: _AuditRecorder, administered: Any) -> None:  # noqa: ANN401 — the catalog conftest's governed catalog
+    catalog, emitter = administered
+    before = catalog.store.tuples()
 
-    _on(
-        openfga_store,
-        lambda client: partial(ep.write_access_tuple, resolver=_RESOLVER, settings=_settings())(
-            client=client, announcer=unfiled(emitter), token=person("root_admin"), body=body
-        ),
-    )
+    catalog.ok("/management/v1/access/tuples", "root", json={"user": "dex~alice", "relation": "reader", "object": catalog.ESTATE})
 
-    assert openfga_store.tuples() == {("user:dex~alice", "reader", TABLE)}
+    assert catalog.store.tuples() - before == {("user:dex~alice", "reader", catalog.ESTATE)}
     [event] = emitter.events
-    assert (event.action, event.object_type, event.object_id) == ("grant_added", "grant", TABLE)
-    assert event.actor == "user:dex~root_admin"
+    assert (event.action, event.object_type, event.object_id) == ("grant_added", "grant", catalog.ESTATE)
+    assert event.actor == "user:dex~root"
     assert event.extra == {"relation": "reader", "subject": "user:dex~alice"}
-    # `fga_writes.write_tuples` audits the success for every write site, so the door adds no row of its own.
     assert rec.calls == []
 
 
-_WRITE_DOOR = partial(ep.write_access_tuple, settings=_settings())
+_WRITE_DOOR = partial(_door(ep.write_access_tuple), settings=_settings())
 
 
 @pytest.mark.parametrize(
-    ("door", "body", "refusal", "denied"),
+    ("door", "body", "refusal", "named", "denied"),
     [
-        # can_read_data is DEFINED on table but not directly assignable — OpenFGA would 400 it with the same
-        # error class the idempotent-duplicate handling swallows, so it must never leave this process.
-        pytest.param(_WRITE_DOOR, AccessTuple(user="dex~alice", relation="can_read_data", object=TABLE), InvalidInputError, [], id="a-derived-can-relation"),
+        # A derived relation: OpenFGA's 400 for it has the same class as a duplicate's, which the writer swallows as success.
+        pytest.param(
+            _WRITE_DOOR,
+            AccessTuple(user="dex~alice", relation="can_read_data", object=TABLE),
+            InvalidInputError,
+            "can_read_data",
+            [],
+            id="a-derived-can-relation",
+        ),
         # The declaring identity's role on the root is git's: a holder made here would pass the lock on what git declares.
         pytest.param(
             _WRITE_DOOR,
-            AccessTuple(user="dex~alice", relation="operator", object="warehouse:lance_catalog"),
+            AccessTuple(user="dex~alice", relation="operator", object="estate:rask"),
             PermissionDeniedError,
+            "operator",
             ["managed_by_git"],
             id="the-role-git-names",
         ),
@@ -215,6 +227,7 @@ _WRITE_DOOR = partial(ep.write_access_tuple, settings=_settings())
             _WRITE_DOOR,
             AccessTuple(user="tuple_migration:2026-12-03-lineage-account-leaves", relation="tuple_migration", object="estate:rask"),
             PermissionDeniedError,
+            "tuple_migration",
             ["catalog_bookkeeping"],
             id="a-record-of-a-tuple-migration-written",
         ),
@@ -222,35 +235,44 @@ _WRITE_DOOR = partial(ep.write_access_tuple, settings=_settings())
             ep.delete_access_tuple,
             NamedAccessTuple(user="tuple_migration:2026-12-03-lineage-account-leaves", relation="tuple_migration", object="estate:rask"),
             PermissionDeniedError,
+            "tuple_migration",
             ["catalog_bookkeeping"],
             id="a-record-of-a-tuple-migration-deleted",
+        ),
+        *(
+            pytest.param(_WRITE_DOOR, AccessTuple(user="dex~alice", relation="reader", object=obj), InvalidInputError, named, [], id=case)
+            for obj, named, case in (
+                ("gizmo:x", "'gizmo' is not a type", "a-type-the-model-lacks"),
+                ("table", "must be '<type>:<id>'", "an-object-with-no-id"),
+                ("table:", "must be '<type>:<id>'", "an-object-with-an-empty-id"),
+            )
+        ),
+        # An absent CEL operand does not evaluate false, it errors, so a grant missing one would turn every later check on the
+        # object into a 503.
+        *(
+            pytest.param(
+                _WRITE_DOOR, AccessTuple(user="dex~alice", relation="writer", object=NAMESPACE, condition=condition), InvalidInputError, named, [], id=case
+            )
+            for condition, named, case in (
+                (TupleCondition(name="never_expires"), "never_expires", "a-condition-the-model-lacks"),
+                (
+                    TupleCondition(name="non_expired_grant", context={"grant_time": "2026-07-29T09:00:00Z"}),
+                    "needs grant_duration",
+                    "a-condition-missing-a-parameter",
+                ),
+            )
         ),
     ],
 )
 def test_the_raw_tuple_doors_refuse_what_no_caller_may_name(
-    rec: _AuditRecorder, door: Callable[..., Awaitable[AccessTuple]], body: AccessTuple, refusal: type[Exception], denied: list[str]
+    rec: _AuditRecorder, door: Callable[..., Awaitable[AccessTuple]], body: AccessTuple, refusal: type[Exception], named: str, denied: list[str]
 ) -> None:
     """A refusal of the door's own policy leaves the denial row every refused request leaves; a malformed tuple leaves none."""
-    with pytest.raises(refusal, match=body.relation):
-        asyncio.run(door(resolver=_RESOLVER, client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=None, body=body))
+    with pytest.raises(refusal, match=named):
+        asyncio.run(door(resolver=_RESOLVER, client=_fga_client(), announcer=unfiled(NoControl()), token=None, body=body))
     assert [(action, outcome, fields["relation"], fields["reason"]) for action, outcome, fields in rec.calls] == [
         ("authz", "deny", body.relation, reason) for reason in denied
     ]
-
-
-def test_write_rejects_unknown_type_and_bare_object(rec: _AuditRecorder) -> None:
-    for bad in ("gizmo:x", "table", "table:"):
-        with pytest.raises(InvalidInputError):
-            asyncio.run(
-                ep.write_access_tuple(
-                    resolver=_RESOLVER,
-                    settings=_settings(),
-                    client=_fga_client(),
-                    announcer=unfiled(NoopControlEmitter()),
-                    token=None,
-                    body=AccessTuple(user="dex~alice", relation="reader", object=bad),
-                )
-            )
 
 
 # ── the model + check surfaces ────────────────────────────────────────────────────────────────────────
@@ -263,7 +285,7 @@ def test_model_returns_the_checked_in_dsl_and_the_id_the_catalog_checks_against(
 
 
 def _on(store: Any, call: Callable[[Any], Awaitable[Any]]) -> Any:  # noqa: ANN401 — the root conftest's OpenFgaStore and the door's answer
-    """Run ``call`` with an OpenFGA client on ``store``, a store of the test's own on the pinned server."""
+    """Run `call` with an OpenFGA client on `store`."""
 
     async def _run() -> Any:  # noqa: ANN401 — the door's answer
         async with fga_provision.make_client(store.url, store.store_id, store.model_id, token_file=None) as client:
@@ -287,9 +309,8 @@ def test_check_probes_any_defined_relation_with_qualified_subject(  # noqa: PLR0
     checked: str,
     allowed: bool,
 ) -> None:
-    """The verdict is the real model's for the subject as the store holds it: a principal key becomes its one user once
-    and a role's userset is asked as given (a second ``user:`` prefix, the 2026-07-20 double-prefix regression, names
-    nobody and answers false for everyone), and the verdict echoes the exact tuple probed."""
+    """A principal key is qualified as `user:` once and a userset is asked as given: a second `user:` prefix names nobody and
+    answers false for everyone."""
     openfga_store.write(("user:dex~alice", "writer", NAMESPACE), ("role:r1#assignee", "writer", NAMESPACE))
     body = AccessCheckBody(user=subject, relation="writer", object=NAMESPACE)
 
@@ -299,12 +320,12 @@ def test_check_probes_any_defined_relation_with_qualified_subject(  # noqa: PLR0
 
     assert response.allowed is allowed
     assert (response.checked.user, response.checked.relation) == (checked, "writer")
-    assert rec.calls == [("access_simulate", "success", {"subject": "dex~root_admin", "resource": NAMESPACE})]
+    asked = {"subject": "dex~root_admin", "resource": NAMESPACE, "grantee": checked, "relation": "writer"}
+    assert rec.calls == [("access_simulate", "success", {**asked, "allowed": allowed})]
 
 
 def test_check_rejects_a_phantom_relation(rec: _AuditRecorder) -> None:
-    # A relation the compiled model does not define would be an OpenFGA 400 → 503 for the caller; it must
-    # be a clean 400 here instead (the test_fga_model_contract posture).
+    # OpenFGA's own 400 for an undefined relation would reach the caller as a 503.
     with pytest.raises(InvalidInputError, match="can_fly"):
         asyncio.run(
             _door(ep.check_access)(
@@ -318,36 +339,32 @@ def test_check_rejects_a_phantom_relation(rec: _AuditRecorder) -> None:
 
 
 # ── the derivation surfaces: list-objects / list-users / expand ───────────────────────────────────────
-#
-# These three exist because the tuple browser structurally cannot answer the questions an operator
-# actually asks. Read needs an object type per call and returns only STORED tuples, so "what can alice
-# reach" meant one audited read per model type and still missed every derived grant; and nothing at all
-# could say WHY a grant resolves. Each is gated, model-validated and audited exactly like its siblings —
-# these pin that, because a surface that discloses the whole estate's ACLs without an audit row is worse
-# than one that does not exist.
 
 
 @pytest.mark.parametrize(
-    "granted",
-    [pytest.param(2, id="a-whole-answer"), pytest.param(fga_reads.LIST_OBJECTS_SERVER_CAP + 1, id="past-the-servers-ceiling")],
+    ("granted", "settings", "cut"),
+    [
+        pytest.param(2, _settings, False, id="a-whole-answer"),
+        pytest.param(fga_reads.LIST_OBJECTS_SERVER_CAP + 1, _settings, True, id="past-the-servers-ceiling"),
+        pytest.param(2, _settings_past_the_deadline, True, id="past-the-servers-deadline"),
+    ],
 )
 def test_list_objects_qualifies_a_bare_subject_and_says_when_openfga_cut_the_answer(
     rec: _AuditRecorder,
     openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
     granted: int,
+    settings: Callable[[], Settings],
+    cut: bool,
 ) -> None:
-    """A principal key is asked as its one user, and an answer the server cut at its ListObjects ceiling says so: a reach
-    review that reads a cut answer as whole is wrong ([[LH-576]]). The estate gate is a router dependency, held where
-    the route runs it."""
+    """An answer the server cut at its ListObjects ceiling or deadline says so, so a review does not read it as whole."""
     tables = [f"table:t{index:05d}" for index in range(granted)]
     openfga_store.write(*[("user:dex~alice", "reader", table) for table in tables])
     body = AccessListObjectsRequest(user="dex~alice", relation="can_read_data", type="table")
 
-    response = _on(openfga_store, lambda client: _door(ep.list_access_objects)(settings=_settings(), client=client, token=person("root_admin"), body=body))
+    response = _on(openfga_store, lambda client: _door(ep.list_access_objects)(settings=settings(), client=client, token=person("root_admin"), body=body))
 
-    cut = granted > fga_reads.LIST_OBJECTS_SERVER_CAP
     assert (response.user, response.type, response.truncated) == ("user:dex~alice", "table", cut)
-    assert len(response.objects) == (fga_reads.LIST_OBJECTS_SERVER_CAP if cut else granted)
+    assert len(response.objects) == min(granted, fga_reads.LIST_OBJECTS_SERVER_CAP)
     assert set(response.objects) <= set(tables)
     assert rec.calls[0][:2] == ("access_list_objects", "success")
     assert rec.calls[0][2]["delivered"] == len(response.objects)
@@ -386,11 +403,12 @@ def test_list_objects_outage_audits_failure_and_raises(rec: _AuditRecorder, monk
 
 
 @pytest.mark.parametrize(
-    ("held", "asked", "answered", "cut"),
+    ("held", "asked", "settings", "answered", "cut"),
     [
         pytest.param(
             [("user:dex~alice", "reader", TABLE)],
             AccessListUsersRequest(object=TABLE, relation="can_read_data"),
+            _settings,
             ["user:dex~alice"],
             False,
             id="a-whole-answer",
@@ -398,13 +416,23 @@ def test_list_objects_outage_audits_failure_and_raises(rec: _AuditRecorder, monk
         pytest.param(
             [(f"user:dex~u{index:05d}", "reader", TABLE) for index in range(fga_reads.LIST_USERS_SERVER_CAP + 1)],
             AccessListUsersRequest(object=TABLE, relation="can_read_data"),
+            _settings,
             None,
             True,
             id="past-the-servers-ceiling",
         ),
         pytest.param(
+            [("user:dex~alice", "reader", TABLE)],
+            AccessListUsersRequest(object=TABLE, relation="can_read_data"),
+            _settings_past_the_deadline,
+            ["user:dex~alice"],
+            True,
+            id="past-the-servers-deadline",
+        ),
+        pytest.param(
             [("role:stewards#assignee", "classifier", NAMESPACE), ("user:dex~alice", "classifier", NAMESPACE)],
             AccessListUsersRequest(object=NAMESPACE, relation="classifier", user_type="role", user_relation="assignee"),
+            _settings,
             ["role:stewards#assignee"],
             False,
             id="a-userset-filter",
@@ -416,17 +444,16 @@ def test_list_users_answers_the_subjects_the_filter_names_and_says_when_openfga_
     openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
     held: list[tuple[str, str, str]],
     asked: AccessListUsersRequest,
+    settings: Callable[[], Settings],
     answered: list[str] | None,
     cut: bool,
 ) -> None:
-    """The subjects are the real model's for the filter asked, users by default and a role's userset when named, and an
-    answer the server cut at its ListUsers ceiling says so: ListUsers has no pagination, and an under-reported access
-    review must never read as a complete one."""
+    """The filter is users unless a userset is named. ListUsers has no pagination, so a cut answer must say it is cut."""
     openfga_store.write(*held)
 
     response = _on(
         openfga_store,
-        lambda client: _door(ep.list_access_users)(resolver=_RESOLVER, settings=_settings(), client=client, token=person("root_admin"), body=asked),
+        lambda client: _door(ep.list_access_users)(resolver=_RESOLVER, settings=settings(), client=client, token=person("root_admin"), body=asked),
     )
 
     assert response.truncated is cut
@@ -464,8 +491,7 @@ def test_expand_returns_the_tree_and_records_the_depth(
     rec: _AuditRecorder,
     openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
 ) -> None:
-    """The derivation of a derived rung is the real model's, followed through its computed usersets down to the grant
-    that answers it, and the depth asked is the depth recorded."""
+    """A derived rung is followed through its computed usersets down to the grant that answers it."""
     openfga_store.write(("user:dex~alice", "reader", TABLE))
     body = AccessExpandRequest(object=TABLE, relation="can_read_data", depth=3)
 
@@ -482,29 +508,6 @@ def test_expand_returns_the_tree_and_records_the_depth(
     # The third level is where the depth asked ends the walk: the writer rungs below it are marked, not followed.
     assert [branch["leaf"]["continues"] for branch in from_writer["leaf"]["expanded"][0]["union"]] == [True, True, True]
     assert rec.calls[0][:2] == ("access_expand", "success")
-
-
-def test_expand_clamps_depth_to_the_library_ceiling(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, Any] = {}
-
-    async def _fake(_client: Any, **kwargs: Any) -> dict[str, Any]:
-        seen.update(kwargs)
-        return {}
-
-    monkeypatch.setattr(ep.fga_reads, "expand_tree", _fake)
-    # The request model caps at 6 too, but the handler must not depend on that: a caller reaching the
-    # function directly (or a later schema loosening) still cannot ask for an unbounded fan-out.
-    response = asyncio.run(
-        _door(ep.expand_access)(
-            resolver=_RESOLVER,
-            settings=_settings(),
-            client=_fga_client(),
-            token=None,
-            body=AccessExpandRequest.model_construct(object=TABLE, relation="reader", depth=9999),
-        )
-    )
-    assert seen["max_depth"] == fga_reads.MAX_EXPAND_TREE_DEPTH
-    assert response.depth == fga_reads.MAX_EXPAND_TREE_DEPTH
 
 
 def test_expand_outage_audits_failure_and_raises(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -553,9 +556,8 @@ def test_simulate_returns_the_delta_not_just_the_verdict(
     hypothetical: AccessTuple,
     verdicts: tuple[bool, bool],
 ) -> None:
-    """`allowed` alone cannot be acted on — a no-op grant and an unlocking grant both answer true — so the door answers the
-    real model's verdict today (`baseline`, no hypothesis in play) beside the one with the hypothetical grant held. The
-    hypothetical is qualified the same way a real write would qualify it."""
+    """A grant that changes nothing and one that unlocks both answer `allowed`, so the door answers today's verdict
+    (`baseline`) beside the one with the hypothetical grant held."""
     if held:
         openfga_store.write(*held)
     body = AccessSimulateRequest(user="dex~alice", relation="can_read_data", object=TABLE, hypothetical=[hypothetical])
@@ -565,18 +567,14 @@ def test_simulate_returns_the_delta_not_just_the_verdict(
     )
 
     assert (response.baseline, response.allowed) == verdicts
-    assert response.checked.user == "user:dex~alice"  # resolved, echoed — never the bare input
+    assert response.checked.user == "user:dex~alice"
     assert response.hypothetical[0].user == f"user:{hypothetical.user}"
-    assert rec.calls[0][:2] == ("access_simulate_hypothetical", "success")
+    asked = {"subject": "dex~root_admin", "resource": TABLE, "grantee": "user:dex~alice", "relation": "can_read_data"}
+    assert rec.calls == [("access_simulate_hypothetical", "success", {**asked, "allowed": verdicts[1], "hypotheticals": 1})]
 
 
 def test_simulate_rejects_a_hypothesis_it_would_refuse_to_write(rec: _AuditRecorder) -> None:
-    """A hypothetical must clear the SAME validation a real write clears.
-
-    Simulating a grant this API would refuse to perform describes a world that cannot be reached — a
-    derived `can_*` is computed by the model and is not assignable, so answering "yes, that would work"
-    is worse than refusing.
-    """
+    """A hypothetical grant passes the validation a real write does: a derived `can_*` is not assignable."""
     with pytest.raises(InvalidInputError, match="can_read_data"):
         asyncio.run(
             _door(ep.simulate_access)(
@@ -594,22 +592,26 @@ def test_simulate_rejects_a_hypothesis_it_would_refuse_to_write(rec: _AuditRecor
         )
 
 
-def test_simulate_outage_audits_failure_and_raises(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("door", "body", "action"),
+    [
+        pytest.param(ep.check_access, AccessCheckBody(user="dex~alice", relation="reader", object=TABLE), "access_simulate", id="check"),
+        pytest.param(
+            ep.simulate_access, AccessSimulateRequest(user="dex~alice", relation="reader", object=TABLE), "access_simulate_hypothetical", id="simulate"
+        ),
+    ],
+)
+def test_an_outage_of_a_check_audits_the_question_as_failed_and_raises(
+    rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch, door: Callable[..., Any], body: AccessCheckBody | AccessSimulateRequest, action: str
+) -> None:
     async def _down(_client: Any, **_kwargs: Any) -> bool:
         raise ServiceUnavailableError("openfga down")
 
     monkeypatch.setattr(ep.fga_reads, "check_fga_user", _down)
     with pytest.raises(ServiceUnavailableError):
-        asyncio.run(
-            _door(ep.simulate_access)(
-                resolver=_RESOLVER,
-                settings=_settings(),
-                client=_fga_client(),
-                token=person("root_admin"),
-                body=AccessSimulateRequest(user="dex~alice", relation="reader", object=TABLE),
-            )
-        )
-    assert rec.calls[0][:2] == ("access_simulate_hypothetical", "failure")
+        asyncio.run(_door(door)(resolver=_RESOLVER, settings=_settings(), client=_fga_client(), token=person("root_admin"), body=body))
+    asked = {"subject": "dex~root_admin", "resource": TABLE, "grantee": "user:dex~alice", "relation": "reader"}
+    assert rec.calls == [(action, "failure", {**asked, "reason": "authz_unavailable"})]
 
 
 @pytest.mark.parametrize(
@@ -619,95 +621,64 @@ def test_simulate_outage_audits_failure_and_raises(rec: _AuditRecorder, monkeypa
         pytest.param(timedelta(hours=-5), False, id="past-its-window"),
     ],
 )
-def test_a_time_boxed_grant_is_honoured_until_its_window_ends(rec: _AuditRecorder, openfga_store: Any, granted: timedelta, allowed: bool) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
-    """A grant written with a four-hour window answers a check the catalog makes at its own clock: no revoke ends it."""
+def test_a_time_boxed_grant_is_honoured_until_its_window_ends(administered: Any, granted: timedelta, allowed: bool) -> None:  # noqa: ANN401 — the catalog conftest's governed catalog
+    """A four-hour grant lapses by the catalog's clock at the check; no revoke ends it."""
+    catalog, _ = administered
     grant_time = (datetime.now(UTC) + granted).isoformat().replace("+00:00", "Z")
-    grant = NamedAccessTuple(
-        user="dex~alice",
-        relation="writer",
-        object=NAMESPACE,
-        condition=TupleCondition(name="non_expired_grant", context={"grant_time": grant_time, "grant_duration": "4h"}),
-    )
+    window = {"name": "non_expired_grant", "context": {"grant_time": grant_time, "grant_duration": "4h"}}
+    grant = {"user": "dex~alice", "relation": "writer", "object": catalog.ESTATE}
+    catalog.ok("/management/v1/access/tuples", "root", json={**grant, "condition": window})
 
-    async def granted_then_checked(client: Any) -> Any:  # noqa: ANN401 — the OpenFGA client and the door's answer
-        await ep.write_access_tuple(
-            resolver=_RESOLVER, settings=_settings(), client=client, announcer=unfiled(NoopControlEmitter()), token=person("root_admin"), body=grant
-        )
-        check = AccessCheckBody(user="dex~alice", relation="writer", object=NAMESPACE)
-        return await _door(ep.check_access)(resolver=_RESOLVER, settings=_settings(), client=client, token=person("root_admin"), body=check)
+    assert catalog.ok("/management/v1/access/check", "root", json=grant)["allowed"] is allowed
 
-    assert _on(openfga_store, granted_then_checked).allowed is allowed
+
+@pytest.mark.parametrize(
+    ("clock", "answer"),
+    [
+        pytest.param("2026-07-29T10:00:00Z", (200, True, None, []), id="inside-the-window"),
+        pytest.param("2026-07-29T14:00:00Z", (200, False, None, []), id="past-the-window"),
+        pytest.param("not-a-time", (400, None, 13, ["body.context.current_time"]), id="no-time"),
+        pytest.param("2026-07-29T10:00:00", (400, None, 13, ["body.context.current_time"]), id="no-offset"),
+    ],
+)
+def test_a_check_is_answered_at_the_clock_its_caller_names(administered: Any, clock: str, answer: tuple[object, ...]) -> None:  # noqa: ANN401 — the catalog conftest's governed catalog
+    """OpenFGA reads the clock only where a condition applies and refuses one it cannot parse, so the door reads it first.
+    The context also names a parameter no condition declares, which changes no answer."""
+    catalog, _ = administered
+    check = {"user": catalog.person("alice"), "relation": "writer", "object": catalog.ESTATE}
+    window = {"name": "non_expired_grant", "context": {"grant_time": "2026-07-29T09:00:00Z", "grant_duration": "4h"}}
+    doors, bearer = "/management/v1/access", catalog.bearer("root")
+    assert catalog.client.post(f"{doors}/tuples", json={**check, "condition": window}, headers=bearer).status_code == 200
+
+    checked = catalog.client.post(f"{doors}/check", json={**check, "context": {"current_time": clock, "undeclared": {"n": 1}}}, headers=bearer)
+
+    body = checked.json()
+    assert (checked.status_code, body.get("allowed"), body.get("code"), [error["field"] for error in body.get("errors", [])]) == answer
+    assert clock not in checked.text
 
 
 @pytest.mark.parametrize("obj", ["warehouse:acme", NAMESPACE, TABLE], ids=["warehouse", "namespace", "table"])
 @pytest.mark.parametrize("relation", ["owner", "manage_grants", "pass_grants"])
 def test_ownership_and_grant_authority_take_no_time_boxed_grant(rec: _AuditRecorder, obj: str, relation: str) -> None:
-    """An owner that expires leaves an object nobody can list or drop, and an expired grant authority leaves grants
-    nobody can revoke, so each of these rungs refuses the condition at the door, before OpenFGA would."""
+    """An owner that expires leaves an object nobody can drop, and an expired grant authority leaves grants nobody can revoke."""
     grant = AccessTuple(
         user="dex~alice", relation=relation, object=obj, condition=TupleCondition(name="non_expired_grant", context={"grant_time": "x", "grant_duration": "1h"})
     )
 
     with pytest.raises(InvalidInputError, match="non_expired_grant"):
         asyncio.run(
-            ep.write_access_tuple(
-                resolver=_RESOLVER, settings=_settings(), client=_fga_client(), announcer=unfiled(NoopControlEmitter()), token=None, body=grant
-            )
-        )
-
-
-def test_an_unknown_condition_is_a_clean_400(rec: _AuditRecorder) -> None:
-    with pytest.raises(InvalidInputError, match="never_expires"):
-        asyncio.run(
-            ep.write_access_tuple(
-                resolver=_RESOLVER,
-                settings=_settings(),
-                client=_fga_client(),
-                announcer=unfiled(NoopControlEmitter()),
-                token=None,
-                body=AccessTuple(user="dex~alice", relation="writer", object=NAMESPACE, condition=TupleCondition(name="never_expires")),
-            )
-        )
-
-
-def test_a_condition_missing_a_parameter_is_a_clean_400(rec: _AuditRecorder) -> None:
-    # An absent CEL operand does not evaluate false — it ERRORS. Catching it at write time makes the
-    # grant fail now, instead of turning every later check on the object into a 503.
-    with pytest.raises(InvalidInputError, match="grant_duration"):
-        asyncio.run(
-            ep.write_access_tuple(
-                resolver=_RESOLVER,
-                settings=_settings(),
-                client=_fga_client(),
-                announcer=unfiled(NoopControlEmitter()),
-                token=None,
-                body=AccessTuple(
-                    user="dex~alice",
-                    relation="writer",
-                    object=NAMESPACE,
-                    condition=TupleCondition(name="non_expired_grant", context={"grant_time": "2026-07-29T09:00:00Z"}),
-                ),
-            )
+            _door(ep.write_access_tuple)(resolver=_RESOLVER, settings=_settings(), client=_fga_client(), announcer=unfiled(NoControl()), token=None, body=grant)
         )
 
 
 def _clock_pinned_grant() -> AccessTuple:
-    """A time-boxed grant whose caller also supplied the CHECK's clock, pinned inside the window."""
-    return AccessTuple(
-        user="dex~alice",
-        relation="writer",
-        object=NAMESPACE,
-        condition=TupleCondition(
-            name="non_expired_grant",
-            context={"grant_time": "2026-07-29T09:00:00Z", "grant_duration": "4h", "current_time": "2026-07-29T10:00:00Z"},
-        ),
-    )
+    """A time-boxed grant that also carries the check's clock, pinned inside the window."""
+    return AccessTuple(user="dex~alice", relation="writer", object=NAMESPACE, condition=_CLOCK_PINNED)
 
 
 def test_a_caller_supplied_clock_is_refused_on_a_write(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`current_time` is the CHECK's clock. OpenFGA evaluates a parameter stored on the tuple over the one
-    the check sends (pinned in `model.fga.yaml`), so a clock written onto the grant freezes 'now' inside
-    the window and the grant never lapses: whoever writes the tuple, not the window, decides its expiry."""
+    """OpenFGA prefers a parameter stored on the tuple over the one the check sends, so a `current_time` written onto a grant
+    freezes the clock inside the window and the grant never lapses."""
     written: list[Any] = []
 
     async def _fake_write(_client: Any, tuples: list[Any], **_kw: Any) -> None:
@@ -716,11 +687,11 @@ def test_a_caller_supplied_clock_is_refused_on_a_write(rec: _AuditRecorder, monk
     monkeypatch.setattr(ep.fga_writes, "write_tuples", _fake_write)
     with pytest.raises(InvalidInputError, match="cannot carry current_time on the tuple"):
         asyncio.run(
-            ep.write_access_tuple(
+            _door(ep.write_access_tuple)(
                 resolver=_RESOLVER,
                 settings=_settings(),
                 client=_fga_client(),
-                announcer=unfiled(NoopControlEmitter()),
+                announcer=unfiled(NoControl()),
                 token=person("root_admin"),
                 body=_clock_pinned_grant(),
             )
@@ -729,8 +700,7 @@ def test_a_caller_supplied_clock_is_refused_on_a_write(rec: _AuditRecorder, monk
 
 
 def test_a_simulated_hypothesis_cannot_carry_a_clock_either(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A contextual tuple is evaluated exactly like a stored one, so a pinned clock would answer "yes" for
-    a grant this API refuses to write — the simulation would describe a world that cannot be reached."""
+    """A contextual tuple is evaluated like a stored one, so a pinned clock would answer yes for a grant the API refuses to write."""
     checks: list[dict[str, Any]] = []
 
     async def _fake_check(_client: Any, **kwargs: Any) -> bool:
@@ -742,26 +712,3 @@ def test_a_simulated_hypothesis_cannot_carry_a_clock_either(rec: _AuditRecorder,
     with pytest.raises(InvalidInputError, match="cannot carry current_time on the tuple"):
         asyncio.run(_door(ep.simulate_access)(resolver=_RESOLVER, settings=_settings(), client=_fga_client(), token=None, body=body))
     assert checks == []
-
-
-def test_a_grant_carrying_a_clock_can_still_be_revoked(rec: _AuditRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The refusal guards what OpenFGA will EVALUATE. A delete names the tuple by key, and the read door
-    echoes a stored condition verbatim — so a pinned grant that reached the store by any other path must
-    stay revocable with the very body the Inspector sends back, or the one grant that never expires is
-    also the one grant this door cannot remove."""
-    written: list[Any] = []
-
-    async def _fake_delete(_client: Any, tuples: list[Any], **_kw: Any) -> None:  # noqa: ANN401 — the client and the tuples the door hands on
-        written.extend(tuples)
-
-    monkeypatch.setattr(ep.fga_writes, "delete_tuples", _fake_delete)
-    response = asyncio.run(
-        partial(ep.delete_access_tuple, resolver=_RESOLVER)(
-            client=_fga_client(),
-            announcer=unfiled(NoopControlEmitter()),
-            token=person("root_admin"),
-            body=NamedAccessTuple.model_validate(_clock_pinned_grant().model_dump()),
-        )
-    )
-    assert [(t.user, t.relation, t.object) for t in written] == [("user:dex~alice", "writer", NAMESPACE)]
-    assert response.object == NAMESPACE

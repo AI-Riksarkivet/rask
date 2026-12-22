@@ -1,9 +1,6 @@
-"""An app holding the state a lifespan would have put on it, a request to it, and the app a test client serves.
+"""A real app and request holding only the `app.state` a test names, for code that needs one piece of it and no lifespan.
 
-A door, a dependency or a relay tick reads what the lifespan installed off ``app.state`` (a request reaches it as
-``request.app.state``). A test that wants one piece of that state without running the lifespan builds the real app and
-request here and sets only that piece: a name the code reads that is not set raises the ``AttributeError`` Starlette's
-``State`` raises in the pod, where a stand-in object would answer whatever its author gave it.
+Code that reads a name the test did not set raises `AttributeError`, as it does in a pod.
 """
 
 from typing import cast
@@ -16,7 +13,7 @@ __all__ = ["app_holding", "app_of", "request_on"]
 
 
 def app_holding(**state: object) -> FastAPI:
-    """An app whose state holds ``state`` and nothing else."""
+    """An app whose state holds `state` and nothing else."""
     app = FastAPI()
     for name, value in state.items():
         setattr(app.state, name, value)
@@ -24,13 +21,10 @@ def app_holding(**state: object) -> FastAPI:
 
 
 def request_on(**state: object) -> Request:
-    """A request to an app whose state holds ``state``."""
+    """A request to an app whose state holds `state`."""
     return Request({"type": "http", "app": app_holding(**state), "method": "GET", "path": "/", "headers": []})
 
 
 def app_of(client: TestClient) -> FastAPI:
-    """The FastAPI app ``client`` serves, whose ``state``, ``dependency_overrides`` and ``openapi()`` a test reaches.
-
-    Starlette types ``TestClient.app`` as any ASGI callable, and every rask test client serves a FastAPI app.
-    """
+    """The FastAPI app `client` serves, which Starlette types as any ASGI callable."""
     return cast("FastAPI", client.app)

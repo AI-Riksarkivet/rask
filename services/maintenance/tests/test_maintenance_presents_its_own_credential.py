@@ -1,11 +1,6 @@
-"""Maintenance presents its own service-account token at the catalog, and nothing that names a subject.
+"""Maintenance signs in to the catalog with its pod's ServiceAccount token, and sends no header that claims a name.
 
-`credentials.service_headers` builds what maintenance presents at the catalog's credential vending door. Driven
-here through the vend door's real HTTP client, with the catalog behind respx, so what is asserted is the request
-that would reach the catalog.
-
-The token is the kubelet-projected `rask-catalog` file, re-read per request: the kubelet rewrites it at
-~515 s of a 600 s life (LH-220 probe d), so a client that read it once is refused ten minutes after boot.
+Kubernetes rewrites the token file before the token's 600 seconds are over, so the file is read for every request.
 """
 
 from pathlib import Path

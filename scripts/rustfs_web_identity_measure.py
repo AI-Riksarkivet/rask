@@ -1,19 +1,10 @@
-"""Measure RustFS's AssumeRoleWithWebIdentity for a Kubernetes ServiceAccount token (XC-083's probes, on RustFS).
-
-Two halves, run on the host while the store runs as a Dagger service:
+"""Check that a RustFS release exchanges a ServiceAccount token as rask needs. Run it before moving to a new one.
 
     uv run python scripts/rustfs_web_identity_measure.py serve <port> <state-dir>      # a stand-in ServiceAccount issuer
     RUSTFS_ACCESS_KEY=<key> RUSTFS_SECRET_KEY=<secret> uv run python scripts/rustfs_web_identity_measure.py measure <endpoint> <state-dir>
 
-`serve` publishes what rask's issuer mirror publishes (`lakehouse.governed.issuer_mirror`): the discovery document
-of an issuer whose `iss` is the cluster's, `https://kubernetes.default.svc.cluster.local`, with `jwks_uri` pointed at
-itself, and the key set; an RSA key is made in <state-dir> on first run. `measure` mints tokens in the shape k3s
-projects (`iss`, `sub`, `aud`, `exp`, `iat`, `nbf`, `jti`, `kubernetes.io`) and prints one PASS/FAIL line per check.
-The store is configured as the rustfs fixture configures it (deploy/fixtures/rustfs): this issuer as a workload
-provider, the policy chosen by the token's subject, no role policy. Re-run on every RustFS bump
-(`.claude/skills/rask-rustfs` § 7), against a throwaway store, never the estate's: it writes canned policies and users
-with the root pair. The script at 64ef118a9 made these checks on 1.0.3 on 2026-10-18, 20 of 20 as rask needs them;
-this form of it, which also reads back the create's file version and stable row ids, has not been run on a store.
+Give it a throwaway store booted with that root pair, since it writes policies and users. Configure the store as
+`deploy/fixtures/rustfs` does, trusting the issuer `serve` publishes. Both halves share the key in `<state-dir>`.
 """
 
 import base64
@@ -59,8 +50,7 @@ REGION = "us-east-1"
 
 
 def _root() -> tuple[str, str]:
-    """The throwaway store's root pair, as it was booted with; read by `measure` alone, since `serve` holds no store
-    credential. An unset pair fails here rather than signing the admin calls with nothing."""
+    """The store's root pair. Read late, because `serve` runs without one."""
     return os.environ["RUSTFS_ACCESS_KEY"], os.environ["RUSTFS_SECRET_KEY"]
 
 
@@ -69,12 +59,11 @@ RESULTS: list[tuple[bool, str, str]] = []
 
 #: An IAM policy document, as JSON.
 type Policy = dict[str, object]
-#: One statement of a policy document.
 type Statement = dict[str, object]
 
 
 class Session(BaseModel):
-    """The temporary credential an STS answer carries (`Credentials`)."""
+    """The temporary credential in an STS answer."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -229,7 +218,7 @@ def write_policy(bucket: str, prefix: str) -> Policy:
     return {"Version": "2012-10-17", "Statement": [*_read_statements(bucket, prefix), write]}
 
 
-def measure(endpoint: str, state: Path) -> None:  # one check per line, in order
+def measure(endpoint: str, state: Path) -> None:
     wait_up(endpoint)
     _seed_buckets(endpoint)
     _the_canned_policy_names_the_session(endpoint, state)
@@ -244,7 +233,6 @@ def measure(endpoint: str, state: Path) -> None:  # one check per line, in order
 
 
 def _seed_buckets(endpoint: str) -> None:
-    """The three buckets the checks read, and one object under each prefix they name, as root."""
     root = boto3.client("s3", endpoint_url=endpoint, aws_access_key_id=_root()[0], aws_secret_access_key=_root()[1], region_name=REGION, config=CFG)
     for bucket in ("tenant-a", "tenant-b", "unrelated"):
         root.create_bucket(Bucket=bucket)
@@ -255,7 +243,7 @@ def _seed_buckets(endpoint: str) -> None:
 
 
 def _the_canned_policy_names_the_session(endpoint: str, state: Path) -> None:
-    """A canned policy named by the catalog's subject, and the session its token is issued without a session policy."""
+    """Check that a token gets the policy named after its subject."""
     canned: Policy = {
         "Version": "2012-10-17",
         "Statement": [
@@ -286,7 +274,6 @@ def _the_canned_policy_names_the_session(endpoint: str, state: Path) -> None:
 
 
 def _a_read_session_reaches_its_prefix_alone(endpoint: str, state: Path) -> None:
-    """A read session reaches its own prefix for its full duration, and nothing else, whatever its policy names."""
     creds = exchange(endpoint, token(state), read_policy("tenant-a", "t1"), duration=3600)
     expires_in = creds.expiration.timestamp() - time.time()
     record(3500 < expires_in <= 3600, "DurationSeconds=3600 honoured", f"expires in {expires_in:.0f}s")
@@ -320,7 +307,7 @@ def _a_read_session_reaches_its_prefix_alone(endpoint: str, state: Path) -> None
 
 
 def _lance_writes_through_a_web_identity_session(endpoint: str, state: Path) -> Session:
-    """Lance creates and appends a dataset through a write session: the session it used."""
+    """Check a Lance create and append through a write session, and return the session."""
     write = exchange(endpoint, token(state), write_policy("tenant-a", "t1/ds.lance"))
     options = {
         "aws_access_key_id": write.access_key_id,
@@ -340,13 +327,12 @@ def _lance_writes_through_a_web_identity_session(endpoint: str, state: Path) -> 
         record(
             stored == (6, "2.2", True), "Lance creates (2.2, stable row ids) and appends through a web-identity session", f"rows, version, stable ids: {stored}"
         )
-    except Exception as exc:  # noqa: BLE001 — a measurement: each check reports what it answered, and a failed one exits non-zero
+    except Exception as exc:  # noqa: BLE001 - any failure is the check's answer
         record(False, "Lance creates and appends through a web-identity session", repr(exc)[:200])
     return write
 
 
 def _tokens_the_policy_does_not_name_are_refused(endpoint: str, state: Path) -> None:
-    """A token for another subject, namespace or audience, an expired one, a forged one and another issuer's are refused."""
     other = refused(lambda: exchange(endpoint, token(state, "system:serviceaccount:default:rask-sa-lineage")))
     record(other != "issued", "another ServiceAccount's token for the same audience is refused", other)
     other_ns = refused(lambda: exchange(endpoint, token(state, "system:serviceaccount:other:rask-sa-catalog")))
@@ -362,7 +348,7 @@ def _tokens_the_policy_does_not_name_are_refused(endpoint: str, state: Path) -> 
 
 
 def _the_admin_api_lists_users_and_no_session(endpoint: str, *, write_key_id: str) -> None:
-    """The admin API lists a regular user and no STS session, and removes a user once."""
+    """Check what `rustfs_admin.py --prune` relies on: users are listed, sessions are not, and a user can be removed."""
     user = json.dumps({"secretKey": secrets.token_urlsafe(30), "status": "enabled"}).encode()
     status, _ = admin(endpoint, "PUT", "/rustfs/admin/v3/add-user", params={"accessKey": "rask-catalog"}, body=user)
     status_list, listed = admin(endpoint, "GET", "/rustfs/admin/v3/list-users", params={})

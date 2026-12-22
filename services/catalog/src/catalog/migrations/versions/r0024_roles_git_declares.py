@@ -1,11 +1,6 @@
-"""A role records who owns its declaration, as a project and a warehouse do (ADR 0235).
+"""A role says whether it is declared in git (`managed_by = 'git'`) or managed through the API (null).
 
-``managed_by`` is ``git`` on a role the estate's declaration holds and null on one its project's role doors manage. The
-catalog marks and releases a role, and gives an adopted one the description its declaration names, so it may update
-those two columns and no other: a role's project, name and maker stay as they were written.
-
-The column is nullable with no default, so adding it rewrites no row, and the check is validated against a table of one
-row per role.
+It rewrites no row.
 
 Revision ID: 0024
 """

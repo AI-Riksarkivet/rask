@@ -1,17 +1,7 @@
-"""A trashed object's task (ADR 0198 §2): its release at its deadline, and the pass of a table an undrop restored.
+"""The task of one trashed object: it waits for the deadline, then has the catalog release the object.
 
-The commit lane queues the task when the catalog announces a table's drop (``drop_table``, owed with the drop's mark),
-and the audit queues it for any trashed object no task or schedule holds, a namespace among them. The task holds itself
-until the object's deadline (a schedule), then asks the catalog to release this object alone, read by its uuid
-(:func:`maintenance.services.trash_release.release_record`): the release deletes no byte, and the purge of a recoverable
-drop's bytes stays the daily scan's, gated on the drift report that scan produced. An object no longer trashed by the time
-its task runs was undropped or ended; a table undropped stands again under the same uuid, so it gets a table task, as a
-table the catalog makes does.
-
-What a destroying drop left to delete is the task's own to reclaim: no request deletes a table's bytes, so the drop marks
-them residue, past its deadline from the start, and the task releases the record once the drop is confirmed and then
-deletes the bytes and has the catalog end it (:func:`maintenance.services.purge.purge_record`). A refusal holds the task
-for a later try, each wait twice the last up to a day, so a residue no try can reclaim costs one read a day.
+It deletes bytes only for what a destroying drop left (a residue record), after the release. The bytes of a recoverable
+drop are deleted by the daily scan's purge. When an undrop restored the table, the task queues a pass for it.
 """
 
 import logging
@@ -32,21 +22,22 @@ from maintenance.services.trash_release import release_record
 log = logging.getLogger(__name__)
 
 
-#: The longest a residue's task waits between two tries.
+#: The longest wait between two tries at deleting a residue.
 _LONGEST_WAIT: Final = timedelta(days=1)
 
 
 class TrashUnreadableError(RuntimeError):
-    """The registry or the estate a release reads could not be read: the task is tried again."""
+    """What decides a release or a purge could not be read. Nothing was changed; try the task again."""
 
 
 async def run_trash_task(task: Task, *, settings: MaintenanceSettings, queue: TaskQueue, control: ControlEmitter, database: Database) -> None:
-    """Release the object ``task`` names once its deadline has passed, holding the task until then, and reclaim what a
-    destroying drop left of it.
+    """Release the object `task` names once its deadline has passed, and delete what a destroying drop left of it.
+
+    Before the deadline, or when the release or the delete is refused, the task is scheduled again for later.
 
     Raises:
-        ServiceUnavailableError: The catalog's database did not answer, so nothing was decided.
-        TrashUnreadableError: The warehouse registry or the estate could not be read, so nothing was decided.
+        ServiceUnavailableError: The catalog's database did not answer.
+        TrashUnreadableError: The warehouse registry or the estate could not be read.
     """
     async with database.reading() as session:
         record = await trash.get(session, task.uuid, kind=task.trashed)
@@ -57,22 +48,20 @@ async def run_trash_task(task: Task, *, settings: MaintenanceSettings, queue: Ta
         if record.is_residue:
             await _reclaim_residue(task, record, settings=settings, queue=queue, control=control, database=database)
         return
-    # Held with the object's location, which a drop's announcement does not name: when it fires on an object an undrop
-    # restored, the location is how the restored table's claim is found.
+    # A drop's announcement names no location, and a table restored later can only be found by it.
     task = task if task.location else task.model_copy(update={"location": record.location})
     if not record.past_deadline():
         await queue.schedule_at(task, record.deadline)
         return
     retry_at = record.read_at + timedelta(seconds=settings.retry_seconds)
     if record.owed_step is not None:
-        # A request holds the object for a step of its own, which it confirms or the catalog settles.
+        # A request still has a step to finish on the object.
         await queue.schedule_at(task, retry_at)
         return
     released = await release_record(record, settings, database=database)
     if not released.ran:
         raise TrashUnreadableError(released.reason or "the estate could not be read")
     if released.kept:
-        # Kept for a reason a later read may clear: a manifest unreadable now, a table registered again meanwhile.
         await queue.schedule_at(task, retry_at)
         return
     if record.is_residue:
@@ -82,11 +71,10 @@ async def run_trash_task(task: Task, *, settings: MaintenanceSettings, queue: Ta
 async def _reclaim_residue(
     task: Task, record: TrashRecord, *, settings: MaintenanceSettings, queue: TaskQueue, control: ControlEmitter, database: Database
 ) -> None:
-    """Delete the bytes the released residue ``record`` names and have the catalog end it, or hold the task for a later
-    try where the purge refuses it.
+    """Purge a released residue record, or schedule another try when the purge refuses it, each wait twice the last.
 
     Raises:
-        TrashUnreadableError: The warehouse registry or the estate could not be read, so nothing was decided.
+        TrashUnreadableError: The warehouse registry or the estate could not be read.
     """
     purged = await purge_record(record, settings, database=database, control=control)
     if not purged.ran:
@@ -97,7 +85,7 @@ async def _reclaim_residue(
 
 
 async def _pass_a_restored_table(task: Task, *, queue: TaskQueue, database: Database) -> None:
-    """Queue a pass for the table ``task`` names when its row stands live at its location again: an undrop."""
+    """Queue a pass for the table when its row is live at its location again."""
     if task.trashed != "table" or not task.location:
         return
     async with database.reading() as session:

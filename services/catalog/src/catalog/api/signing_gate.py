@@ -1,14 +1,7 @@
-"""A catalog that cannot sign takes no write it would announce ([[XC-095]]), nor one whose run id it cannot derive.
+"""Refuses every write while the catalog has no key to sign its announcement with, or none to derive its run id from.
 
-Every write the catalog commits is announced after the commit, signed with the catalog's own key: its lineage event
-(`catalog.core.lineage_emit`) and its control events (`lakehouse.events.control_emit`). A holder without its key withholds
-both, so a write it took would stay committed and be told to nobody: not the commit feed, not a pipeline following it,
-not a person. While the key is unresolved the catalog therefore refuses every write it takes, ServiceUnavailable
-before the commit, classifying a write the way the read-only window does
-(`maintenance_mode.is_mutating`: by the route it matches, never by its path text, and fail-closed). Its readiness says why meanwhile (`signing_ready_check`), and a missing
-key is re-read every 15 s (`lakehouse.governed.signing_key`), so the refusal ends on its own once the store answers.
-The commit id key (`catalog.core.commit_ids`, [[LH-497]]) is held to the same rule: an announcement names its commit by the
-run id derived under it, so a write the catalog cannot name that way is refused before its commit as well.
+Such a write would be committed and nobody would hear of it. The keys are read again in the background, so the refusal
+ends by itself.
 """
 
 from typing import cast
@@ -28,13 +21,12 @@ from lakehouse.process.probes import ReadyCheck
 from lakehouse.schemas.health import Readiness, ReadinessStatus
 
 
-#: How often the holder re-reads a missing key, and so how soon a refused caller may retry.
+#: How often `lakehouse.governed.signing_key` reads a missing key again.
 RETRY_AFTER_SECONDS = 15
 
 
 def unsigned_response() -> JSONResponse:
-    """The refusal: the spec's ServiceUnavailable as problem+json, with how soon the key is read again. Why the key is
-    missing is the readiness check's to say, not every caller's to read."""
+    """The 503 for a refused write. It does not say why the key is missing: only the readiness check may tell."""
     return problem_response(
         ErrorCode.SERVICE_UNAVAILABLE,
         status=503,
@@ -46,43 +38,37 @@ def unsigned_response() -> JSONResponse:
 
 
 def commit_ids_of(request: Request) -> CommitIds:
-    """The commit id key holder the lifespan wired (`catalog.main._build`): the key holder, or the empty key for a stack
-    with no secret store. Never the empty key for a catalog that wired none, whose run ids every producer could then
-    compute ([[LH-497]], [[XC-219]]).
+    """The holder of the key that commits' run ids are derived from.
+
+    There is no fallback to an empty key, under which any producer could compute the run ids.
 
     Raises:
-        InternalError: The lifespan wired no holder.
+        InternalError: The app was started without a holder.
     """
-    # The holder is one of two classes (`CommitIds`), which no single `type` names; `app_wire` checks no kind anyway.
+    # `CommitIds` is a union of two classes, which `app_wire` cannot take as a type; it does not check the type anyway.
     return cast("CommitIds", app_wire(request, COMMIT_IDS_STATE, object))
 
 
 def _unready(request: Request) -> bool:
-    """Whether this catalog holds no signing key, or no commit id key, now. A catalog that does not sign is wired the
-    ``None`` holder (`lakehouse.governed.signing_key.attach_signing`); one wired no holder at all faults.
+    """Whether either key is missing now. A signing holder of `None` means this deployment does not sign.
 
     Raises:
-        InternalError: The lifespan wired no signing holder or no commit id key holder.
+        InternalError: The app was started without one of the two holders.
     """
     holder = app_wire(request, SIGNING_STATE, SigningKeyHolder, none_is_off=True)
-    # An announcement also needs its commit's run id, derived under a key read from the store ([[LH-497]]).
     return (holder is not None and not holder.ready) or not commit_ids_of(request).ready
 
 
 def unsigned_refusal(request: Request) -> JSONResponse | None:
-    """The refusal of a write the catalog would announce while it holds no signing key or no commit id key, or ``None``
-    to let the request through (the signing gate, :class:`catalog.api.refusal_gate.RefusalGate`).
+    """The answer to a write while a key is missing, or `None` to let the request through.
 
-    A catalog whose lifespan wired either holder not at all cannot say whether it could sign, so each
-    such write is refused as the server fault it is (500, the spec's InternalError, with :func:`app_wire`'s ERROR line
-    naming the wire), never admitted unsigned and never told to retry: no re-read of a key mends a wire nobody set.
+    Where the app was started without a holder, a write is answered 500 and not told to retry, since waiting would not help.
     """
     try:
         unready, fault = _unready(request), None
     except InternalError as exc:
         unready, fault = True, exc
-    # The path routing matches, never `request.url.path`: that re-parses the decoded path as a URL, so a `?` in a name
-    # would end the path there and the action read would be a segment of the name ([[LH-526]]).
+    # `request.url.path` would cut the path at a `?` in a name.
     path = route_path(request.scope)
     if not (unready and path.startswith(GATED_MOUNTS) and is_mutating(request)):
         return None
@@ -90,9 +76,7 @@ def unsigned_refusal(request: Request) -> JSONResponse | None:
 
 
 def commit_ids_ready_check(inner: ReadyCheck) -> ReadyCheck:
-    """A `/readyz` check adding the commit id key to ``inner``: a catalog without it is `unhealthy` (503), as one
-    without its signing key is, so it leaves its Service while `/livez` stays 200. A catalog wired no holder answers the
-    probe with the server fault :func:`commit_ids_of` raises, which takes it out of its Service as well."""
+    """Extend the `/readyz` check `inner`: a catalog without its commit id key is `unhealthy`, and says why."""
 
     async def check(request: Request) -> Readiness:
         body = await inner(request)

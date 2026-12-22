@@ -1,45 +1,30 @@
-"""Maintenance-policy endpoints (#50/#84): per-table/namespace/project overrides for the compaction sweep.
+"""The endpoints of the maintenance policies set on tables, namespaces and projects.
 
-``POST …/policy/set`` and ``…/policy/delete`` are owner-tier (the router-level ``authorize`` maps them
-to ``can_drop``/``can_delete`` — a retention policy authorizes destroying version history), and land on
-the #41 audit trail through that same gate; ``…/policy/describe`` is a reader-tier metadata read, which answers an
-object holding no policy ``set: false`` (:class:`PolicyUnset`) and never as a missing object. Each policy is
-a row of the catalog's database (`catalog.services.maintenance_policies`, ADR 0230); a table's or namespace's is keyed by
-the object's uuid (ADR 0173 §8, [[LH-523]]), which the door resolves from the name it is addressed by, so a rename keeps
-the policy and a table created later under the same name holds none of it; maintenance matches a dataset's table and
-ancestor namespaces by the uuids ``__manifest`` and the location claims record, and reads the row that governs it. Old-version cleanup can never
-remove a tag-pinned version (Lance exempts tagged versions), so every tagged version survives any
-policy.
-
-The #84 PROJECT policy is the tenant-wide fallback below both: it matches by the project's warehouse
-BUCKETS (resolved from the warehouse registry at set time), so it covers every dataset in the project's
-buckets that no table/namespace record shadows. ``/management/v1/project`` is not a router-guarded resource prefix,
-so — like the #17 model routes — these endpoints gate EXPLICITLY, on ``project:<id>#can_administer``
-(the model's tenant-admin action; ``project`` defines no reader-tier relation, so describe gates there
-too rather than checking a phantom relation, which would 400 → fail-closed 503 for everyone).
-
-The #65 project-scoped LIST (``GET /management/v1/projects/{id}/policies``) is the tenant's VIEW of all three tiers
-at once. It names a table record as its table is named now and scopes each record by that name (its first segment is
-its warehouse, whose record names its project, [[LH-593]]).
+The router authorizes the table and namespace endpoints. It does not guard `/management/v1/project`, so each project
+endpoint checks `can_administer` itself, describe included: the model gives `project` no relation for readers, and
+OpenFGA refuses a check of a relation it does not know, which would answer everyone 503.
 """
 
 import logging
 from collections.abc import Callable
+from datetime import timedelta
+from uuid import UUID
 
 from fastapi import APIRouter
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
+    ConcurrentModificationError,
     InvalidInputError,
     LanceNamespace,
 )
 
 from catalog.api.authz import door_gates, hierarchy, objects
 from catalog.api.authz.context import AuthzContextDep
-from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, NamespaceDep, ResolvedTableDep, Resolver, ResolverDep
+from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, NamespaceDep, ResolvedTableDep, Resolver, ResolverDep, SettingsDep
 from catalog.api.security import Caller, CurrentToken, actor_of
 from catalog.core.identifiers import parse_identifier
 from catalog.core.not_found import ProjectNotFoundError
-from catalog.schemas import PolicyDeleteResponse, PolicyKind, PolicyRequest, PolicyResponse, PolicyUnset, ProjectPoliciesResponse
+from catalog.schemas import EffectivePolicy, PolicyDeleteResponse, PolicyKind, PolicyRequest, PolicyResponse, PolicyUnset, ProjectPoliciesResponse
 from catalog.services import maintenance_policies as kept_policies
 from catalog.services import projects as project_registry
 from catalog.services import table_claims, warehouses
@@ -48,28 +33,17 @@ from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CONTROL_ID_RE
-from lakehouse.records.maintenance_policies import PolicyRecord
+from lakehouse.records.governed_objects import hold_standing
+from lakehouse.records.maintenance_policies import PolicyRecord, PolicySettings, governing_policy
 
 
 log = logging.getLogger(__name__)
 
-#: THE MANAGEMENT SURFACE ([[LH-021]]). rask's authorization model is not in the Lance namespace spec
-#: at ANY point — grants, policies and managed access are entirely rask's own — so a spec client
-#: discovering `/v1/table/{id}/access/grant` meets a verb the document never defines. These mount at
-#: `/management/v1` beside the rest of the estate's governance, and inherit the same three rungs
-#: from `api/v1/router.py` as the spec routers do.
 table_router = APIRouter(prefix="/management/v1/table", tags=["policy"])
 namespace_router = APIRouter(prefix="/management/v1/namespace", tags=["policy"])
 project_router = APIRouter(prefix="/management/v1/project", tags=["policy"])
-# PLURAL, and deliberately not a fourth spelling: the LIST is a collection read on the control-plane
-# ``projects`` resource (``endpoints/projects.py``'s prefix), while the singular ``/management/v1/project`` keeps the
-# spec's ``POST /v1/<object>/{id}/<action>`` grammar for the set/describe/delete trio.
+# The listing is a read of the `projects` collection; the singular prefix keeps the spec's `<object>/{id}/<action>` paths.
 projects_router = APIRouter(prefix="/management/v1/projects", tags=["policy"])
-
-# The same DNS-safe shape the whole control plane enforces for project ids — a malformed id must never
-# become a path-traversing registry key or a phantom FGA object. SHARED, not re-declared: this was one of
-# three copies that had drifted apart on their end anchor (`catalog.core.identifiers.CONTROL_ID_RE`).
-_PROJECT_ID_RE = CONTROL_ID_RE
 
 
 def _record(
@@ -82,30 +56,20 @@ def _record(
     location: str | None = None,
     buckets: list[str] | None = None,
 ) -> PolicyRecord:
-    """The record to persist. A field the caller did not SET keeps whatever the stored record had.
+    """The record to write: `existing` with the fields `body` names applied.
 
-    The record is written whole, so `model_dump()` alone made every set a full replace:
-    a client that read a policy, changed one knob and sent it back wrote the model's DEFAULTS over
-    every field it had not mentioned — silently clearing `scan_batch_size` (the compaction memory
-    bound) and re-enabling a `cleanup_enabled=False` legal hold. The lakehouse form
-    does exactly that, and its own comment states the belief this now makes true: "an omitted knob
-    means inherit".
-
-    Only EXPLICITLY set fields are applied (`exclude_unset`), which is also what the request model's
-    empty-body guard already keys on — one notion of "the caller meant this", not two. ``existing`` is the policy as it
-    stands when the write lands, locked by the set's transaction (`kept_policies.keep_policy`), never one read earlier. The identity is this door's: its kind,
-    the name it was addressed by, and what its kind is matched by (a ``uuid``, a table's ``location``, a project's
-    ``buckets``).
+    A field the body omits keeps its stored value, since a default over it would lift a `cleanup_enabled=False` legal
+    hold. `existing` must be the policy the writing transaction holds locked.
     """
-    merged: dict[str, object] = existing.stored() if existing is not None else {}
+    stored = existing.stored() if existing is not None else {}
+    merged: dict[str, object] = {field: value for field, value in stored.items() if field in PolicyRequest.model_fields}
     merged.update(body.model_dump(exclude_unset=True))
-    # Defaults still apply on a FIRST write, where there is nothing to inherit from.
     for field, value in body.model_dump().items():
         merged.setdefault(field, value)
     return PolicyRecord.model_validate({**merged, "kind": kind, "id": canonical_id, "uuid": uuid, "location": location, "buckets": buckets or []})
 
 
-async def _set(  # noqa: PLR0913 — the policy's identity, how it is composed, and what announces it
+async def _set(
     database: Database,
     control: CatalogControl,
     *,
@@ -115,16 +79,23 @@ async def _set(  # noqa: PLR0913 — the policy's identity, how it is composed, 
     actor: str | None,
     announced: CatalogControlEvent,
 ) -> PolicyRecord:
-    """Write the policy ``compose`` merges onto the one kept, which the set's transaction holds (`kept_policies.keep_policy`),
-    with ``announced`` owed in the same transaction, so the policy and its announcement commit together or not at all,
-    once for all three rungs; the policy written.
+    """Write the policy `compose` makes of the one kept, and announce and log a change of it.
+
+    The announcement is owed in the policy's own transaction. That transaction holds the table's or namespace's row, so
+    no policy is written for an object that has ended.
 
     Raises:
-        ConcurrentModificationError: The policy kept changing under the set (409, code 14).
+        ConcurrentModificationError: The table or namespace ended while its policy was set, or the policy kept changing
+            under the set (409, code 14).
     """
     async with database.writing() as session:
+        if kind != "project" and not await hold_standing(session, UUID(key)):
+            raise ConcurrentModificationError(f"{kind} {announced.object_name} ended while its policy was set; nothing was set")
+        record, changed = await kept_policies.keep_policy(session, kind, key=key, compose=compose, actor=actor)
+        if not changed:
+            return record
         owed = await control.owe(session, announced)
-        record = await kept_policies.keep_policy(session, kind, key=key, compose=compose, actor=actor)
+    log.info("maintenance_policy_set", extra={"kind": kind, "id": record.id})
     await control.send(owed)
     return record
 
@@ -134,27 +105,21 @@ def _response(record: PolicyRecord) -> PolicyResponse:
 
 
 async def _describe(database: Database, *, kind: PolicyKind, key: str, canonical: str, uuid: str | None) -> PolicyResponse | PolicyUnset:
-    """Read one policy, once for all three rungs: its record, or :class:`PolicyUnset` where the object holds none.
-
-    Each route establishes its object before this read, a table's or namespace's by resolving its name and a
-    project's by reading its registry record, so an object that does not stand, or that its caller may not see,
-    never reaches it ([[LH-589]]).
-    """
+    """The policy kept under `key`, or `PolicyUnset`; the caller must have established that the object exists."""
     async with database.reading() as session:
         record = await kept_policies.read_policy(session, kind, key)
     if record is None:
         return PolicyUnset(kind=kind, id=canonical, uuid=uuid, set=False)
-    # Named as the door was addressed: the name the record kept is the one its object had when it was set.
+    # The record keeps the name its object had when the policy was set.
     return _response(record.model_copy(update={"id": canonical}))
 
 
 async def _delete(database: Database, control: CatalogControl, token: Caller | None, *, kind: PolicyKind, key: str, canonical: str) -> PolicyDeleteResponse:
-    """Remove one policy (idempotent), log it and announce it in the same transaction — once for all three rungs."""
+    """Remove one policy, if any, with its announcement in the same transaction."""
     deleted = await control.named(
         CatalogControlEvent(
             action="policy_deleted",
             object_type="policy",
-            # A table's or namespace's key is its uuid, the object its grants are held by; a project's is its id.
             object_id=f"{kind}:{key}",
             object_name=canonical if kind in ("table", "namespace") else None,
             actor=actor_of(token),
@@ -162,9 +127,10 @@ async def _delete(database: Database, control: CatalogControl, token: Caller | N
         )
     )
     async with database.writing() as session:
-        owed = await control.owe(session, deleted)
-        await kept_policies.forget_policy(session, kind, key)
-    log.info("maintenance_policy_deleted", extra={"kind": kind, "id": canonical})
+        removed = await kept_policies.forget_policy(session, kind, key)
+        owed = await control.owe(session, deleted) if removed else None
+    if removed:
+        log.info("maintenance_policy_deleted", extra={"kind": kind, "id": canonical})
     await control.send(owed)
     return PolicyDeleteResponse(status="deleted", kind=kind, id=canonical)
 
@@ -172,17 +138,20 @@ async def _delete(database: Database, control: CatalogControl, token: Caller | N
 @table_router.post("/{id}/policy/set", response_model_exclude_none=True)
 async def set_table_policy(
     *,
-    id: str,
+    id: str,  # noqa: ARG001
     body: PolicyRequest,
     table: ResolvedTableDep,
     database: DatabaseDep,
     token: CurrentToken,
     control: ControlEmitterDep,
 ) -> PolicyResponse:
-    """Set (or replace) the table's maintenance policy — owner-gated by the router (``can_drop``)."""
+    """Set the table's maintenance policy; a field the body omits keeps the value it has.
+
+    Asks `can_drop` on the table, since a policy decides which versions are deleted. A table that ends meanwhile answers
+    409 (code 14).
+    """
     canonical = fga_ids.canonical_object_id(table.segments)
     table_uuid = table.require_uuid()
-    # The location beside the uuid, so a listing names the table as it is named now (`table_claims.names_now`).
     announced = await control.named(
         CatalogControlEvent(
             action="policy_set",
@@ -202,22 +171,52 @@ async def set_table_policy(
         actor=actor_of(token),
         announced=announced,
     )
-    log.info("maintenance_policy_set", extra={"kind": "table", "id": canonical})
     return _response(record)
 
 
 @table_router.post("/{id}/policy/describe", response_model_exclude_none=True)
-async def describe_table_policy(id: str, table: ResolvedTableDep, database: DatabaseDep) -> PolicyResponse | PolicyUnset:
-    """The table's maintenance policy (reader-gated), or ``set: false`` when none is set."""
+async def describe_table_policy(
+    *,
+    id: str,  # noqa: ARG001
+    table: ResolvedTableDep,
+    database: DatabaseDep,
+    resolver: ResolverDep,
+    settings: SettingsDep,
+) -> PolicyResponse | PolicyUnset:
+    """The table's maintenance policy, or `set: false` when it has none, and what governs the table now.
+
+    That is its own policy, else its nearest namespace's, else its project's, else the estate's defaults. Asks
+    `can_get_metadata` on the table.
+    """
     uuid = table.require_uuid()
-    return await _describe(database, kind="table", key=uuid, canonical=fga_ids.canonical_object_id(table.segments), uuid=uuid)
+    canonical = fga_ids.canonical_object_id(table.segments)
+    kept = await _describe(database, kind="table", key=uuid, canonical=canonical, uuid=uuid)
+    namespace_uuids = await resolver.ancestor_uuids(table.segments)
+    async with database.reading() as session:
+        policy = await governing_policy(session, table_uuid=uuid, namespace_uuids=namespace_uuids, location=str(table.location))
+    effective = _effective(policy, table=canonical, default=timedelta(days=settings.erasure_cleanup_window_days))
+    return kept.model_copy(update={"effective": effective})
+
+
+def _effective(policy: PolicyRecord | None, *, table: str, default: timedelta) -> EffectivePolicy:
+    """What `policy`, the one governing `table`, makes maintenance do with it; `default` is the estate's retention."""
+    kept = PolicySettings() if policy is None else policy.settings
+    age = kept.age_bound(default=default)
+    values = kept.model_dump() | {"retention_days": None if age is None else age.days}
+    named = {} if policy is None else {"kind": policy.kind, "id": table if policy.kind == "table" else policy.id}
+    return EffectivePolicy.model_validate(values | named)
 
 
 @table_router.post("/{id}/policy/delete", response_model_exclude_none=True)
 async def delete_table_policy(
-    *, id: str, table: ResolvedTableDep, database: DatabaseDep, token: CurrentToken, control: ControlEmitterDep
+    *,
+    id: str,  # noqa: ARG001
+    table: ResolvedTableDep,
+    database: DatabaseDep,
+    token: CurrentToken,
+    control: ControlEmitterDep,
 ) -> PolicyDeleteResponse:
-    """Remove the table's maintenance policy (idempotent) — owner-gated by the router."""
+    """Remove the table's maintenance policy; a table with none answers the same. Asks `can_drop` on the table."""
     return await _delete(database, control, token, kind="table", key=table.require_uuid(), canonical=fga_ids.canonical_object_id(table.segments))
 
 
@@ -225,10 +224,14 @@ async def delete_table_policy(
 async def set_namespace_policy(
     *, id: str, body: PolicyRequest, ns: NamespaceDep, database: DatabaseDep, token: CurrentToken, control: ControlEmitterDep, resolver: ResolverDep
 ) -> PolicyResponse:
-    """Set (or replace) a namespace-level policy — applies to every table under the namespace, at any depth, unless
-    a table policy or a nearer namespace's overrides it. Owner-gated by the router (``can_delete``)."""
+    """Set the namespace's maintenance policy, for every table under it at any depth.
+
+    A field the body omits keeps the value it has. A table's own policy, or a nearer namespace's, applies instead of
+    this one. Asks `can_delete` on the namespace; one that ends meanwhile answers 409 (code 14), and the root is
+    refused 403.
+    """
     namespace = await _namespace(id, resolver, ns)
-    await hierarchy.require_namespace_as_identified(ns, namespace)
+    await hierarchy.hold_a_namespace_row(ns, namespace, database=database)
     canonical = fga_ids.canonical_object_id(namespace.segments)
     announced = await control.named(
         CatalogControlEvent(
@@ -249,13 +252,12 @@ async def set_namespace_policy(
         actor=actor_of(token),
         announced=announced,
     )
-    log.info("maintenance_policy_set", extra={"kind": "namespace", "id": canonical})
     return _response(record)
 
 
 @namespace_router.post("/{id}/policy/describe", response_model_exclude_none=True)
 async def describe_namespace_policy(*, id: str, ns: NamespaceDep, database: DatabaseDep, resolver: ResolverDep) -> PolicyResponse | PolicyUnset:
-    """The namespace's maintenance policy (reader-gated), or ``set: false`` when none is set."""
+    """The namespace's maintenance policy, or `set: false` when it has none. Asks `can_get_metadata` on the namespace."""
     namespace = await _namespace(id, resolver, ns)
     return await _describe(database, kind="namespace", key=namespace.uuid, canonical=fga_ids.canonical_object_id(namespace.segments), uuid=namespace.uuid)
 
@@ -264,14 +266,14 @@ async def describe_namespace_policy(*, id: str, ns: NamespaceDep, database: Data
 async def delete_namespace_policy(
     *, id: str, ns: NamespaceDep, database: DatabaseDep, token: CurrentToken, control: ControlEmitterDep, resolver: ResolverDep
 ) -> PolicyDeleteResponse:
-    """Remove the namespace's maintenance policy (idempotent) — owner-gated by the router."""
+    """Remove the namespace's maintenance policy; one with none answers the same. Asks `can_delete` on the namespace."""
     namespace = await _namespace(id, resolver, ns)
     await hierarchy.require_namespace_as_identified(ns, namespace)
     return await _delete(database, control, token, kind="namespace", key=namespace.uuid, canonical=fga_ids.canonical_object_id(namespace.segments))
 
 
 async def _namespace(id: str, resolver: Resolver, ns: LanceNamespace) -> objects.GovernedObject:
-    """The namespace ``id`` names as the request resolved it, with the uuid its policy is kept under; the root holds no policy."""
+    """The namespace `id` names, with the uuid its policy is kept under; the root is refused."""
     segments = parse_identifier(id)
     if not segments:
         raise InvalidInputError("a policy needs a concrete namespace, not the root")
@@ -279,8 +281,8 @@ async def _namespace(id: str, resolver: Resolver, ns: LanceNamespace) -> objects
 
 
 def _validated_project(id: str) -> str:
-    if not _PROJECT_ID_RE.match(id):
-        raise InvalidInputError(f"invalid project id {id!r}: must match {_PROJECT_ID_RE.pattern}")
+    if not CONTROL_ID_RE.match(id):
+        raise InvalidInputError(f"invalid project id {id!r}: must match {CONTROL_ID_RE.pattern}")
     return id
 
 
@@ -293,28 +295,19 @@ async def set_project_policy(
     database: DatabaseDep,
     control: ControlEmitterDep,
 ) -> PolicyResponse:
-    """Set (or replace) the project-level maintenance policy (#84) — the tenant-wide default the sweep
-    falls back to when no table or namespace policy matches. Admin-gated (``can_administer`` on
-    ``project:<id>``, checked explicitly — see the module docstring).
+    """Set the project's maintenance policy, for every table that no table or namespace policy governs.
 
-    The record's ``buckets`` are the project's ACTIVE warehouse buckets, resolved from the warehouse
-    registry NOW: a warehouse provisioned after this set is not covered until the policy is re-set
-    (the same set-time-resolution stance as the table policy's physical path). Staleness runs the OTHER
-    way too: a warehouse deactivated AFTER this set stays on the stored record — the policy keeps
-    governing that bucket's datasets until the policy is re-set (or deleted); a deactivation does not
-    rewrite existing policy records. A project with no active warehouse is refused — a policy that
-    could never match anything should fail loudly at set time, not lie dormant. A bucket backs one warehouse, by the
-    registry's own constraint (ADR 0230 §1), so no bucket resolved here is another tenant's."""
+    It covers every warehouse of the project, those made later included. A field the body omits keeps the value it has.
+    Asks `can_administer` on the project. A malformed project id, and a project with no active warehouse, are refused 400
+    (code 13).
+    """
     project = _validated_project(id)
     await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
     async with database.reading() as session:
         held = (await warehouses.warehouses_of(session, [project])).get(project, [])
     buckets = sorted({r.bucket for r in held if not r.is_deactivated})
     if not buckets:
-        raise InvalidInputError(
-            f"project {project!r} has no active warehouse — provision one first "
-            "(a project policy scopes to the project's warehouse buckets, resolved at set time)"
-        )
+        raise InvalidInputError(f"project {project!r} has no active warehouse for a policy to govern; provision one first")
     announced = CatalogControlEvent(
         action="policy_set",
         object_type="policy",
@@ -331,17 +324,18 @@ async def set_project_policy(
         actor=actor_of(context.token),
         announced=announced,
     )
-    log.info("maintenance_policy_set", extra={"kind": "project", "id": project})
     return _response(record)
 
 
 @project_router.post("/{id}/policy/describe", response_model_exclude_none=True)
 async def describe_project_policy(*, id: str, context: AuthzContextDep, database: DatabaseDep) -> PolicyResponse | PolicyUnset:
-    """The project's maintenance policy — admin-gated like set/delete (``project`` defines no
-    reader-tier relation) — or ``set: false`` when none is set; a project the registry does not know is not found."""
+    """The project's maintenance policy, or `set: false` when it has none.
+
+    Asks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404.
+    """
     project = _validated_project(id)
     await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
-    # Read after the gate, so a caller who may not administer the project is refused alike whether it exists or not.
+    # Read after the check, so a caller refused there does not learn whether the project exists.
     async with database.reading() as session:
         registered = await project_registry.get_project(session, project)
     if registered is None:
@@ -351,16 +345,14 @@ async def describe_project_policy(*, id: str, context: AuthzContextDep, database
 
 @project_router.post("/{id}/policy/delete", response_model_exclude_none=True)
 async def delete_project_policy(*, id: str, context: AuthzContextDep, database: DatabaseDep, control: ControlEmitterDep) -> PolicyDeleteResponse:
-    """Remove the project's maintenance policy (idempotent) — admin-gated."""
+    """Remove the project's maintenance policy; a project with none answers the same. Asks `can_administer` on the project."""
     project = _validated_project(id)
     await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
     return await _delete(database, control, context.token, kind="project", key=project, canonical=project)
 
 
 def _named_now(database: Database, records: list[PolicyRecord]) -> list[PolicyRecord]:
-    """Each record, a table's named as its table is named now, which a rename since the policy was set changed; a
-    table's whose table is gone governs nothing and is left out (``table_claims.names_now``). One read of the database
-    for every table's record. Blocking."""
+    """Each record, a table's under the name the table has now and without those whose table is gone; blocking."""
     tables = [record for record in records if record.kind == "table" and record.location]
     names = table_claims.names_now(database, [table_claims.TableRecord(location=record.location or "", uuid=str(record.uuid)) for record in tables])
     renamed = {id(record): name for record, name in zip(tables, names, strict=True)}
@@ -369,52 +361,23 @@ def _named_now(database: Database, records: list[PolicyRecord]) -> list[PolicyRe
 
 
 def _with_name(record: PolicyRecord, name: str | None) -> PolicyRecord | None:
-    """A table's record with ``id`` the name its table holds now, ``None`` when that table is gone."""
     return None if name is None else record.model_copy(update={"id": name})
-
-
-def _scoped_to_project(record: PolicyRecord, *, warehouse_ids: frozenset[str], project: str) -> bool:
-    """Whether one stored policy record governs data inside ``project``.
-
-    A ``project`` record matches by ID and by nothing else — matching it on buckets would surface a rival
-    tenant's project record the moment two registry entries contest a bucket (the state
-    ``set_project_policy`` refuses at write time, and a read must not resurrect it).
-
-    A table/namespace record matches when its object's name begins with one of the project's warehouses ([[LH-593]]).
-    """
-    if record.kind == "project":
-        return record.id == project
-    segments = parse_identifier(record.id)
-    return bool(segments) and segments[0] in warehouse_ids
 
 
 @projects_router.get("/{id}/policies", response_model_exclude_none=True)
 async def list_project_policies(*, id: str, context: AuthzContextDep, database: DatabaseDep) -> ProjectPoliciesResponse:
-    """Every maintenance policy governing data inside this project (#65) — the tenant-scoped VIEW.
+    """Every maintenance policy set on the project and on the tables and namespaces of its warehouses.
 
-    Admin-gated on ``project:<id>#can_administer``, exactly like ``describe_project_policy``: the trio
-    already set that bar, and a second (estate-observer) door for the same information would split the
-    tier — a tenant admin could then be shown one of their records and denied the list of all of them.
-
-    ALL warehouse statuses count, not just active ones. ``set_project_policy`` filters to active because
-    it is WRITING coverage (a policy over a bucket that no live warehouse serves could never match); this
-    READS coverage, and a deactivated warehouse's data — plus any policy still governing it — remains the
-    tenant's. Narrowing here would hide exactly the retention record an operator is looking for while
-    offboarding.
+    Deactivated warehouses are included, and a table is listed under the name it has now. Asks `can_administer` on the
+    project.
     """
     project = _validated_project(id)
     await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
     async with database.reading() as session:
         mine = (await warehouses.warehouses_of(session, [project])).get(project, [])
+        warehouse_ids = sorted({r.id for r in mine})
+        records = await kept_policies.policies_of_project(session, project, warehouse_ids=warehouse_ids)
     buckets = sorted({r.bucket for r in mine})
-    warehouse_ids = sorted({r.id for r in mine})
-    async with database.reading() as session:
-        records = await kept_policies.list_every_policy(session)
-    named = await run_in_threadpool(_named_now, database, records)
-    scoped = [r for r in named if _scoped_to_project(r, warehouse_ids=frozenset(warehouse_ids), project=project)]
-    scoped.sort(key=lambda r: (r.kind, r.id))
-    log.info("maintenance_policies_listed", extra={"project": project, "policies": len(scoped), "buckets": len(buckets), "warehouses": len(warehouse_ids)})
-    return ProjectPoliciesResponse(project=project, buckets=buckets, warehouses=warehouse_ids, policies=[_response(r) for r in scoped])
-
-
-# The v1 aggregator includes one ``router`` per module — the four policy routers are stitched here.
+    named = sorted(await run_in_threadpool(_named_now, database, records), key=lambda r: (r.kind, r.id))
+    log.info("maintenance_policies_listed", extra={"project": project, "policies": len(named), "buckets": len(buckets), "warehouses": len(warehouse_ids)})
+    return ProjectPoliciesResponse(project=project, buckets=buckets, warehouses=warehouse_ids, policies=[_response(r) for r in named])

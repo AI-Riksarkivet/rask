@@ -1,10 +1,5 @@
-"""The OpenFGA migration Job is named by what it runs, so an upgrade that changes none of it creates no new Job (XC-160).
-
-The Job is an ordinary object, not a hook, so its name decides whether an upgrade creates it: named by a digest of its
-own spec (the image, the datastore it reaches, its arguments), an upgrade that changes none of those leaves the same
-object in place, and one that changes any of them creates the next. A name that moved with every upgrade would run the
-migration on every upgrade.
-"""
+"""The OpenFGA migration Job is named by a digest of its own spec, so an upgrade creates and runs a new one only when the
+image, the datastore or the arguments change."""
 
 from tests.chart.chart_render import DEFAULT_ARGS, render
 

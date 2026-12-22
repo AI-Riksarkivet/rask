@@ -1,22 +1,10 @@
-"""Whether a table needs compacting or reindexing: maintenance's decision, written as the table's due record (ADR 0162).
+"""Decides whether a table needs a compaction or an index optimize, and keeps its due record (ADR 0162).
 
-Read-only over the dataset. A compaction is due when the winning policy leaves it enabled, the layout passes the
-compaction gate (:func:`lakehouse.lancekit.features.describe_compaction_unsupported_flags`, fed the three base
-readings exactly as a rewrite would be judged), and Lance's own planner has a task under the policy's fragment size.
-An index optimize is due when the policy leaves it enabled and an index has unindexed rows, too many segments, or more
-than one segment before a compaction (:mod:`maintenance.services.index_health`). Due on either writes the record, the
-table's row of ``rask.maintenance_due``; due on neither deletes it.
+The record lists the jobs a user's own compute runs; nothing here compacts or indexes. Their order matters: a compaction
+merges only fragments the same index segments cover, so the due indices are optimized first, then the table is
+compacted, then the indices a compaction leaves behind are optimized.
 
-THE RECORD LISTS LANCE'S OWN JOBS IN THE ORDER LANCE NEEDS (Lance's own maintenance skill,
-``references/operations.md``): the due indices' ``optimize_indices`` first, since a compaction merges only fragments the
-same index segments cover, then the ``compact``, then an ``optimize_indices`` of each index a compaction leaves behind
-(:data:`lakehouse.records.maintenance_due.LEFT_BEHIND_BY_COMPACTION`). Measured on pylance 15.0.0 (2026-12-03): 3,200
-indexed rows in 32 fragments and 800 unindexed in 8 compact to 1 fragment in that order, and to 2 with the compaction
-first, which ``lance_docs/lance/guide/indexing.md`` § Compaction and Rebuilding advises.
-
-THE TABLE COMES FROM THE CATALOG'S ``__manifest`` ROWS, never from the directory name, and its record is keyed by the
-table's uuid ([[LH-523]]): a rename keeps the record, and the name it carries is the one the table had when it was
-evaluated. A dataset no manifest row names — unregistered, trashed, dropped — gets no record.
+The record is keyed by the table's uuid, so it survives a rename under the name the table had when it was judged.
 """
 
 import logging
@@ -30,7 +18,7 @@ from lance.optimize import Compaction, CompactionOptions
 from pydantic import BaseModel
 
 from lakehouse.compaction_gate import compaction_refusal
-from lakehouse.lancekit.base_refs import normalise
+from lakehouse.lancekit.base_refs import key_uri, normalise, store_of
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.records.maintenance_due import (
     LEFT_BEHIND_BY_COMPACTION,
@@ -61,9 +49,7 @@ log = logging.getLogger(__name__)
 
 
 def table_ids_of(root: str, storage_options: StorageOptions, *, segments: list[str]) -> TableIds | None:
-    """What ``root``'s ``__manifest`` holds of the table ``segments`` names and of each namespace above it, read by their
-    ids (:func:`maintenance.services.purge.manifest_rows_named`), or ``None`` when it cannot be read: what one table's
-    pass names its datasets and finds its policy's owners by."""
+    """The ids `root`'s `__manifest` holds of a table and each namespace above it, or `None` when it cannot be read."""
     rows = manifest_rows_named(root, storage_options, [segments[:depth] for depth in range(1, len(segments) + 1)])
     if rows is None:
         return None
@@ -73,31 +59,34 @@ def table_ids_of(root: str, storage_options: StorageOptions, *, segments: list[s
 
 
 def _add_rows(found: TableIds, root: str, rows: list[dict[str, Any]]) -> None:
-    """Add each table row's location and each namespace row's uuid, as ``root``'s ``__manifest`` holds them, to ``found``."""
+    """Add each table's location and each namespace's uuid to `found`.
+
+    A row holds the raw object key. The location is added with `%` escaped, as Lance opens it and a pass looks it up.
+    """
     for row in rows:
         location = table_location(root, row)
         if location is not None and row.get("object_id"):
-            found.by_location[normalise(location)] = str(row["object_id"])
+            found.by_location[normalise(key_uri(store_of(location), normalise(location)))] = str(row["object_id"])
         elif row.get("object_type") == "namespace" and row.get("object_id") and (uuid := manifest_uuid(row)) is not None:
             found.namespace_uuids[str(row["object_id"])] = uuid
 
 
 class DueQuestion(BaseModel):
-    """One table's due evaluation: where it is, and what governs it."""
+    """The table to judge, and what its policy says."""
 
     table: str
     uuid: str
     location: str
-    #: Which policy record won, as a person reads it, ``None`` when none matched.
+    #: The policy that governs the table, as a person reads it, or `None`.
     policy: str | None = None
     compact_enabled: bool = True
     optimize_indices_enabled: bool = True
-    #: The fragment size the compaction plan is made for, ``None`` for Lance's own.
+    #: The fragment size to plan the compaction for, or `None` for Lance's default.
     target_rows_per_fragment: int | None = None
 
 
 def compaction_due(ds: lance.LanceDataset, question: DueQuestion, storage_options: StorageOptions) -> CompactionDue | None:
-    """What Lance's own planner would rewrite under the policy's fragment size, or ``None`` when nothing is due."""
+    """What Lance's planner would compact, or `None` when nothing is due or the table's layout refuses a compaction."""
     if not question.compact_enabled:
         return None
     if (refusal := compaction_refusal(ds, question.location, storage_options)) is not None:
@@ -118,11 +107,9 @@ def compaction_due(ds: lance.LanceDataset, question: DueQuestion, storage_option
 
 
 def due_jobs(table: str, compaction: CompactionDue | None, indices: list[IndexDue]) -> tuple[list[IndexDue], list[MaintenanceJob]]:
-    """The indices an optimize is due on and the jobs that clear what is due on ``table``, in the order they run.
+    """The due ones of `indices`, and the jobs that clear what is due, in the order they must run.
 
-    ``indices`` is every user index the policy lets maintenance name (none when it disables index optimization). One
-    ``optimize_indices`` runs for each distinct segment merge the due indices need, before the ``compact``; after it, one
-    names each index a compaction leaves behind.
+    Indices that need the same number of segments merged share one job.
     """
     compaction_follows = compaction is not None
     due = [index for index in indices if optimize_due(index, compaction_follows=compaction_follows)]
@@ -143,8 +130,14 @@ def due_jobs(table: str, compaction: CompactionDue | None, indices: list[IndexDu
 def evaluate_due(
     question: DueQuestion, storage_options: StorageOptions, *, now: datetime, opened: Callable[[], lance.LanceDataset] | None = None
 ) -> DueRecord | None:
-    """The table's due record as of now, or ``None`` when neither a compaction nor an index optimize is due. Raises when
-    the dataset cannot be read. ``opened`` answers a handle the caller already holds on the dataset as it now stands."""
+    """The table's due record, or `None` when nothing is due. It raises when the dataset cannot be read.
+
+    Args:
+        question: The table to judge.
+        storage_options: The options to open it with.
+        now: The time the record is stamped with.
+        opened: Returns the dataset at its latest version, for a caller that already holds it.
+    """
     ds = opened() if opened is not None else open_dataset(question.location, storage_options=storage_options.in_clear(), session=shared_lance_session())
     compaction = compaction_due(ds, question, storage_options)
     indices, jobs = due_jobs(question.table, compaction, user_indices(ds) if question.optimize_indices_enabled else [])
@@ -171,8 +164,10 @@ def refresh_due(
     now: datetime,
     opened: Callable[[], lance.LanceDataset] | None = None,
 ) -> DueVerdict:
-    """Evaluate one table and write or delete its due row. Never raises: a failure leaves the row as it was. A table whose
-    row in ``rask.governed_objects`` ended during the evaluation is written no due row, and is clear."""
+    """Judge one table and write or delete its due record.
+
+    It never raises: a failure leaves the record as it was. A table that ended meanwhile gets no record and is clear.
+    """
     try:
         record = evaluate_due(question, settings.storage_options(), now=now, opened=opened)
         if record is None:
@@ -181,7 +176,7 @@ def refresh_due(
         if not database.write_blocking(partial(put_due, record=record)):
             log.info("maintenance_due_table_ended", extra={"table": question.table, "uuid": question.uuid})
             return "clear"
-    except Exception as exc:  # noqa: BLE001 — one table's evaluation must not cost the tick
+    except Exception as exc:  # noqa: BLE001 — a failed evaluation must not fail the table's pass
         log.warning("maintenance_due_evaluation_failed", extra={"table": question.table, "uri": question.location, "error": f"{type(exc).__name__}: {exc}"})
         return "failed"
     return "due"

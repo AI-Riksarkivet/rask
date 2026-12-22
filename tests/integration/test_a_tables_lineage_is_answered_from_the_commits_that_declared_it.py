@@ -1,15 +1,7 @@
-"""A table's lineage is answered at the catalog's own doors from the commits that declared it (ADR 0231, [[LH-628]]).
+"""The catalog answers which tables a table was written from, which were written from it, and which run wrote a version.
 
-Every commit the catalog announces leaves its provenance as rows of the catalog's database, written with the event the
-commit owes: its run, job and author, the table, ref and version it wrote, and each input table at its version. Three
-doors answer from them: ``upstream`` and ``downstream`` walk the links a commit confirmed, and ``provenance`` names the run
-behind one version. Every table in an answer other than the named one is judged on its own uuid, and one the reader may
-not see is left out with the answer saying it is incomplete, and a table reached only through one is marked so. A table is named as its location's claim names it now, so a
-rename keeps its chain. A commit whose door stopped before announcing it is recorded when the commit reconcile announces
-it; one that failed after declaring confirms no link (`test_an_erasure_finds_every_table_derived_from_a_source.py`).
-
-Driven through the catalog's doors over HTTP on a real Postgres, a real OpenFGA and the catalog's real emitter on a bus
-double; the reconcile's case over a live socket, the reconcile judging by the catalog's own rows alone.
+It answers from the run and inputs recorded with each commit. A table the reader may not see is left out, and the answer
+says that it is incomplete.
 """
 
 import json
@@ -41,7 +33,7 @@ def _rows(*ids: int) -> bytes:
 
 
 def _run(label: str, *inputs: str, version: int = 1) -> dict[str, str]:
-    """The Context a pipeline's write names its run in: its id derived from ``label``, each input read at ``version``."""
+    """The headers that name a write's run, its id derived from `label`, and its `inputs`, each read at `version`."""
     named = [{"table": name.split("$"), "version": version} for name in inputs]
     run = {"x-rask-run-id": str(uuid.uuid5(uuid.NAMESPACE_URL, label)), "x-rask-job-namespace": "pipelines", "x-rask-job": label}
     return {**_ARROW, **run, **({"x-rask-inputs": json.dumps(named)} if named else {})}
@@ -49,14 +41,13 @@ def _run(label: str, *inputs: str, version: int = 1) -> dict[str, str]:
 
 @pytest.fixture
 def bus() -> BusDouble:
-    """The bus the catalog publishes its announcements on."""
+    """The bus the catalog publishes on."""
     return BusDouble()
 
 
 @pytest.fixture
 def catalog(governed_catalog: GovernedCatalog, bus: BusDouble, monkeypatch: pytest.MonkeyPatch) -> Iterator[GovernedCatalog]:
-    """The governed catalog announcing every write through its real emitter, which owes each as a row, on ``bus``;
-    alice holds namespace ``lance_catalog$db``."""
+    """The catalog with authorization on, announcing its writes on `bus`. alice owns namespace `lance_catalog$db`."""
     state = app_of(governed_catalog.client).state
     publisher = OwedPublisher(bus, state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1")
     wiring = LineageWiring(job_namespace="lance-catalog", dataset_namespace="lance-namespace://localhost/api/catalog")
@@ -143,8 +134,8 @@ def _write_the_derived_table_from_raw(catalog: GovernedCatalog) -> None:
 def test_an_exist_ok_create_records_the_commit_its_write_made_and_no_other(
     catalog: GovernedCatalog, bus: BusDouble, arrange: Callable[[GovernedCatalog], None], run: str, inputs: list[str]
 ) -> None:
-    """Whether an ExistOk create committed is what its write did: into a table only declared it writes version 1 under its
-    own run and input; onto a table another run wrote it keeps that table, and version 1 stays the first run's."""
+    """An ExistOk create writes version 1 of a table that was only declared. On a written table it commits nothing, and
+    version 1 stays the first run's."""
     _create(catalog, _RAW)
     _create(catalog, _REF)
     arrange(catalog)
@@ -155,7 +146,7 @@ def test_an_exist_ok_create_records_the_commit_its_write_made_and_no_other(
     version = _get(catalog, f"/management/v1/table/{_DERIVED}/provenance?version=1")
     upstream = _get(catalog, f"/management/v1/table/{_DERIVED}/upstream")
 
-    # The create's own announcement is the last naming the table: a run's output, or a static change's dataset.
+    # The create's announcement is the last one naming the table, as a run's output or as an event's dataset.
     announced = [event for event in bus.events if _DERIVED in [dataset["name"] for dataset in event.get("outputs", [event.get("dataset", {})])]][-1]
     assert (kept.status_code, kept.json()["version"]) == (200, 1), kept.text
     assert (version["job"], [entry["name"] for entry in version["inputs"]], [table["name"] for table in upstream["tables"]]) == (run, inputs, inputs)
@@ -163,13 +154,12 @@ def test_an_exist_ok_create_records_the_commit_its_write_made_and_no_other(
 
 
 def test_a_table_reached_only_through_one_the_reader_may_not_see_is_marked_and_the_answer_is_incomplete(catalog: GovernedCatalog) -> None:
-    """A chain raw, ref, derived, and a table ``both`` written from raw and from ref, read by bob, who may see every table
-    but ref: derived is answered marked, with no depth, nothing of ref and no link; ``both`` is reached directly, so it is
-    not marked and keeps its own depth. alice, who may see them all, is answered every link and no mark.
+    """`derived` is written from `ref`, which is written from `raw`, and `both` from `raw` and `ref`. bob may not see `ref`,
+    so he is told of `derived` only that it is reached through a hidden table. `both` he also reaches directly.
 
-    A table the walk reaches within the depth asked only through a hidden table is marked though a longer visible path
-    reaches it: a, x, y, c visible and a, h, c through hidden h, asked to depth 2, answer c marked, and to depth 3, at 3.
-    No answer carries a depth past the depth asked."""
+    Then `c` is two steps from `a` through the hidden `h` and three through visible tables. Asked to depth 2 it is marked,
+    and asked to depth 3 it is answered at 3.
+    """
     both = "lance_catalog$db$both"
     _create(catalog, _RAW)
     _create(catalog, _REF, _run("first", _RAW))
@@ -231,8 +221,8 @@ def test_a_walk_stops_at_the_depth_asked_and_says_more_lies_beyond(catalog: Gove
 
 
 def test_a_commit_on_a_branch_is_answered_on_that_branch_in_its_newest_incarnation(catalog: GovernedCatalog) -> None:
-    """A branch created again under its name numbers its versions again: a version is answered from the branch's newest
-    incarnation, and one only an earlier incarnation reached is not answered at all."""
+    """A branch deleted and created again under its name starts its version numbers over. Versions of the deleted branch
+    are never answered."""
     _create(catalog, _RAW)
     _create(catalog, _REF)
     _create(catalog, _DERIVED, _run("clean", _RAW))
@@ -247,8 +237,7 @@ def test_a_commit_on_a_branch_is_answered_on_that_branch_in_its_newest_incarnati
         answer = catalog.client.get(f"/management/v1/table/{_DERIVED}/provenance?version={version}&branch={branch}", headers=catalog.bearer("alice"))
         return answer.status_code, answer.json().get("code")
 
-    # Created again and committed to nothing yet: no version of the dead incarnation is answered, and a branch the table
-    # does not list is the spec's branch-not-found.
+    # Created again with no commit yet, the branch has no version to answer.
     recut_with_no_commit = [provenance_of(2, "dev"), provenance_of(1, "nowhere")]
     inserted = catalog.ok(f"/v1/table/{_DERIVED}/insert", "alice", **on_dev, headers=_run("recut", _RAW))
 
@@ -264,9 +253,7 @@ def test_a_commit_on_a_branch_is_answered_on_that_branch_in_its_newest_incarnati
 
 
 def test_a_tables_history_names_who_committed_each_version_of_main_and_pages_below_its_bound(catalog: GovernedCatalog) -> None:
-    """The commit log joins each version of main to the commit the catalog recorded: its author, and the run its writer
-    named, absent where none was named; a version of the same number on a branch never answers for main's. A page ends
-    with a token naming its last version, the next page starts below it, and a token the door never gave is refused."""
+    """A branch has a version of the same number, whose author must not be named for main's."""
     on_dev = {"params": {"branch": "dev"}, "content": _rows(3)}
     _create(catalog, _RAW)
     catalog.ok(f"/v1/table/{_RAW}/branches/create", "alice", json={"name": "dev"})
@@ -296,8 +283,7 @@ def test_a_tables_history_names_who_committed_each_version_of_main_and_pages_bel
 def test_an_input_renamed_after_its_door_judged_it_is_still_the_input_its_commit_names(
     catalog: GovernedCatalog, bus: BusDouble, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The insert's door judges its run's input, and the input is renamed before the door announces the commit: the
-    commit's link and its announcement name the table the door judged, under its name now."""
+    """The input is renamed while the insert runs. The insert is still recorded as reading that table, under its new name."""
     from catalog.api import lineage_deps
 
     _create(catalog, _RAW)
@@ -328,7 +314,7 @@ def test_a_commit_whose_door_stopped_before_announcing_it_is_recorded_by_the_rec
         assert catalog.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
         assert catalog.post(f"/v1/table/{_RAW}/create", content=_rows(1, 2), headers=_ARROW).status_code == 200
         with monkeypatch.context() as stopped:
-            # The door's process stops after its commit: neither the event nor its provenance is written.
+            # The door stops after its commit, before it writes the event or the provenance.
             async def _stopped(self: OwedPublisher, *args: object) -> Delivery:
                 return Delivery(owing=False)
 

@@ -1,13 +1,14 @@
-"""The data doors' commits, from the request body to the version it made: insert, merge-insert, update, delete, restore
-and an index's drop.
+"""Writes to a table: insert, merge-insert, update, delete, restore and dropping an index.
 
-Most take the table a door resolved (``table_claims.DoorTable``) and the storage options."""
+Each acts on the branch that the request names. A write that ignored the branch would change main and still succeed.
+"""
 
 import json
+import re
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from typing import Final, cast
+from typing import Final, NoReturn, cast
 
 import lance
 import pyarrow as pa
@@ -34,7 +35,7 @@ from catalog.core import formats, primary_keys, provenance_guard
 from catalog.core.lance_refusals import caller_sql, write_schema_errors
 from catalog.core.modes import InsertMode
 from catalog.core.namespace import disarm_commit_path_cleanup
-from catalog.core.query_bounds import refuse_an_unbounded_boolean_chain
+from catalog.core.query_bounds import refuse_an_unbounded_expression
 from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERTY, IDEMPOTENCY_KEY_PROPERTY
 from catalog.core.version_retention import recorded_branch
 from catalog.services import commit_authors, committed_files, table_claims
@@ -60,20 +61,26 @@ __all__ = [
 ]
 
 
-def read_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
-    """A write body as a table, or `InvalidInputError` (400, code 13) saying it is too large or not a valid Arrow IPC stream.
+#: The most levels a JSON value may nest. Lance recurses once per level, and a few thousand levels overflow the stack and
+#: end the process (pylance 15.0.0).
+MAX_JSON_NESTING: Final = 128
 
-    Decoded by the fleet's one validating decoder (`lakehouse.arrow_ipc`): read whole, then
-    validated in full, because framing that parses says nothing about the buffers — Lance writes an
-    offset past its values buffer as bytes from outside the request (pyarrow 25.0.0, pylance 12.0.0).
-    ``max_bytes`` is the catalog's body cap (``LANCE_MAX_BODY_BYTES``), which the body may not exceed
-    once its compressed buffers inflate: the write load-shed sizes its concurrency as if each write held
-    at most that much (``values-prod.yaml``, ``catalog.maxConcurrentWrites``), and the native backend
-    inflates the same bytes again on the main arm. :func:`coerce_insert_arrow` holds the rows it
-    re-encodes to the same cap.
+
+def read_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
+    """Decode the Arrow IPC stream of a request body, and validate all of it.
+
+    Never give Lance rows that were not read here. Given a bad offset, it stores bytes of this process's memory from
+    outside the request (pylance 12.0.0).
+
+    Args:
+        data: The body.
+        max_bytes: The most bytes it may take once its compressed buffers are inflated.
+
+    Raises:
+        InvalidInputError: The body is too large, is not a valid stream, or has a JSON value that Lance cannot store.
     """
     try:
-        rows = decode_arrow_body(data, max_bytes=max_bytes, framing="stream")
+        rows = decode_arrow_body(data, max_bytes=max_bytes)
     except ArrowBodyTooLargeError as exc:
         raise InvalidInputError(
             f"the request body is too large once decoded: {exc}; write large payloads directly to object storage with vended credentials"
@@ -86,17 +93,10 @@ def read_arrow_body(data: bytes, *, max_bytes: int) -> pa.Table:
 
 
 def _refuse_values_that_are_not_json(rows: pa.Table) -> None:
-    """Every JSON value in ``rows`` parses as JSON, wherever its column nests it.
+    """Raise `InvalidInputError` for a JSON value that Lance could not store. It would fail with a plain `OSError`.
 
-    Lance parses a JSON value only when it encodes it, deep in the write, and reports one that does not parse as an
-    untyped ``OSError`` ("Failed to encode JSON"), which a door answered 500. Measured on pylance 13.0.0, it encodes a
-    JSON value beneath a struct, a list, a large list and a map, and beneath a null struct or a null list too, so every
-    child slot is read here, whatever its parent's validity. Each chunk is read as it came: pyarrow cannot combine an
-    extension column of no chunks, an empty blob column among them (measured on pyarrow 25.0.0).
-
-    Raises:
-        InvalidInputError: A JSON value does not parse; the detail names its path and its position among that path's
-            values, which for a column outside every list is its row.
+    Values below a null struct or list are checked too, since Lance encodes them (pylance 13.0.0). Do not combine the
+    chunks first: pyarrow cannot do that for an extension column without chunks (25.0.0).
     """
     for field in rows.schema:
         seen: Counter[str] = Counter()
@@ -107,17 +107,53 @@ def _refuse_values_that_are_not_json(rows: pa.Table) -> None:
 
 
 def _require_json(path: str, values: pa.ExtensionArray, *, first: int) -> None:
-    """Refuse a value of the JSON array ``values`` at ``path`` that does not parse, its position counted from ``first``."""
+    """Check every value of one array. `first` is the position of its first value, for the message."""
     for position, value in enumerate(values.storage.to_pylist(), start=first):
         if value is None:
             continue
         try:
-            json.loads(value)
+            # Counting the brackets is cheap, and most values have too few to nest that deep.
+            if value.count("[") + value.count("{") > MAX_JSON_NESTING and (depth := _nesting(value)) > MAX_JSON_NESTING:
+                raise ValueError(f"it nests {depth} deep, over the {MAX_JSON_NESTING} levels a value may")
+            _JSON.decode(value)
         except ValueError as exc:
             raise InvalidInputError(f"column {path!r} holds a value that is not JSON at position {position}: {exc}") from exc
 
 
-#: The nested types whose ``values`` hold one child array: every list, and a map, whose child is its key and value struct.
+#: Matches a whole JSON string, so that the brackets in it are skipped, or a single bracket.
+_STRING_OR_BRACKET: Final = re.compile(r'"(?:[^"\\]++|\\.?)*+"?|[\[{\]}]', re.DOTALL)
+
+
+def _nesting(text: str) -> int:
+    """Return how deep the arrays and objects of a JSON text nest."""
+    depth = deepest = 0
+    for found in _STRING_OR_BRACKET.finditer(text):
+        if found[0] in ("[", "{"):
+            depth += 1
+            deepest = max(deepest, depth)
+        elif found[0] in ("]", "}"):
+            depth -= 1
+    return deepest
+
+
+def _refuse_a_constant(name: str) -> NoReturn:
+    """Refuse `NaN`, `Infinity` and `-Infinity`. Python accepts them, and Lance would store null."""
+    raise ValueError(f"{name} is no JSON value")
+
+
+def _named_once(members: list[tuple[str, object]]) -> dict[str, object]:
+    """Build an object, and refuse one with the same name twice, which Lance cannot encode."""
+    held = dict(members)
+    if len(held) < len(members):
+        twice = next(name for name, count in Counter(name for name, _ in members).items() if count > 1)
+        raise ValueError(f"an object names {twice!r} twice")
+    return held
+
+
+_JSON: Final = json.JSONDecoder(object_pairs_hook=_named_once, parse_constant=_refuse_a_constant)
+
+
+#: The types whose arrays have their children in `values`. For a map these are structs of a key and a value.
 _LIST_LIKE: Final[tuple[Callable[[pa.DataType], bool], ...]] = (
     pa.types.is_list,
     pa.types.is_large_list,
@@ -129,7 +165,7 @@ _LIST_LIKE: Final[tuple[Callable[[pa.DataType], bool], ...]] = (
 
 
 def _json_values(path: str, values: pa.Array) -> Iterator[tuple[str, pa.ExtensionArray]]:
-    """Each JSON array within ``values``, by its path (``.`` into a struct field, ``[]`` into a list's or a map's values)."""
+    """Yield every JSON array in a column with its path, such as `tags[].name`."""
     kind = values.type
     if isinstance(kind, pa.JsonType):
         yield path, cast("pa.ExtensionArray", values)
@@ -144,25 +180,23 @@ def _json_values(path: str, values: pa.Array) -> Iterator[tuple[str, pa.Extensio
 def update_table(
     table: table_claims.DoorTable, so: StorageOptions, req: UpdateTableRequest, *, transaction_properties: dict[str, str], fence: KeyFence | None = None
 ) -> UpdateTableResponse:
-    """Apply SQL ``[path, expression]`` updates to matching rows, committed with ``transaction_properties`` ([[LH-497]]).
+    """Set columns of the matching rows to SQL expressions.
 
-    Lance's own update, captured and committed stamped (:func:`captured`): it takes no transaction properties. The rows
-    it updates are the rows its predicate matches on the version it was planned on, counted on that version before it
-    runs, since the captured call answers nothing. One whose predicate matches no row commits nothing (pylance 15.0.0,
-    measured 2026-12-03), and is answered ``updated_rows=0`` at the version it was planned on, which is all that marks it:
-    a version an update commits updates at least one row.
+    If no row matches, nothing is committed: the response has `updated_rows` 0 and the version that was read.
+
+    Raises:
+        CommittedUnderKey: An earlier request with the same idempotency key has made this update.
+        InvalidInputError: No column is named, one is named twice, or an expression or the predicate is invalid.
+
+    What `commit_stamped` raises passes through.
     """
-    updates = dict(req.updates or [])
-    if not updates:
+    named = Counter(path for path, _ in req.updates or [])
+    if not named:
         raise InvalidInputError("update requires at least one [path, expression] pair")
-    # `branch=` is load-bearing and was MISSING. The request carries it, the served OpenAPI advertises
-    # it, and every sibling mutation on this object passes it — so a caller working on a branch mutated
-    # MAIN, got a 200, and the lineage WROTE edge recorded main's version. A branch exists precisely so
-    # work can be staged without touching main; silently writing to main is the one outcome that makes
-    # the feature worse than not having it.
-    refuse_an_unbounded_boolean_chain(req.predicate, field="predicate")
-    for expression in updates.values():
-        refuse_an_unbounded_boolean_chain(expression, field="updates")
+    if twice := sorted(path for path, count in named.items() if count > 1):
+        raise InvalidInputError(f"update names each column once, but names {twice} more than once")
+    updates = dict(req.updates)
+    refuse_an_unbounded_expression(req.predicate, field="predicate")
     where = req.predicate
 
     def matched(handle: lance.LanceDataset) -> int:
@@ -192,10 +226,15 @@ def update_table(
 def delete_from_table(
     table: table_claims.DoorTable, so: StorageOptions, req: DeleteFromTableRequest, *, transaction_properties: dict[str, str], fence: KeyFence | None = None
 ) -> DeleteFromTableResponse:
-    """Delete rows matching the request predicate, committed with ``transaction_properties`` ([[LH-497]])."""
-    # Same omission as `update_table` above, and worse here: a wrong-target DELETE loses rows that were
-    # never meant to be touched, and returns 200.
-    refuse_an_unbounded_boolean_chain(req.predicate, field="predicate")
+    """Delete the matching rows.
+
+    Raises:
+        CommittedUnderKey: An earlier request with the same idempotency key has made this delete.
+        InvalidInputError: The predicate is invalid.
+
+    What `commit_stamped` raises passes through.
+    """
+    refuse_an_unbounded_expression(req.predicate, field="predicate")
     predicate = req.predicate
     with caller_sql("invalid delete predicate"):
         version, _ = commit_stamped(
@@ -210,8 +249,7 @@ def delete_from_table(
 
 
 def _with_answer(properties: dict[str, str], answer: dict[str, int]) -> dict[str, str]:
-    """``properties`` carrying ``answer`` beside the key when they carry one (:data:`IDEMPOTENCY_ANSWER_PROPERTY`), so a
-    takeover of the key answers from the commit as this write answers."""
+    """Add the response to the properties of a write with an idempotency key, so that a repeated request gets the same."""
     if IDEMPOTENCY_KEY_PROPERTY not in properties:
         return properties
     return {**properties, IDEMPOTENCY_ANSWER_PROPERTY: json.dumps(answer, sort_keys=True)}
@@ -220,8 +258,7 @@ def _with_answer(properties: dict[str, str], answer: dict[str, int]) -> dict[str
 def _answering[T](
     properties: dict[str, str], plan: Callable[[lance.LanceDataset], tuple[Transaction, T]], answer: Callable[[T], dict[str, int]]
 ) -> Callable[[lance.LanceDataset], tuple[Transaction, T]]:
-    """``plan``, whose transaction carries the answer its measurement gives (:func:`_with_answer`) when ``properties``
-    carry a key: an update's or a merge's counts are known only once it is planned, and each plan measures again."""
+    """Do what `_with_answer` does for a write whose response is only known once it is planned."""
     if IDEMPOTENCY_KEY_PROPERTY not in properties:
         return plan
 
@@ -243,47 +280,33 @@ def insert_into_table(
     transaction_properties: dict[str, str],
     fence: KeyFence | None = None,
 ) -> InsertIntoTableResponse:
-    """Append (or overwrite) Arrow-IPC rows on the ref the request NAMES, and report the commit it made.
+    """Append rows, or replace all rows, and return the version that this request committed.
 
-    ONE PATH FOR EVERY REF, through a handle opened on that ref, because the door's stamp and a keyed append ride the
-    commit, which the `dir` backend's `insert_into_table` carries neither of. The spec's
-    `InsertIntoTableResponse.version` is "the commit version associated with the operation", and a reopen cannot
-    recover that number: under concurrent appends it reports whichever commit landed last. `LanceDataset.insert`
-    advances its own handle to the version IT committed, after any conflict rebase (measured on 12.0.0: two handles
-    appending in turn report v3 and v4, each holding its own rows), so the response and the lineage event name the
-    write that happened.
+    On a table with a primary key, an append is refused if the rows repeat a key or the table already has one of them.
 
-    The handle is opened through the checked open ([[LH-279]]), so the manifest the write builds on is
-    the one judged. `mode` is read through `InsertMode`, whose two values are pylance's own spellings of
-    the spec's two modes.
-
-    On a table declaring a primary key, rows repeating a key among themselves are refused, and an append
-    lands through Lance's `merge_insert(...).when_matched_fail().when_not_matched_insert_all()`, refused
-    when the table holds one of its keys as it commits ([[LH-243]], :mod:`catalog.core.primary_keys`).
-
-    ``transaction_properties`` (the door's stamp, :mod:`catalog.core.run_context`) ride the commit, on any ref: an append
-    to a keyed table, and any insert under an `Idempotency-Key` (``fence``), is finalized on the ref it planned on
-    (:func:`commit_stamped`), and Lance's own insert takes them otherwise.
+    Args:
+        table: The table.
+        so: The storage options.
+        req: The request, with the mode and the branch.
+        data: The rows, as an Arrow IPC stream.
+        max_bytes: The limit for `read_arrow_body`.
+        transaction_properties: The properties to commit with.
+        fence: Finds the commit of an earlier request with the same idempotency key.
 
     Raises:
-        CommittedUnderKey: An attempt under the request's `Idempotency-Key` committed this insert already.
+        CommittedUnderKey: An earlier request with the same key has made this insert.
+        ConcurrentModificationError: The table changed too often meanwhile, and nothing was committed.
+        InvalidInputError: The rows are invalid or do not fit the table, or they repeat a primary key.
     """
-    # Validated here as well as at the door's coercion: this hands pyarrow's buffers to Lance in-process,
-    # and Lance writes whatever an unvalidated offset points at.
     rows = read_arrow_body(data, max_bytes=max_bytes)
     transaction_properties = _with_answer(transaction_properties, {"num_inserted_rows": rows.num_rows})
     dataset = disarm_commit_path_cleanup(table.open(so, branch=req.branch), table.segments)
-    # THROUGH `InsertMode`, the one vocabulary every caller shares. pylance's own parser is not the
-    # spec's: it takes `create`, which the spec does not give this door, and refuses an unknown value with
-    # a bare ValueError that would answer 500. The parse is idempotent, so a mode the door already parsed
-    # passes through unchanged.
+    # Never pass the caller's mode to pylance unparsed: it also accepts `create`, which the specification does not allow here.
     mode = InsertMode.parse(req.mode)
     keys = primary_keys.key_columns(dataset.lance_schema)
     primary_keys.refuse_repeats_within(rows, keys, door="insert")
     with write_schema_errors():
         if mode is InsertMode.APPEND and primary_keys.joinable(rows, keys):
-            # Planned on the latest version and finalized as exactly the next, so a racing insert of the same key is
-            # planned again and refused ([[LH-243]]).
             version, _ = commit_stamped(
                 table,
                 so,
@@ -292,60 +315,51 @@ def insert_into_table(
                 branch=req.branch,
                 fence=fence,
             )
-        elif fence is not None:
-            # A keyed write lands as exactly the next version, after its fence is read (:func:`commit_stamped`): Lance's own
-            # insert would rebase over an earlier attempt's commit under the key and append the rows again. Its data files
-            # are written on the version it plans on, at that version's file version (measured on pylance 15.0.0: 2.2 on a
-            # 2.2 table, its field ids and metadata kept), and a lost race writes them again.
+        elif fence is not None or mode is InsertMode.OVERWRITE:
+            # Lance's own insert would rebase after a lost race. That would append the rows of a repeated request twice, and
+            # let an overwrite undo a schema change made meanwhile.
             version, _ = commit_stamped(
                 table,
                 so,
                 transaction_properties,
-                plan=lambda latest: (_planned_insert(latest, rows, mode), None),
+                plan=lambda latest: (_planned_insert(latest, rows, mode, max_bytes=max_bytes), None),
                 branch=req.branch,
                 fence=fence,
             )
         else:
-            version = _insert_unkeyed(table, so, dataset=dataset, rows=rows, mode=mode, branch=req.branch, transaction_properties=transaction_properties)
-    # The rows this request wrote, read off its own payload: a row count diff across the commit would
-    # include whatever a concurrent writer appended in between.
+            version = _append(table, so, dataset=dataset, rows=rows, branch=req.branch, transaction_properties=transaction_properties)
     return InsertIntoTableResponse(version=version, num_inserted_rows=rows.num_rows)
 
 
-def _planned_insert(latest: lance.LanceDataset, rows: pa.Table, mode: InsertMode) -> Transaction:
-    """The uncommitted append or overwrite of ``rows`` on ``latest``, its data files written."""
+def _planned_insert(latest: lance.LanceDataset, rows: pa.Table, mode: InsertMode, *, max_bytes: int) -> Transaction:
+    """Write the data files of an append or an overwrite, and return its transaction uncommitted."""
+    if mode is InsertMode.OVERWRITE:
+        rows = _aligned(rows, latest.schema, mode=mode, max_bytes=max_bytes)
     planned = write_fragments(rows, latest, mode=mode.value, return_transaction=True)
     if not isinstance(planned, Transaction):
         raise TypeError(f"write_fragments planned a {type(planned).__name__}, not a Transaction")
     return planned
 
 
-def _insert_unkeyed(
+def _append(
     table: table_claims.DoorTable,
     so: StorageOptions,
     *,
     dataset: lance.LanceDataset,
     rows: pa.Table,
-    mode: InsertMode,
     branch: str | None,
     transaction_properties: dict[str, str],
 ) -> int:
-    """Append or overwrite ``rows`` through Lance's own insert, which commutes with any racing append, so its rebase keeps
-    it whole; the version it committed.
-
-    Lance commits it itself, so it waits out another commit's turn here rather than at a finalize ([[LH-259]]); the wait
-    refuses a table no uuid identifies, which takes no write ([[LH-534]]), and its files are recorded under the uuid once
-    it lands.
-    """
+    """Append rows with Lance's own insert, which may be rebased over other appends, and return the version."""
     table.wait_for_turn(recorded_branch(branch))
     table.file_pending_commit()
-    dataset.insert(rows, mode=mode.value, transaction_properties=transaction_properties)
+    dataset.insert(rows, mode=InsertMode.APPEND.value, transaction_properties=transaction_properties)
     version = int(dataset.version)
     transaction = committed_files.record_landed(table.record_committed_files, dataset, table_location=table.location, branch=recorded_branch(branch), so=so)
     author = transaction_properties.get(AUTHOR_PROPERTY)
     if author is not None:
-        # The ref's key is read inside the recorder, so a store that does not answer it is a counted miss: the version has
-        # landed, and an error would have the caller append it again.
+        # The rows are committed. An error now would make the caller append them again, so `record_landed` handles a
+        # failure, and `commit_ref_key`, which reads the store, has to be called inside it.
         commit_authors.record_landed(
             lambda transaction_uuid, landed: table.record_author(
                 transaction_uuid,
@@ -371,41 +385,22 @@ def merge_insert_into_table(
     transaction_properties: dict[str, str],
     fence: KeyFence | None = None,
 ) -> MergeInsertIntoTableResponse:
-    """Run the spec's merge-insert against the ref the request NAMES, on the handle opened at the door's location.
+    """Merge rows into a table on the columns of `req.on`. A row matches where all of them are equal.
 
-    ``req.on`` is the merge key, every field path the request names, and a row matches only when every field is equal
-    ([[LH-537]]).
+    The arguments are those of `insert_into_table`.
 
-    In-process on every ref, main included: the native merge names the table and would resolve it again ([[LH-530]]),
-    and it runs the same ``MergeInsertBuilder`` on the dataset it loads (lance-namespace-impls 13.0.0, ``dir.rs``),
-    answering no transaction id either.
+    Raises:
+        CommittedUnderKey: An earlier request with the same idempotency key has made this merge.
+        InvalidInputError: The rows, the columns to merge on or a filter are invalid, or the rows repeat a primary key.
 
-    Same defect and same severity as `insert_into_table`: verified live, a merge naming `work` applied
-    its update to MAIN and left the branch untouched, reporting `num_updated_rows: 1` for a row it had
-    not changed on the dataset the caller asked about.
-
-    Every spec parameter has a `MergeInsertBuilder` method of the same name, so the mapping is
-    transcription rather than interpretation — which is exactly why this door is HONOURED where `query`
-    is refused. There is no vector search, no full-text query and no index-selection surface here to
-    re-derive and get subtly wrong.
-
-    ``transaction_properties`` (the door's stamp, :mod:`catalog.core.run_context`) ride the commit, on any ref: the merge
-    is planned uncommitted and finalized on the ref it planned on (:func:`commit_stamped`), because the native merge takes
-    no transaction properties.
+    What `commit_stamped` raises passes through.
     """
-    # BEFORE THE MERGE. Lance in-process is handed pyarrow's buffers, where an offset past its values
-    # buffer is written as process heap and a decreasing one crashes the process (measured on pylance 12.0.0),
-    # so both filters answer 400 here.
-    refuse_an_unbounded_boolean_chain(req.when_matched_update_all_filt, field="when_matched_update_all_filt")
-    refuse_an_unbounded_boolean_chain(req.when_not_matched_by_source_delete_filt, field="when_not_matched_by_source_delete_filt")
+    refuse_an_unbounded_expression(req.when_matched_update_all_filt, field="when_matched_update_all_filt")
+    refuse_an_unbounded_expression(req.when_not_matched_by_source_delete_filt, field="when_not_matched_by_source_delete_filt")
     rows = read_arrow_body(data, max_bytes=max_bytes)
     dataset = disarm_commit_path_cleanup(table.open(so, branch=req.branch), table.segments)
-    # A source repeating a key either inserts every copy (unmatched) or is ambiguous (matched); both arms ([[LH-243]]).
     primary_keys.refuse_repeats_within(rows, primary_keys.key_columns(dataset.lance_schema), door="merge_insert")
-    # THE BUILDER IS CONSTRUCTED INSIDE THE GUARD, and that placement is the fix rather than a tidy-up:
-    # `merge_insert(on)` is where Lance rejects a key column that does not exist, and it sat outside
-    # `caller_sql`, so the one door whose whole job is matching on that column reported `Internal 18`
-    # for naming it wrongly — while the branchless path answered 13.
+    # Build the merge inside `caller_sql`: Lance refuses a column that does not exist already then.
     with write_schema_errors(), caller_sql("invalid merge_insert key or filter"):
         version, stats = commit_stamped(
             table,
@@ -419,18 +414,15 @@ def merge_insert_into_table(
 
 
 def _merge_counts(stats: object) -> dict[str, int]:
-    """The row counts a merge answers, off the statistics its uncommitted execution reports."""
+    """Return the row counts from the statistics of a merge."""
     counts = stats if isinstance(stats, dict) else {}
     return {name: int(counts.get(name, 0)) for name in ("num_updated_rows", "num_inserted_rows", "num_deleted_rows")}
 
 
 def _merge_builder(dataset: lance.LanceDataset, req: MergeInsertIntoTableRequest) -> lance.MergeInsertBuilder:
-    """The merge ``req`` asks for on its key ``on``, on ``dataset``; every spec parameter has a builder method of the same name.
+    """Make the merge that a request describes, as `spec.yaml` defines it.
 
-    Read as ``spec.yaml`` states them: each ``*_filt`` is its clause's own condition, so a filter applies whether or not
-    its flag is set, and ``when_not_matched_insert_all`` defaults to false. The ``dir`` backend's native merge reads an
-    absent ``when_not_matched_insert_all`` as an insert (lance-namespace-impls 13.0.0, ``dir.rs``), which the spec's
-    default is not.
+    A filter counts even if its flag is not set, and unmatched rows are inserted only if the request says so.
     """
     if not req.on:
         raise InvalidInputError("merge_insert needs its key: name at least one field path in on")
@@ -447,17 +439,13 @@ def _merge_builder(dataset: lance.LanceDataset, req: MergeInsertIntoTableRequest
 
 
 def refuse_a_restore_carrying_refused_config(target: lance.LanceDataset, *, version: int) -> None:
-    """Refuse restoring ``target``, the version a restore would commit again, when its config carries ``lance.auto_cleanup.*``
-    ([[LH-245]]) or ``lance.compaction.*`` ([[LH-538]]) keys, which no writer may set.
+    """Refuse to restore a version whose config has `lance.auto_cleanup.*` or `lance.compaction.*` keys.
 
-    A restore commits the restored version's config, and Lance's commit-path cleanup reads the manifest a
-    commit produces (measured on pylance 12.0.0: disarming the latest version and then restoring an armed one
-    re-armed the table and deleted versions in the restore's own commit). No disarm can precede that commit,
-    because the keys arrive with it, so the door refuses rather than letting a restore delete history past
-    every hold. Compaction keys would plan the table's next compaction in place of its maintenance policy.
+    A restore brings that version's config back. With the cleanup keys, Lance would delete old versions in the very
+    same commit, even those on hold (pylance 12.0.0). The compaction keys would override the maintenance policy.
 
     Raises:
-        InvalidInputError: The version to restore carries ``lance.auto_cleanup.*`` or ``lance.compaction.*`` keys.
+        InvalidInputError: The version has such keys.
     """
     config = target.config()
     if armed := auto_cleanup.armed_keys(config):
@@ -479,19 +467,14 @@ def restore(
     *,
     transaction_properties: dict[str, str],
 ) -> tuple[RestoreTableResponse, int]:
-    """Commit ``req``'s ref at ``req.version`` again as its newest version: the spec's answer, and the version made.
-
-    The spec's ``RestoreTable`` answers a transaction id and no version; the version is the one the restore committed.
-
-    The version is opened at the door's location, where a missing branch answers 22 and a version the ref lacks 11, the
-    codes every other door mints, and the restore is Lance's own ``Restore`` operation committed with
-    ``transaction_properties`` on the ref's latest version (:func:`commit_stamped`, [[LH-497]]); the native restore names
-    the table and would resolve it again ([[LH-530]]). Measured on pylance 13.0.0, a ``Restore`` committed this way leaves
-    the rows and schema the handle's own ``restore()`` leaves. Unchecked, because a restore reads no row.
+    """Make an old version of a branch its newest one, and return the response with the number of the new version.
 
     Raises:
-        InvalidInputError: The version to restore carries config no writer may set (auto-cleanup or compaction).
-        TableChangedError: The table changed since the door's resolution.
+        InvalidInputError: `refuse_a_restore_carrying_refused_config` refuses the old version's config.
+        TableBranchNotFoundError: There is no such branch.
+        TableVersionNotFoundError: The branch has no such version.
+
+    What `commit_stamped` raises passes through.
     """
     target = table.open_unchecked(so, version=req.version, branch=req.branch)
     refuse_a_restore_carrying_refused_config(target, version=req.version)
@@ -505,22 +488,18 @@ def restore(
     return RestoreTableResponse(transaction_id=transaction_id), version
 
 
-#: The indices Lance keeps for itself, which the ``dir`` backend's drop refuses as Unsupported: ``is_system_index`` names
-#: exactly these (Lance ``rust/lance-table/src/system_index.rs`` at v13.0.0).
+#: The indices that Lance keeps for itself (`is_system_index`, pylance 13.0.0).
 SYSTEM_INDICES: Final = frozenset({"__lance_frag_reuse", "__lance_mem_wal"})
 
 
 def drop_index(table: table_claims.DoorTable, so: StorageOptions, name: str, *, transaction_properties: dict[str, str]) -> DropTableIndexResponse:
-    """Drop the index ``name`` from main, committed with ``transaction_properties`` ([[LH-497]]), answering the commit's
-    transaction id as the spec's ``DropTableIndex`` does.
-
-    Lance's own ``drop_index`` on the handle opened at the door's location, captured and committed stamped
-    (:func:`captured`); the refusals are the ``dir`` backend's own (lance-namespace-impls 13.0.0, ``dir.rs``
-    ``drop_table_index``): an index the table does not hold answers TableIndexNotFound, a system index Unsupported.
+    """Drop an index from main.
 
     Raises:
-        TableIndexNotFoundError: The table holds no index named ``name``.
-        UnsupportedOperationError: ``name`` is a system index.
+        TableIndexNotFoundError: The table has no such index.
+        UnsupportedOperationError: The index is one of `SYSTEM_INDICES`.
+
+    What `commit_stamped` raises passes through.
     """
     held = {index.name for index in table.open_unchecked(so).describe_indices()}
     if name not in held:
@@ -535,74 +514,58 @@ def drop_index(table: table_claims.DoorTable, so: StorageOptions, name: str, *, 
 def coerce_insert_arrow(
     table: table_claims.DoorTable, so: StorageOptions, data: bytes, *, branch: str | None = None, max_bytes: int, mode: InsertMode = InsertMode.APPEND
 ) -> bytes:
-    """Align Arrow-IPC insert rows to the table's schema before the append.
+    """Reorder the columns of a request body to the branch's schema and cast them, and return the new body.
 
-    A client that INFERS types loosely — most importantly the browser's apache-arrow, which infers
-    ``float64`` for every JS number — otherwise hits the ``insert_into_table`` append with a ``float64``
-    batch against an ``int64`` column, which raises a bare **500** ("Internal Server Error"). That is both
-    a broken insert AND the wrong status for a client-side mismatch (browser-driven find 2026-07-21). Here we
-    select the table's columns BY NAME (a column the table lacks and a missing one are each refused 400, code 13,
-    naming them) and cast each to its real column type — so ``4.0 → 4`` just works — turning a genuinely incompatible payload (e.g. ``4.5`` →
-    ``int``, or a non-castable type) into a clean ``400``, never a 500. Blocking IO (opens the dataset for the
-    live schema); the caller runs it in a threadpool.
+    Clients guess types: a browser sends every number as `float64`. So `4.0` becomes `4` for an integer column, while
+    `4.5` is refused. A body that fits already is returned as it is.
 
-    An already-aligned payload passes through UNTOUCHED: re-serializing it cost two full
-    materialisations (the IPC re-encode + ``to_pybytes``) on every insert from a schema-exact client —
-    which is every non-browser client — for zero behavioural difference (#141).
+    Lance takes the schema of an overwrite from the rows, with its metadata (pylance 12.0.0). So for an overwrite the
+    table's own metadata is put on them, or its lineage and its primary key would be lost, and a body that sets
+    reserved keys itself is refused.
 
-    The body is read through :func:`read_arrow_body`, so one that is not a valid Arrow IPC stream is
-    refused 400 before the dataset opens, on main and on a branch alike. Rows that would be over
-    ``max_bytes`` as the table's types are refused before the cast runs (:mod:`catalog.services.cast_size`),
-    so a dictionary decoded once per row cannot allocate past the cap, and the append is never handed a body
-    larger than the one the caller was held to.
+    This opens the dataset, so call it from a thread.
 
-    AN OVERWRITE (``mode``, the request's) KEEPS THE TABLE'S PROVENANCE ([[LH-208]]). Lance takes an overwrite's schema from
-    its payload, metadata included, so a payload naming a reserved key would forge one and a payload
-    with none would erase every ``lineage.*`` stamp and the primary key's field metadata (measured on
-    pylance 12.0.0, on main and on a branch). A reserved key in the payload is refused, and the body handed on carries
-    the table's own schema and field metadata. An append is left alone: Lance discards an append
-    payload's schema metadata (measured on the same version).
+    Raises:
+        InvalidInputError: The body is not a valid stream, lacks a column or has an unknown one, has a value that does
+            not fit its column, sets a reserved key, or takes more than `max_bytes` with the table's types.
     """
     incoming = read_arrow_body(data, max_bytes=max_bytes)
-    overwrite = mode is InsertMode.OVERWRITE
-    if overwrite:
+    if mode is InsertMode.OVERWRITE:
         provenance_guard.refuse_reserved_keys((incoming.schema.metadata or {}).keys(), door="insert?mode=overwrite payload")
         formats.refuse_flag_locking_keys((incoming.schema.metadata or {}).keys(), door="insert?mode=overwrite payload")
-    # THE REF THE REQUEST NAMES, never main. This alignment judges the payload's columns against the target, so
-    # aligning a branch-targeted insert to main's schema would refuse any column the branch has and main does not, and
-    # cast the rest to main's types. A branch whose schema has evolved is the whole reason a branch exists, so this is
-    # the ordinary case rather than a corner. The door-level gate walks doors that build a branched request model, and
-    # this is a helper, so the branch is passed here by hand.
-    target = table.open(so, branch=branch).schema
-    if [(f.name, f.type, f.nullable) for f in incoming.schema] == [(f.name, f.type, f.nullable) for f in target]:
-        if not overwrite or incoming.schema.equals(target, check_metadata=True):
-            return data
-        body = encode_arrow_stream(pa.Table.from_arrays(incoming.columns, schema=target))
-        _refuse_over_the_cap(len(body), max_bytes)
-        return body
-    present = set(incoming.column_names)
-    missing = [f.name for f in target if f.name not in present]
-    if missing:
-        raise InvalidInputError(f"insert rows are missing column(s): {', '.join(missing)}")
-    # A column the table lacks has nowhere to go, and Lance's own append refuses it ("Append with different schema:
-    # fields did not match, unexpected=[...]", measured on pylance 13.0.0), so the door refuses it too, by name, rather
-    # than discard values a caller believes were stored.
-    unexpected = sorted(present - {f.name for f in target})
-    if unexpected:
-        raise InvalidInputError(f"insert rows carry column(s) the table does not have: {', '.join(unexpected)}")
-    selected = pa.table({f.name: incoming.column(f.name) for f in target})
-    _refuse_over_the_cap(sum(bytes_after_cast(selected.column(f.name), f.type) for f in target), max_bytes)
-    try:
-        aligned = selected.cast(target if overwrite else pa.schema([pa.field(f.name, f.type, f.nullable) for f in target]))
-    except (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError) as exc:
-        raise InvalidInputError(f"insert rows don't match the table schema: {exc}") from exc
+    aligned = _aligned(incoming, table.open(so, branch=branch).schema, mode=mode, max_bytes=max_bytes)
+    if aligned is incoming:
+        return data
     body = encode_arrow_stream(aligned)
     _refuse_over_the_cap(len(body), max_bytes)
     return body
 
 
+def _aligned(incoming: pa.Table, target: pa.Schema, *, mode: InsertMode, max_bytes: int) -> pa.Table:
+    """Do the work of `coerce_insert_arrow` on a table. The same object is returned if nothing has to change."""
+    overwrite = mode is InsertMode.OVERWRITE
+    if [(f.name, f.type, f.nullable) for f in incoming.schema] == [(f.name, f.type, f.nullable) for f in target]:
+        if not overwrite or incoming.schema.equals(target, check_metadata=True):
+            return incoming
+        return pa.Table.from_arrays(incoming.columns, schema=target)
+    present = set(incoming.column_names)
+    missing = [f.name for f in target if f.name not in present]
+    if missing:
+        raise InvalidInputError(f"insert rows are missing column(s): {', '.join(missing)}")
+    # Do not just drop them: the caller would believe that they were stored.
+    unexpected = sorted(present - {f.name for f in target})
+    if unexpected:
+        raise InvalidInputError(f"insert rows carry column(s) the table does not have: {', '.join(unexpected)}")
+    selected = pa.table({f.name: incoming.column(f.name) for f in target})
+    # Before the cast: a small dictionary column can grow far beyond the limit in it.
+    _refuse_over_the_cap(sum(bytes_after_cast(selected.column(f.name), f.type) for f in target), max_bytes)
+    try:
+        return selected.cast(target if overwrite else pa.schema([pa.field(f.name, f.type, f.nullable) for f in target]))
+    except (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError) as exc:
+        raise InvalidInputError(f"insert rows don't match the table schema: {exc}") from exc
+
+
 def _refuse_over_the_cap(size: int, max_bytes: int) -> None:
-    """Both arms of the insert door read the coerced body again, so it is held to the caller's cap here, once."""
     if size > max_bytes:
         raise InvalidInputError(
             f"the insert rows take {size:,} bytes as the table's column types, over the {max_bytes:,}-byte limit on a body;"

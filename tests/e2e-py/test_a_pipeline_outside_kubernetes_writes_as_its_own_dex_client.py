@@ -1,12 +1,7 @@
-"""A pipeline outside Kubernetes writes as its own Dex client, never as a person (ADR 0181, [[XC-174]]).
+"""A pipeline outside Kubernetes signs in as a Dex client of its own, and writes as that client.
 
-The pipeline signs in with Dex's client-credentials grant as the confidential client the Dex fixture declares
-(`machineClients`, `rask-pipeline`), asking for the lakehouse's audience, which the audience client issues only to a
-client it trusts. The catalog names that bearer `dex-client~<client id>`, a machine: granted `writer` on a scratch tenant's
-namespace, it creates a table, the commit Lance holds names it as the author, and since a machine never owns what
-it creates (LH-433) its own drop of that table is refused, leaving the table where its owner describes it and naming
-nothing the client did not send ([[LH-255]]), while the tenant's admin, who owns it through the namespace, drops it at
-teardown.
+The catalog calls it `dex-client~<client id>`. A machine never owns what it creates, so its own drop of its table is
+refused.
 """
 
 import os
@@ -61,7 +56,6 @@ def test_a_pipeline_signed_in_as_its_own_dex_client_writes_as_that_client_and_do
     rows = encode_arrow_stream(pa.table({"id": pa.array([1, 2], pa.int64())}))
 
     created = requests.post(f"{CATALOG}/v1/table/{table}/create", data=rows, headers={**headers, "content-type": ARROW_STREAM_MEDIA_TYPE}, timeout=60)
-    tenant.tables.append(table)
 
     assert created.status_code == 200, created.text[:500]
     stock = lance_namespace.connect("rest", {"uri": CATALOG, "headers.Authorization": f"Bearer {client_bearer}", "headers.Connection": CLOSE_EACH_REQUEST})

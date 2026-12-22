@@ -1,21 +1,8 @@
-"""Object-store compare-and-swap (conditional-write) validation — the load-bearing assumption behind
-Lance commit safety.
+"""The deployed object store lets exactly one of several racing conditional puts win.
 
-Every Lance commit publishes ``_versions/N.manifest`` with put-if-not-exists (``If-None-Match: *``); the
-format REQUIRES the store to guarantee exactly ONE writer wins that race (``lance_docs/lance/format/table/transaction.md:15-22`` §
-Storage Primitives). A store that silently IGNORES the header accepts both PUTs and silently loses a
-commit — a failure mode seen in the wild (GCS S3-interop), invisible to a single-writer smoke test. This
-suite is the contended-writer harness that actually catches it, run against the DEPLOYED store (RustFS).
-
-Three tiers, asserting DATA invariants (winner counts / row counts), not exception names — no S3 error
-name is contractual:
-  1. conditional-PUT pre-flight — a second ``If-None-Match: *`` PUT of a live key must be REJECTED (412);
-  2. 8-thread barrier-gated contended-key stress — exactly ONE winner per round (the silent-ignore detector);
-  3. 8-process Lance ``append`` stress — Append⊥Append never logically conflicts, so ALL writers must land
-     (800/800 rows) — proving Lance's real manifest-CAS commit path survives contention on this store.
-
-Run: ``make e2e-cas`` (port-forwards RustFS + sets LANCE_E2E_S3_*). Writes under ``__cas_stress/``:
-maintenance's discovery skips ``__`` prefixes, so this never collides with the lakehouse or gets GC'd.
+A Lance commit puts its manifest with `If-None-Match: *` and relies on one writer winning
+(`lance_docs/lance/format/table/transaction.md`, Storage Primitives). A store that ignores the header accepts both puts
+and loses a commit without an error. `make e2e-cas` sets `LANCE_E2E_S3_ENDPOINT` and the other `LANCE_E2E_S3_*` variables.
 """
 
 import multiprocessing
@@ -34,11 +21,12 @@ from cas_append_worker import append_rows
 from liveness import skip_unless_live
 from store_identity import store_options
 
-from lakehouse.storage.errors import PreconditionFailedError, store_call
+from lakehouse.storage.errors import PreconditionFailedError, WriteConflictError, store_call
 
 
 ENDPOINT = os.environ.get("LANCE_E2E_S3_ENDPOINT", "")
 BUCKET = os.environ.get("LANCE_E2E_S3_BUCKET", "lance-catalog")
+#: Maintenance's discovery skips prefixes that start with `__`, so it leaves these tables alone.
 PREFIX = "__cas_stress"
 
 pytestmark = [pytest.mark.e2e, pytest.mark.cas]
@@ -58,9 +46,8 @@ def _s3():
 
 
 def _storage_options() -> dict[str, str]:
-    # Same keys the app passes to lance (the catalog and maintenance config.storage_options), plus a very high AIMD
-    # ceiling so Lance's client-side rate limiter can't throttle (and thereby serialize) the concurrent
-    # writers — that would mask a store silently dropping the conditional-put header (lance_docs/lance/guide/performance.md § Cloud Store Throttling).
+    # With a high ceiling Lance's client-side rate limiter cannot serialize the concurrent writers, which would hide a
+    # store that ignores the conditional header.
     return {**store_options(ENDPOINT).in_clear(), "lance_aimd_max_rate": "100000"}
 
 
@@ -73,27 +60,13 @@ def s3():
     return client
 
 
-# ── Tiers 1 and 2 ─ a conditional PUT is write-once, and one key contended 8-way has one winner ─────── #
-
-
 def _create(s3, key: str, body: bytes) -> None:
     with store_call(f"create {key}"):
         s3.put_object(Bucket=BUCKET, Key=key, Body=body, IfNoneMatch="*")
 
 
-def test_a_put_if_absent_is_write_once(s3) -> None:
-    run = f"{PREFIX}/preflight-{uuid.uuid4().hex}"
-    try:
-        _create(s3, f"{run}/key", b"first")
-        with pytest.raises(PreconditionFailedError):
-            _create(s3, f"{run}/key", b"second")
-    finally:
-        _wipe_prefix(s3, run)
-
-
 def test_a_contended_put_if_absent_has_exactly_one_winner(s3) -> None:
-    """8 barrier-gated threads a round, 5 rounds: a store that silently drops the conditional header passes the
-    pre-flight above only by luck of timing, and fails HERE. The winner count is asserted, not exception names."""
+    """Eight threads put the same key at once, in five rounds. A store that ignores the conditional header lets all win."""
     run = f"{PREFIX}/contended-{uuid.uuid4().hex}"
     try:
         for round_ in range(5):
@@ -107,7 +80,7 @@ def test_a_contended_put_if_absent_has_exactly_one_winner(s3) -> None:
                 try:
                     _create(s3, key, str(worker).encode())
                     result = "won"
-                except PreconditionFailedError:
+                except PreconditionFailedError, WriteConflictError:
                     result = "lost"
                 with lock:
                     outcomes.append(result)
@@ -117,27 +90,26 @@ def test_a_contended_put_if_absent_has_exactly_one_winner(s3) -> None:
                 t.start()
             for t in threads:
                 t.join()
-            assert outcomes.count("won") == 1, f"expected exactly one winner, got {outcomes}"
+            assert sorted(outcomes) == ["lost"] * 7 + ["won"], f"expected one winner and seven refusals, got {outcomes}"
+            # A put after the race has settled is refused too.
+            with pytest.raises(PreconditionFailedError):
+                _create(s3, key, b"late")
     finally:
         _wipe_prefix(s3, run)
 
 
-# ── Tier 3 ─ concurrent Lance appends all land (real manifest-CAS commit path) ─────────────────── #
+def test_concurrent_lance_appends_all_land(s3, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Eight processes each append 100 rows to one dataset.
 
-
-def test_concurrent_lance_appends_all_land(s3) -> None:
-    """8 processes each append 100 rows to one dataset. Append⊥Append never LOGICALLY conflicts
-    (lance_docs/lance/format/table/transaction.md — conflict matrix), but every commit still contends on the manifest CAS; each loser
-    rebases and retries. On a CAS-honoring store all 8 land → 800 rows. On a store that drops the header,
-    two commits take the same version → an append is silently lost → < 800 rows (or a corrupt manifest)."""
-    run = f"{PREFIX}/appendtest-{uuid.uuid4().hex}"  # per-run isolation so overlapping runs never collide
+    Two appends never conflict, but they race for the next version's manifest, and Lance rebases and retries the loser.
+    On a store that ignores the conditional header two commits take the same version and one append is lost.
+    """
+    run = f"{PREFIX}/appendtest-{uuid.uuid4().hex}"
     uri = f"s3://{BUCKET}/{run}"
     so = _storage_options()
     workers, per = 8, 100
     try:
-        # Seed an EMPTY dataset (v1) so all 8 workers are pure appends — concurrent CREATEs would be Overwrite
-        # races (which DO conflict). data_storage_version=2.2 + stable row ids per the §0 cascade-write rule;
-        # the appends inherit both (create-time-only).
+        # Seeded empty so that every worker only appends: concurrent creates do conflict.
         lance.write_dataset(
             pa.table({"id": pa.array([], type=pa.int64())}),
             uri,
@@ -146,49 +118,29 @@ def test_concurrent_lance_appends_all_land(s3) -> None:
             data_storage_version="2.2",
             enable_stable_row_ids=True,
         )
-        # spawn (not fork): lance holds its own threads and is NOT fork-safe — a forked child can deadlock.
-        # A SPAWNED child re-imports this module to unpickle the work item, and it cannot on its own:
-        # the repo runs `--import-mode=importlib`, so this suite is imported as a top-level module from
-        # a directory on NO default sys.path (`tests/e2e-py` is not even a legal package name — the
-        # hyphen). The child died `ModuleNotFoundError: No module named 'tests'`, which reads as a
-        # missing dependency rather than a missing path.
-        #
-        # PYTHONPATH, not an `initializer=`: the initializer is a function IN THIS MODULE, so the child
-        # must already be able to import it to run it — the unpickle fails first, inside spawn's own
-        # bootstrap. PYTHONPATH is applied by the interpreter at startup, before any of that, and spawn
-        # inherits the parent's environment.
-        #
-        # Fork would sidestep all of it and must not be used: lance holds its own threads and a forked
-        # child can deadlock, which is why spawn was chosen here in the first place.
+        # The children are spawned, since Lance holds threads of its own and a forked child can deadlock. A spawned child
+        # imports `cas_append_worker` to unpickle its work, and this directory is on no default path. PYTHONPATH reaches
+        # it before that import; a pool `initializer` would run after it.
         here = pathlib.Path(__file__).resolve()
         inherited = os.environ.get("PYTHONPATH", "")
-        os.environ["PYTHONPATH"] = os.pathsep.join([str(here.parent), str(here.parents[2]), *([inherited] if inherited else [])])
+        monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(here.parent), str(here.parents[2]), *([inherited] if inherited else [])]))
         with ProcessPoolExecutor(
             max_workers=workers,
             mp_context=multiprocessing.get_context("spawn"),
-            # A SPAWNED child re-imports this module to unpickle `_append_rows`, and it cannot: the repo
-            # runs `--import-mode=importlib`, so the suite is imported as a top-level module from a
-            # directory that is on NO default sys.path (and `tests/e2e-py` is not even a legal package
-            # name — the hyphen). The child died with `ModuleNotFoundError: No module named 'tests'`
-            # while unpickling the call item, which reads as a missing dependency rather than a path.
-            # The initializer runs before the queue is drained, so restoring the two paths there is
-            # enough. Fork would sidestep it and must not be used: lance holds its own threads and a
-            # forked child can deadlock — the reason spawn was chosen in the first place.
         ) as pool:
             list(pool.map(append_rows, [(uri, so, i * per, per) for i in range(workers)]))
 
         ds = lance.dataset(uri, storage_options=so)
         assert ds.count_rows() == workers * per, "an append was silently lost — the store did not enforce CAS"
         assert set(ds.to_table().column("id").to_pylist()) == set(range(workers * per)), "row set is wrong — a commit clobbered another's data"
-        # Exactly one version per successful commit: v1 seed + 8 appends = 9. More would mean a phantom
-        # double-commit; fewer means a lost append — either way a CAS violation Lance's retry couldn't hide.
+        # The seed and one version per append: fewer is a lost append, more is an append committed twice.
         assert len(ds.versions()) == workers + 1, f"expected {workers + 1} versions, got {len(ds.versions())}"
     finally:
         _wipe_prefix(s3, run)
 
 
 def _wipe_prefix(s3, prefix: str) -> None:
-    """Delete every object under ``prefix`` (best-effort test cleanup)."""
+    """Delete every object under `prefix`."""
     token = None
     while True:
         kw = {"Bucket": BUCKET, "Prefix": prefix}

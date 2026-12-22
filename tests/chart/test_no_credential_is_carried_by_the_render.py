@@ -1,15 +1,7 @@
-"""No credential is minted by, carried in, or accepted into the chart's render ([[XC-004]]).
+"""The render mints no credential and takes none as a value, and a real deployment that would expose one is refused.
 
-A render is stored whole in the release (`helm get manifest`, `hooks`, `values`), every revision of it, so
-a credential that passes through one is a secret at rest outside the store. A credential could pass through
-three ways: a template minting it (`randAlphaNum`), a value carrying it (`age.password`,
-`objectStore.secretKey`, ...), and a template rendering it into a Secret or a Job.
-The credentials live in the store and reach pods through ESO, a prerequisite the chart checks for.
-The dev store's are generated in-cluster; `test_the_dev_openbao_is_seeded_by_its_own_pod.py` runs that half.
-
-The render tests of `templates/prod-credentials.yaml` live here, and that template also refuses a real deployment
-(`rask.isRealDeployment`) whatever would expose it once installed ([[XC-184]]): a published dev credential,
-authentication off, and a platform address a credential or the estate's data would cross over http.
+Helm stores every revision's render and values whole, so a credential passing through either would be kept in the clear,
+outside the secret store.
 """
 
 import re
@@ -22,8 +14,7 @@ from tests.chart.chart_render import DEFAULT_ARGS, OIDC_ARGS, PROD_ARGS, REPO, r
 from tests.chart.chart_yaml import FAST_LOADER
 
 
-#: The two cluster-less renders an operator makes: the chart's dev defaults and the local estate's overlay, each with
-#: the dev store's credentials generated, which is where a render-time mint would sit.
+#: Two renders in which the development store's credentials are generated, where a template would mint one if any did.
 _RENDERS = {
     "dev": DEFAULT_ARGS,
     "local": ("--set", "image.localImages=true", "-f", str(REPO / "deploy/values-local.yaml")),
@@ -32,7 +23,7 @@ _RENDERS = {
 
 @pytest.mark.parametrize("overlay", sorted(_RENDERS))
 def test_a_cluster_less_render_mints_no_credential(overlay: str) -> None:
-    """Two renders of one overlay are byte-identical, so nothing in them was generated at render time."""
+    """A credential a template generated would differ between two renders of one overlay."""
     first = render_chart_text(REPO / "chart", *_RENDERS[overlay])
     second = render_chart_text(REPO / "chart", *_RENDERS[overlay])
 
@@ -52,8 +43,7 @@ _UNDECLARED_KEY = re.compile(r"- (?:at '/)?(?P<at>\w+)'?: [Aa]dditional propert(
 
 
 def test_a_credential_passed_as_a_value_is_refused_naming_it() -> None:
-    """A credential passed as a value is refused, by name, on any render: no credential is a key `values.yaml` declares, and
-    the schema refuses a key it does not declare at every level, before anything is stored in the release."""
+    """The values schema refuses every key `values.yaml` does not declare, and it declares none for a credential."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_text(*DEFAULT_ARGS, "--set-string", "postgres.password=a-password", "--set-string", "objectStore.secretKey=a-root-secret")
 
@@ -64,11 +54,12 @@ def test_a_credential_passed_as_a_value_is_refused_naming_it() -> None:
 @pytest.mark.parametrize(
     ("setting", "reason"),
     [
-        pytest.param(("--set", "dex.enabled=true"), "dex.enabled=true — the bundled dev IdP", id="the-bundled-dev-idp"),
-        pytest.param(("--set", "auth.enabled=false"), "auth.enabled=false — every governed door answers anyone", id="authentication-off"),
+        pytest.param(("--set", "dex.enabled=true"), "dex.enabled=true: the development Dex", id="the-bundled-dev-idp"),
+        pytest.param(("--set", "auth.enabled=false"), "auth.enabled=false: every governed door answers anyone", id="authentication-off"),
+        pytest.param(("--set-string", "auth.bootstrapAdmin="), "auth.bootstrapAdmin is empty", id="no-estate-administrator"),
         pytest.param(
             ("--set-string", "image.tags.web-console=dev"),
-            "ghcr.io/example/rask/web-console:dev — a first-party image at the development tag",
+            "ghcr.io/example/rask/web-console:dev: a first-party image at the development tag",
             id="an-image-at-the-development-tag",
         ),
         pytest.param(
@@ -96,7 +87,7 @@ def test_a_credential_passed_as_a_value_is_refused_naming_it() -> None:
         ),
         pytest.param(
             ("--set-string", "nats.url=nats://bus.example.com:4222"),
-            "nats.url names nats://bus.example.com:4222, which is not tls:// — every service and the stream Job present their ServiceAccount token",
+            "nats.url names nats://bus.example.com:4222, which is not tls://",
             id="the-platforms-bus-in-the-clear",
         ),
         pytest.param(
@@ -107,12 +98,9 @@ def test_a_credential_passed_as_a_value_is_refused_naming_it() -> None:
     ],
 )
 def test_a_real_deployment_refuses_what_would_expose_it(setting: tuple[str, ...], reason: str) -> None:
-    """The production overlay with one setting that would expose the estate once installed is refused, naming it.
-
-    The bundled Dex's static users and client secret are published in this repository, so it is a development render's
-    alone. Each pod presents its ServiceAccount token to the bus in CONNECT, so a bus server named in the clear would hand
-    it to whoever reads the path. Authentication off makes the chart write the acknowledgement the services refuse to boot without, so on a real
-    deployment nobody would have said so.
+    """The development Dex's users and client secret are published in this repository, and each pod sends its
+    ServiceAccount token to the store and the bus, which a plaintext address would show to whoever reads the path. With no
+    administrator declared, every estate-wide door stays closed to everyone.
     """
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_text(*PROD_ARGS, *setting)
@@ -129,8 +117,7 @@ def test_a_real_deployment_refuses_what_would_expose_it(setting: tuple[str, ...]
     ids=["external-secrets", "nats"],
 )
 def test_a_render_for_a_cluster_without_a_prerequisite_fails_naming_it(api: str, message: str) -> None:
-    """ESO and the NATS bus are prerequisites rask never installs (ADR 0153): a render for a cluster that does not serve
-    the one, or that names no other, stops and says which."""
+    """The chart installs neither the External Secrets Operator nor the bus."""
     pairs = zip(OIDC_ARGS[::2], OIDC_ARGS[1::2], strict=True)
     without = tuple(arg for flag, value in pairs if api not in value for arg in (flag, value))
     argv = ["helm", "template", "rask", str(REPO / "chart"), *without, *DEFAULT_ARGS]

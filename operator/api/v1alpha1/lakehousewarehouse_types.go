@@ -15,7 +15,7 @@ const (
 	DeleteModeSoft DeleteMode = "soft"
 )
 
-// DeleteProfile is what a drop under the warehouse does.
+// DeleteProfile is what dropping a table under the warehouse does.
 // +kubebuilder:validation:XValidation:rule="self.mode == 'soft' ? has(self.graceDays) : !has(self.graceDays)",message="a soft profile names its graceDays, and a hard one names none"
 type DeleteProfile struct {
 	// Mode is hard, which destroys a dropped table at once, or soft, which keeps it recoverable for GraceDays.
@@ -28,36 +28,34 @@ type DeleteProfile struct {
 	GraceDays *int32 `json:"graceDays,omitempty"`
 }
 
-// ProjectReference names the LakehouseProject resource, in the referrer's own Kubernetes namespace, that declares the
-// project an object belongs to. It has no namespace field: a team attaches objects only to a project declared in its
-// own namespace.
+// ProjectReference names a LakehouseProject in the referring resource's own namespace.
 type ProjectReference struct {
 	// Name is the LakehouseProject resource's name.
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
 }
 
-// LakehouseWarehouseSpec is what git declares of a warehouse.
+// LakehouseWarehouseSpec is the desired state of a warehouse.
 type LakehouseWarehouseSpec struct {
-	// ProjectRef names the LakehouseProject, in this resource's namespace, whose project holds the warehouse. While
-	// that resource is missing or not Ready the warehouse waits, and it is not deleted while this resource names it. It
-	// is fixed once the resource exists, so an edit cannot move the declaration to another project.
+	// ProjectRef names the LakehouseProject, in this resource's namespace, whose project holds the warehouse. The
+	// warehouse waits while that resource is missing or not Ready, and that resource's deletion waits for this one's.
+	// Fixed once the resource exists.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="projectRef is fixed after creation"
 	ProjectRef ProjectReference `json:"projectRef"`
 
-	// ID is the warehouse's id in the catalog, the first segment of every name beneath it. It is fixed once the resource
-	// exists. Its form is the catalog's to judge, and a refusal is shown on the resource with the catalog's reason.
+	// ID is the warehouse's id in the catalog, the first segment of every name beneath it, fixed once the resource
+	// exists. Where the catalog refuses the id, the Ready condition carries its reason.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="id is fixed after creation"
 	ID string `json:"id"`
 
-	// Bucket is the object-store bucket that holds the warehouse's tables. A bucket backs one warehouse; one another
-	// warehouse holds is refused by the catalog. It is fixed once the resource exists, since a warehouse keeps its bucket.
+	// Bucket is the object-store bucket that holds the warehouse's tables, fixed once the resource exists. The catalog
+	// refuses a bucket another warehouse holds.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="bucket is fixed after creation"
 	Bucket string `json:"bucket"`
 
-	// Active is whether the warehouse serves: a deactivated warehouse refuses every operation beneath it.
+	// Active is whether the warehouse serves. Under a deactivated one the catalog refuses every operation but a revoke.
 	// +optional
 	// +kubebuilder:default=true
 	Active bool `json:"active"`
@@ -66,25 +64,25 @@ type LakehouseWarehouseSpec struct {
 	// +optional
 	Protected bool `json:"protected,omitempty"`
 
-	// DeleteProfile is what a drop under the warehouse does. Absent, a drop takes the estate's own grace period.
+	// DeleteProfile is what dropping a table under the warehouse does. Absent, the catalog's default profile applies.
 	// +optional
 	DeleteProfile *DeleteProfile `json:"deleteProfile,omitempty"`
 
-	// Adopt takes a warehouse that already stands in the catalog, in this resource's project, and git does not
-	// declare. Without it such a warehouse is a conflict, and nothing about it changes; a warehouse of another project
-	// is refused whatever Adopt says.
+	// Adopt takes over a warehouse that already exists in this resource's project. Without it such a warehouse is a
+	// conflict, and nothing about it changes. A warehouse of another project is always refused.
 	// +optional
 	Adopt bool `json:"adopt,omitempty"`
 
-	// DeletionPolicy is what deleting the resource does to the warehouse: Retain keeps it, its tables and its bucket and
-	// releases it to its doors; Delete asks the catalog to delete it, which a protected or non-empty warehouse refuses,
-	// and never empties its bucket.
+	// DeletionPolicy is what deleting the resource does to the warehouse: Retain keeps it, its tables and its bucket,
+	// editable through the catalog's API; Delete asks the catalog to delete it, which it refuses for a protected or
+	// non-empty warehouse, and keeps the bucket.
 	// +optional
 	// +kubebuilder:default=Retain
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
 }
 
-// LakehouseWarehouse declares a warehouse of a declared project in the lakehouse's catalog, marked as managed by git.
+// LakehouseWarehouse declares a warehouse of a project in the lakehouse's catalog. While the resource exists, the
+// catalog refuses a change to what it declares from anyone but the operator.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

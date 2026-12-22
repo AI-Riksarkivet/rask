@@ -1,9 +1,5 @@
-# The tenants the live suites read back as git declares them (ADR 0235;
-# tests/e2e-py/test_the_estate_is_what_git_declares.py): two projects, a warehouse in each, a role of one project with
-# its member, and two grants on that project's warehouse, one to a principal that is not a person and one to the role,
-# which the rask operator reconciles through the catalog's doors. The first grant's principal is the suites' own
-# ServiceAccount (deploy/values-e2e-suites.yaml), in the namespace and under the release name every such release uses
-# (`default`, `rask`). Applied after deploy/tenants/local.yaml, whose admin these projects name too.
+# The tenants tests/e2e-py/test_the_estate_is_what_git_declares.py reads back. Apply it after deploy/tenants/local.yaml. The
+# first grant's principal holds the namespace `default` and the release name `rask`.
 apiVersion: rask.dev/v1alpha1
 kind: LakehouseProject
 metadata:

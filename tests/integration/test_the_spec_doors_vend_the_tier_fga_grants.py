@@ -1,23 +1,7 @@
-"""[[LH-229]] DescribeTable and DeclareTable vend the highest tier FGA grants the caller (ADR 0156 C3, ADR 0157).
+"""Describing or declaring a table answers a store credential for as much as the caller may do: write, read or nothing.
 
-A stock client opening a table through the namespace takes the ``storage_options`` the spec door returns, and a
-client that gets none signs with whatever credential its environment holds. So the spec doors vend unless the
-caller asks them not to: the spec lets the server decide when ``vend_credentials`` is unset
-(``lance_docs/ns_catalog/spec.yaml`` § DescribeTableRequest). The tier is the highest rung FGA grants on the
-table: ``can_write_data`` opens the write tier, judged by the write judge like every write, and so do ``can_read_data``
-and ``can_maintain`` together, a compaction job's rungs, whose commits ``version/create`` judges as a maintainer's;
-``can_read_data`` alone the read tier; none, no credential. Maintain is never vended here (LH-473). Through a read-only
-window (`LANCE_MAINTENANCE_READ_ONLY`) the doors vend at most the read tier: a write-tier credential would write storage
-straight past a catalog that refuses every write.
-
-Every credential either door mints writes the ``vend_credentials`` issuance record (#532), the record the
-management vend door already writes.
-
-Which tier a rung opens is judged against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA
-deciding on a store of the test's own: on a table ``can_get_metadata`` and ``can_read_data`` are the one ``reader`` rung,
-so a caller who may see a table may read it, and a maintainer who is no reader is refused the door. The vendor records
-the tier it was asked for. A vend that fails is driven with FGA's answers faked by relation, since what it pins is the
-store's STS failing, not who may act.
+A stock client opens the table with it, and would use whatever is in its environment if it got none. While the catalog
+is read-only no write credential is given, because the store would accept writes the catalog refuses.
 """
 
 import logging
@@ -47,12 +31,7 @@ from tests.unit.named_resolver import NamedResolver, uuid_of
 
 @pytest.fixture
 def vendor(client: TestClient, fake_ns: MagicMock, claim_described: Callable[[str], str]) -> Iterator[MagicMock]:
-    """Alice signed in with FGA on, and a vendor that records each tier it is asked for.
-
-    Every name holds an object (``NamedResolver``): the claim is which tier a grant opens, not how a name resolves. The
-    table resolves to the location ``fake_ns`` describes, whose row records its uuid, which its credential is scoped by
-    (ADR 0173 §6).
-    """
+    """Alice signs in, any name resolves to the table `fake_ns` describes, and the vendor records what it is asked for."""
     app_of(client).dependency_overrides[request_settings] = lambda: governed_settings()
     claim_described("lance_catalog$db$t")
     held = table_claims.resolve(fake_ns, app_of(client).state.database, ["lance_catalog", "db", "t"])
@@ -67,7 +46,7 @@ def vendor(client: TestClient, fake_ns: MagicMock, claim_described: Callable[[st
     fga_client = MagicMock()
     fga_client.close = AsyncMock()
     app_of(client).state.fga = fga_client
-    # The namespace the backend describes is the one the resolver names: a declare reads its parent again once its row stands.
+    # A declare reads the table's namespace again after writing its row, so both must name the same one.
     fake_ns.describe_namespace.return_value = DescribeNamespaceResponse(
         properties={"rask.requires_run": "true", UUID_PROPERTY: uuid_of("namespace", ["lance_catalog", "db"])}
     )
@@ -78,7 +57,7 @@ def vendor(client: TestClient, fake_ns: MagicMock, claim_described: Callable[[st
 
 
 def _grants(monkeypatch: pytest.MonkeyPatch, relations: set[str]) -> None:
-    """FGA answers yes exactly to ``relations`` (plus the create rung a declare asks on the parent)."""
+    """OpenFGA allows `relations`, and creating a table in the namespace, and nothing else."""
 
     async def check(_client: object, *, relation: str, **_kw: object) -> bool:
         return relation in relations or relation == "can_create_table"
@@ -96,7 +75,7 @@ _HEADERS = {"Authorization": "Bearer t"}
 
 
 def _recording_vendor() -> MagicMock:
-    """A vendor that records each tier it is asked for and mints a credential naming it."""
+    """A vendor whose credentials name the tier they were asked for."""
     recorder = MagicMock()
     recorder.vend.side_effect = lambda **kw: VendedSession(
         key_pair=S3KeyPair(access_key_id=f"AK-{kw['tier']}", secret_access_key=SecretStr("SK")), endpoint=None, region="us-east-1", expires_at_millis=1
@@ -106,7 +85,7 @@ def _recording_vendor() -> MagicMock:
 
 @pytest.fixture
 def estate(governed_catalog: GovernedCatalog) -> Iterator[tuple[GovernedCatalog, MagicMock]]:
-    """bob's ``lance_catalog$db`` holding ``t``, made through the doors, and the catalog's vendor recording each tier."""
+    """The catalog with Bob's table `lance_catalog$db$t`, and the vendor, which records what it is asked for."""
     assert governed_catalog.create_in_the_estate("bob", "db").status_code == 200
     governed_catalog.create_table("bob", "lance_catalog$db$t")
     recorder = _recording_vendor()
@@ -143,7 +122,7 @@ def test_a_spec_door_vends_the_highest_tier_fga_grants(  # noqa: PLR0913 - param
     if read_only:
         monkeypatch.setenv("LANCE_MAINTENANCE_READ_ONLY", "true")
         get_settings.cache_clear()
-    # A declare is judged on the namespace it declares in, a describe on the table.
+    # For a declare the rights on the namespace count, and for a describe those on the table.
     name, kind = ("lance_catalog$db$fresh", "namespace") if door == "declare" else ("lance_catalog$db$t", "table")
     obj = f"{kind}:{catalog.uuid(kind, 'lance_catalog$db' if kind == 'namespace' else name, 'bob')}"
     if rungs:
@@ -182,7 +161,7 @@ def test_a_spec_door_vends_the_highest_tier_fga_grants(  # noqa: PLR0913 - param
 def test_a_vend_that_fails_fails_only_a_caller_that_asked(
     client: TestClient, fake_ns: MagicMock, vendor: MagicMock, monkeypatch: pytest.MonkeyPatch, door: str, body: dict[str, bool], status: int
 ) -> None:
-    """A metadata read does not depend on the store's STS; a declare whose credential fails leaves no table behind."""
+    """A caller who only wants the metadata still gets it. A declare that fails this way leaves no table behind."""
     _grants(monkeypatch, _WRITER)
     fake_ns.declare_table.return_value = DeclareTableResponse(location=fake_ns.describe_table.return_value.location)
     vendor.vend.side_effect = EndpointConnectionError(endpoint_url="http://sts.unreachable")

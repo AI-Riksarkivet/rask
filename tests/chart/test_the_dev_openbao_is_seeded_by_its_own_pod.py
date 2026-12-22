@@ -1,60 +1,8 @@
-"""The dev OpenBao serves only a store its own pod seeded, and a signing key outlives the server holding it.
+"""The development OpenBao's pod seeds its own server, and carries over the signing keys and the bus's trust root.
 
-[[XC-076]]. `server -dev` keeps its store in memory,
-so every new OpenBao server starts empty. A seed that reaches the store through the Service writes to
-whichever pod the Service routes to: during a rollout that is the outgoing pod, whose store is deleted with
-it, and the replacement serves nothing while every service logging in beside it is refused
-(the outage XC-005 records, 13 pods for 19 h).
-
-So the seed runs beside the server it seeds, writes only to 127.0.0.1 and writes the key the server's
-readiness reads last.
-
-[[LH-064]] puts an Ed25519 pair per signing identity through the same seed: `signing-public-<id>` (the public
-list) and `signing-key-<id>` (the seed). A `mint` init container generates the candidates on a memory volume;
-the seed chooses one pair per identity from the kept copy, else the store behind the Service (a key without
-its list refuses the seed, a list without its key is a rotation that prepends and keeps one previous), else
-the candidate; keeps it before the first write; and writes the public list first. A failed mint costs that
-identity its key and never the readiness key. No seed reaches an argument list or an output stream.
-
-[[XC-078]] puts the bus's trust root through it too (values.yaml `nats.auth`): an operator, its SYS account, the APP
-account every user belongs to and the AUTH account of the signer, which the server is configured with. The `mint` init
-container copies nsc and nk out of nats-box for the seed; the seed carries the root (`nats-root`, the operator's and the
-accounts' keys, every signing key's among them) and the route credential (`nats-route`) from the store behind the Service,
-else mints a root. Under it the seed gives each session user one scoped signing key in APP (role: the user, scope: its
-row) and issues no credential for it, and gives the signer its user, a bearer sentinel denied every subject (the server's
-`default_sentinel`), one signing key and the callout naming them (`nats-callout`, with each session user's scoped seed as
-`key-<user>`). It issues each static user of the table: a user keeps its key pair from this pod's store or the one behind
-the Service, and its JWT while the table grants it what the JWT does, so a reseed leaves no second credential that admits
-it; a grant the table changes is issued under the same key, and every credential the key was issued up to the stored JWT's
-issue time is revoked ([[XC-195]]), without touching the trust root. It writes `nats-user-<static user>`, `nats-server`,
-`nats-callout` and those two before the readiness key; a root it cannot read or use stops the seed, because a store that is
-Ready without its users hands the bus an empty config. The bundle is kept like the signing pairs.
-
-[[XC-195]] takes back what rask stops declaring. A bus user's JWT carries no expiry and its account stays trusted, so a
-`nats-user-<user>` the seed does not issue (a session user's among them), in this pod's store or the outgoing pod's, is
-revoked by its key in the APP account the server preloads, and its secret is deleted from this pod's store; a store role or policy the release no longer
-renders is deleted. A store holding nothing undeclared revokes and deletes nothing.
-
-[[XC-004]] makes every other credential of the store a generated one: ESO's Password generator fills one Secret per
-credential once (`<release>-dev-credential-<key>`, [[XC-164]]), the pod mounts them as one directory, and the seed writes
-each field from its file, so no credential is in the render, an argument list or an output stream. No workload's object-store
-identity is a secret at all: each signs with sessions its own ServiceAccount token is exchanged for ([[XC-084]]). A store
-missing a generated credential is never Ready. A rotated key of the mounted Secret reaches the
-store through the seed's loop, keeping the signing pairs and the bus root, because replacing the pod to re-seed
-would re-mint them.
-
-[[LH-614]] puts the catalog's database credentials through the store's database engine: the seed enables it, writes its
-connection to the catalog's database as the issuer role from the generated issuer password, writes each engine role rask
-renders and deletes one it no longer renders, so no database role but the issuer has a password anywhere.
-
-[[XC-131]] makes the dev store a fixture (deploy/fixtures/openbao) and keeps what to seed rask's: the chart renders the
-two scripts into `<release>-openbao-seed`, and the fixture's pod runs them, the mint as its init container and the seed
-beside the server. So the pod read here is the fixture's, running the scripts rask renders. A seed whose script rask
-changes mints a pair for any new identity and runs again, keeping each bus user's credential, since no rollout replaces the pod.
-
-The scripts run here against stand-ins for the bao, nk and nsc CLIs: the bao stand-in keeps two stores, the pod's
-own server and the one the Service routes to, the nk stand-in hands out generated pairs, and the nsc stand-in issues JWTs
-that carry the permissions it was given.
+The store lives in memory, so a new server starts empty. A seed sent through the Service would reach the outgoing pod during
+a rollout and be lost with it. The chart renders the two scripts and the openbao fixture's pod runs them. Here they run
+against stand-ins for the CLIs, with two stores: the pod's own and the one behind the Service.
 """
 
 import base64
@@ -79,9 +27,9 @@ from tests.chart.openbao_standins import BAO, NK, NSC, install
 _OWN = "http://127.0.0.1:8200"
 _SENTINEL = "secret/openbao-seeded"
 
-#: The first sleep ends the run, unless the scenario restarts the server in place or rotates a mounted credential
-#: (as kubelet refreshes a mounted Secret): then the first sleep does that, and the second ends the run. On a restart
-#: empties the pod's own store (kept aside as before-restart, what the first seed wrote) and cuts the Service off, and the second ends the run.
+#: The first sleep ends the seed's loop, unless the scenario stages something: then the first sleep empties the pod's store
+#: and cuts the Service off (`restart`), replaces a mounted credential (`rotate`) or changes the script (`change`), and the
+#: second ends the loop.
 _SLEEP = """\
 #!/bin/sh
 n=$(cat "$STORES/sleeps" 2>/dev/null || echo 0)
@@ -94,9 +42,7 @@ exit 1
 
 _WRITES = ("kv put ", "kv metadata delete ", "auth ", "write ", "delete ", "policy ")
 
-#: What ESO's Password generators write, one Secret each (templates/external-secrets.yaml, `lance.devCredentials`), and the
-#: store secret each lands in: the store's root at a path of its own, which no service's store policy names (ADR 0168).
-#: The issuer's password is also the store's database engine's connection, which no store secret a pod reads carries.
+#: Each credential the External Secrets Operator generates, with the store secret and field the seed writes it to.
 _GENERATED: Final = frozendict(
     {
         "object-store-secret-key": ("secret/object-store-root", "object-store-secret-key"),
@@ -105,28 +51,24 @@ _GENERATED: Final = frozendict(
     }
 )
 
-#: What the stand-in store answers an init with, and the administrator token id the fixture generates: none may reach an
-#: argument list or an output stream.
+#: What the stand-in store answers an init with, and the administrator token the fixture generates.
 _UNSEAL_KEY = "c3RhbmQtaW4gdW5zZWFsIGtleSB0aGF0IG11c3Qgc3RheQ=="
 _INIT_TOKEN = "s.standininittokenthatmustberevoked"
 _ADMIN_TOKEN = "Adm1nTokenTheFixtureGeneratesInCluster40"
 
 
 def _seed(docs: tuple[dict, ...]) -> tuple[str, dict]:
-    """The workload and container that seed the store, wherever the chart puts them: the one that writes its readiness key."""
+    """The workload and container that seed the store: the ones that write its readiness key."""
     [found] = [(workload, c) for workload, _, c in chart_render.containers(docs) if f"bao kv put {_SENTINEL} " in " ".join(c.get("command") or [])]
     return found
 
 
 def _as_mounted(pod_spec: dict, container: dict, volume: str, source: Path, into: Path, *, carried: dict[str, list[str]] | None = None) -> Path:
-    """Deliver the keys in ``source`` as the pod's secret ``volume`` gives them to ``container``'s uid; absent when it cannot read them.
+    """Deliver the keys in `source` as the pod's secret `volume` gives them to `container`'s uid; absent when it cannot read them.
 
-    A projected volume delivers the keys each of its Secrets carries (``carried``: Secret -> keys), so a key no source Secret
-    holds is absent. kubelet writes a secret file owned by root, grouped to the pod's fsGroup when one is set, and ORs
-    group-read into a read-only volume's mode under an fsGroup. Measured 2026-10-10 on k3s with a uid-65532 container:
-    defaultMode 0400 and no fsGroup gave `-r-------- 0:0` and `Permission denied`; the same with fsGroup 65532 gave
-    `-r--r----- 0:65532` and the read succeeded. Leaving the file out, rather than chmodding a copy, keeps the refusal under a
-    root test runner.
+    A projected volume delivers the keys each of its Secrets carries (`carried`: Secret -> keys). kubelet writes a secret
+    file as root's, and where the pod sets an fsGroup it gives that group the file and read access. An unreadable file is
+    left out, because a test run as root could read it at any mode.
     """
     into.mkdir()
     found = [v for v in pod_spec["volumes"] if v["name"] == volume]
@@ -152,7 +94,7 @@ def _as_mounted(pod_spec: dict, container: dict, volume: str, source: Path, into
 
 
 def _mounted_config_map(docs: tuple[dict, ...], pod_spec: dict, container: dict, path: str) -> dict[str, str]:
-    """The keys of the ConfigMap ``container`` mounts at ``path``, as the render holds them."""
+    """The keys of the ConfigMap `container` mounts at `path`, as the render holds them."""
     [volume] = [m["name"] for m in container["volumeMounts"] if Path(m["mountPath"]) == Path(path)]
     [name] = [v["configMap"]["name"] for v in pod_spec["volumes"] if v["name"] == volume]
     found = [d["data"] for d in docs if d.get("kind") == "ConfigMap" and d["metadata"]["name"] == name]
@@ -166,10 +108,7 @@ def _store(stores: Path, name: str, key: str) -> dict[str, str]:
 
 
 def _signing_identities(docs: tuple[dict, ...]) -> list[str]:
-    """The key names of the identities the Deployments sign as (`signing_key_name`), from the env the chart renders on them.
-
-    The seed stores each pair under its identity's key name, which is the name a signer reads it by.
-    """
+    """The names the signers read their key pairs by, from the env the chart renders on them."""
     found = {
         signing_key_name(env["RASK_SIGNING_IDENTITY"])
         for _, _, container in chart_render.containers(docs)
@@ -181,8 +120,11 @@ def _signing_identities(docs: tuple[dict, ...]) -> list[str]:
 def _arrange(case: str, ids: list[str], pool: list[Any], stores: Path, home: Path) -> tuple[dict[str, tuple[str, str] | None], dict[str, str]]:
     """Lay out one signing scenario: what the Service holds, what the kept copy holds, and which `nk` calls fail.
 
-    Returns the pair the store must end up holding for each identity (None: nothing may be written for it) and the stand-in `nk`'s settings.
-    `pool` is four generated pairs per identity: [0] the mint candidate, [1] another source's pair, [2] and [3] older public keys.
+    `pool` is four generated pairs per identity: the mint candidate, another source's pair, and two older public keys.
+
+    Returns:
+        The pair the store must end up holding for each identity (None: nothing may be written for it), and the settings of
+        the stand-in `nk`.
     """
     n = len(ids)
 
@@ -209,7 +151,7 @@ def _arrange(case: str, ids: list[str], pool: list[Any], stores: Path, home: Pat
             (served / f"signing-public-{identity}").write_text(f"keys={keys}\n")
 
     def keep(identity: str, half: str, content: str) -> None:
-        """A kept copy as an earlier run of the seed leaves it: written under umask 077."""
+        """A kept copy as an earlier run of the seed leaves it."""
         path = home / "seed" / f"{half}-{identity}"
         path.write_text(content)
         path.chmod(0o600)
@@ -257,10 +199,11 @@ _REGRANTED_AT: Final = 1000
 
 
 def _arrange_nats(case: str, stores: Path, tmp_path: Path, env: dict[str, str], regranted: tuple[str, Any] | None) -> dict[str, str]:
-    """Lay out what the store behind the Service holds of the bus credentials; returns the root and route the seed must carry.
+    """Lay out the bus credentials the store behind the Service holds: a trust root, a route credential, and `regranted`'s
+    user under a grant the table no longer gives it.
 
-    Empty for a case that carries nothing. The served root is a trust root the stand-in minted earlier, as a surge finds it,
-    beside `regranted`'s user as that root issued it at `_REGRANTED_AT`, under a grant the table no longer gives it.
+    Returns:
+        The root and route the seed must carry over, empty for a case that carries nothing.
     """
     served = stores / "served" / "secret"
     if case == "nats-root-malformed":
@@ -294,19 +237,19 @@ _CLIENT_DECLARED = (("roles", "role", "client.acme.app"), ("policies", "policy",
 
 
 def _arrange_undeclared(case: str, stores: Path, event_signer: Any) -> dict[str, Any]:
-    """What an earlier render's seed left that this render no longer declares; returns each bus user's pair by name.
+    """Lay out what an earlier render's seed left that this render no longer declares: a bus user in this pod's store, one in
+    the outgoing pod's, and a role and policy.
 
-    A bus user in this pod's store (an in-place seed of a changed render finds it there; `catalog`, a session user an earlier
-    render issued a credential) and one in the outgoing pod's behind the Service (a surge finds it there), each as the seed
-    writes it, and a reader's role and policy in this pod's store, beside a role and policy a client declares in the store's
-    fixture (XC-230), which the seed's prune keeps.
-    Empty for every other case.
+    A role and policy a client declares lie beside them, which the seed must keep.
+
+    Returns:
+        Each such bus user's pair by name, empty for every other case.
     """
     if case != "undeclared":
         return {}
     left = {"catalog": (stores / "local", event_signer("catalog")), "departed": (stores / "served", event_signer("departed"))}
     for user, (store, pair) in left.items():
-        # Compact, as nsc's JWTs are (Go's json.Marshal) and as the stand-in issues them.
+        # Compact, as nsc writes its JWTs.
         claim = json.dumps({"iss": "A-an-earlier-account", "sub": pair.public, "pub": f"dlq.{user}", "subscribe": "_INBOX.>"}, separators=(",", ":"))
         (store / "secret").mkdir(parents=True, exist_ok=True)
         (store / "secret" / f"nats-user-{user}").write_text(f"jwt=eyJ.{base64.b64encode(claim.encode()).decode().rstrip('=')}\nseed={pair.seed}\n")
@@ -319,8 +262,11 @@ def _arrange_undeclared(case: str, stores: Path, event_signer: Any) -> dict[str,
 
 
 def _arrange_unreadable(case: str, stores: Path, users: dict[str, Any], event_signer: Any) -> tuple[str, Any] | None:
-    """A declared user whose secret in this pod's store holds its JWT, issued at `_REGRANTED_AT`, beside a seed that is no
-    seed; returns the user and the pair its JWT names. None for every other case."""
+    """Give a declared user a secret whose JWT is good and whose seed is not one.
+
+    Returns:
+        The user and the pair its JWT names, or None for every other case.
+    """
     if case != "unreadable-seed":
         return None
     user, pair = min(users), event_signer("unreadable")
@@ -333,10 +279,11 @@ def _arrange_unreadable(case: str, stores: Path, users: dict[str, Any], event_si
 
 
 def _signer_problems(docs: tuple[dict, ...], signer: dict[str, str], root: dict[str, str], accounts: dict[str, str], app: str, auth: str, users: dict) -> None:
-    """Each session user of the signer's table has one scoped signing key in APP, its role the user and its scope the
-    user's row, whose seed the signer holds as `key-<user>`, and no credential of its own; AUTH names the signer's user
-    and APP in its callout and signs with a key whose seed the signer holds; and the server's default sentinel is AUTH's
-    bearer user denied every subject."""
+    """Assert that the signer holds what it needs to open each service's session on the bus, and no more.
+
+    Each session user has a signing key in the APP account scoped to its row of the table, and no credential of its own. The
+    AUTH account sends logins to the signer, and the server's default sentinel is a user of AUTH denied every subject.
+    """
     sessions = chart_render.bus_sessions(docs)["users"]
     scopes = {scope["role"]: scope for scope in _claim(accounts[app])["nats"]["signing_keys"]}
     assert set(scopes) == set(sessions), f"APP holds scoped keys for {sorted(scopes)}, and the signer's table names {sorted(sessions)}"
@@ -430,14 +377,14 @@ def test_the_dev_store_is_seeded_by_its_own_pod_and_keeps_its_signing_keys(  # n
         (stores / "rotate").write_text("a-rotated-value-the-loop-must-store")
     elif local == "change":
         (stores / "change").touch()
-        # One store pod, and no rollout: the Service routes to this pod's own server.
+        # With no rollout, the Service routes to this pod's own server.
         (stores / "served" / "secret").rmdir()
         (stores / "served").rmdir()
         (stores / "local" / "secret").mkdir(parents=True)
         (stores / "served").symlink_to(stores / "local")
         (stores / "served.tokens").symlink_to(stores / "local.tokens")
     if not (stores / "served.tokens").is_symlink():
-        # The outgoing pod a surge carries from was initialized by its own seed, with the same administrator token.
+        # The outgoing pod's own seed gave its store the same administrator token.
         (stores / "served.tokens").write_text(f"{_ADMIN_TOKEN}\n")
     install(tmp_path, bao=BAO, sleep=_SLEEP, nk=NK, nsc=NSC)
     (tmp_path / "home" / "seed").mkdir(parents=True)
@@ -445,15 +392,15 @@ def test_the_dev_store_is_seeded_by_its_own_pod_and_keeps_its_signing_keys(  # n
     expected, nk = _arrange(case, ids, pool, stores, tmp_path / "home")
     undeclared = _arrange_undeclared(case, stores, event_signer)
     users = chart_render.nats_users(docs)
-    # The seed issues the users in the table's order, after the mint's one nk call per signing identity.
+    # The stand-in nk hands out pairs in call order: one per signing identity, then one per user the seed issues, in the
+    # table's order. A regranted user keeps its pair, so none is handed out for it.
     bus_pairs = {user: event_signer(f"bus-{user}") for user in sorted(users)}
-    # The outgoing pod a surge carries from holds one user whose grant the table has since changed; nk mints no pair for it.
     regranted = min(users) if case == "nats-carried" else None
     unreadable = _arrange_unreadable(case, stores, users, event_signer)
     minted = [pair for user, pair in bus_pairs.items() if user != regranted]
-    # The signer's own user, issued after the static users from the next pair.
+    # Then the signer's own user.
     callout = event_signer("bus-callout")
-    # A changed seed mints a candidate per identity again, and keeps every user it issued.
+    # A changed seed mints a candidate per identity again.
     again = [event_signer(f"again-{i}") for i in range(len(ids))] if local == "change" else []
     (tmp_path / "pairs").write_text("".join(f"{pair.seed}\n{pair.public}\n" for pair in [*pool[: len(ids)], *minted, callout, *again]))
     scripts = tmp_path / "seed-scripts"
@@ -536,7 +483,7 @@ def test_the_dev_store_is_seeded_by_its_own_pod_and_keeps_its_signing_keys(  # n
     minted = run(mint)
     modes = {p.name: oct(stat.S_IMODE(p.stat().st_mode)) for p in signing_dir.iterdir() if stat.S_IMODE(p.stat().st_mode) != 0o400}
     if local == "change":
-        # As the pod runs it: from the file the ConfigMap mounts, which is what the seed watches.
+        # From the file, as the pod runs it, since the seed watches its own file for a change.
         ran = subprocess.run(
             ["sh", str(scripts / "open-and-seed.sh")],
             env={**os.environ, **chart_render.env_of(container), **here},

@@ -1,9 +1,7 @@
-"""A table a test arranges or reads by its name: the open of the location the name describes to now.
+"""Opens a table by its name, for a test that arranges one or reads what a request left.
 
-No catalog door opens a table by its name: each acts on the location its request resolved (``table_claims.DoorTable``,
-ADR 0173 §7, [[LH-530]]). A test arranging a table before a request, or reading what a request left, holds a name and no
-resolution, so it opens where the backend describes that name. It judges no declared base: whether a door refuses a base
-is the door's test's claim, made through the door.
+A catalog door never does this: it acts on the location its request resolved (`table_claims.DoorTable`). This open judges
+no declared base.
 """
 
 import lance
@@ -16,7 +14,7 @@ from lakehouse.storage.options import StorageOptions
 def open_by_name(
     ns: LanceNamespace, storage_options: StorageOptions, table_id: list[str], *, version: int | None = None, branch: str | None = None
 ) -> lance.LanceDataset:
-    """``namespace.open_resolved_dataset_unchecked`` on the ref named, at the location ``table_id`` describes to now.
+    """Open the ref named at the location `table_id` describes to now.
 
     Raises:
         TableNotFoundError: The name describes to no location.

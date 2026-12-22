@@ -1,16 +1,8 @@
 #!/usr/bin/env python3
-"""The principal one of the Dex dev fixture's static users is, derived without asking Dex ([[LH-063]]).
+"""Print the principal of one of the Dex fixture's static users, read from its values file.
 
-A person is `<idp-id>~<user id>`: the idp id the deployment names their Dex connector (`auth.oidc.connectors`; the
-development Dex's password database, connector `local`, is `dex`) and the user id that connector reports, which for a
-static password is its `userID`. The live lanes need it BEFORE the release exists: `auth.bootstrapAdmin` is read by the
-post-install hook that grants the estate admin, so it has to be on the install's command line, and no token can be
-minted until Dex is up. Reading the userID from the fixture's own values keeps the fixture the one place a user is
-defined.
-
-`scripts/e2e_stack.sh` compares this against the principal the catalog answers for the token Dex actually mints
-(`GET /management/v1/me`), so a change in what Dex reports fails that lane at the seed step rather than as a governance
-refusal in every suite.
+A principal is `<idp id>~<user id>`. The install needs `auth.bootstrapAdmin` on its command line, before Dex runs and can
+mint a token to read it from.
 
 Usage:  uv run python scripts/dex_principal.py alice@example.com
 """
@@ -28,7 +20,7 @@ DEV_IDP = "dex"
 
 
 def fixture_user_id(email: str, values: Path = FIXTURE_VALUES) -> str:
-    """The userID the Dex fixture declares for `email`."""
+    """The `userID` the fixture declares for `email`. Raises `LookupError` when it declares none."""
     users = yaml.safe_load(values.read_text(encoding="utf-8"))["users"]
     for user in users:
         if user["email"] == email:

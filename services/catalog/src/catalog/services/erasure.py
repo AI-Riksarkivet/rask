@@ -1,118 +1,32 @@
-"""The catalog's verification that an erasure reached every surface it serves a table from ([[LH-073]], [[LH-493]]).
+"""Checks that the data of an erased subject is gone from a table, and deletes the old versions that still have it.
 
-A `delete_from_table` removes rows from ONE ref and propagates nowhere. Measured against pylance
-11.0.0 — a table with a branch, a tag and history, after the subject is deleted from main:
+Deleting rows from main leaves them readable in branches, tags and old versions. A job outside the catalog removes them
+from the head of every branch: it deletes the rows, compacts the fragments they were in, and drops the user indexes
+(ADR 0163). `verify` then
 
-    main after delete   ['bob', 'carol', 'dan']
-    branch 'work'       ['alice', 'bob', 'carol', 'dan']
-    tag 'pinned'        ['alice', 'bob', 'carol', 'dan']
-    version 1           ['alice', 'bob', 'carol', 'dan']
+1. lists the subject's data outside the table's own files, which nothing here can delete;
+2. checks the head of main and of every branch;
+3. deletes the tags on versions with the subject's data, once every head is clean;
+4. cleans up the history of each clean branch, the deepest branch first, because a branch keeps the version it was
+   created from;
+5. checks every version that is left;
+6. lists the tables that were derived from this one.
 
-All three survivors are LIVE surfaces, not archival residue: a branch answers through `?branch=` on
-every read door, a tag and an old version through `checkout_version`. So the subject's data was one
-request away from anyone who could read the table, after the operation reported success.
+Rows hidden by a deletion vector and keys in an index count as the subject's data, although no query returns them.
+Whatever cannot be read counts as not erased.
 
-**THE REWRITE IS A BRING-YOUR-OWN JOB'S, AND THIS MODULE REWRITES NOTHING** (ADR 0163). On every ref the job
-deletes the subject's rows by row id, compacts every fragment that held them with deletions materialised, and drops
-every user index, each commit judged at `version/create` (ADR 0162); it rebuilds its indexes once the obligation is
-released. This module judges what the job left on bytes, drops the tags that pin the subject, reclaims the history
-nothing pins any more, and reports what survives and what keeps it. The catalog's own steps list and delete; none
-writes a data file.
-
-**EVERY REF HAS ITS OWN HISTORY.** A branch keeps its own `_versions/` under `tree/<name>/`
-(`lance_docs/lance/format/table/branch_tag.md` "Branch Dataset Layout"), numbered in its own line, and writes the data it
-adds under `tree/<name>/data/` (measured on pylance 12.0.0: `tracked_files()` places a branch's own
-data files there, and `test_the_subjects_bytes_leave_the_branchs_own_data_files` finds the subject's
-bytes in one). So a subject written ON a branch lives in versions main's cleanup never lists, and
-the head judgement, the reclaim and the verification run once per ref, through that ref's own handle.
-
-**THE RECLAIM ORDER IS FORCED BY THE FORMAT, not chosen.** A branch PINS the version it was cut from, and
-a tag pins the version it names. Measured on pylance 15.0.0 (2026-12-03), the fork pin holds exactly as long as a
-retained version of the branch references that version's files: cleanup on the parent keeps the whole version while
-one does, the files the branch no longer names included (`lance_docs/lance/guide/tags_and_branches.md`: cleanup does
-not delete files still referenced by any branch), and takes it once a rewrite of the branch's head lets go. So
-reclamation LAST is not tidiness — run it before the branches' rewrites and it is a no-op, and the estate reports an
-erasure that reclaimed nothing — and the refs are reclaimed DEEPEST FIRST, main last, so each parent is
-reclaimed after the branches standing on it have let go.
-
-**A VERSION A REGISTERED CLONE READS IS KEPT BY THE CLONE'S TAG** (ADR 0198 §1): the tag the catalog takes when it
-registers the clone pins the version the clone reads through this table's files, so no reclaim and no compaction here
-takes them. The tag is reported `held`, a residual it keeps is attributed to it, and only the clone's own end releases
-it. The clone's own copy of the subject is its own surface ([[LH-263]]).
-
-**THE GC FLAG GATE RUNS PER REF** before its reclaim, and a refusal fails that ref's `history:` surface: a flag no
-reclaim here has been checked against is not cleaned.
-
-    0. every ref          — record the subject's bytes no step below reaches (:func:`_record_held`)
-    1. every head         — judged on bytes (:func:`_judge_head`): rows that still answer, rows behind a deletion
-       vector, index segments nothing proves free of the subject; each is a surface the job still owes
-    2. every tag pinning the SUBJECT — remove it once every head is clean, or the version it holds can never be
-       reclaimed; a tag over a version the subject never appeared in is a reproducibility pointer and is KEPT. Each one
-       removed is listed in `untagged`, which the door announces on the control lane ([[LH-332]])
-    3. reclaim every clean ref — now that nothing the erasure controls pins it
-    4. verify every ref   — the evidence `complete` and `settled` are computed from
-    5. every table derived from this one — named by what its commits declared they read (the catalog's provenance), each
-       holding the obligation until an obligation of its own follows this one (:mod:`catalog.services.erasure_derived`,
-       [[LH-332]], ADR 0183)
-
-**A DERIVED TABLE IS NAMED, NEVER JUDGED** (owner, 2026-10-20, ADR 0178). A run that read this table wrote its rows into
-another, under columns of that table's own, or only as a column holding this one's stable row ids
-(`lance_docs/lance/format/table/row_id_lineage.md` "Stable Row ID"), so this predicate proves nothing about it. Each table
-derived from this one, one whose run declared it or a table derived from it among its inputs (ADR 0183), is a
-`derived:<uuid>` surface, open until whoever may erase that table records an obligation following this one with a
-predicate of its own. A write that declared no inputs derives from nothing, and the report says so in `derived_scope`.
-
-**THE VERIFICATION READS BYTES, NOT VISIBILITY.** Two surfaces hold the subject while a filter reads every
-version clean (both measured on pylance 12.0.0). A data file holding a row behind a deletion vector: every
-probe counts deleted rows too, so such a version is a residual. An index segment: segments are immutable and
-compaction keeps them, so a BTREE or BITMAP segment carries the subject's key after its row is gone. A
-segment is proved clean only by provenance, as one a retained `CreateIndex` commit built fresh over clean data
-(:func:`_unproved_segments`); a version keeping any other segment whose files are still on storage is a residual.
-A tag over either is kept, since the data it records never held the subject, and is named in `pinned_by`.
-
-**NO SEGMENT THE JOB COMMITTED IS TAKEN ON ITS WORD.** A `CreateIndex` commit's provenance (the version it read, the
-fragments it covers) is written by whoever commits it, so a job could name a copied or crafted segment that still
-holds the subject's key as freshly built. Provenance is read only from commits up to each ref's head when the
-obligation was recorded (``trusted``); a segment committed since is never proof, so the job drops its indexes and
-rebuilds them once the obligation is released (owner, 2026-10-15).
-
-**A HEAD'S SEGMENTS ARE PROVED BEFORE ANYTHING IS RECLAIMED.** A reclaim deletes the transactions of the versions it
-removes, so a segment built in a version the reclaim takes could no longer be proved afterwards. Step 1 proves each
-clean head's segments and step 4 counts them as proved.
-
-**WHAT LIES OUTSIDE THE TABLE'S OWN FILES IS REPORTED, NEVER TOUCHED** (:func:`_record_held`). An external
-blob-v2 payload under a registered base, a data file under a data base, and a MemWAL shard each keep the
-subject's bytes through every step here, and each is a `held` surface naming the files, so `complete` is
-False while they stay.
-
-**A VERIFICATION THAT FINDS THE SUBJECT DESTROYS NOTHING OF IT** ([[LH-210]]). The predicate is planned on main
-before any ref is touched, so one Lance refuses or cannot evaluate (an unknown column, a syntax slip, a literal of
-the wrong type, a cast that fails, an aggregate) answers 400 with every tag and version intact. A ref whose head
-still holds the subject is not reclaimed, and no tag is dropped unless every head is clean: each would destroy
-history, reproducibility tags included, while the subject's rows stay. Those surfaces are `skipped`.
-
-A version that survives is REPORTED with what keeps it, never deleted. `pinned_by` names the tags,
-and a branch only when its own head still stands on the version's files, since deleting a branch
-destroys someone's working ref ([[LH-178]]); `held_by_retention` names what the retention window keeps.
-
-**WHAT THIS CANNOT PROMISE, stated because an erasure report that overclaims is worse than none.**
-Reclamation is still bounded by Lance's listing floor: `cleanup_old_versions` clamps its listing of
-`_transactions/` and `_deletions/` to the earliest RETAINED manifest's commit timestamp, so those files
-written above that instant are invisible to it ([[LH-094]]); `data/` is listed past the floor from
-pylance 13.0.0 (lance #8944). This reports what it reclaimed rather than asserting the bytes are gone,
-and what lies above it is the orphan check's, once past its grace ([[LH-642]]). Nor does it reclaim a file no
-version references that is younger than 7 days — an aborted write's residue — because Lance cannot
-tell it from an in-flight write's (`lance_docs/lance/guide/read_and_write.md` cleanup_old_versions `delete_unverified`).
-And the external payloads it names are those a version retained when the erasure starts points at; one
-only an already-reclaimed version pointed at is beyond what the table still records.
+Some files can stay behind unreported: Lance's cleanup misses transaction and deletion files newer than the oldest
+version it keeps, and files younger than 7 days that no version uses. Maintenance's orphan check deletes those later.
+An external payload is only reported if a version that still exists at the start points at it.
 """
 
 import logging
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Any, Final, Protocol, cast
+from typing import Final, cast
 
+import lance
 import pyarrow as pa
 import pyarrow.fs as pafs
 from lance_namespace import InvalidInputError, ServiceUnavailableError
@@ -120,7 +34,7 @@ from pydantic import BaseModel, Field
 
 from catalog.core.blobs import EXTERNAL_KIND, blob_descriptors, holds_blob
 from catalog.core.lance_refusals import caller_sql, clean_lance_message
-from catalog.core.query_bounds import refuse_an_unbounded_boolean_chain
+from catalog.core.query_bounds import refuse_an_unbounded_expression
 from catalog.core.version_retention import MAIN_BRANCH, recorded_branch
 from lakehouse.lancekit import branch_layout
 from lakehouse.lancekit.base_refs import normalise
@@ -130,21 +44,19 @@ from lakehouse.records.history_holds import HistoryFencedError, HistoryWork, Hol
 from lakehouse.storage import stored_objects
 from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.options import StorageOptions
+from lakehouse.storage.outage import reads_as_store_outage
+from lakehouse.table_paths import store_place
 
 
 log = logging.getLogger(__name__)
 
-#: The outcomes that leave a surface open: what the job still owes, a step that did not go through, bytes nothing here
-#: rewrites. An obligation names every surface with one of them.
+#: The outcomes with which a surface keeps the erasure from being complete.
 OPEN_OUTCOMES: Final = frozenset({"failed", "skipped", "held"})
 
-#: The surface of the tables derived from this one that a report does not name one by one: what names them could not be
-#: read, or the reader may not see them (:func:`shown`).
+#: The surface for derived tables that cannot be named, because they could not be read or the reader may not see them.
 DERIVED: Final = "derived"
 
-#: The prefix of one derived table's surface, ``derived:<uuid>``.
 _DERIVED_PREFIX: Final = f"{DERIVED}:"
-#: What keeps a version a registered clone's tag pins (ADR 0198 §1).
 _HELD_BY_A_CLONE: Final = (
     "are registered clones' tags: a clone reads these versions through this table's files, so each tag goes when its clone is dropped "
     "or deregistered, and the erasure finishes after that"
@@ -152,206 +64,166 @@ _HELD_BY_A_CLONE: Final = (
 
 
 class SurfaceResult(BaseModel):
-    """What happened on one surface. NAMED, never counted — an erasure that half-succeeded has to say
-    which half, because the remainder is a legal obligation and not a retry."""
+    """What the verification found or did in one place that can have the subject's data."""
 
     surface: str = Field(
         description=(
-            "A ref's head as the job left it: `main` or `branch:<name>` (its rows deleted), `compact:<ref>` (no row of the subject behind a "
-            "deletion vector), `index:<ref>` (every user index segment built from clean data); `tag:<name>`, `history:<ref>`, "
-            "`dangling:<ref>@<version>`, `branches`, `verify`, a surface outside the table's own files: `data_base:<name>`, "
-            "`external_base:<name>`, `mem_wal`, `bases:<ref>`, the scheduling of what pins a residual: `release` (its record) and "
-            "`notice` (who is told), or a table derived from this one, which a run writing it declared it read: `derived:<uuid>`, and `derived` for "
-            "derived tables named nowhere here (what names them could not be read, or the reader may not see them)."
+            "The place. In these names `<ref>` is `main` or the name of a branch. The newest version of a ref: `main` or `branch:<name>` (its "
+            "rows), `compact:<ref>` (rows that are deleted but still in its files) and `index:<ref>` (its user indexes). The history: "
+            "`tag:<name>`, `history:<ref>` and `dangling:<ref>@<version>`. Data outside the table's own files: `data_base:<name>`, "
+            "`external_base:<name>`, `mem_wal`, and `bases:<ref>` where that data could not be looked up. Tables whose writes declared this "
+            "table as an input: `derived:<uuid>`, and `derived` for those that could not be read or that you may not see. The verification "
+            "itself: `branches` and `tags` (listing them) and `verify`. `notice` is telling the table's owners about a scheduled release."
         )
     )
     outcome: str = Field(
         description=(
-            "What the verification found or did there: `clean`, `untagged`, `retained`, `reclaimed`, `failed` — a head surface the job "
-            "still owes, a step that did not go through, or a derived table no erasure obligation follows this one on — `skipped` — not "
-            "attempted because it would destroy history while the subject stays — `held` — the subject's bytes stay in files nothing here "
-            "rewrites or deletes, named in the detail, a deregistered derived table's among them — `dangling` — a listed version that fails "
-            "to read and is proved not to hold the subject; it stays listed until what its detail names lets go — `followed` — an erasure "
-            "obligation recorded on that derived table follows this one, directly or through a chain — or `gone` — no obligation can be "
-            "recorded on that derived table and nothing of it stands: it was dropped with its bytes, or another table took its location."
+            "`clean`: no data of the subject. `untagged`: the tag was deleted. `retained`: the tag stays, because a query of its "
+            "version returns no row of the subject. `reclaimed`: old versions were deleted. `failed`: the erasure job still has work "
+            "here, a step failed, or a derived table has no erasure that follows this one. `skipped`: not tried, because an earlier "
+            "step on the same ref is still owed, or because it would destroy history while the subject's data stays. `held`: the data "
+            "is in files that the catalog does not delete, or a registered clone still reads the tagged version; `detail` says which. "
+            "`dangling`: a version that is listed but cannot be read, and that has no data of the subject. `followed`: an erasure on "
+            "the derived table follows this one. `gone`: the derived table was dropped with its data, or another table has its "
+            "location."
         )
     )
-    detail: str = Field(default="", description="Why, in words: the error, what the job still owes, what a residual needs.")
+    detail: str = Field(default="", description="The reason, and what has to happen next.")
 
 
 class Pin(BaseModel):
-    """One ref to delete before the erasure can finish, in the order ``ErasureReport.pinned_by`` gives."""
+    """A branch or tag that has to be deleted before the erasure can finish."""
 
     ref: str = Field(description="`branch:<name>` or `tag:<name>`.")
-    #: Rationale for the second case: a branch another branch is cut from, or a tag names, is refused
-    #: deletion by Lance while that entry exists (measured on pylance 12.0.0).
     holds: str = Field(
         description=(
-            "The version it stands on — a branch's fork point, a tag's version — as `<ref>@<version>`. One not in `residual_versions` "
-            "keeps one that is through a branch version still on its files, or must go first because Lance refuses to delete a later entry."
+            "The version that the tag points at or that the branch was created from, as `<ref>@<version>`. If it is not in "
+            "`residual_versions`, it keeps one of those indirectly, or has to be deleted before another entry can be."
         )
     )
 
 
 class DroppedTag(BaseModel):
-    """A tag the verification deleted because the version it pinned held the subject, or could not be read."""
+    """A tag that was deleted because its version had the subject's data or could not be read."""
 
     tag: str = Field(description="The tag's name.")
-    branch: str | None = Field(description="The branch whose version it named; null for main, or when its record could not be read.")
+    branch: str | None = Field(description="The branch that the tag's version is on. Null for main, or if the tag could not be read.")
 
 
 class PinRelease(BaseModel):
-    """The scheduled release of everything ``pinned_by`` names (ADR 0138)."""
+    """The scheduled deletion of everything in `pinned_by`."""
 
-    release_id: str = Field(description="The release's record on the control root.")
-    due_at: datetime = Field(description="When the release runs: the notice's grace period after the erasure. Nothing cancels or extends it.")
+    release_id: str = Field(description="The id of the release.")
+    due_at: datetime = Field(description="When the release runs, a grace period after the erasure. It cannot be cancelled or postponed.")
     refs: list[str] = Field(
         description=(
-            "The refs it releases, as `pinned_by` names them: each tag is deleted, each branch is deleted and recreated at main's head, with "
-            "every branch cut from it since and every tag on those, so their own commits are lost."
+            "The tags and branches it releases, named as in `pinned_by`. Every tag is deleted. Every branch, with the branches created from "
+            "it, is deleted and created again from the newest version of main, so its own commits are lost, and so are the tags on it."
         )
     )
     notified: list[str] = Field(description="Who was told: the requester, then the table's owners.")
-    bound: str = Field(description="When the subject's bytes can leave storage: the release is the first of the conditions this names.")
+    bound: str = Field(description="What has to happen before the subject's data can be gone from storage. The release is the first condition.")
 
 
 class ErasureReport(BaseModel):
-    """One subject's erasure across every surface the catalog serves this table from."""
+    """How far the erasure of one subject has come, for every place in the table that can have its data."""
 
-    table: str = Field(description="The table id the erasure was asked of.")
-    predicate: str = Field(description="The filter every matching row was deleted by.")
-    surfaces: list[SurfaceResult] = Field(default_factory=list, description="Every surface the verification judged or acted on, in that order.")
-    versions_reclaimed: int = Field(
-        default=0, description="Versions reclaimed across every ref's cleanup. Zero is not a failure: history inside the retention window stays."
-    )
-    bytes_reclaimed: int = Field(default=0, description="Bytes freed across every ref's cleanup.")
+    table: str = Field(description="The id of the table.")
+    predicate: str = Field(description="The filter that matches the subject's rows.")
+    surfaces: list[SurfaceResult] = Field(default_factory=list, description="Every place that was checked or changed, in that order.")
+    versions_reclaimed: int = Field(default=0, description="How many old versions were deleted. Zero is no failure: versions in the retention period stay.")
+    bytes_reclaimed: int = Field(default=0, description="How many bytes were freed.")
     derived_scope: str = Field(
         default=(
             "A table is derived from this one when a run writing it declared this table, or a table derived from it, among its inputs. "
             "A write that declared no inputs derives from nothing: what it wrote lies outside this erasure's guarantee."
         ),
-        description="What the `derived:` surfaces cover, and what lies outside the erasure's guarantee (ADR 0183).",
+        description="Which tables the `derived:` surfaces cover, and what the erasure does not cover.",
     )
     untagged: list[DroppedTag] = Field(
         default_factory=list,
-        description="Every tag this verification deleted, with the branch whose version it pinned: each is announced as a `table_tag_deleted` control event.",
+        description="Every tag that this verification deleted. Each one is announced as a `table_tag_deleted` control event.",
     )
-    #: Unambiguous: Lance reserves `main` and admits no `@` in a branch name (`lance_docs/lance/format/table/branch_tag.md`
-    #: "Branch Name").
     residual_versions: list[str] = Field(
         default_factory=list,
         description=(
-            "Retained versions of any ref that still answer the predicate, still hold its rows behind a deletion vector, or could not be "
-            "read, as `<ref>@<version>` with `main` for main. Non-empty means the erasure is incomplete however cleanly each step reported."
+            "The versions that still have the subject's data, in visible rows, in deleted rows or in an index, or that could not be read. "
+            "Each is `<ref>@<version>`, with `main` for main. The erasure is not complete while there are any."
         ),
     )
-    #: Fork points are read from `_refs/branches/<name>.json`; a branch is named only when its head stands
-    #: on a residual's files, since deleting one destroys someone's working ref ([[LH-178]]).
     pinned_by: list[Pin] = Field(
         default_factory=list,
         description=(
-            "The refs whose deletion lets the next erasure reclaim a residual, in an order Lance accepts: tags, then branches deepest first. "
-            "A tag is named when it holds a residual, directly or through a branch version on its files; a branch only when its head does, "
-            "with its descendants and their tags. A residual whose ref was not reclaimed names nothing here: its `history:` surface says why."
+            "The tags and branches that keep residual versions, in the order in which they can be deleted. A branch is listed only if its "
+            "newest version still uses the files of a residual version, together with the branches created from it and their tags. Where "
+            "the history of a ref was not cleaned up, nothing is listed for its versions; its `history:` surface has the reason."
         ),
     )
     held_by_retention: list[str] = Field(
         default_factory=list,
-        description=(
-            "Residuals the retention window keeps, itself or through a newer branch version on their files: a verification after the "
-            "window has passed reclaims them."
-        ),
+        description="The residual versions that the retention period keeps. A verification after it has passed deletes them.",
     )
     release: PinRelease | None = Field(
         default=None,
-        description=(
-            "Set when this verification settled the obligation and `pinned_by` is non-empty: the release scheduled for it and who was told. Null otherwise."
-        ),
+        description="The scheduled release, if this verification settled the erasure and `pinned_by` is not empty. Null otherwise.",
     )
     complete: bool = Field(
         default=False,
         description=(
-            "True only when no surface failed, was skipped or is held, `verify` among them. It can be True beside `dangling:` surfaces, which hold "
-            "no subject data but stay listed and fail to read. A caller reporting completion to a data subject reads this, never the status code."
+            "True only if no surface is `failed`, `skipped` or `held`. Use this field, and never the status code, to tell a person that "
+            "their data is erased. `dangling` surfaces can remain; they have no data of the subject."
         ),
     )
     settled: bool = Field(
         default=False,
         description=(
-            "True when every head is clean and every residual left is held only by the refs `pinned_by` names, whose release the catalog "
-            "schedules: the obligation is released then. False while any surface the job owes, any retention window, any unread version or "
-            "any `held` surface remains."
+            "True if nothing but the tags and branches in `pinned_by` keeps any of the subject's data. The catalog schedules their release, and "
+            "the erasure obligation ends. False while the retention period keeps a version, a version could not be read, or any surface other "
+            "than `verify` is `failed`, `skipped` or `held`."
         ),
     )
 
 
-class _Dataset(Protocol):
-    """The pylance surface this uses, kept structural so the ordering is testable without a store."""
-
-    @property
-    def uri(self) -> str: ...
-    @property
-    def _ds(self) -> Any: ...
-    @property
-    def version(self) -> int: ...
-    @property
-    def branches(self) -> Any: ...
-    @property
-    def tags(self) -> Any: ...
-    def checkout_version(self, version: Any, /) -> Any: ...
-    def checkout_latest(self) -> None: ...
-    def versions(self) -> Any: ...
-    def to_table(self, *args: Any, **kwargs: Any) -> Any: ...
-    def scanner(self, *args: Any, **kwargs: Any) -> Any: ...
-    def count_rows(self, *args: Any, **kwargs: Any) -> Any: ...
-    def cleanup_old_versions(self, older_than: timedelta | None = None, *, error_if_tagged_old_versions: bool = True) -> Any: ...
-    def get_fragments(self) -> Any: ...
-    def base_paths(self) -> Any: ...
-    def tracked_files(self, *, min_version: int | None = None) -> Any: ...
-    def all_files(self) -> Any: ...
-    @property
-    def schema(self) -> Any: ...
-    def describe_indices(self) -> Any: ...
-    def read_transaction(self, version: int) -> Any: ...
-
-
-def plan(dataset: _Dataset, predicate: str) -> None:
-    """Refuse ``predicate`` before an obligation is recorded or a verification touches anything.
+def plan(dataset: lance.LanceDataset, predicate: str) -> None:
+    """Check that Lance can evaluate a predicate, before anything is recorded or deleted for it.
 
     Raises:
-        InvalidInputError: Lance refuses ``predicate``, or it joins too many conditions.
-        ServiceUnavailableError: the store could not plan ``predicate`` on main.
+        InvalidInputError: Lance refuses it, or it has too many operators.
+        ServiceUnavailableError: The store did not answer.
     """
-    refuse_an_unbounded_boolean_chain(predicate, field="predicate")
+    refuse_an_unbounded_expression(predicate, field="predicate")
     _plan(dataset, predicate)
 
 
-def ref_heads(dataset: _Dataset) -> dict[str, int]:
-    """``main`` and every branch the table lists now, each with its head version: the refs an obligation covers, and how
-    far a verification of it reads `CreateIndex` provenance. ``main`` alone when the branch list cannot be read, which
-    the verification reports as a failed `branches` surface."""
-    heads = {MAIN_BRANCH: int(_head(dataset, None).version)}
+def ref_heads(dataset: lance.LanceDataset) -> dict[str, int]:
+    """Return the newest version of main and of every branch.
+
+    If the branches cannot be listed, only main is returned; `verify` then reports a failed `branches` surface.
+    """
+    heads: dict[str, int] = {MAIN_BRANCH: int(_head(dataset, None).version)}
     for name in sorted(_branches(dataset) or {}):
         heads[name] = int(_head(dataset, name).version)
     return heads
 
 
 def derived_surface(key: str) -> str:
-    """The surface of the derived table whose uuid is ``key``."""
+    """Return the surface of the derived table with this uuid."""
     return f"{_DERIVED_PREFIX}{key}"
 
 
 def derived_key(surface: str) -> str | None:
-    """The uuid ``surface`` names a derived table by, or ``None`` when it names none."""
+    """Return the uuid of a derived table's surface, or `None` for any other surface."""
     return surface.removeprefix(_DERIVED_PREFIX) if surface.startswith(_DERIVED_PREFIX) else None
 
 
 def shown(surfaces: Sequence[SurfaceResult], *, hidden: Collection[str]) -> list[SurfaceResult]:
-    """``surfaces`` as a reader sees them who may not see the derived tables ``hidden`` keys ([[LH-332]]).
+    """Leave out the derived tables that a reader may not see.
 
-    Each such table's surface is left out, its uuid with it, and those holding the obligation open are counted in one
-    ``derived`` surface where the first stood: as the downstream door answers a table its caller may not see, the reader
-    learns that tables they may not see keep the obligation open and nothing about which tables they are.
+    One `derived` surface says how many of them keep the erasure open. Never give their uuids or their names.
+
+    Args:
+        surfaces: The surfaces of a report.
+        hidden: The uuids of the tables that the reader may not see.
     """
     owed = sum(1 for surface in surfaces if derived_key(surface.surface) in hidden and surface.outcome in OPEN_OUTCOMES)
     detail = f"tables derived from this one that you may not see, and that no erasure obligation follows this one on: {owed}"
@@ -368,9 +240,9 @@ def shown(surfaces: Sequence[SurfaceResult], *, hidden: Collection[str]) -> list
 
 
 def verify(
-    dataset: _Dataset,
+    dataset: lance.LanceDataset,
     *,
-    reopen: Callable[[], _Dataset],
+    reopen: Callable[[], lance.LanceDataset],
     storage_options: StorageOptions,
     table: str,
     predicate: str,
@@ -379,31 +251,28 @@ def verify(
     history: TableHistory | None,
     derived: Callable[[], Sequence[SurfaceResult]],
 ) -> ErasureReport:
-    """Judge every ref's head on bytes, drop the tags pinning the subject, reclaim each clean ref, verify every retained
-    version of every ref, and name every table derived from this one.
+    """Check a table for a subject's data, delete the old versions that have it, and report what is left.
 
-    ``dataset`` is a handle on main; every branch is reached through it. ``storage_options`` binds the MemWAL
-    listing to the store the table lives in, which is why it has no default. ``reopen`` opens main again on a Lance session
-    nothing has read through, for the verification: a session that has read a version keeps answering it after its files
-    are gone from storage (measured on pylance 15.0.0, 2026-12-03: a count through a session that had read the version
-    returned the subject from a version whose only copy was removed, and a new session raised "Not found"). An open that fails is a failed ``verify``
-    surface, not an exception. ``retention`` is passed straight to each ref's `cleanup_old_versions` rather than forced
-    to zero: an erasure is not a licence to destroy unrelated history, and a requester that means to reclaim
-    everything says so with ``retain_days=0``. ``trusted`` maps each ref (`main` or a branch name) to the last version
-    whose `CreateIndex` commits are read as provenance, the heads :func:`ref_heads` read when the obligation was
-    recorded; a ref it does not name, a branch cut since, offers none. It has no default for the same reason. ``history``
-    holds the table's history for the reclaim ([[LH-308]]); ``None`` holds none, and it has no
-    default for the same reason. ``derived`` judges the tables derived from this one, a surface each
-    (:func:`catalog.services.erasure_derived.judge`); one that raises is a failed ``derived`` surface, and it has no
-    default for the same reason.
+    The module's docstring has the steps. When one fails, that is a surface in the report and the others still run, so
+    that the report covers the whole table. The errors below come before anything is deleted.
 
-    EVERY SURFACE IS ATTEMPTED even when one fails, short of what would destroy history for nothing (the module's
-    `skipped`). Stopping at the first error would leave the remaining surfaces both unjudged and unreported, so nobody
-    would know what is left, and with a legal deadline attached "we do not know" is the worst of the three outcomes.
+    Args:
+        dataset: The table, opened on main.
+        reopen: Opens main again in a new Lance session. A session that has read a version keeps answering for it after
+            its files are gone (pylance 15.0.0), so the final check needs a new one.
+        storage_options: The storage options.
+        table: The table's id, for the report.
+        predicate: The filter that matches the subject's rows.
+        retention: How old a version must be to be deleted.
+        trusted: The newest version of each ref when the erasure was requested, from `ref_heads`. Whoever commits an
+            index says what it was built from, and the job could say so falsely. So an index counts as free of the
+            subject only if it was committed up to that version.
+        history: Keeps other work off the table's history during the cleanup, or `None` for no such protection.
+        derived: Returns a surface for each table derived from this one.
 
     Raises:
-        InvalidInputError: Lance refuses ``predicate``, or it joins too many conditions; nothing was touched.
-        ServiceUnavailableError: the store could not plan ``predicate`` on main; nothing was touched.
+        InvalidInputError: Lance refuses the predicate, or it has too many operators.
+        ServiceUnavailableError: The store did not answer when the predicate was tried.
     """
     plan(dataset, predicate)
     report = ErasureReport(table=table, predicate=predicate)
@@ -413,48 +282,31 @@ def verify(
             SurfaceResult(surface="branches", outcome="failed", detail="the branch list could not be read, so no branch was judged, reclaimed or verified")
         )
     branches = listed or {}
-    # 0. WHAT NO STEP BELOW REACHES, read before anything is reclaimed: the payloads and data files the subject's rows
-    #    name under a base outside the table, and the MemWAL shards beside it. Each is a `held` surface.
+    # Before the cleanup, because old versions can be the last to name an external file.
     _record_held(report, dataset, [*branches, None], predicate=predicate, storage_options=storage_options)
 
-    # 1. EVERY HEAD, ON BYTES, and its index segments proved while the job's `CreateIndex` transactions are retained.
+    # Also before the cleanup: it deletes the transactions that show what an index was built from.
     clean, proved = _judge_heads(report, dataset, branches, predicate=predicate, trusted=trusted)
     deepest_first: list[str | None] = [*sorted(branches, key=lambda name: (-_depth(name, branches), name)), None]
-    # 2. TAGS THAT PIN THE SUBJECT, and only once every head is clean (:func:`_drop_subject_tags`).
     _drop_subject_tags(report, dataset, every_head_clean=listed is not None and clean == {*branches, None}, predicate=predicate)
 
-    # 3. RECLAIM EVERY CLEAN REF, DEEPEST FIRST: cleanup through a branch handle removes only that branch's own versions
-    #    and files (`test_the_gc_run_reclaims_the_ref_the_request_names`), and the parent's cleanup then sees what the
-    #    branch still references. Measured on pylance 12.0.0 on a chain main v2 <- work <- deeper, all rewritten: parent
-    #    first keeps main v2 and work v3 holding the subject; deepest first reclaims both. Each ref's cutoff is read
-    #    AFTER its cleanup returns: Lance measures its own during the call (measured on pylance 12.0.0), so ours is never
-    #    the earlier one, and a version newer than it was inside that cleanup's window. A ref absent from `cutoffs` was
-    #    not reclaimed, so nothing but that keeps its versions. A ref whose head still holds the subject is not
-    #    reclaimed: its history would go while the subject's bytes stay in its live data files ([[LH-210]]).
     cutoffs = _reclaim(report, dataset, deepest_first, clean=clean, retention=retention, history=history, storage_options=storage_options)
 
-    # 4. VERIFY EVERY REF, because every step above is an ATTEMPT and only this is evidence. Every head can be clean and
-    #    the row still readable at a version a branch or a tag stands on, which is the one outcome an erasure must never
-    #    report as done. Branches are listed AGAIN: one cut while the verification ran, from a version that still held
-    #    the subject, would otherwise never be probed. The open is guarded like every surface: steps 2 and 3 may already
-    #    have destroyed history, so an open that raised would lose their report.
+    # Tags and versions may be gone by now, so an error here must not lose the report.
     try:
         cold = reopen()
     except Exception as exc:  # noqa: BLE001
-        log.warning("erasure_verify_unopened", extra={"table": table, "error": str(exc)})
+        log.warning("erasure_verify_unopened", extra={"table": table, "error_type": type(exc).__name__})
         detail = "the verification could not open the table on a fresh session; nothing was verified"
         report.surfaces.append(SurfaceResult(surface="verify", outcome="failed", detail=detail))
         pins_alone = False
     else:
         pins_alone = _verify(report, _History(cold, cutoffs, trusted, rebuilt=frozenset(proved)), first_listing=listed, predicate=predicate)
 
-    # 5. EVERY TABLE DERIVED FROM IT, each holding the obligation until an obligation of its own follows this one, since
-    #    this predicate cannot judge another table's columns. A judgement that raised keeps the obligation open: a derived
-    #    table nobody could name is not known to be followed.
     try:
         report.surfaces.extend(derived())
-    except Exception as exc:  # noqa: BLE001 — every surface above keeps its report
-        log.warning("erasure_derived_unjudged", extra={"table": table, "error": str(exc)})
+    except Exception as exc:  # noqa: BLE001 — the report must not be lost
+        log.warning("erasure_derived_unjudged", extra={"table": table, "error_type": type(exc).__name__})
         report.surfaces.append(SurfaceResult(surface=DERIVED, outcome="failed", detail="the tables derived from it could not be judged"))
 
     report.complete = not [surface for surface in report.surfaces if surface.outcome in OPEN_OUTCOMES]
@@ -463,9 +315,9 @@ def verify(
 
 
 def _judge_heads(
-    report: ErasureReport, dataset: _Dataset, branches: Collection[str], *, predicate: str, trusted: Mapping[str, int]
+    report: ErasureReport, dataset: lance.LanceDataset, branches: Collection[str], *, predicate: str, trusted: Mapping[str, int]
 ) -> tuple[set[str | None], set[str]]:
-    """Step 1: the refs whose head is clean, and the index segments proved on them (:func:`_judge_head`)."""
+    """Check every head. Return the clean refs, and the index segments that were found free of the subject on them."""
     history = _History(dataset, {}, trusted)
     history.refs = [None, *sorted(branches)]
     listing = _StorageListing(dataset)
@@ -478,22 +330,11 @@ def _judge_heads(
     return clean, proved
 
 
-def _drop_subject_tags(report: ErasureReport, dataset: _Dataset, *, every_head_clean: bool, predicate: str) -> None:
-    """Step 2: delete every tag whose version answers ``predicate`` or cannot be read, once every head is clean.
+def _drop_subject_tags(report: ErasureReport, dataset: lance.LanceDataset, *, every_head_clean: bool, predicate: str) -> None:
+    """Delete the tags on versions that have the subject's rows or cannot be read.
 
-    A tag holds a VERSION, so there is nothing to delete from it; the row becomes unreachable once the tag stops pinning
-    the version holding it, and only then is that version reclaimable.
-
-    A TAG IS ALSO A REPRODUCIBILITY POINTER, which is why this is selective. A tagged version is exempt from cleanup by
-    design, so tagging is how a training run records the exact data it saw. Dropping every tag would erase that record
-    for versions the subject never appeared in, destroying model provenance as a side effect of a request about one
-    person. A tag whose version cannot be READ is dropped anyway: unreadable is not evidence of absence, and an erasure
-    resolves that doubt against the tag. While any head keeps the subject's rows or bytes, every tag is kept: a version a
-    tag pins can stay pinned through that ref's files too, so dropping the tag could cost the pointer and erase nothing.
-
-    The probe reads the tag's OWN ref. A tag names a version of the branch it records, and branch histories are numbered
-    independently, so judging a `work` tag by main's same-numbered version would keep a tag pinning the subject and drop
-    a clean one.
+    Other tags stay, because people use them to find the exact data they once worked with. While a head is not clean,
+    all of them stay: the version could still be kept by something else, and the tag would be lost for nothing.
     """
     tags = _tags(dataset)
     if tags is None:
@@ -502,8 +343,7 @@ def _drop_subject_tags(report: ErasureReport, dataset: _Dataset, *, every_head_c
         return
     for name, reference in tags.items():
         if name.startswith(clone_sources.TAG_PREFIX):
-            # A registered clone reads this version through the table's files (ADR 0198 §1): dropping the tag would let a
-            # cleanup take files the clone has no other copy of, so the clone's own end releases it.
+            # Never delete these: a clone has no copy of its own of the files in this version (ADR 0198).
             report.surfaces.append(SurfaceResult(surface=f"tag:{name}", outcome="held", detail=_HELD_BY_A_CLONE))
             continue
         if not every_head_clean:
@@ -518,23 +358,21 @@ def _drop_subject_tags(report: ErasureReport, dataset: _Dataset, *, every_head_c
             report.surfaces.append(SurfaceResult(surface=f"tag:{name}", outcome="untagged"))
             report.untagged.append(DroppedTag(tag=name, branch=reference[0] if reference is not None else None))
         except Exception as exc:  # noqa: BLE001
-            log.warning("erasure_tag_failed", extra={"table": report.table, "tag": name, "error": str(exc)})
+            log.warning("erasure_tag_failed", extra={"table": report.table, "tag": name, "error_type": type(exc).__name__})
             report.surfaces.append(SurfaceResult(surface=f"tag:{name}", outcome="failed", detail="the tag could not be deleted"))
 
 
 def _judge_head(report: ErasureReport, history: _History, listing: _StorageListing, *, ref: str | None, predicate: str) -> frozenset[str] | None:
-    """Record what ``ref``'s head still holds as its three surfaces; the head's index segments when it is clean, else None.
+    """Report on the head of one ref, and return its index segments, or `None` if it is not clean.
 
-    The surfaces follow the job's steps: a row that still answers is the delete it owes, a row behind a deletion vector
-    the compaction, and a segment no fresh `CreateIndex` built over clean data the index rebuild. A step is judged only
-    once the one before it is done, because a rewrite of rows still answering removes nothing and a segment is proved
-    only over clean data.
+    There is one surface for each step of the job: the delete, the compaction and the indexes. Those after the first
+    unfinished step are `skipped`.
     """
     delete, compact, index = _label_surface(ref), f"compact:{_label(ref)}", f"index:{_label(ref)}"
     try:
         head = max(history.versions(ref))
     except Exception as exc:  # noqa: BLE001 — one ref's failure must not hide the others
-        log.warning("erasure_head_unread", extra={"table": report.table, "ref": _label(ref), "error": str(exc)})
+        log.warning("erasure_head_unread", extra={"table": report.table, "ref": _label(ref), "error_type": type(exc).__name__})
         report.surfaces.append(SurfaceResult(surface=delete, outcome="failed", detail="the head could not be read"))
         return None
     verdict = _probe((ref, head), history, predicate, listing=listing)
@@ -556,18 +394,16 @@ def _judge_head(report: ErasureReport, history: _History, listing: _StorageListi
 
 
 def _owed(head: _Reference, verdict: _Verdict) -> str:
-    """A head surface's detail: the head, and what the job still owes there."""
     return f"{_name(head)} {_OWED[verdict]}"
 
 
 def _label_surface(ref: str | None) -> str:
-    """A head's delete surface: `main`, or `branch:<name>`."""
     return MAIN_BRANCH if ref is None else f"branch:{ref}"
 
 
 def _reclaim(
     report: ErasureReport,
-    dataset: _Dataset,
+    dataset: lance.LanceDataset,
     deepest_first: Sequence[str | None],
     *,
     clean: Collection[str | None],
@@ -575,11 +411,10 @@ def _reclaim(
     history: TableHistory | None,
     storage_options: StorageOptions,
 ) -> dict[str | None, datetime]:
-    """Step 3: clean up every ref whose head is clean, deepest first; each reclaimed ref's cutoff.
+    """Delete the old versions of every clean ref, and return the cutoff time of each ref that was cleaned up.
 
-    Under the table's history fence, held for a reclaim ([[LH-308]]): Lance reads the refs once per cleanup, so a tag or
-    branch written meanwhile could pin a version it deletes. While a write of the table's refs holds it, no ref is
-    reclaimed and each says so, so the obligation stays open for the next verification.
+    The history is held meanwhile. Lance reads the tags and branches once per cleanup, so it could delete the version of
+    one that is created during it. If other work holds the history, nothing is deleted and every ref is `failed`.
     """
     if history is None:
         return _reclaim_refs(report, dataset, deepest_first, clean=clean, retention=retention, storage_options=storage_options, hold=None)
@@ -587,7 +422,7 @@ def _reclaim(
         with history.held(HistoryWork.RECLAIM) as hold:
             return _reclaim_refs(report, dataset, deepest_first, clean=clean, retention=retention, storage_options=storage_options, hold=hold)
     except HistoryFencedError as exc:
-        log.info("erasure_history_fenced", extra={"table": report.table, "reason": str(exc)})
+        log.info("erasure_history_fenced", extra={"table": report.table, "error_type": type(exc).__name__})
         report.surfaces += [
             SurfaceResult(surface=f"history:{_label(ref)}", outcome="failed", detail="the table's history is held by other work; not reclaimed")
             for ref in deepest_first
@@ -597,7 +432,7 @@ def _reclaim(
 
 def _reclaim_refs(
     report: ErasureReport,
-    dataset: _Dataset,
+    dataset: lance.LanceDataset,
     deepest_first: Sequence[str | None],
     *,
     clean: Collection[str | None],
@@ -605,13 +440,7 @@ def _reclaim_refs(
     storage_options: StorageOptions,
     hold: Hold | None,
 ) -> dict[str | None, datetime]:
-    """Each clean ref's cleanup, deepest first; each reclaimed ref's cutoff. Each transaction file a cleanup removes is
-    recorded ([[LH-232]]); Lance records the rest itself. Once ``hold`` is lost no ref after is reclaimed, since a ref
-    written then could pin a version the next cleanup deletes; each says so, and the obligation stays open.
-
-    A registered clone of this table needs no refusal here: its tag keeps the version it reads, which every cleanup
-    exempts and :func:`_drop_subject_tags` never drops (ADR 0198 §1).
-    """
+    """Do the work of `_reclaim`. Once the hold is lost, no further ref is cleaned up."""
     cutoffs: dict[str | None, datetime] = {}
     for ref in deepest_first:
         surface = f"history:{_label(ref)}"
@@ -623,63 +452,55 @@ def _reclaim_refs(
             report.surfaces.append(SurfaceResult(surface=surface, outcome="failed", detail="the table's history was no longer held; not reclaimed"))
             continue
         try:
-            # `error_if_tagged_old_versions=False` SKIPS a tagged version instead of failing the whole call. Found by
-            # driving the deployed door: step 2 deliberately keeps a tag over a version the subject never appeared in,
-            # and pylance's default then refuses the entire cleanup over that one tag, so retaining a reproducibility
-            # pointer would cost the estate every byte of reclamation.
-            #
-            # NO `delete_unverified`: at retention 0 it deletes another writer's staged, uncommitted files on this ref,
-            # and that writer's commit then lands a head that cannot be read (measured on pylance 12.0.0;
-            # `lance_docs/lance/guide/read_and_write.md` Cleanup: "Any concurrent write may have its files deleted out from
-            # under it, leaving the dataset corrupted").
             handle = _head(dataset, ref)
             if (refused := describe_gc_unsupported_flags(*manifest_feature_flags(handle))) is not None:
                 log.warning("erasure_cleanup_refused", extra={"table": report.table, "ref": _label(ref), "reason": refused})
                 report.surfaces.append(SurfaceResult(surface=surface, outcome="failed", detail=f"maintenance refused: {refused}. Not reclaimed."))
                 continue
-            with stored_objects.recording_removed_transactions(branch_layout.ref_root(dataset.uri, ref), storage_options):
+            with stored_objects.recording_removed_transactions(store_place(branch_layout.ref_root(dataset.uri, ref)), storage_options):
+                # Never pass `delete_unverified`: it can delete the files of a write that is still running, whose commit
+                # then cannot be read. `error_if_tagged_old_versions` would refuse the whole cleanup for one tag.
                 stats = handle.cleanup_old_versions(retention, error_if_tagged_old_versions=False)
+            # After the cleanup, so that this is never earlier than the cutoff that Lance computed itself.
             cutoffs[ref] = datetime.now(UTC) - retention
             versions, freed = int(getattr(stats, "old_versions", 0) or 0), int(getattr(stats, "bytes_removed", 0) or 0)
             report.versions_reclaimed += versions
             report.bytes_reclaimed += freed
             report.surfaces.append(SurfaceResult(surface=surface, outcome="reclaimed", detail=f"{versions} versions, {freed} bytes"))
         except Exception as exc:  # noqa: BLE001
-            log.warning("erasure_cleanup_failed", extra={"table": report.table, "ref": _label(ref), "error": str(exc)})
+            log.warning("erasure_cleanup_failed", extra={"table": report.table, "ref": _label(ref), "error_type": type(exc).__name__})
             report.surfaces.append(SurfaceResult(surface=surface, outcome="failed", detail="the ref's old versions could not be reclaimed"))
     return cutoffs
 
 
-#: Lance's words for a caller's expression it parsed but could not evaluate (a cast that fails, a division by
-#: zero) or does not support in a filter (an aggregate), measured on pylance 12.0.0. Neither is the store's.
+#: Lance's messages for a filter that it can parse but not evaluate, such as a failing cast or an aggregate (12.0.0).
 _UNEVALUABLE_PREDICATE: Final = ("Query Execution error", "Not supported:")
 
 
-def _plan(dataset: _Dataset, predicate: str) -> None:
-    """Ask main whether Lance can evaluate ``predicate`` before any ref is touched ([[LH-210]]).
-
-    Main is the plan's ref because the door names a table, and a subject column a branch alone carries is
-    refused here rather than half-erased. A one-row scan, not a count: Lance's count refuses a filter on
-    `_rowid` that a scan and a delete accept (measured on pylance 12.0.0).
-
-    Raises:
-        InvalidInputError: Lance refuses the predicate or cannot evaluate it: an unknown column, a syntax slip,
-            a literal of the wrong type, a cast that fails, an aggregate.
-        ServiceUnavailableError: the store could not answer, so nothing was attempted.
-    """
+def _plan(dataset: lance.LanceDataset, predicate: str) -> None:
+    """Try the predicate on main. One that uses a column of a branch only is refused."""
     try:
+        # Do not use `count_rows`: it refuses a filter on `_rowid`, which a scan accepts (pylance 12.0.0).
         with caller_sql("invalid erasure predicate"):
             dataset.to_table(columns=[], filter=predicate, with_row_id=True, limit=1)
     except (ValueError, OSError) as exc:
         if any(marker in str(exc) for marker in _UNEVALUABLE_PREDICATE):
             raise InvalidInputError(f"invalid erasure predicate: {clean_lance_message(str(exc))}") from exc
-        raise ServiceUnavailableError(f"the erasure predicate could not be planned on main, so nothing was touched: {exc}") from exc
+        # The cause can quote the predicate, and so a person's data. For an outage the handler logs only this message; for
+        # anything else it logs a traceback, so the cause is left out.
+        raise ServiceUnavailableError(f"the erasure predicate could not be planned on main, so nothing was touched: {type(exc).__name__}") from (
+            exc if reads_as_store_outage(exc) else None
+        )
 
 
 def _verify(report: ErasureReport, history: _History, *, first_listing: Mapping[str, _Reference | None] | None, predicate: str) -> bool:
-    """Step 4: probe every retained version of every ref on ``history``'s cold handle, and record on ``report`` what
-    survives, what keeps it, and the ``verify`` surface; whether every residual is held by the refs `pinned_by` names
-    and by nothing else, which is what a scheduled release can finish."""
+    """Check every version that is left, and report which still have the subject's data and what keeps them.
+
+    Branches are listed again, because one created meanwhile can have the data too.
+
+    Returns:
+        Whether everything left is kept only by the refs in `pinned_by`.
+    """
     branches = first_listing or {}
     relisted = _branches(history.cold)
     current = branches if relisted is None else relisted
@@ -688,8 +509,6 @@ def _verify(report: ErasureReport, history: _History, *, first_listing: Mapping[
     found.relist_failed = relisted is None
     found.late = sorted(set(current) - set(branches)) if first_listing is not None else []
     report.residual_versions = found.residual
-    # Re-listed AFTER step 4, so these are the survivors: a tag whose delete failed holds its version
-    # exactly as hard as a branch does.
     forks = {name: fork for name, fork in current.items() if fork is not None}
     listed_tags = _tags(history.cold)
     found.tags_unlisted = listed_tags is None
@@ -710,34 +529,27 @@ def _verify(report: ErasureReport, history: _History, *, first_listing: Mapping[
 
 
 class _Verification(BaseModel):
-    """What step 4 found, per ref."""
+    """What the final check found. Versions are named `<ref>@<version>`."""
 
-    #: Every retained version that answers the predicate, holds its rows behind a deletion vector, OR could
-    #: not be read, as `<ref>@<version>`.
+    #: Every version that counts as having the subject's data. The next three fields are parts of it.
     residual: list[str] = Field(default_factory=list)
-    #: The part of `residual` that could not be read at all.
     unreadable: list[str] = Field(default_factory=list)
-    #: The part of `residual` whose only matching rows a deletion vector hides: the bytes stay in its data files.
+    #: Those where the rows are deleted but still in the data files.
     hidden: list[str] = Field(default_factory=list)
-    #: The part of `residual` whose data is clean but whose index segments no fresh build over clean data made, with files on storage.
+    #: Those where only an index can still have the subject's keys.
     indexed: list[str] = Field(default_factory=list)
-    #: Listed versions that cannot be read whole, proved not to hold the subject fragment by fragment.
+    #: Versions with missing data files that do not have the subject's data.
     dangling: list[str] = Field(default_factory=list)
-    #: Refs whose versions could not be listed, so none of them was probed.
+    #: Refs whose versions could not be listed.
     unlisted: list[str] = Field(default_factory=list)
-    #: The branch list could not be read again for the verification, so a branch cut meanwhile was not.
+    #: Whether the second listing of the branches failed.
     relist_failed: bool = False
-    #: The tag list could not be read for the verification, so a tag pinning a residual was not named.
+    #: Whether listing the tags failed.
     tags_unlisted: bool = False
-    #: Branches listed for the verification that step 1 did not list: nothing deleted from them.
+    #: Branches that were created during the verification.
     late: list[str] = Field(default_factory=list)
 
 
-#: What every `dangling:<ref>@<n>` surface says first: a version something keeps listed (a branch standing on its
-#: files, a tag, the window) while data files it names are gone from storage. pylance 15.0.0's own cleanup leaves no
-#: such version, since it keeps every file a branch references, so the loss is the store's or an operator's, and
-#: `cleanup_old_versions(versions=[n])` removes nothing while the version is kept (measured 2026-12-03): only what keeps
-#: it can release it.
 _DANGLING_DETAIL = (
     "listed but unreadable: data files it names are gone from storage; no fragment that still reads holds the subject, "
     "and every other fragment's data files are gone"
@@ -745,7 +557,6 @@ _DANGLING_DETAIL = (
 
 
 def _dangling_detail(held: _Holders) -> str:
-    """A `dangling:` surface's detail: why the version is listed, and what releases it."""
     keepers = [*(f"branch:{name}" for name in sorted(held.branches)), *(f"tag:{name}" for name in sorted(held.tags))]
     keepers += [f"history:{ref} (not reclaimed)" for ref in sorted(held.unreclaimed)]
     if held.window:
@@ -767,7 +578,7 @@ class _Verdict(StrEnum):
     UNREADABLE = "unreadable"
 
 
-#: What a head's verdict says the job still owes there, after the head's name.
+#: What the job still has to do on a head. The text follows the head's name.
 _OWED: Final[frozendict[_Verdict, str]] = frozendict(
     {
         _Verdict.ANSWERS: "still answers the predicate: the job deletes the subject's rows on this ref, by row id",
@@ -783,26 +594,18 @@ _OWED: Final[frozendict[_Verdict, str]] = frozendict(
     }
 )
 
-#: A head surface not judged because the step before it is still owed.
 _UNJUDGED: Final = "not judged: an earlier step on this ref is still owed"
 
 
 def _versions_still_matching(history: _History, refs: Sequence[str | None], predicate: str) -> _Verification:
-    """Every retained version of every ref that still answers ``predicate`` — the erasure's own proof.
-
-    ``history`` reads through a handle on main opened on a session nothing has read through, so every
-    answer comes from storage. Asked of each ref's VERSIONS rather than of its head, because a head is
-    the one surface the delete already reached. A version that cannot be read whole is probed fragment
-    by fragment (:func:`_probe_fragments`); one that stays unproved is residual: unreadable is not
-    evidence of absence, and this function exists to produce evidence.
-    """
+    """Check every version of the given refs. One that cannot be read counts as having the subject's data."""
     found = _Verification()
     listing = _StorageListing(history.cold)
     for ref in refs:
         try:
             versions = sorted(history.versions(ref))
         except Exception as exc:  # noqa: BLE001
-            log.warning("erasure_verify_list_failed", extra={"ref": _label(ref), "error": str(exc)})
+            log.warning("erasure_verify_list_failed", extra={"ref": _label(ref), "error_type": type(exc).__name__})
             found.unlisted.append(_label(ref))
             continue
         for version in versions:
@@ -822,66 +625,46 @@ def _versions_still_matching(history: _History, refs: Sequence[str | None], pred
 
 
 def _probe(reference: _Reference, history: _History, predicate: str, *, listing: _StorageListing) -> _Verdict:
-    """Whether one version holds the subject, read whole first and fragment by fragment if that fails, then
-    whether its index segments are proved free of it (:func:`_unproved_segments`)."""
+    """Check one version: its data, fragment by fragment if it cannot be read whole, and then its indexes."""
     try:
         handle = history.cold.checkout_version(reference)
     except Exception as exc:  # noqa: BLE001
-        log.warning("erasure_verify_failed", extra={"reference": _name(reference), "error": str(exc)})
+        log.warning("erasure_verify_failed", extra={"reference": _name(reference), "error_type": type(exc).__name__})
         return _Verdict.UNREADABLE
     verdict: _Verdict | None = None
     try:
-        # COUNTED, not materialised. The question is "does this version still hold the subject", and
-        # building the matching rows to read `.num_rows` sizes the PROOF by the erasure — paid once per
-        # retained version, and worst exactly when the subject has the most rows. Rows a deletion vector
-        # hides are counted first: their bytes are still in the version's data files.
         if _held(handle, predicate):
             return _Verdict.ANSWERS if _visible(handle, predicate) else _Verdict.HIDDEN
         verdict = _Verdict.CLEAN
     except Exception as exc:  # noqa: BLE001
-        log.warning("erasure_verify_failed", extra={"reference": _name(reference), "error": str(exc)})
+        log.warning("erasure_verify_failed", extra={"reference": _name(reference), "error_type": type(exc).__name__})
     if verdict is None:
         try:
             verdict = _probe_fragments(handle, reference[1], predicate, listing=listing)
         except Exception as exc:  # noqa: BLE001
-            log.warning("erasure_verify_fragments_failed", extra={"reference": _name(reference), "error": str(exc)})
+            log.warning("erasure_verify_fragments_failed", extra={"reference": _name(reference), "error_type": type(exc).__name__})
             return _Verdict.UNREADABLE
         if verdict not in {_Verdict.CLEAN, _Verdict.DANGLING}:
             return verdict
     try:
         unproved = _unproved_segments(handle, history, listing, data_clean=verdict is _Verdict.CLEAN)
     except Exception as exc:  # noqa: BLE001
-        log.warning("erasure_verify_indices_failed", extra={"reference": _name(reference), "error": str(exc)})
+        log.warning("erasure_verify_indices_failed", extra={"reference": _name(reference), "error_type": type(exc).__name__})
         return _Verdict.UNREADABLE
     return _Verdict.INDEXED if unproved else verdict
 
 
-def _unproved_segments(handle: _Dataset, history: _History, listing: _StorageListing, *, data_clean: bool) -> list[str]:
-    """The user index segments of ``handle``'s version that may still hold the subject's keys.
+def _unproved_segments(handle: lance.LanceDataset, history: _History, listing: _StorageListing, *, data_clean: bool) -> list[str]:
+    """Return the user index segments of a version that may still have the subject's keys.
 
-    A segment is immutable and keeps keys of rows a later deletion or rewrite removed (`lance_docs/
-    lance/format/index/index.md` "Handling deleted and invalidated rows"), so a clean data probe alone proves nothing about
-    it. Measured on pylance 12.0.0: a materialising compaction remaps a BTREE or BITMAP segment's fragment
-    bitmap onto the new fragment and keeps the deleted row's key, and an `optimize_indices` merge of a BITMAP
-    segment carries that key into the new one. So a segment is proved by PROVENANCE, two ways:
+    A segment keeps the keys of rows that were deleted later, and a compaction can keep the segment and only change the
+    list of fragments it covers (pylance 13.0.0). So clean data says nothing about it, and neither does that list. A
+    segment is free of the subject only if
 
-    * the verification proved it on a clean head before anything was reclaimed (``history.rebuilt``);
-    * a retained `CreateIndex` commit built it FRESH — its `dataset_version` is the commit's read version, which
-      a merge does not set, since it keeps the merged segment's — over exactly the fragments it covers in this
-      version, every one still present, and this version's data, deleted rows included, reads clean. Those
-      fragments' files are immutable, so the rows the build read are rows the probe counted.
-
-    Any other segment is unproved while a file of it is on storage; one whose base lies outside the table
-    cannot be compared with the listing, so it stays unproved.
-
-    NOTHING ELSE A SEGMENT RECORDS PROVES IT ([[LH-414]], owner, 2026-10-29). Its ``fragment_bitmap`` names the
-    fragments it covers (``lance_docs/lance/format/index/index.md`` "Basic Concepts"), but measured on pylance 13.0.0 a
-    materialising compaction keeps a BTREE or BITMAP segment's uuid, remaps its bitmap from ``[0, 1]`` onto the new
-    fragment ``[2]``, and keeps the deleted row's key in its files, so a bitmap of fragments that never held the subject
-    proves nothing. Nor do row versions (``_row_created_at_version``, ``lance_docs/lance/format/table/row_id_lineage.md``):
-    a subject row compacted out before the erasure leaves no retained version to read, while a segment built before it
-    keeps its key. A version whose segment stays unproved is a residual, and a tag over it is released, though that
-    version may never have held the subject: an erasure over-reports rather than under-reports.
+    - it was found so on a clean head before the cleanup (`history.rebuilt`), or
+    - a trusted commit built it from the data, over the same fragments that it covers now, all of them are still
+      there, and the data of this version is clean, deleted rows included, or
+    - none of its files are left. That cannot be seen for a segment outside the table.
     """
     bases = {int(base_id): str(base.path) for base_id, base in handle.base_paths().items()}
     root = str(handle.uri)
@@ -899,14 +682,11 @@ def _unproved_segments(handle: _Dataset, history: _History, listing: _StorageLis
     return sorted(unproved)
 
 
-def _probe_fragments(handle: _Dataset, version: int, predicate: str, *, listing: _StorageListing) -> _Verdict:
-    """A version that cannot be read whole, judged by its fragments.
+def _probe_fragments(handle: lance.LanceDataset, version: int, predicate: str, *, listing: _StorageListing) -> _Verdict:
+    """Check a version that cannot be read whole by its fragments.
 
-    A fragment that reads is counted. One that does not holds nothing only when storage no longer has
-    ANY of its data files: Lance's own `tracked_files()` says where each file of this version lives and
-    `all_files()` what the store holds, so the verdict is an observation, not a path this code resolved.
-    A fragment with any file present, or a file whose location cannot be compared with the listing, is
-    unproved and makes the version UNREADABLE.
+    A fragment that cannot be read is free of the subject only if all of its data files are gone. If one is there, or
+    its location is not known, the version is unreadable.
     """
     located = _data_file_locations(handle, version)
     lost = False
@@ -916,18 +696,15 @@ def _probe_fragments(handle: _Dataset, version: int, predicate: str, *, listing:
                 return _Verdict.ANSWERS if _visible(fragment, predicate) else _Verdict.HIDDEN
             continue
         except Exception as exc:  # noqa: BLE001
-            log.info("erasure_verify_fragment_unreadable", extra={"version": version, "error": str(exc)})
+            log.info("erasure_verify_fragment_unreadable", extra={"version": version, "error_type": type(exc).__name__})
         if not all(listing.gone(located.get(f"data/{data_file.path}")) for data_file in fragment.data_files()):
             return _Verdict.UNREADABLE
         lost = True
     return _Verdict.DANGLING if lost else _Verdict.CLEAN
 
 
-def _data_file_locations(handle: _Dataset, version: int) -> dict[str, str | None]:
-    """``version``'s data files, keyed by the path Lance records (``data/<file>``), as full locations.
-
-    A path that appears under two bases is mapped to None: it cannot be matched to one fragment's file.
-    """
+def _data_file_locations(handle: lance.LanceDataset, version: int) -> dict[str, str | None]:
+    """Map the path of each data file (`data/<file>`) to its full location, or to `None` if two bases have that path."""
     located: dict[str, str | None] = {}
     for row in handle.tracked_files(min_version=version).read_all().to_pylist():
         if row["version"] != version or row["type"] != "data file":
@@ -938,25 +715,21 @@ def _data_file_locations(handle: _Dataset, version: int) -> dict[str, str | None
 
 
 class _StorageListing:
-    """Every object under the table's root, listed once and only when a probe needs it."""
+    """The files that the table has in the store. They are listed once, when first needed."""
 
-    def __init__(self, cold: _Dataset) -> None:
+    def __init__(self, cold: lance.LanceDataset) -> None:
         self._cold = cold
         self._present: set[str] | None = None
         self._bases: set[str] = set()
         self._index_dirs: set[str] = set()
 
     def holds_index(self, uuid: str) -> bool:
-        """Whether any object under the table's root lies in the index segment directory ``_indices/<uuid>/``.
-
-        Matched by UUID anywhere under the root, because the directory is the ref's own (`tree/<name>/` on a
-        branch) or an ancestor's, and a segment UUID names one segment.
-        """
+        """Whether a file of this index segment is left, in the table's directory or in any branch's."""
         self._load()
         return uuid in self._index_dirs
 
     def gone(self, location: str | None) -> bool:
-        """True only when ``location`` lies under the listed root and the listing does not hold it."""
+        """Whether a file is certainly gone. False for `None` and for a location outside the table."""
         present = self._load()
         if location is None or not any(location.startswith(f"{base}/") for base in self._bases):
             return False
@@ -972,24 +745,27 @@ class _StorageListing:
 
 
 class _History:
-    """Each ref's retained versions and each version's data files, read from the cold handle once."""
+    """The versions of each ref and what they consist of. Everything is read once and kept."""
 
-    def __init__(self, cold: _Dataset, cutoffs: Mapping[str | None, datetime], trusted: Mapping[str, int], *, rebuilt: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self, cold: lance.LanceDataset, cutoffs: Mapping[str | None, datetime], trusted: Mapping[str, int], *, rebuilt: frozenset[str] = frozenset()
+    ) -> None:
         self.cold, self._cutoffs = cold, cutoffs
-        #: Each ref's last version whose `CreateIndex` commits are read as provenance (see :func:`verify`).
+        #: The argument of `verify` with this name.
         self._trusted = trusted
-        #: The index segments the verification proved on a clean head before anything was reclaimed.
+        #: The index segments that were found free of the subject before the cleanup.
         self.rebuilt = rebuilt
-        #: Refs whose retained commits :meth:`fresh_build` reads; the verification sets them.
+        #: The refs whose commits `fresh_build` reads. Set them before calling it.
         self.refs: list[str | None] = [None]
         self._builds: dict[str, frozenset[int] | None] | None = None
         self._versions: dict[str | None, dict[int, datetime | None]] = {}
         self._files: dict[_Reference, frozenset[str]] = {}
 
     def fresh_build(self, uuid: str) -> frozenset[int] | None:
-        """The fragments a retained `CreateIndex` commit built segment ``uuid`` over from data, or None when no retained
-        commit up to its ref's trusted version did: a merged segment, one whose commit is gone, and one committed since
-        the obligation was recorded have no provenance to read."""
+        """Return the fragments that a trusted commit built an index segment from.
+
+        `None` for a segment that was merged from others, or whose commit is gone or not trusted.
+        """
         if self._builds is None:
             self._builds = {}
             for ref in self.refs:
@@ -998,34 +774,34 @@ class _History:
         return self._builds.get(uuid)
 
     def _ref_builds(self, ref: str | None) -> Iterator[tuple[str, frozenset[int] | None]]:
-        """``(segment uuid, fragments built from data or None)`` for each index ``ref``'s trusted commits built, oldest first."""
+        """Yield the segments that the trusted commits of a ref made, oldest first, each with what `fresh_build` returns."""
         head = _head(self.cold, ref)
         horizon = self._trusted.get(_label(ref), -1)
         for version in (version for version in self.versions(ref) if version <= horizon):
             transaction = head.read_transaction(version)
             built = getattr(getattr(transaction, "operation", None), "new_indices", None) or []
             for index in built:
+                # A merged segment keeps the older version of the segments it was made from.
                 fresh = transaction is not None and int(index.dataset_version) == int(transaction.read_version)
                 yield str(index.uuid), frozenset(int(fragment_id) for fragment_id in index.fragment_ids) if fresh else None
 
     def reclaimed(self, ref: str | None) -> bool:
-        """Whether ``ref``'s cleanup ran: when it did not, nothing else is needed to explain a survivor."""
+        """Whether the old versions of a ref were cleaned up."""
         return ref in self._cutoffs
 
     def versions(self, ref: str | None) -> dict[int, datetime | None]:
-        """``{version: commit instant}`` for ``ref``; raises when its versions cannot be listed."""
+        """Map each version of a ref to the time of its commit. What Lance raises for a failed listing passes through."""
         if ref not in self._versions:
             self._versions[ref] = {int(entry["version"]): _instant(entry.get("timestamp")) for entry in _head(self.cold, ref).versions()}
         return self._versions[ref]
 
     def inside_window(self, reference: _Reference) -> bool:
-        """Newer than the cutoff its ref's reclaim ran with, which it must have. An instant this cannot
-        read counts as newer."""
+        """Whether the retention period keeps a version. True if its time is not known. Its ref must be `reclaimed`."""
         stamp = self.versions(reference[0]).get(reference[1])
         return stamp is None or stamp > self._cutoffs[reference[0]]
 
     def files(self, reference: _Reference) -> frozenset[str]:
-        """The data file paths ``reference``'s manifest lists — readable after the files are gone."""
+        """Return the data files that a version names, whether or not they still exist."""
         if reference not in self._files:
             fragments = self.cold.checkout_version(reference).get_fragments()
             self._files[reference] = frozenset(data_file.path for fragment in fragments for data_file in fragment.data_files())
@@ -1033,17 +809,16 @@ class _History:
 
 
 class _Holders(BaseModel):
-    """What keeps one version listed after the erasure's reclaim."""
+    """What keeps a version after the cleanup, by itself or through a later version that uses its files."""
 
-    #: Tags naming it, or naming a retained version that still references its files.
     tags: set[str] = Field(default_factory=set)
-    #: Branches whose HEAD still references its files: no cleanup takes a head.
+    #: Branches whose newest version uses its files.
     branches: set[str] = Field(default_factory=set)
-    #: It, or a retained version referencing its files, is newer than the retention cutoff.
+    #: Whether the retention period keeps it.
     window: bool = False
-    #: Refs whose cleanup did not run, on it or on a retained version referencing its files.
+    #: Refs that were not cleaned up.
     unreclaimed: set[str] = Field(default_factory=set)
-    #: Something on the walk could not be read, so the fields above may be short.
+    #: Whether something could not be read, so that the other fields may be incomplete.
     unread: bool = False
 
     def absorb(self, other: _Holders) -> None:
@@ -1057,25 +832,20 @@ class _Holders(BaseModel):
 def _holders(
     reference: _Reference, history: _History, forks: Mapping[str, _Reference], *, tags: Mapping[str, _Reference | None], walked: set[_Reference] | None = None
 ) -> _Holders:
-    """What keeps ``reference`` listed: the retention window, a tag, or a branch cut from it that still
-    references its data files.
+    """Find what keeps a version.
 
-    The last is Lance's fork pin, measured on pylance 15.0.0 (2026-12-03): the parent's cleanup keeps the version a
-    branch was cut from while a retained version of that branch references one of its files, and takes
-    it once none does. A retained branch version is kept by the same three causes, so the walk recurses;
-    only a branch's HEAD, which no cleanup takes, makes the branch itself the holder. A branch cut from
-    one that was cut from ``reference`` is asked too, at any depth: measured on pylance 12.0.0, `work`'s
-    cleanup took `work@1` while `deeper@2`, cut from it and tagged, still read main v1's data file and
-    kept main v1. A branch cut from another version of the same ref is not asked, because the pin is to
-    the exact version (a branch cut from main v1 sharing a file with main v2 keeps main v2 nowhere).
+    Besides a tag and the retention period, Lance keeps the version that a branch was created from for as long as a
+    version of that branch, or of one created from it at any depth, uses one of its files (pylance 15.0.0). A branch
+    created from another version does not count, even if it shares files.
 
-    A version whose ref was not reclaimed is kept by that alone, and nothing is attributed past it: what
-    would pin it once a reclaim runs is the next erasure's to measure, and naming a tag or a branch here
-    would ask for a deletion that cannot finish the erasure.
+    If the ref was not cleaned up, only that is returned: deleting a tag or a branch would not finish the erasure then.
 
-    ``walked`` is the walk's own record of the versions it has asked, shared by every level: a version reached through
-    several branches of a nest holds the same things each time, and asking it once per path doubles the reads with every
-    level of nesting. It also ends the walk on fork points that loop.
+    Args:
+        reference: The version.
+        history: The versions of every ref.
+        forks: The version that each branch was created from.
+        tags: The version of each tag, or `None` where it could not be read.
+        walked: The versions already visited, for the recursion.
     """
     walked = set() if walked is None else walked
     walked.add(reference)
@@ -1086,7 +856,7 @@ def _holders(
         held.window = history.inside_window(reference)
         base = history.files(reference)
     except Exception as exc:  # noqa: BLE001
-        log.warning("erasure_holders_unread", extra={"reference": _name(reference), "error": str(exc)})
+        log.warning("erasure_holders_unread", extra={"reference": _name(reference), "error_type": type(exc).__name__})
         held.unread = True
         return held
     for child in sorted(_with_descendants({name for name, fork in forks.items() if fork == reference}, forks)):
@@ -1094,7 +864,7 @@ def _holders(
             retained = history.versions(child)
             standing = [step for step in retained if history.files((child, step)) & base]
         except Exception as exc:  # noqa: BLE001
-            log.warning("erasure_holders_unread", extra={"reference": _name(reference), "branch": child, "error": str(exc)})
+            log.warning("erasure_holders_unread", extra={"reference": _name(reference), "branch": child, "error_type": type(exc).__name__})
             held.unread = True
             continue
         head = max(retained, default=None)
@@ -1107,29 +877,29 @@ def _holders(
 
 
 class _Account(BaseModel):
-    """What the report says keeps the residual, and so what finishing the erasure takes."""
+    """What keeps the versions that still have the subject's data."""
 
     pins: list[Pin] = Field(default_factory=list)
     held_by_retention: list[str] = Field(default_factory=list)
-    #: Residual heads whose rows still answer: the job has not deleted them, and no cleanup takes a head.
+    #: Heads with visible rows of the subject.
     heads: list[str] = Field(default_factory=list)
-    #: Residual heads whose subject rows a deletion vector hides: the job's rewrite did not take their fragments.
+    #: Heads where the rows are deleted but still in the data files.
     unrewritten_heads: list[str] = Field(default_factory=list)
-    #: Residual heads whose data is clean and whose index segments no fresh build over clean data made.
+    #: Heads where only an index can still have the subject's keys.
     unindexed_heads: list[str] = Field(default_factory=list)
-    #: Residuals kept because a ref's reclaim did not run, and those refs (see their `history:` surfaces).
+    #: Versions kept because a ref was not cleaned up, and those refs.
     unreclaimed: list[str] = Field(default_factory=list)
     unreclaimed_refs: set[str] = Field(default_factory=set)
-    #: Residuals nothing this could read accounts for.
+    #: Versions for which no reason was found.
     unexplained: list[str] = Field(default_factory=list)
-    #: Branches whose fork point could not be read, so a holder may be missing from the fields above.
+    #: Branches whose starting version could not be read.
     unforked: list[str] = Field(default_factory=list)
-    #: Registered clones' tags holding a residual, which only each clone's own end releases (ADR 0198 §1).
+    #: The tags of clones that read from this table. Only the end of the clone removes them.
     held_by_clones: list[str] = Field(default_factory=list)
 
     @property
     def unsettled(self) -> bool:
-        """Something keeps a residual that no scheduled release of `pins` lets go of."""
+        """Whether releasing `pins` would not be enough."""
         return bool(
             self.heads
             or self.unrewritten_heads
@@ -1151,14 +921,10 @@ def _account(
     forks: Mapping[str, _Reference],
     tags: Mapping[str, _Reference | None],
 ) -> _Account:
-    """``pinned_by`` and the rest of what keeps ``residual``, in an order Lance accepts.
+    """Find what keeps each residual version, and put the tags and branches to delete in order.
 
-    A TAG is named when it holds a residual, directly or through a retained branch version that still
-    references its files. A BRANCH is named only when its head does — deleting one destroys someone's
-    working ref ([[LH-178]]) — and then with every descendant and every tag on them, because
-    `branches.delete` refuses a branch another branch is cut from ("Branch work is referenced by
-    [("deeper", 3)] versions") or a tag names ("referenced by tags [("t", 2)]"), measured on pylance
-    12.0.0: tags first, then branches deepest first.
+    Lance refuses to delete a branch that has a tag or that another branch was created from (pylance 12.0.0). So a
+    branch comes with all of its descendants and their tags: first the tags, then the branches, the deepest first.
     """
     account = _Account()
     named: set[str] = set()
@@ -1167,7 +933,7 @@ def _account(
         reference = _parse(name)
         try:
             is_head = reference[1] == max(history.versions(reference[0]))
-        except Exception:  # noqa: BLE001 — an unlistable ref is already reported by the verification
+        except Exception:  # noqa: BLE001 — already reported as `unlisted`
             is_head = False
         if is_head:
             (account.unrewritten_heads if name in hidden else account.unindexed_heads if name in indexed else account.heads).append(name)
@@ -1182,9 +948,8 @@ def _account(
             account.unreclaimed_refs |= held.unreclaimed
         if held.unread or not (held.window or held.tags or held.branches or held.unreclaimed):
             account.unexplained.append(name)
-    # A branch whose head the job's delete never reached is finished by the job and a verification after it, which also lets go
-    # of what its head stands on, so naming it would tell its owners to lose a working ref for nothing. It is
-    # still named as a descendant of a branch that must go, since Lance refuses to delete a parent before it.
+    # Do not list a branch where the job has not deleted the rows yet: once it has, the branch can stay. It is still listed
+    # if a branch above it has to go.
     unreached = {_parse(name)[0] for name in account.heads}
     doomed = _with_descendants(doomed - unreached, forks)
     pinning = {tag: ref for tag, ref in sorted(tags.items()) if ref is not None and (tag in named or ref[0] in doomed)}
@@ -1206,12 +971,11 @@ def _with_descendants(branches: set[str], forks: Mapping[str, _Reference]) -> se
 
 
 def _verify_detail(found: _Verification, account: _Account) -> str:
-    """The failed verify surface's detail: what is left, and what finishing takes."""
     return "; ".join([*_found_detail(found), *_account_detail(account)])
 
 
 def _found_detail(found: _Verification) -> list[str]:
-    """What the verification found left, each a part of :func:`_verify_detail`."""
+    """Say what is left."""
     answering = [version for version in found.residual if version not in {*found.unreadable, *found.hidden, *found.indexed}]
     parts = [f"{answering} still answer this predicate"] if answering else []
     if found.hidden:
@@ -1232,7 +996,7 @@ def _found_detail(found: _Verification) -> list[str]:
 
 
 def _account_detail(account: _Account) -> list[str]:
-    """What keeps what is left and what finishing takes, each a part of :func:`_verify_detail`."""
+    """Say what keeps it, and what has to happen next."""
     parts: list[str] = []
     if account.pins:
         parts.append(f"{[pin.ref for pin in account.pins]} hold the rest, in the order their release deletes them")
@@ -1256,22 +1020,15 @@ def _account_detail(account: _Account) -> list[str]:
 
 
 def _depth(name: str, forks: Mapping[str, _Reference | None]) -> int:
-    """How many branches ``name`` descends from, so a child always sorts before its parent.
-
-    Every named parent counts as a hop, even one whose own fork point could not be read — the walk
-    stops there, and its children still sort before it. Bounded by the branch count: Lance's fork
-    points form a tree, and a malformed ``_refs`` must not hang the verification door.
-    """
+    """Count the branches above a branch. The loop is bounded, so that damaged branch files cannot make it endless."""
     depth, fork = 0, forks.get(name)
     while fork is not None and fork[0] is not None and depth <= len(forks):
         depth, fork = depth + 1, forks.get(fork[0])
     return depth
 
 
-#: Lance's global version identifier, ``(branch, version)`` with ``None`` naming main as
-#: :func:`recorded_branch` normalises it — the form ``checkout_version`` takes ("Use
-#: `(branch_name, version_number)` tuples as global identifiers", ``lance_docs/lance/guide/tags_and_branches.md`` Branches),
-#: because a bare version number means "on the handle's branch".
+#: A branch, or `None` for main, and a version of it. Always give `checkout_version` both: each branch counts its own
+#: versions, and a number alone means the branch that the dataset is opened on.
 type _Reference = tuple[str | None, int]
 
 
@@ -1280,37 +1037,33 @@ def _label(ref: str | None) -> str:
 
 
 def _name(reference: _Reference) -> str:
-    """The report's spelling of ``reference``: ``<ref>@<version>``."""
     branch, version = reference
     return f"{_label(branch)}@{version}"
 
 
 def _parse(name: str) -> _Reference:
-    """:func:`_name` inverted — exact, because no branch is named `main` or carries an `@`."""
+    """Undo `_name`. This is exact, because Lance allows no branch named `main` and no `@` in a name."""
     label, _, version = name.rpartition("@")
     return (None if label == MAIN_BRANCH else label, int(version))
 
 
 def _instant(stamp: object) -> datetime | None:
-    """A `versions()` timestamp as UTC. pylance 12.0.0 answers a NAIVE host-local datetime, which
-    `astimezone` reads as local; anything else is unknown."""
+    """Convert a time from `versions()` to UTC. pylance returns it in local time without a time zone (12.0.0)."""
     return stamp.astimezone(UTC) if isinstance(stamp, datetime) else None
 
 
 def _inside(path: str, root: str) -> bool:
-    """Whether a base is this table's root or one of its branches' — compared as paths, not spellings."""
+    """Whether a base is the table itself or one of its branches."""
     base, table = normalise(path), normalise(root)
     return base == table or base.startswith(f"{table}/tree/")
 
 
-#: The prefix Lance gives its system indices (`__lance_mem_wal`, the fragment reuse index): metadata about
-#: the table, never a copy of a column, and built by Lance rather than through a create door.
+#: How the names of Lance's own indexes begin. They have no values from the table's columns.
 _SYSTEM_INDEX_PREFIX: Final = "__"
 
 
-def _segments(handle: _Dataset) -> dict[str, tuple[int | None, frozenset[int]]]:
-    """Every user index segment of the version ``handle`` has open: its UUID mapped to the base it lives under
-    and the fragments it covers."""
+def _segments(handle: lance.LanceDataset) -> dict[str, tuple[int | None, frozenset[int]]]:
+    """Map the uuid of each user index segment to its base id and the fragments that it covers."""
     return {
         str(segment.uuid): (segment.base_id, frozenset(int(fragment_id) for fragment_id in segment.fragment_ids))
         for index in handle.describe_indices()
@@ -1319,28 +1072,15 @@ def _segments(handle: _Dataset) -> dict[str, tuple[int | None, frozenset[int]]]:
     }
 
 
-def _record_held(report: ErasureReport, dataset: _Dataset, refs: Sequence[str | None], *, predicate: str, storage_options: StorageOptions) -> None:
-    """Step 0: record a `held` surface for every place outside the table's own files the subject's bytes sit.
+def _record_held(report: ErasureReport, dataset: lance.LanceDataset, refs: Sequence[str | None], *, predicate: str, storage_options: StorageOptions) -> None:
+    """Report the subject's data outside the table's own files, which no step of the erasure deletes.
 
-    Read from EVERY retained version of every ref, deleted rows included, before anything is reclaimed: the
-    subject is usually deleted before it is erased, and a row a deletion vector hides, or one only an older
-    version still holds, keeps pointing at its payload (measured on pylance 12.0.0: a delete, or a delete and
-    a materialising compaction, before the erasure left the external payload named by nothing on the head):
+    - `external_base:<name>`: files that an external blob value points at.
+    - `data_base:<name>`: data files in a base outside the table.
+    - `mem_wal`: rows written to a MemWAL shard that are not merged into the table yet. Its files are not searched, so
+      any file there is reported. Never delete one: the writers use the files to exclude each other.
 
-    * `external_base:<name>` — the payload an external blob-v2 value names under a registered base (or by
-      absolute URI). The row holds only the pointer; measured on pylance 12.0.0, the payload file under the
-      base survived the delete, the materialising rewrite and `cleanup_old_versions(0)` byte for byte. The
-      base is the source's, so nothing in the erasure deletes there.
-    * `data_base:<name>` — a data file of a fragment holding the subject that lives under a plain base outside
-      the table (`target_bases`). The compaction gate refuses that rewrite, and the `compact:` surface says why;
-      this one says where the bytes are.
-    * `mem_wal` — any object under a MemWAL directory at the table's root (:func:`lakehouse.lancekit.branch_layout.is_mem_wal_dir`). Measured on pylance 12.0.0, a row put through a MemWAL shard
-      writer sits in the shard's WAL entry and its flushed generation while the base table answers zero for
-      it, and the next merge carries it into the base. A WAL entry is not rewritten here: writer fencing
-      depends on its put-if-not-exists collisions (`lance_docs/lance/format/table/mem_wal.md` Writer Fencing).
-
-    A ref with a version whose payloads cannot be read is a failed `bases:<ref>` surface: unread is not evidence
-    that the subject's bytes stay inside the table.
+    Every version is read, with its deleted rows, since the newest one may no longer name the files.
     """
     held: dict[str, set[str]] = {}
     for ref in refs:
@@ -1348,16 +1088,16 @@ def _record_held(report: ErasureReport, dataset: _Dataset, refs: Sequence[str | 
             for surface, locations in _held_on_ref(dataset, ref, predicate):
                 held.setdefault(surface, set()).update(locations)
         except Exception as exc:  # noqa: BLE001 — one ref's failure must not hide the others
-            log.warning("erasure_bases_unread", extra={"table": report.table, "ref": _label(ref), "error": str(exc)})
+            log.warning("erasure_bases_unread", extra={"table": report.table, "ref": _label(ref), "error_type": type(exc).__name__})
             detail = "which files outside the table the subject's rows name could not be read"
             report.surfaces.append(SurfaceResult(surface=f"bases:{_label(ref)}", outcome="failed", detail=detail))
     for surface, locations in sorted(held.items()):
         detail = f"{len(locations)} files under this base hold the subject's bytes, and nothing in the erasure rewrites or deletes them: {_some(locations)}"
         report.surfaces.append(SurfaceResult(surface=surface, outcome="held", detail=detail))
     try:
-        shards = _mem_wal_objects(str(dataset.uri), storage_options)
+        shards = _mem_wal_objects(store_place(dataset.uri), storage_options)
     except Exception as exc:  # noqa: BLE001
-        log.warning("erasure_mem_wal_unlisted", extra={"table": report.table, "error": str(exc)})
+        log.warning("erasure_mem_wal_unlisted", extra={"table": report.table, "error_type": type(exc).__name__})
         report.surfaces.append(SurfaceResult(surface="mem_wal", outcome="failed", detail="the table's MemWAL directories could not be listed"))
         return
     if shards:
@@ -1368,15 +1108,14 @@ def _record_held(report: ErasureReport, dataset: _Dataset, refs: Sequence[str | 
         report.surfaces.append(SurfaceResult(surface="mem_wal", outcome="held", detail=detail))
 
 
-def _held_on_ref(dataset: _Dataset, ref: str | None, predicate: str) -> Iterator[tuple[str, set[str]]]:
-    """``(surface, locations)`` each retained version of ``ref`` keeps of the subject outside the table, oldest first."""
+def _held_on_ref(dataset: lance.LanceDataset, ref: str | None, predicate: str) -> Iterator[tuple[str, set[str]]]:
+    """Yield what `_held_outside` finds in each version of a ref."""
     for version in sorted(int(entry["version"]) for entry in _head(dataset, ref).versions()):
         yield from _held_outside(dataset.checkout_version((ref, version)), predicate).items()
 
 
-def _held_outside(handle: _Dataset, predicate: str) -> dict[str, set[str]]:
-    """``{surface: locations}`` for the subject's bytes ``handle``'s version keeps outside the table's own files,
-    rows a deletion vector hides included."""
+def _held_outside(handle: lance.LanceDataset, predicate: str) -> dict[str, set[str]]:
+    """Map each surface to the files outside the table that have the subject's data in one version."""
     bases = {int(base_id): base for base_id, base in handle.base_paths().items()}
     root = str(handle.uri)
     held: dict[str, set[str]] = {}
@@ -1387,8 +1126,7 @@ def _held_outside(handle: _Dataset, predicate: str) -> dict[str, set[str]]:
             for base, path in foreign:
                 held.setdefault(f"data_base:{_base_label(base)}", set()).add(f"{str(base.path).rstrip('/')}/{path}")
     if columns := [field.name for field in handle.schema if holds_blob(field)]:
-        # A descriptor beneath a List is refused under late materialization with deleted rows included ("with_deleted_rows
-        # ... not supported when taking rows from an input plan", measured on pylance 13.0.0); descriptors are small.
+        # With late materialization, Lance refuses to include deleted rows for a blob inside a list (pylance 13.0.0).
         rows = handle.scanner(
             columns=columns, filter=predicate, include_deleted_rows=True, with_row_id=True, use_scalar_index=False, late_materialization=False
         ).to_table()
@@ -1398,16 +1136,15 @@ def _held_outside(handle: _Dataset, predicate: str) -> dict[str, set[str]]:
     return held
 
 
-def _scanned_descriptors(handle: _Dataset, rows: pa.Table, columns: Sequence[str]) -> Iterator[dict[str, object]]:
-    """Each blob descriptor the scanned ``rows`` hold in ``columns``, column by column, in row order."""
+def _scanned_descriptors(handle: lance.LanceDataset, rows: pa.Table, columns: Sequence[str]) -> Iterator[dict[str, object]]:
     for column in columns:
         declared = handle.schema.field(column)
         for value in rows.column(column).to_pylist():
             yield from (descriptor for _, _, descriptor in blob_descriptors(value, declared))
 
 
-def _external_location(descriptor: dict[str, object], bases: Mapping[int, Any]) -> tuple[str, str] | None:
-    """``(surface, location)`` of the external payload ``descriptor`` names, by its base or absolute URI; else ``None``."""
+def _external_location(descriptor: dict[str, object], bases: Mapping[int, lance.DatasetBasePath]) -> tuple[str, str] | None:
+    """Return the surface and location of an external blob, or `None` for a blob in the table's own files."""
     if descriptor.get("kind") != EXTERNAL_KIND or not descriptor.get("blob_uri"):
         return None
     if base := bases.get(int(cast(int, descriptor.get("blob_id")) or 0)):
@@ -1415,8 +1152,7 @@ def _external_location(descriptor: dict[str, object], bases: Mapping[int, Any]) 
     return "external_base:absolute", str(descriptor["blob_uri"])
 
 
-def _base_label(base: Any) -> str:
-    """A base's name in a surface: its manifest name, or its path when the writer gave none."""
+def _base_label(base: lance.DatasetBasePath) -> str:
     return str(getattr(base, "name", None) or base.path)
 
 
@@ -1426,7 +1162,7 @@ def _some(locations: Collection[str], shown: int = 20) -> str:
 
 
 def _mem_wal_objects(root: str, storage_options: StorageOptions) -> dict[str, int]:
-    """``{<directory>/<shard>: object count}`` under the table's MemWAL directories, empty when there is none."""
+    """Count the files of each MemWAL shard, as `<directory>/<shard>`."""
     fs, base = fs_and_base(root, storage_options)
     counts: dict[str, int] = {}
     for directory in fs.get_file_info(pafs.FileSelector(base, allow_not_found=True)):
@@ -1439,77 +1175,57 @@ def _mem_wal_objects(root: str, storage_options: StorageOptions) -> dict[str, in
     return counts
 
 
-#: Every probe of the predicate reads the data, never a scalar index. Measured on pylance 13.0.0: with a BTREE on the
-#: predicate's column rebuilt after the subject's row was deleted, a scan that may use the index counts 0 rows behind
-#: the deletion vector and one that may not counts 1, because the rebuilt index holds no key for a deleted row. A job
-#: that deletes and rebuilds but never compacts would otherwise verify clean with the subject's bytes on storage.
-_READ_THE_DATA: Final = frozendict({"use_scalar_index": False})
+#: Keep this off. An index that was built after the delete has no key for the deleted rows, so a scan through it misses
+#: them while they are still in the data files (pylance 13.0.0).
+_USE_SCALAR_INDEX: Final = False
 
 
-def _held(source: Any, predicate: str) -> int:
-    """How many rows answering ``predicate`` a dataset version or fragment holds, those a deletion vector hides included."""
-    return source.scanner(filter=predicate, include_deleted_rows=True, with_row_id=True, **_READ_THE_DATA).count_rows()
+def _held(source: lance.LanceDataset | lance.LanceFragment, predicate: str) -> int:
+    """Count the matching rows, including deleted ones that are still in the data files."""
+    return source.scanner(filter=predicate, include_deleted_rows=True, with_row_id=True, use_scalar_index=_USE_SCALAR_INDEX).count_rows()
 
 
-def _visible(source: Any, predicate: str) -> int:
-    """How many rows answering ``predicate`` a dataset version or fragment serves."""
-    return source.scanner(filter=predicate, **_READ_THE_DATA).count_rows()
+def _visible(source: lance.LanceDataset | lance.LanceFragment, predicate: str) -> int:
+    """Count the matching rows that a query returns."""
+    return source.scanner(filter=predicate, use_scalar_index=_USE_SCALAR_INDEX).count_rows()
 
 
-def _head(dataset: _Dataset, ref: str | None) -> _Dataset:
-    """A handle on ``ref``'s latest version: ``dataset`` itself for main, refreshed in place, because the
-    erasure is opened on it and its own writes and other writers' may have moved main on."""
+def _head(dataset: lance.LanceDataset, ref: str | None) -> lance.LanceDataset:
+    """Open the newest version of a ref. For main this moves `dataset` itself and returns it."""
     if ref is None:
         dataset.checkout_latest()
         return dataset
     return dataset.checkout_version((ref, None))
 
 
-def _branches(dataset: _Dataset) -> dict[str, _Reference | None] | None:
-    """Every branch of this table mapped to the ``(parent branch, version)`` it was cut from, None when unlisted.
+def _branches(dataset: lance.LanceDataset) -> dict[str, _Reference | None] | None:
+    """Map each branch to the version it was created from, or to `None` if that cannot be read.
 
-    `branches.list()` answers a mapping of name -> metadata carrying the `parent_branch` and
-    `parent_version` Lance records at the fork point (measured on pylance 12.0.0; ``parentBranch`` /
-    ``parentVersion`` in ``lance_docs/lance/format/table/branch_tag.md`` "Branch Metadata File Format"). That reference is
-    what makes the erasure report actionable: a branch pins its parent's history there, so it is the
-    reason a pre-delete version survives cleanup.
-
-    An unreadable branch list is None rather than `{}`: the caller cannot erase, reclaim or verify a ref
-    it cannot name, so it records a failed surface. Raising here instead would abandon the surfaces
-    below, which is the worse trade.
+    Returns `None` if the branches cannot be listed. Never treat that as a table without branches.
     """
     try:
         listed = dataset.branches.list()
     except Exception as exc:  # noqa: BLE001
-        log.warning("erasure_branch_list_failed", extra={"error": str(exc)})
+        log.warning("erasure_branch_list_failed", extra={"error_type": type(exc).__name__})
         return None
-    if isinstance(listed, Mapping):
-        return {str(name): _reference(meta, branch_key="parent_branch", version_key="parent_version") for name, meta in listed.items()}
-    return {str(name): None for name in (listed or [])}
+    return {str(name): _reference(meta, branch_key="parent_branch", version_key="parent_version") for name, meta in listed.items()}
 
 
-def _tags(dataset: _Dataset) -> dict[str, _Reference | None] | None:
-    """Every tag on this table mapped to the version it pins, ON THE BRANCH IT NAMES; None when unlisted.
+def _tags(dataset: lance.LanceDataset) -> dict[str, _Reference | None] | None:
+    """Map each tag, on any branch, to its version, or to `None` if that cannot be read.
 
-    `tags.list()` is root-scoped: from any handle it answers every branch's tags, each carrying the
-    `branch` it names (`null` for main — ``lance_docs/lance/format/table/branch_tag.md`` "Tag File Format"). `None` marks
-    one this cannot read, which the caller resolves against the tag rather than in its favour.
-
-    An unreadable tag list is None rather than `{}`, as an unreadable branch list is (:func:`_branches`): a tag no one
-    could name may pin a version holding the subject, so the caller records a failed surface rather than no tags.
+    Returns `None` if the tags cannot be listed. Never treat that as a table without tags.
     """
     try:
         listed = dataset.tags.list()
     except Exception as exc:  # noqa: BLE001
-        log.warning("erasure_tag_list_failed", extra={"error": str(exc)})
+        log.warning("erasure_tag_list_failed", extra={"error_type": type(exc).__name__})
         return None
-    if isinstance(listed, Mapping):
-        return {str(name): _reference(meta, branch_key="branch", version_key="version") for name, meta in listed.items()}
-    return {str(name): None for name in (listed or [])}
+    return {str(name): _reference(meta, branch_key="branch", version_key="version") for name, meta in listed.items()}
 
 
 def _reference(meta: object, *, branch_key: str, version_key: str) -> _Reference | None:
-    """The ``(branch, version)`` one ref's metadata names, or None when it does not say."""
+    """Read the version that the metadata of a branch or tag names, or `None` if it names none."""
     if not isinstance(meta, Mapping):
         return None
     branch, version = meta.get(branch_key), meta.get(version_key)
@@ -1518,18 +1234,14 @@ def _reference(meta: object, *, branch_key: str, version_key: str) -> _Reference
     return (recorded_branch(branch), version)
 
 
-def _answers(dataset: _Dataset, reference: _Reference, predicate: str) -> bool | None:
-    """Whether ``reference`` still answers ``predicate`` — `None` when it cannot be read.
+def _answers(dataset: lance.LanceDataset, reference: _Reference, predicate: str) -> bool | None:
+    """Whether a query of a tag's version returns matching rows. `None` if the version cannot be read.
 
-    VISIBLE ROWS, deliberately. A tag over a version whose subject rows a deletion vector hides pins those
-    bytes, but what it records, the data a run saw, never held the subject, so it is kept and the
-    verification names it in `pinned_by` for its owner to decide.
-
-    THREE-VALUED ON PURPOSE. A caller deciding whether to destroy something must distinguish "proved
-    clean" from "could not tell", and only the first is a reason to keep it.
+    Rows that were already deleted in that version do not count: whoever set the tag never saw them. Such a tag stays,
+    and the report lists it in `pinned_by`.
     """
     try:
         return bool(_visible(dataset.checkout_version(reference), predicate))
     except Exception as exc:  # noqa: BLE001
-        log.warning("erasure_tag_probe_failed", extra={"reference": _name(reference), "error": str(exc)})
+        log.warning("erasure_tag_probe_failed", extra={"reference": _name(reference), "error_type": type(exc).__name__})
         return None

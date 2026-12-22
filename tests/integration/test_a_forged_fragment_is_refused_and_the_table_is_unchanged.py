@@ -1,19 +1,7 @@
-"""[[LH-211]] [[LH-471]] ``CreateTableVersion`` holds a client-written fragment to its data files, and a forgery leaves the table as it was.
+"""The catalog checks the fragments a client commits against their data files, and refuses a false one.
 
-THE FORGER is a writer holding a write vend: it can put any object under the table's ``data/`` and send
-any ``FragmentMetadata``. Measured through the catalog's client-direct append on pylance 12.0.0 before the
-judgement, every case below COMMITTED (a file listed twice inside one fragment did too; pylance 13.0.0's commit
-collapses it to one entry, measured, so it is no longer a case), and the table then failed every read, read rows that were never
-written, re-minted every field id, could not be opened, or lost its blobs, while the door emitted an
-INSERT carrying the false row count.
-
-ONE ESTATE, ON MOTO: the real catalog app served by uvicorn over a fresh bucket, every table created through its
-create door, and each fragment written straight under the table's ``data/`` by ``write_fragments`` with the estate
-key a write vend stands in for, then forged the way the case names. Each forgery is committed by stock pylance as an
-``Append`` through the namespace, so it reaches the catalog as a staged manifest at ``version/create`` (ADR 0157). It
-must be refused with the latest version unchanged and nothing left under ``_versions/`` that the version line does not
-hold. pylance reports a refused finalize as an unknown outcome and keeps its staged manifest, so the catalog's answer is
-read by asking for that manifest again: 400 ``InvalidInput`` naming the forgery.
+Lance would commit it, and the table would fail to open, lose blobs or answer rows nobody wrote. pylance reports a
+refusal as an unknown outcome, so each case asks for its staged manifest again to read the catalog's answer.
 """
 
 import copy
@@ -46,8 +34,7 @@ from tests.live_server import serve
 _INVALID_INPUT = 13
 _ROWS = pa.table({"id": pa.array([1, 2], pa.int64()), "a": ["a1", "a2"], "b": ["b1", "b2"]})
 _STAGED = pa.table({"id": pa.array([3, 4], pa.int64()), "a": ["a3", "a4"], "b": ["b3", "b4"]})
-#: A blob-v2 raw table, its placement thresholds named rather than inherited: a client writing raw through the
-#: catalog's doors chooses them, and the guide stores them in the dataset schema and refuses an append naming others.
+#: Lance keeps a blob column's thresholds in the table's schema and refuses an append that names others.
 _BLOB_SCHEMA = pa.schema(
     [
         pa.field("id", pa.int64(), nullable=False, metadata={"lance-schema:unenforced-primary-key": "true"}),
@@ -57,8 +44,7 @@ _BLOB_SCHEMA = pa.schema(
 )
 #: Those thresholds put these inline, in one packed sidecar, and in a dedicated sidecar.
 _PAYLOADS = (b"i" * 1024, b"p" * (100 * 1024), b"d" * (5 * 1024 * 1024))
-#: The same payloads as blob-v2 fields beneath a Struct and a List, which a blob field may appear under
-#: (`lance_docs/lance/format/table/blob.md` § Table Schema): each column's descriptors share the data file's sidecars.
+#: The same payloads inside a struct and a list. All blob columns of a data file share its sidecars.
 _NESTED_IMG = blob_field("img", inline_size_threshold=64 * 1024, dedicated_size_threshold=4 * 1024 * 1024)
 _NESTED_BLOB_SCHEMA = pa.schema(
     [
@@ -71,9 +57,10 @@ _NESTED_BLOB_SCHEMA = pa.schema(
 
 
 def _blob_rows(units: list[tuple[str, bytes]], external_base: str | None = None, *, nested: bool = False) -> pa.Table:
-    """Raw rows for ``(source uri, bytes)`` units: an EXTERNAL descriptor of the uri when the table has a base, else the bytes.
+    """Rows for `(source uri, bytes)` units: an external blob naming the uri when the table has a base, else the bytes.
 
-    ``nested`` puts each payload in ``page.img`` and as the one element of ``pages``."""
+    `nested` puts each payload in `page.img` and as the one element of `pages`.
+    """
     ids = pa.array([int(hashlib.sha256(uri.encode()).hexdigest()[:15], 16) for uri, _ in units], pa.int64())
     sources = pa.array([uri for uri, _ in units], pa.string())
     values = [Blob.from_uri(uri) for uri, _ in units] if external_base else [payload for _, payload in units]
@@ -92,31 +79,31 @@ def _blob_rows(units: list[tuple[str, bytes]], external_base: str | None = None,
 
 
 def _no_rows(*, nested: bool) -> pa.Table:
-    """A raw create's empty table; pyarrow builds no empty array of an extension type beneath a container."""
+    """An empty table of `_blob_rows`' schema. pyarrow builds no empty array of an extension type inside a container."""
     return _blob_rows([], nested=True) if nested else _BLOB_SCHEMA.empty_table()
 
 
 def _write(location: str, rows: pa.Table, key: dict[str, str]) -> list[dict[str, Any]]:
-    """Fragments a vended writer puts under the table's ``data/``, as the JSON the commit door takes."""
+    """Write fragments under the table's `data/` as a vended writer does, and return their metadata as JSON."""
     return [json.loads(json.dumps(fragment.to_json())) for fragment in lance.fragment.write_fragments(rows, location, storage_options=key)]
 
 
 class _Estate:
-    """The catalog on a fresh bucket, with the estate key a write vend stands in for."""
+    """The catalog on a fresh bucket. The estate's key stands in for vended write credentials."""
 
     def __init__(self, url: str, client: httpx.Client, bucket: str, monkeypatch: pytest.MonkeyPatch) -> None:
         self.client = client
         self.stock = lance_namespace.connect("rest", {"uri": str(client.base_url)})
         self.bucket = bucket
         self.monkeypatch = monkeypatch
-        #: The external blob base a raw create names, inside the approved corpus bucket ([[LH-209]]).
+        #: The external blob base a create names, inside the approved bucket.
         self.external_base = f"s3://{bucket}-corpus/media/pages/"
         self.key = lance_storage_options(url, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
         self.s3: S3Client = boto3.client("s3", endpoint_url=url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
         assert client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
 
     def create(self, table: str, rows: pa.Table, external_blob_base: str | None = None) -> str:
-        """The create door, with the external blob base requested as a query parameter."""
+        """Create the table through the door and return its location."""
         resp = self.client.post(
             f"/v1/table/{quote(table, safe='$')}/create",
             content=encode_arrow_stream(rows),
@@ -144,13 +131,13 @@ class _Estate:
         return [str(item["Key"]) for item in listed.get("Contents", [])]
 
     def version_residue(self, location: str) -> list[str]:
-        """Objects under ``_versions/`` the version line does not hold: a detached manifest, or a directory marker."""
+        """Objects under `_versions/` that are no version of the table, such as a staged manifest."""
         return [key for key in self.keys(f"{self.prefix(location)}/_versions/") if key.rsplit("/", 1)[-1][:1] in ("", "d")]
 
 
 @pytest.fixture
 def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
-    bucket = f"lh211-{uuid.uuid4().hex[:10]}"
+    bucket = f"forged-{uuid.uuid4().hex[:10]}"
     s3 = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
     for name in (bucket, f"{bucket}-corpus"):
         s3.create_bucket(Bucket=name)
@@ -176,17 +163,16 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
 
 
 class _Staged:
-    """A table created through the door and one fragment a vended writer wrote under its ``data/``, not yet committed."""
+    """A table and one fragment a vended writer wrote under its `data/`, not yet committed."""
 
     def __init__(self, estate: _Estate, table: str, location: str, fragment: dict[str, Any]) -> None:
         self.estate = estate
         self.table = table
         self.location = location
         self.fragment = fragment
-        #: The uuid the commit's transaction names; ``None`` lets pylance mint one.
+        #: The uuid the commit's transaction names. `None` lets pylance make one.
         self.transaction_uuid: str | None = None
-        #: Whether the writer opts its pylance into data overlay files, which pylance 15.0.0 otherwise refuses to commit
-        #: itself (measured 2026-12-03); a hostile writer sets the variable.
+        #: Whether the writer sets the variable without which pylance 15 refuses to commit data overlay files.
         self.writes_overlays = False
 
     def copy(self) -> dict[str, Any]:
@@ -211,7 +197,7 @@ def _plain(estate: _Estate, **write: Any) -> _Staged:  # noqa: ANN401 — write_
 
 
 def _raw(estate: _Estate, *, external_base: str | None = None, nested: bool = False) -> _Staged:
-    """A raw table created with the external base, when one is named, and one managed-blob fragment staged under it."""
+    """A blob table, with an external base when one is named, and one fragment holding its own blobs."""
     table = f"lance_catalog$db$b{uuid.uuid4().hex[:8]}"
     location = estate.create(table, _no_rows(nested=nested), external_base)
     units = [(f"file:///page-{i}.tif", payload) for i, payload in enumerate(_PAYLOADS)]
@@ -224,8 +210,7 @@ def _raw_with_a_base(estate: _Estate, *, nested: bool = False) -> _Staged:
 
 
 def _raw_with_a_planted_base(estate: _Estate) -> _Staged:
-    """A raw table with its own external base, to which a writer past every door then adds another table's source
-    prefix inside the same approved entry: no door admitted it, so the table's record does not hold it."""
+    """A blob table to which a writer has added, without any door, another table's prefix as a second external base."""
     staged = _raw_with_a_base(estate)
     victim = f"s3://{estate.bucket}-corpus/media/victim/"
     estate.open(staged.location).add_bases([lance.DatasetBasePath(victim, name="planted", is_dataset_root=False)])
@@ -234,7 +219,7 @@ def _raw_with_a_planted_base(estate: _Estate) -> _Staged:
 
 
 def _committed(estate: _Estate) -> _Staged:
-    """A table whose first committed fragment's row 1 was then deleted, and that fragment's own file staged again."""
+    """A table whose first fragment lost row 1 to a delete, with that fragment's own file staged again."""
     table = f"lance_catalog$db$t{uuid.uuid4().hex[:8]}"
     location = estate.create(table, _ROWS)
     estate.open(location).delete("id = 1")
@@ -250,13 +235,13 @@ def _committed(estate: _Estate) -> _Staged:
 
 
 def _commit(staged: _Staged, fragments: list[dict[str, Any]], read_version: int) -> httpx.Response | None:
-    """Commit ``fragments`` as an Append through the namespace; on a refusal, the catalog's answer to the retained staged manifest."""
+    """Commit `fragments` as an Append. Returns the catalog's answer when it refuses."""
     operation = lance.LanceOperation.Append([lance.FragmentMetadata.from_json(json.dumps(fragment)) for fragment in fragments])
     return _commit_operation(staged, operation, read_version)
 
 
 def _commit_operation(staged: _Staged, operation: lance.LanceOperation.BaseOperation, read_version: int) -> httpx.Response | None:
-    """Commit ``operation`` through the namespace; on a refusal, the catalog's answer to the retained staged manifest."""
+    """Commit `operation` through the namespace. Returns the catalog's answer when it refuses."""
     table_id = staged.table.split("$")
     transaction = Transaction(read_version=read_version, operation=operation, uuid=staged.transaction_uuid or str(uuid.uuid4()))
     try:
@@ -282,8 +267,10 @@ def _commit_operation(staged: _Staged, operation: lance.LanceOperation.BaseOpera
 
 
 def _named_by(transaction_uuid: str) -> Callable[[_Staged], list[dict[str, Any]]]:
-    """The writer's own fragment, committed under a transaction naming ``transaction_uuid``: pylance 13.0.0 commits any
-    string there (measured), and the catalog keys the commit's author record by it (ADR 0187)."""
+    """The writer's own fragment in a transaction named `transaction_uuid`.
+
+    pylance commits any string there, and the catalog records the commit's author under it.
+    """
 
     def forge(staged: _Staged) -> list[dict[str, Any]]:
         staged.transaction_uuid = transaction_uuid
@@ -293,9 +280,10 @@ def _named_by(transaction_uuid: str) -> Callable[[_Staged], list[dict[str, Any]]
 
 
 def _external(uri: str, *, nested: bool = False) -> Callable[[_Staged], list[dict[str, Any]]]:
-    """A raw fragment whose payload names ``uri`` as an external blob, written with Lance's outside-bases bypass.
+    """A fragment whose payload names `uri`, outside every base, as an external blob.
 
-    ``nested`` names it only as the element of ``pages``, its ``page`` struct null."""
+    `nested` names it only as the element of `pages`, with `page` null.
+    """
 
     def forge(staged: _Staged) -> list[dict[str, Any]]:
         target = uri.format(bucket=staged.estate.bucket, base=staged.estate.external_base)
@@ -354,7 +342,7 @@ def _an_overlay(staged: _Staged) -> list[dict[str, Any]]:
 
 
 def _outside_data(staged: _Staged) -> list[dict[str, Any]]:
-    """The writer's own file again, one directory down: the store finds it, and Lance escapes the ``/``."""
+    """The writer's own file, one directory down. The store has it, but Lance escapes the `/` and cannot read it."""
     staged.put(f"sub/{staged.file['path']}", staged.read(staged.file["path"]))
     return _with_file(path=f"sub/{staged.file['path']}")(staged)
 
@@ -364,8 +352,7 @@ def _declared_2_2(staged: _Staged) -> list[dict[str, Any]]:
 
 
 def _missing_sidecar(sidecar_id: int) -> Callable[[_Staged], list[dict[str, Any]]]:
-    """The staged fragment with one sidecar deleted, named as `lance_docs/lance/format/table/blob.md` § Sidecar Resolution
-    encodes its id: 32 binary digits, least significant first."""
+    """The staged fragment with one sidecar deleted. A sidecar's file name is its id in 32 binary digits, lowest first."""
 
     def forge(staged: _Staged) -> list[dict[str, Any]]:
         stem = staged.file["path"].removesuffix(".lance")
@@ -435,9 +422,8 @@ def test_a_forged_fragment_is_refused_and_the_table_is_unchanged(
 
 
 def test_a_commit_through_a_base_planted_inside_an_approved_entry_is_refused_on_the_base(estate: _Estate) -> None:
-    """An approved entry admits a base where a door records it, for the warehouse it is approved for ([[LH-410]]). A
-    base a writer planted inside one past every door is in no record, so the commit pointing at another table's object
-    through it is refused on the base itself, before any descriptor is read."""
+    """An approved bucket holds many tables' sources. A base inside it that no door recorded for this table would let the
+    writer read another table's objects."""
     staged = _raw_with_a_planted_base(estate)
     before, rows = estate.open(staged.location).version, estate.ids(staged.location)
     fragments = _external("s3://{bucket}-corpus/media/victim/scan.bin")(staged)
@@ -452,9 +438,8 @@ def test_a_commit_through_a_base_planted_inside_an_approved_entry_is_refused_on_
 
 
 def test_a_blob_written_into_a_fragment_the_table_holds_is_judged_as_a_new_fragments_blob_is(estate: _Estate) -> None:
-    """A ``DataReplacement`` adds a data file to a fragment the table holds, and its blob descriptors are judged as a new
-    fragment's are: measured on pylance 13.0.0, Lance commits one whose file names another bucket's object as an external
-    blob, and ``take_blobs`` then reads that object's bytes, which the blob door would read with the catalog's own key."""
+    """A `DataReplacement` adds a data file to a fragment the table already holds. Lance commits one naming another
+    bucket's object as an external blob, and the catalog would then read that object with its own key."""
     staged = _raw_with_a_base(estate)
     assert _commit(staged, [staged.copy()], estate.open(staged.location).version) is None
     held = estate.open(staged.location).get_fragments()[0]
@@ -475,10 +460,8 @@ def test_a_blob_written_into_a_fragment_the_table_holds_is_judged_as_a_new_fragm
 
 
 def test_a_writers_own_blob_fragments_commit_through_every_check(estate: _Estate) -> None:
-    """The honest writer passes: a raw table created through the door with its approved external base, then managed blobs
-    (inline, packed, dedicated) and an external blob under that base, each written under ``data/`` and committed through the
-    same door the forgeries are refused at, its blob fields beneath a Struct and a List ([[LH-539]]). A blob column at the
-    top level takes the same checks, and the top-level forgeries above reach each of them before their refusal."""
+    """Blobs of every placement, and an external blob under the table's approved base, in fields inside a struct and a
+    list."""
     table = f"lance_catalog$db$b{uuid.uuid4().hex[:8]}"
     location = estate.create(table, _no_rows(nested=True), estate.external_base)
     source = f"{estate.external_base}page-external.tif"
@@ -502,8 +485,7 @@ def test_a_writers_own_blob_fragments_commit_through_every_check(estate: _Estate
 
 
 def test_a_writers_own_fragment_of_a_packed_struct_commits(estate: _Estate) -> None:
-    """A struct Lance packs is one column of the file (`lance_docs/lance/format/table/index.md:214`: "Only leaf fields and
-    packed structs have column indices"), at the top level and inside a struct Lance does not pack ([[LH-246]])."""
+    """A packed struct is one column of the data file, at the top level and inside a struct that is not packed."""
     inner = pa.struct([pa.field("a", pa.int64()), pa.field("b", pa.string())])
     packed = {"lance-encoding:packed": "true"}
     schema = pa.schema(
@@ -528,8 +510,7 @@ def test_a_writers_own_fragment_of_a_packed_struct_commits(estate: _Estate) -> N
 
 
 def test_a_writers_own_fragment_of_a_struct_a_2_0_file_packs_commits(estate: _Estate) -> None:
-    """A 2.0 file packs a struct carrying any ``packed`` value, ``false`` included (measured on pylance 13.0.0), so its
-    one column is the struct's id; a registered 2.0 table takes the writer's fragment ([[LH-246]])."""
+    """File version 2.0 packs a struct whatever its `packed` value says, `false` included, so the struct is one column."""
     point = pa.struct([pa.field("x", pa.float32()), pa.field("y", pa.int32())])
     schema = pa.schema([pa.field("id", pa.int64()), pa.field("p", point, metadata={"lance-encoding:packed": "false"})])
     rows = pa.Table.from_pylist([{"id": i, "p": {"x": float(i), "y": i}} for i in (1, 2)], schema=schema)

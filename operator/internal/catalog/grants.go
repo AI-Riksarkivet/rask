@@ -20,40 +20,34 @@ const (
 
 // Access is one rung on an object at the catalog's access doors, to one subject.
 type Access struct {
-	// Kind is the object's kind (KindProject, KindWarehouse, KindNamespace), and ID its id at those doors.
 	Kind, ID string
-	// User is the subject: a principal (dex~alice) or a role's members (role:<id>#assignee).
+	// User is a principal (dex~alice) or a role's members (role:<id>#assignee).
 	User string
 	// Relation is the rung.
 	Relation string
 }
 
-// Outcome is what a grant or revoke made of a rung: the object and subject as the catalog names them, and whether the
-// request changed what the catalog holds.
+// Outcome is what a grant or revoke did, with the object and subject as the catalog names them.
 type Outcome struct {
 	Object, User string
 	// Changed is false for a grant of a rung the subject held, or a revoke of one git never granted.
 	Changed bool
 }
 
-// errUnknownKind is a kind of object no access door serves.
 var errUnknownKind = errors.New("no access door serves this kind")
 
-// accessDoor sends one access door's request. Every access door takes the same body and answers the same document.
 type accessDoor func(ctx context.Context, id string, body doors.AccessGrantRequest) (*http.Response, error)
 
-// generatedDoor is a generated access door, whose parameters are its own type.
 type generatedDoor[P any] func(ctx context.Context, id string, params *P, body doors.AccessGrantRequest, editors ...doors.RequestEditorFn) (*http.Response, error)
 
-// door sends through a generated access door with no parameters, so the catalog reads ids by its own delimiter.
+// door sends through a generated access door with nil parameters, so the catalog reads ids by its default delimiter.
 func door[P any](send generatedDoor[P]) accessDoor {
 	return func(ctx context.Context, id string, body doors.AccessGrantRequest) (*http.Response, error) {
 		return send(ctx, id, nil, body)
 	}
 }
 
-// GrantAccess grants the rung as git's grant. A rung the subject already holds, git's or a door's, is left as it is
-// and answered unchanged.
+// GrantAccess grants the rung as git's grant. A rung the subject already holds is answered unchanged.
 func (c *Client) GrantAccess(ctx context.Context, a Access) (Outcome, error) {
 	return c.access(ctx, a, false)
 }
@@ -63,7 +57,6 @@ func (c *Client) RevokeAccess(ctx context.Context, a Access) (Outcome, error) {
 	return c.access(ctx, a, true)
 }
 
-// access grants a's rung, or revokes it, through the access door of its kind.
 func (c *Client) access(ctx context.Context, a Access, revoking bool) (Outcome, error) {
 	raw := c.api.ClientInterface
 	byKind := map[string][2]accessDoor{
@@ -93,7 +86,6 @@ func (c *Client) access(ctx context.Context, a Access, revoking bool) (Outcome, 
 	return through(ctx, pair[0], "granting", a)
 }
 
-// through sends a's request through send, and reads what the door answered.
 func through(ctx context.Context, send accessDoor, doing string, a Access) (Outcome, error) {
 	answer, err := send(ctx, a.ID, doors.AccessGrantRequest{User: a.User, Relation: a.Relation})
 	if err != nil {
@@ -114,8 +106,7 @@ func through(ctx context.Context, send accessDoor, doing string, a Access) (Outc
 	return Outcome{Object: granted.Object, User: granted.User, Changed: granted.Changed}, nil
 }
 
-// refusalIn is what a door's answer other than its success amounts to, read from the problem document in its body
-// where it carries one (refusal).
+// refusalIn is refusal for an answer whose body is not parsed yet.
 func refusalIn(answer *http.Response) error {
 	var problem doors.ProblemDetails
 	if body, err := io.ReadAll(answer.Body); err == nil && json.Unmarshal(body, &problem) == nil && problem.Type != "" {
@@ -125,14 +116,11 @@ func refusalIn(answer *http.Response) error {
 	return refusal(answer)
 }
 
-// declaredDoor reads one kind's declared-grants door. Every such door answers the same document.
 type declaredDoor func(ctx context.Context, id string) (*http.Response, error)
 
-// generatedRead is a generated declared-grants door, whose parameters are its own type.
 type generatedRead[P any] func(ctx context.Context, id string, params *P, editors ...doors.RequestEditorFn) (*http.Response, error)
 
-// read sends through a generated declared-grants door with no parameters, so the catalog reads ids by its own
-// delimiter, as the access doors are sent.
+// read is door for a generated declared-grants door.
 func read[P any](send generatedRead[P]) declaredDoor {
 	return func(ctx context.Context, id string) (*http.Response, error) {
 		return send(ctx, id, nil)
@@ -140,8 +128,7 @@ func read[P any](send generatedRead[P]) declaredDoor {
 }
 
 // DeclaredGrants are the rungs git granted on the object of kind and id and has not taken back, each with whether the
-// catalog holds it. The door only reads, so a grant read as held costs no write the catalog audits. ErrNotFound is
-// its answer for a namespace that does not stand.
+// catalog still holds it. It is ErrNotFound for a namespace that does not stand.
 func (c *Client) DeclaredGrants(ctx context.Context, kind, id string) ([]doors.DeclaredGrant, error) {
 	raw := c.api.ClientInterface
 	byKind := map[string]declaredDoor{

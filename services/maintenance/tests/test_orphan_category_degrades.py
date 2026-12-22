@@ -1,9 +1,6 @@
-"""The storage walk must DEGRADE, like the store categories beside it (MAINT-05).
+"""One storage failure must not cost the whole drift report.
 
-The reconciler's own docstring states the rule: "a category whose source is unreachable reports UNAVAILABLE
-**with the reason** while the other six still report. A drift report that 500s on one bad store tells
-you nothing about the other six." The walk's filesystem construction is a storage call like any other, so one
-transient S3 failure there reports its categories unavailable and keeps the store categories that completed.
+What could not be checked is named as unavailable, with the reason, and the other categories still report.
 """
 
 from pathlib import Path
@@ -20,7 +17,7 @@ from maintenance.services import reconcile as mod
 
 
 class _NoBuckets:
-    """The S3 read half — enough for `orphan_buckets` to be CHECKED, so its survival is provable."""
+    """A store that lists no bucket, so that `orphan_buckets` can be checked."""
 
     def list_buckets(self) -> dict[str, Any]:
         return {"Buckets": []}
@@ -29,9 +26,7 @@ class _NoBuckets:
 def _run(tmp_path: Path, maintenance: OpenedPool) -> mod.ReconcileReport:
     settings = MaintenanceSettings(
         s3_bucket="lance-catalog",
-        # BOTH halves. The key used to default to the RustFS tenant root, so this fixture got a working
-        # credential for free; it no longer does, and an empty key fails inside object_store before the
-        # injected fault this module is actually about ever fires.
+        # An empty key would fail in Lance's store client before the injected fault is reached.
         s3_access_key_id="unit",
         s3_secret_access_key=SecretStr("unit"),
     )
@@ -51,8 +46,7 @@ def test_a_filesystem_that_cannot_be_built_degrades_the_walk(tmp_path: Path, mon
     real = mod.fs_and_base
 
     def _boom(uri: str, storage_options: StorageOptions) -> tuple[pafs.FileSystem, str]:
-        # ONLY the walk's own s3:// construction — the registry readers share this helper, and
-        # failing those too would prove nothing about the categories under test.
+        # Fails for the walk alone. The registry readers call this helper too, with `file://` locations.
         if uri.startswith("s3://"):
             raise OSError("endpoint refused the connection")
         return real(uri, storage_options)

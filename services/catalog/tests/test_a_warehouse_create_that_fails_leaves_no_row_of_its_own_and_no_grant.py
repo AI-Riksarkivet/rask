@@ -1,13 +1,7 @@
-"""A warehouse create that fails leaves no row of its own and no grant ([[LH-617]], ADR 0230 §6).
+"""A warehouse create that fails leaves no row of its own and no grant.
 
-A create writes its row, its row in the bucket's own catalog and its grants inside one transaction, the grants before
-the commit so that no warehouse stands without them. When the grant fails, or the database refuses the commit, no row
-of the create's stands, so the grants it wrote name a warehouse that does not exist, and the create takes them back. A
-create that brings back a warehouse deleted with its bytes kept replaces that deleted row in its transaction, so a
-refused commit puts the deleted row back, which holds no grant. The bucket it provisioned and its catalog row stay, and
-a create of the same warehouse made again keeps both. A refused commit is staged on the database as a constraint the
-write breaks: a deferred check on the warehouses table, which refuses the transaction at its commit, once everything
-before the commit has been written.
+The grants are written before the database commits, so that no warehouse stands without them. A commit that is then refused
+leaves grants on a warehouse that does not exist, and the create has to take them back.
 """
 
 from collections.abc import Callable
@@ -71,7 +65,7 @@ def test_a_create_that_fails_leaves_no_row_of_its_own_and_no_grant(  # noqa: PLR
     assert made.status_code == 200, made.text
     body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
     if deleted_first:
-        # Deleted with its bytes kept: its row stays, deleted, and a create of the same id, project and bucket brings it back.
+        # Deleted with its bytes kept, its row stays, and a create of the same id, project and bucket brings it back.
         assert catalog.client.post("/management/v1/warehouses", json=body, headers=catalog.bearer("root")).status_code == 200
         assert catalog.client.delete("/management/v1/warehouses/acme-wh", headers=catalog.bearer("root")).status_code == 200
     before = (seeding.read_warehouse(catalog_database.url, "acme-wh"), catalog.store.tuples())

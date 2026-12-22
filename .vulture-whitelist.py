@@ -1,131 +1,33 @@
-"""Vulture whitelist — symbols vulture reports as dead that are NOT dead.
+"""Names vulture reports as unused although a framework calls or reads them.
 
-Run:  uvx --from vulture vulture packages/*/src services/*/src .vulture-whitelist.py --min-confidence 60
-(`--make-whitelist` prints entries in this file's format)
-
-WHY THIS FILE EXISTS. Vulture is a static reachability checker; it cannot see call sites that live in a
-framework's registry rather than in our source. Without it the sweep reported ~70 "dead" symbols in
-services/, every single one a false positive — and a sweep that cries wolf 70 times is WORSE than no sweep
-at all, because a genuinely dead symbol is then invisible in the noise. With it, that run prints ~0
-and a NEW dead symbol stands out immediately. That is the whole point: keep the signal-to-noise at 1.
-
-The categories held here, all verified by reading the call site:
-  · FastAPI route handlers / exception handlers  — invoked by the router, never by name.
-  · pydantic `model_config` + `@model_validator` / `@field_validator` methods — invoked by pydantic.
-  · pydantic MODEL FIELDS on response/claims schemas — "used" via serialization, not by name.
-  · Test hooks and unittest.mock attributes (return_value / side_effect).
+Run it with `uvx vulture packages services scripts .vulture-whitelist.py --min-confidence 60`. An entry silences its name in
+every file. What the run still prints is a list to judge, since most route handlers and serialized fields have no entry.
 """
 
-model_config  # unused variable (services/catalog/core/config.py:23)
-model_config  # unused variable (services/common/oidc.py:69)
-exp  # unused variable (services/common/oidc.py:74)
-iat  # unused variable (services/common/oidc.py:75)
-model_config  # unused variable (services/common/sources.py:22)
-model_config  # unused variable (services/compaction/core/config.py:14)
-pytestmark  # unused variable (tests/e2e/test_client_direct_e2e.py:27)
-pytestmark  # unused variable (tests/e2e-py/test_maintenance_e2e.py:33)
-pytestmark  # unused variable (tests/e2e/test_e2e.py:17)
-pytestmark  # unused variable (tests/e2e-py/test_the_cluster_route_reaches_each_service.py:24)
-pytestmark  # unused variable (tests/e2e/test_governance_e2e.py:40)
-pytestmark  # unused variable (tests/e2e/test_multibase_e2e.py:32)
-pytestmark  # unused variable (tests/e2e/test_object_store_cas_e2e.py:42)
-pytestmark  # unused variable (tests/e2e/test_observability_e2e.py:41)
-pytestmark  # unused variable (tests/e2e/test_outbox_crash_e2e.py:50)
-pytestmark  # unused variable (tests/e2e/test_warehouses_e2e.py:32)
-_.return_value  # unused attribute (tests/integration/test_api.py:39)
-_.return_value  # unused attribute (tests/integration/test_api.py:45)
-_.return_value  # unused attribute (tests/integration/test_api.py:51)
-_.return_value  # unused attribute (tests/integration/test_api.py:64)
-_.return_value  # unused attribute (tests/integration/test_api.py:72)
-_.return_value  # unused attribute (tests/integration/test_api.py:82)
-_.return_value  # unused attribute (tests/integration/test_api.py:98)
-_.return_value  # unused attribute (tests/integration/test_api.py:154)
-_.return_value  # unused attribute (tests/integration/test_api.py:169)
-_.return_value  # unused attribute (tests/integration/test_api.py:181)
-_.return_value  # unused attribute (tests/integration/test_api.py:186)
-_.return_value  # unused attribute (tests/integration/test_api.py:193)
-_.side_effect  # unused attribute (tests/integration/test_api.py:203)
-_.side_effect  # unused attribute (tests/integration/test_api.py:212)
-_.side_effect  # unused attribute (tests/integration/test_api.py:220)
-_.return_value  # unused attribute (tests/integration/test_api.py:229)
-_.return_value  # unused attribute (tests/integration/test_api.py:279)
-_.return_value  # unused attribute (tests/integration/test_api.py:350)
-_.return_value  # unused attribute (tests/integration/test_api.py:369)
-_.return_value  # unused attribute (tests/integration/test_api.py:387)
-_.return_value  # unused attribute (tests/integration/test_api.py:407)
-_.return_value  # unused attribute (tests/integration/test_api.py:432)
-_.return_value  # unused attribute (tests/integration/test_api.py:458)
-_.return_value  # unused attribute (tests/integration/test_api.py:482)
-_.return_value  # unused attribute (tests/integration/test_api.py:495)
-_.return_value  # unused attribute (tests/integration/test_api.py:510)
-_.side_effect  # unused attribute (tests/integration/test_api.py:521)
-_.return_value  # unused attribute (tests/integration/test_api.py:527)
-_.return_value  # unused attribute (tests/integration/test_api.py:537)
-_.return_value  # unused attribute (tests/integration/test_api.py:561)
-_.return_value  # unused attribute (tests/integration/test_auth.py:33)
-_.return_value  # unused attribute (tests/integration/test_auth.py:47)
-_.return_value  # unused attribute (tests/integration/test_auth.py:49)
-_.side_effect  # unused attribute (tests/integration/test_auth.py:79)
-_.return_value  # unused attribute (tests/integration/test_auth.py:105)
-_.return_value  # unused attribute (tests/integration/test_auth.py:107)
-_.return_value  # unused attribute (tests/integration/test_authz.py:79)
-_.return_value  # unused attribute (tests/integration/test_authz.py:102)
-_.return_value  # unused attribute (tests/integration/test_authz.py:263)
-_.return_value  # unused attribute (tests/integration/test_authz.py:287)
-_.side_effect  # unused attribute (tests/integration/test_authz.py:315)
-_.return_value  # unused attribute (tests/integration/test_authz.py:332)
-_.return_value  # unused attribute (tests/integration/test_authz.py:348)
-_.return_value  # unused attribute (tests/integration/test_authz.py:373)
-_.return_value  # unused attribute (tests/integration/test_authz.py:398)
-_.return_value  # unused attribute (tests/integration/test_authz.py:413)
-_.return_value  # unused attribute (tests/integration/test_authz.py:428)
-_.return_value  # unused attribute (tests/integration/test_authz.py:483)
-_.return_value  # unused attribute (tests/integration/test_authz.py:484)
-_.return_value  # unused attribute (tests/integration/test_authz.py:515)
-_.return_value  # unused attribute (tests/integration/test_authz.py:540)
-_.return_value  # unused attribute (tests/integration/test_authz.py:563)
-_.return_value  # unused attribute (tests/integration/test_authz.py:564)
-_.return_value  # unused attribute (tests/integration/test_authz.py:565)
-_.return_value  # unused attribute (tests/integration/test_authz.py:590)
-_.return_value  # unused attribute (tests/integration/test_authz.py:650)
-_.return_value  # unused attribute (tests/integration/test_authz.py:852)
-_.return_value  # unused attribute (tests/integration/test_authz.py:875)
-_.return_value  # unused attribute (tests/integration/test_authz.py:910)
-_.return_value  # unused attribute (tests/integration/test_authz.py:929)
-_.return_value  # unused attribute (tests/integration/test_authz.py:939)
-_.return_value  # unused attribute (tests/integration/test_vending_endpoint.py:24)
-_.return_value  # unused attribute (tests/integration/test_vending_endpoint.py:35)
-_.return_value  # unused attribute (tests/integration/test_vending_endpoint.py:60)
-_.return_value  # unused attribute (tests/integration/test_vending_endpoint.py:67)
-_.return_value  # unused attribute (tests/integration/test_vending_endpoint.py:80)
-_.return_value  # unused attribute (tests/integration/test_vending_endpoint.py:82)
-_.return_value  # unused attribute (tests/integration/test_vending_endpoint.py:97)
-_.return_value  # unused attribute (tests/integration/test_warehouses.py:125)
-_.side_effect  # unused attribute (services/catalog/tests/test_warehouses.py:69)
-_.side_effect  # unused attribute (services/catalog/tests/test_warehouses.py:76)
-versions_removed  # unused variable (services/catalog/src/catalog/services/manifest_reclaim.py, a response field)
-versions_kept  # unused variable (services/catalog/src/catalog/services/manifest_reclaim.py, a response field)
-_._assert_all_called  # unused attribute (conftest.py:156)
-respx_allows_unused_routes  # unused function (conftest.py:160)
-_._assert_all_called  # unused attribute (conftest.py:169)
-_._assert_all_called  # unused attribute (conftest.py:173)
-_projected_identity_tokens  # unused function (conftest.py:188)
-_inner  # unused function (packages/lakehouse/tests/test_shared_body_cap.py:32)
-_echo  # unused function (packages/lakehouse/tests/test_shared_body_cap.py:36)
-occurred_at  # unused variable (packages/lakehouse/src/lakehouse/events/control_events.py:159)
-erase_subject  # unused function (services/catalog/src/catalog/api/v1/endpoints/erasure.py:92)
-overdue  # unused variable (services/catalog/src/catalog/services/erasure_obligations.py:78)
-forgotten  # unused variable (services/maintenance/src/maintenance/services/committed_files.py:47)
-dataschema  # unused variable (packages/lakehouse/src/lakehouse/events/cloud_events.py, CloudEvent: a CloudEvents attribute, serialized by as_wire)
-down_revision  # unused variable (services/catalog/src/catalog/migrations/versions/r0001_principals.py, read by Alembic's script directory)
-branch_labels  # unused variable (services/catalog/src/catalog/migrations/versions/r0001_principals.py, read by Alembic's script directory)
-depends_on  # unused variable (services/catalog/src/catalog/migrations/versions/r0001_principals.py, read by Alembic's script directory)
-downgrade  # unused function (services/catalog/src/catalog/migrations/versions/r0001_principals.py, called by Alembic for a downgrade, which it refuses)
-list_projects  # unused function (services/catalog/src/catalog/api/v1/endpoints/projects.py, a route the router calls)
-set_project_protection  # unused function (services/catalog/src/catalog/api/v1/endpoints/projects.py, a route the router calls)
-list_warehouses  # unused function (services/catalog/src/catalog/api/v1/endpoints/warehouses.py, a route the router calls)
-set_warehouse_protection  # unused function (services/catalog/src/catalog/api/v1/endpoints/warehouses.py, a route the router calls)
-_one_credential_source  # unused method (services/catalog/src/catalog/core/schema.py, a model validator pydantic calls)
-DISABLE  # unused variable (packages/lakehouse/src/lakehouse/database.py, DatabaseTls's development mode, which pydantic reads from RASK_DATABASE_SSLMODE)
-complete  # unused variable (services/catalog/src/catalog/api/v1/endpoints/table_lineage.py and services/catalog/src/catalog/services/erasure.py, response fields pydantic serializes)
-via_hidden  # unused variable (services/catalog/src/catalog/api/v1/endpoints/table_lineage.py, a response field pydantic serializes)
+# pydantic reads these on a model, or fills the member from the environment.
+model_config
+DISABLE  # lakehouse/database.py, from RASK_DATABASE_SSLMODE
+_one_credential_source  # catalog/core/schema.py, a validator
+
+# Fields of an answer or an event, read when it is serialized.
+dataschema  # lakehouse/events/cloud_events.py
+overdue  # catalog/services/erasure_obligations.py
+versions_kept  # catalog/services/manifest_reclaim.py
+via_hidden  # catalog/api/v1/endpoints/table_lineage.py
+
+# Routes, called by FastAPI.
+erase_subject  # catalog/api/v1/endpoints/erasure.py
+list_warehouses  # catalog/api/v1/endpoints/warehouses.py
+set_project_protection  # catalog/api/v1/endpoints/projects.py
+set_warehouse_protection  # catalog/api/v1/endpoints/warehouses.py
+_echo  # packages/lakehouse/tests/test_shared_body_cap.py
+
+# Read by Alembic in each file of catalog/migrations/versions.
+branch_labels
+depends_on
+down_revision
+downgrade
+
+# Read by pytest.
+pytestmark
+respx_allows_unused_routes  # conftest.py, a fixture

@@ -1,21 +1,11 @@
-"""A retried write must converge on the caller's key instead of re-executing.
+"""A write resent under its `Idempotency-Key` gets the first attempt's answer and does not run again.
 
-THE DEFECT THIS CLOSES (§ Q17-32). A retrying client replays a write door's failure, and a 500 raised AFTER the write
-(the schema read-back, an announcement) is replayed with nothing to converge it: with `mode=Create` the replays answer
-AlreadyExists, a successful create surfacing as a 409 nobody can tell from a name collision; with `mode=Overwrite` each
-replay re-executes the destructive path.
-
-THE KEY IS OPTIONAL, AND THAT IS A SPEC CONSTRAINT RATHER THAN A COMPROMISE. The Lance Namespace spec defines no
-`Idempotency-Key`, and a stock Lance client must work with no rask SDK. A caller that sends one gets convergence; one
-that does not is exactly where it was.
-
-A key is a row of the catalog's database (``rask.idempotency_keys``). The claims run on a real Postgres, on a pool of
-four connections, so attempts racing for one key race in the database as two replicas' do; a race whose outcome turns on
-the row's lock is staged by holding that lock until both claims wait on it. A lease that ran out is one whose
-``held_until`` the test moves into the past on the database's own clock, the only clock a lease is judged by.
+A client resends a write whose answer it lost. Without a key a create that landed answers a conflict, and an Overwrite
+destroys twice. The Lance Namespace spec defines no such header, so it is optional.
 """
 
 import asyncio
+import logging
 import os
 import tracemalloc
 import uuid
@@ -35,6 +25,7 @@ from catalog.core.config import DATABASE_APPLICATION_NAME
 from catalog.services import idempotency_records
 from catalog.services.idempotency_records import Captured, InFlightError, Intent, KeyAttempt, KeyBinding, KeyReusedError, Replay, TakenOver
 from lakehouse.database import Database, open_database
+from lakehouse.governed.audit import AUDIT_LOGGER
 from lakehouse.naming import UUID_PROPERTY
 from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.database_credentials import IssuedCredential
@@ -48,6 +39,8 @@ CREATE = KeyBinding(endpoint="POST /v1/table/{id}/create", target="db$t")
 DIGEST = "0" * 64
 LIFETIME = timedelta(days=1)
 CAPTURED = Captured(name="db$t", object="table:0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07")
+#: The table made under the same name after `CAPTURED` was dropped.
+REMADE = Captured(name="db$t", object="table:0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a08")
 
 
 @pytest_asyncio.fixture
@@ -65,12 +58,12 @@ def _attempt(name: str) -> KeyAttempt:
     return KeyAttempt(scope=SCOPE, key=KEY, attempt=name)
 
 
-async def _claim(database: Database, attempt: str, *, digest: str = DIGEST) -> Replay | TakenOver | None:
-    return await idempotency_records.claim(database, _attempt(attempt), binding=CREATE, digest=digest, captured=CAPTURED, lifetime=LIFETIME)
+async def _claim(database: Database, attempt: str, *, digest: str = DIGEST, captured: Captured = CAPTURED) -> Replay | TakenOver | None:
+    return await idempotency_records.claim(database, _attempt(attempt), binding=CREATE, digest=digest, captured=captured, lifetime=LIFETIME)
 
 
 async def _outcome(claim: Awaitable[object]) -> object:
-    """What ``claim`` answered, or the type of the refusal it raised for a key another attempt holds."""
+    """What `claim` answered, or the type of the refusal it raised for a key another attempt holds."""
     try:
         return await claim
     except InFlightError as refused:
@@ -78,7 +71,7 @@ async def _outcome(claim: Awaitable[object]) -> object:
 
 
 def _lease_runs_out(database: PostgresDatabase) -> None:
-    """The lease on the key's row ends now on the database's clock, as one an attempt stopped renewing does."""
+    """End the lease on the key's row by the database's clock, the only one a lease is judged by."""
     with psycopg.connect(database.url, autocommit=True) as owner:
         owner.execute("UPDATE rask.idempotency_keys SET held_until = clock_timestamp() - interval '1 second' WHERE key = %s", (KEY,))
 
@@ -97,9 +90,8 @@ class TestOneAttemptHoldsAKey:
 
     @pytest.mark.asyncio
     async def test_two_takeovers_of_a_lost_attempt_run_once_and_carry_what_it_left(self, keys: Database, postgres_database: PostgresDatabase) -> None:
-        """An attempt that ended in a fault holds its key no longer, so a resend takes it over at once. Of two resends that
-        read the lost attempt's row together one takes it over, told what the lost attempt captured, intended and planned;
-        the other waits. Both are held on the row's lock until each has read it, so the race is run on every run."""
+        """The first attempt ended in a fault, so its key is free at once. Both resends are held on the row's lock until each
+        has read the row, so they race on every run."""
         intent = Intent(evidence=[], answer=Replay(status=200, body={"ok": True}))
         assert await _claim(keys, "lost") is None
         await idempotency_records.intend(keys, _attempt("lost"), intent)
@@ -108,7 +100,7 @@ class TestOneAttemptHoldsAKey:
 
         with psycopg.connect(postgres_database.url) as holder:
             holder.execute("SELECT 1 FROM rask.idempotency_keys WHERE key = %s FOR UPDATE", (KEY,))
-            racing = asyncio.gather(_outcome(_claim(keys, "one")), _outcome(_claim(keys, "two")))
+            racing = asyncio.gather(*(_outcome(_claim(keys, resend, captured=REMADE)) for resend in ("one", "two")))
             await asyncio.to_thread(until_waiting_on_a_lock, postgres_database, 2)
         claims = await racing
 
@@ -117,14 +109,15 @@ class TestOneAttemptHoldsAKey:
         assert claims.count(InFlightError) == 1, claims
         winner = "one" if isinstance(claims[0], TakenOver) else "two"
         assert await _plan(keys, winner, 9) == {5, 9}, "the takeover must look for the lost attempt's commit at the version it planned"
+        await idempotency_records.record_outcome(keys, _attempt(winner), status=200, body={"ok": True}, lifetime=LIFETIME)
+        assert await _claim(keys, "later") == Replay(status=200, body={"ok": True}, captured=CAPTURED), "the row keeps the lost attempt's object"
 
     @pytest.mark.asyncio
     async def test_a_lease_runs_until_renewed_and_its_attempt_once_taken_over_changes_nothing(
         self, keys: Database, postgres_database: PostgresDatabase
     ) -> None:
-        """A running attempt renews its lease, so a resend waits; once the lease ran out unrenewed (its pod died) a resend
-        takes the key over, and the first attempt can then neither renew, record an intent, plan a commit, answer nor give it
-        back."""
+        """A lease nobody renews is one whose pod died. If that attempt was only slow, it must not be able to write anything
+        under the key once a resend has taken it over."""
         assert await _claim(keys, "first") is None
         _lease_runs_out(postgres_database)
         assert await idempotency_records.renew(keys, _attempt("first"))
@@ -148,25 +141,25 @@ class TestOneAttemptHoldsAKey:
 class TestAKeyIsBoundToItsRequest:
     @pytest.mark.asyncio
     async def test_a_key_given_back_is_taken_by_the_corrected_request_and_bound_to_it(self, keys: Database) -> None:
-        """[[LH-487]], XC-219. A claim given back was refused before it wrote, so the caller's corrected request takes the
-        key under its own digest; the key then refuses the request it was given back by."""
+        """A request refused before it wrote gives its key back, so the caller can correct the request and keep the key.
+
+        The name may stand for another object by then, and that one is the corrected request's."""
         corrected = "1" * 64
         assert await _claim(keys, "refused") is None
         await idempotency_records.release(keys, _attempt("refused"))
 
-        assert await _claim(keys, "corrected", digest=corrected) is None
+        assert await _claim(keys, "corrected", digest=corrected, captured=REMADE) is None
         assert await _plan(keys, "corrected", 9) == {9}
         await idempotency_records.record_outcome(keys, _attempt("corrected"), status=200, body={"ok": True}, lifetime=LIFETIME)
 
         with pytest.raises(KeyReusedError, match="different request"):
             await _claim(keys, "third")
-        assert await _claim(keys, "third", digest=corrected) == Replay(status=200, body={"ok": True})
+        assert await _claim(keys, "third", digest=corrected) == Replay(status=200, body={"ok": True}, captured=REMADE)
 
     @pytest.mark.asyncio
     async def test_a_key_under_which_a_commit_was_planned_is_never_given_back(self, keys: Database, postgres_database: PostgresDatabase) -> None:
-        """An attempt refused after it planned a commit (a planned version it cannot read) may have committed, so its key
-        is not given back: another request under it is refused, and its resend takes it over to look at what was planned,
-        each version recorded once."""
+        """An attempt refused after it planned a commit may have committed all the same. Its resend takes the key over and
+        looks at the planned versions."""
         assert await _claim(keys, "refused") is None
         assert await _plan(keys, "refused", 5) == {5}
         await idempotency_records.release(keys, _attempt("refused"))
@@ -184,7 +177,6 @@ class TestAKeyIsBoundToItsRequest:
 TABLE = "/v1/table/lance_catalog$db$t"
 FIRST_KEY = "0b6f3f0e-5c7a-4a43-9d6e-2f1c8a9b7e11"
 _RENAME = {"new_table_name": "moved"}
-#: Whatever the store holds under a trash record's key, once it is no record.
 
 
 def _rows(*ids: int) -> bytes:
@@ -206,9 +198,8 @@ def _keyed(catalog: Any, who: str, key: str | None, door: str, query: dict[str, 
     return catalog.client.post(f"{table}/{door}", params=query, json=body, headers=headers)
 
 
-#: What the drop's warning says of a stamp the store failed, by the case that fails it.
 def _seen(answer: Any) -> tuple[int, dict[str, Any]]:  # noqa: ANN401 — an httpx response
-    """What a caller is told, less the per-request ``instance`` a problem names."""
+    """What a caller is told, without the `instance` a problem names, which differs per request."""
     return answer.status_code, {name: value for name, value in answer.json().items() if name != "instance"}
 
 
@@ -239,30 +230,26 @@ def _seen(answer: Any) -> tuple[int, dict[str, Any]]:  # noqa: ANN401 — an htt
         pytest.param("died-before-the-revoke", "deregister", {}, {}, id="22-a-deregister-lost-after-its-detach"),
         pytest.param("lost", "create", {}, None, id="23-a-create-whose-answer-was-lost"),
         pytest.param("lost", "unidentified-deregister", {}, {}, id="24-a-deregister-of-a-table-no-uuid-identifies-whose-answer-was-lost"),
+        pytest.param("lost", "declare", {}, {}, id="25-a-declare-whose-answer-was-lost"),
     ],
 )
 def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
     governed_catalog: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     case: str,
     door: str,
     query: dict[str, str],
     body: dict[str, Any] | None,
 ) -> None:
-    """XC-219. A keyed drop or rename that landed leaves its name holding nothing, so its resend is authorized against the
-    object the key was first claimed on: answered with the first answer, or, for a recoverable drop whose answer was lost,
-    with the answer the mark on its table's row proves. Anyone else, or the caller once the rung no longer admits
-    them, is refused exactly as on any missing name, and so is the key on another door, name or request, or one whose
-    first request was refused. A deregister took the table's grants, so no rung can be asked of it: its resend under the
-    key is answered the first answer, which the key's row holds. A
-    takeover the evidence does not prove runs again against the state it finds (a drop another request landed first
-    refuses 404; a create lost before it changed anything creates), and is refused as of unknown outcome where a second run would
-    apply again (a restore). A drop lost after its mark and before its detach is answered as done: the mark is the drop,
-    which the catalog completes; so is each judged door whose answer was lost after its change, by what its change left:
-    a namespace create by its name naming the namespace it made, a rename by the new name naming the table, a table or
-    namespace undrop by its name naming what it restored, a register by its name naming the table it registered, a
-    deregister by the table being registered under no name (one no uuid identifies, by its name leading to its location
-    no more), and a create by its name naming the table, written."""
+    """A drop or rename that landed leaves its name empty, so a resend is authorized on the object the key was claimed on.
+
+    Where the first answer was lost, the door answers done only if what it finds proves its own change landed. Otherwise it
+    runs again, or refuses with an unknown outcome where a second run would apply the change twice (a restore). Another
+    caller, or the same key on another door, name or request, learns no more than for any missing name.
+
+    A resend answered with the first attempt's answer leaves one audit record of that, naming what the first one acted on.
+    """
     from catalog.api import idempotency as keyed_doors
     from catalog.api.authz import object_grants
     from catalog.api.dependencies import request_settings
@@ -273,7 +260,7 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
     from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 
     catalog = governed_catalog
-    # A purging first drop runs where no recovery window is kept, which skipping asks the warehouse owner's verb for.
+    # Skipping a recovery window needs a warehouse owner's permission, so the purging drop runs where none is kept.
     settings = get_settings().model_copy(update={"trash_grace_days": 0.0 if query.get("purge") else 1.0})
     catalog.client.app.dependency_overrides[request_settings] = lambda: settings
     assert catalog.create_in_the_estate("alice", "db").status_code == 200
@@ -284,6 +271,7 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
     uuid = catalog.client.post(f"{TABLE}/describe", json={}, headers=alice).json()["properties"][UUID_PROPERTY]
     table = {
         "create": "/v1/table/lance_catalog$db$fresh",
+        "declare": "/v1/table/lance_catalog$db$fresh",
         "namespace-create": "/v1/namespace/lance_catalog$db$sub",
         "namespace-undrop": "/v1/namespace/lance_catalog$db$sub",
     }.get(door, TABLE)
@@ -297,7 +285,7 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
         assert catalog.client.post(f"{table}/drop", json={"behavior": "Cascade"}, headers=alice).status_code == 200
         door = "undrop"
     if door == "unidentified-deregister":
-        # A `__manifest` row at a location no table's row holds, the estate admin's to deregister ([[LH-534]]).
+        # A `__manifest` row at a location no table's row holds, which only the estate admin may deregister.
         connect("dir", {"root": get_settings().root}).register_table(RegisterTableRequest(id=["lance_catalog", "db", "lost"], location="held"))
         catalog.store.write((catalog.person("alice"), "owner", "estate:rask"))
         # The backend's deregister answers the location as a URL, which the catalog answers as it is.
@@ -355,8 +343,20 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
         "another-name": ("drop", {}, None, "/v1/table/lance_catalog$db$other"),
     }.get(case, (door, query, body, table))
 
+    caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
+    caplog.clear()
     again = _keyed(catalog, who, key, door, query, body, table=table)
 
+    kind, name = table.removeprefix("/v1/").split("/")
+    replayed = door != "restore" and case in {"answered", "lost", "died-before-the-detach", "died-before-the-revoke"}
+    # A claim keeps the object only where the change takes its name away.
+    acted_on = f"table:{uuid}" if table == TABLE and door in {"drop", "deregister", "rename"} else f"{kind}:{name}"
+    recorded = [
+        (vars(r)["audit.outcome"], vars(r)["audit.subject"], vars(r)["audit.resource"], vars(r)[f"audit.{kind}"])
+        for r in caplog.records
+        if r.name == AUDIT_LOGGER and vars(r)["audit.action"] == "idempotent_replay"
+    ]
+    assert recorded == ([("success", "dex~alice", acted_on, name)] if replayed else [])
     if case == "died-before-the-detach":
         assert first is None, "the first drop must have died at its detach"
         assert _seen(again) == (200, {"transaction_id": f"lance_catalog$db$t${uuid}"}), f"a marked drop is the drop: {again.text}"
@@ -384,6 +384,10 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
                 "location": catalog.client.post(f"{table}/describe", json={}, headers=alice).json()["location"].removeprefix("file://"),
                 "version": 1,
             },
+            "declare": lambda: {
+                "location": catalog.client.post(f"{table}/describe", json={}, headers=alice).json()["location"].removeprefix("file://"),
+                "managed_versioning": True,
+            },
         }[door]
         assert (again.status_code, again.json()) == (200, answered()), f"what the first attempt's change left is its answer: {again.text}"
     elif case == "lost":
@@ -397,8 +401,7 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
 
 class TestARequestIsDigestedWithoutACopy:
     def test_digesting_a_body_allocates_no_block_of_its_size(self) -> None:
-        """XC-219. A keyed request's body, up to the body cap, is digested where it lies: a second copy of it would double
-        the memory a maximum-size write holds."""
+        """A second copy of the body would double the memory a write at the size cap holds."""
         from catalog.api.idempotency import request_digest
 
         body = os.urandom(8 << 20)
@@ -416,9 +419,8 @@ def test_the_expiry_timer_deletes_the_keys_past_their_lifetime_and_none_an_attem
     governed_catalog: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
     catalog_database: PostgresDatabase,
 ) -> None:
-    """[[LH-576]] A key answers its resends for its lifetime; past it the catalog's expiry timer deletes its row, so a resend
-    runs as a new request. A row whose lifetime ran out while an attempt still holds its lease is kept, and one whose lease
-    ran out too goes."""
+    """A resend past the key's lifetime runs as a new request. A row whose lifetime ran out goes only when its lease ran out
+    too, or the running attempt would lose its key."""
     from catalog.api import idempotency_expiry
     from catalog.api.ticks import Tick
     from catalog.core.config import get_settings
@@ -453,8 +455,8 @@ def test_a_renewal_that_fails_is_tried_again_and_never_fails_the_door_it_guards(
     governed_catalog: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """[[LH-576]] A renewal can fail with an error the database seam does not translate (a login refused before the server
-    answers). It is tried again at the next turn, and the door it guards answers as it would have."""
+    """The renewal fails here with an error the database layer does not translate, such as a login refused before the server
+    answers."""
     import time
 
     from catalog.services.tables import writes

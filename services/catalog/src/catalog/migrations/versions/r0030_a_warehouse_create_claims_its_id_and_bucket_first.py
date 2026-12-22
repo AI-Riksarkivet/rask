@@ -1,15 +1,8 @@
 """A warehouse create claims its id and bucket in the database before it touches the store.
 
-A bucket the catalog makes carries its warehouse's mark, and a create over a bucket that stands is admitted only on that
-mark. Making a bucket and marking it are two store calls, so a second create of the same warehouse reading the bucket
-between them finds it standing and unmarked, which tells it nothing about who made it. The create's claim is a row of
-``rask.warehouses`` that does not stand (``deleted_at`` set, so no read of a standing warehouse serves it), filed before
-the store is read and held by the create's attempt (``claim_attempt``) from ``claim_since``, on the database's clock, for
-the lease a request is given. Only the holder touches the store: another create of the warehouse is told to retry while
-the claim is held, and past the lease takes it over, and the catalog's timer withdraws it.
-
-The two claim columns are ``NULL`` on every row that is not a claim: a warehouse that stands, or one deleted with its
-bytes kept. The catalog's table-level grants on ``rask.warehouses`` cover them, and maintenance reads them with the rest.
+Making a bucket and marking it as the warehouse's are two calls to the store, and a second create of the same warehouse
+between them could not tell whose bucket it is. A claim is a warehouse row with `deleted_at` set, held by one attempt for
+a request's lease.
 
 Revision ID: 0030
 """

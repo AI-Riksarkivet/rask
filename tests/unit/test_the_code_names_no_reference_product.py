@@ -1,11 +1,7 @@
-"""The code names no reference product: the lint refuses one in every code tree and nowhere else (owner, 2026-11-07).
+"""The lint that keeps another catalog product's name out of the code finds it however it is spelled.
 
-Driven on a tree of the test's own with no `.git`, as `dagger call lint` sees the source: the name planted in a service
-module and, spelled in capitals, in a test is refused, and so is every spelling that would hide it from a plain match (a
-file holding a byte that is not UTF-8, the name hyphenated, with a Cyrillic letter, with a zero-width space, wrapped over
-two comment lines) and a tracked template under a directory called `build`; the same name in `docs/`, where research is
-recorded, in a vendored upstream file, in a dependency's installed copy and in the console's build output is not judged. This file names the product to plant it, so
-the lint leaves it out, as the no-client lint leaves out its own gate tests.
+`docs/`, vendored files, installed packages and build output may hold the name. So may this file, which the lint skips. The
+test's tree has no `.git`, as in CI.
 """
 
 from pathlib import Path
@@ -17,8 +13,6 @@ import pytest
 from tests.script_module import script
 
 
-_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
-
 _PLANTED: Final = frozendict(
     {
         "services/catalog/src/catalog/doors.py": "LIMIT = 1000  # the ceiling Lakekeeper's batch check uses\n",
@@ -27,7 +21,7 @@ _PLANTED: Final = frozendict(
         "deploy/fixtures/nats/chart/charts/nats/values.yaml": "# vendored upstream: lakekeeper\n",
         "frontend/console/node_modules/pkg/index.js": "// lakekeeper\n",
         "frontend/console/build/app.js": "// lakekeeper\n",
-        # A lone surrogate is written as the one raw byte it escapes, so the file is not UTF-8.
+        # The surrogate is written as a single byte, so the file is not UTF-8.
         "scripts/latin1.sh": "# caf\udce9 lakekeeper\n",
         "deploy/hyphen.yaml": "# Lake-keeper\n",
         "chart/templates/build/cyrillic.yaml": "# l\u0430kekeeper\n",

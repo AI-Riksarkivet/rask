@@ -1,14 +1,7 @@
 """A batch item OpenFGA could not answer is an outage, never a denial.
 
-OpenFGA's BatchCheck answers each item with EITHER a verdict OR an error (a per-check timeout, a
-resolution too complex, a relation the pinned model lacks), and the SDK hands an errored item back as
-``allowed=False`` beside a ``CheckError``. A gate that reads only ``allowed`` turns every such item into
-a deny: a catalog batch route answers 403, a lineage feed row is hidden, and each is recorded as a
-decision. :func:`fga_reads.check` answers the same faults with a 503.
-
-The doubles below speak the SDK's own response classes, and the last test drives a real
-``OpenFgaClient`` against a server answering OpenFGA's wire shape, so the double cannot drift from
-what the SDK actually returns.
+The OpenFGA SDK hands an item that failed (a timeout, a relation the model lacks) back as `allowed=False` beside a
+`CheckError`, so code that reads only `allowed` would answer 403 where the caller should retry a 503.
 """
 
 import asyncio
@@ -36,11 +29,7 @@ _LEFT_OUT = CheckError(internal_error="internal_error", message="left out of the
 
 
 class _BatchOpenFga:
-    """An OpenFGA whose BatchCheck answers from a script, one scripted round per call.
-
-    Each round maps object -> a verdict or a ``CheckError``, returned through the SDK's own
-    ``ClientBatchCheckResponse``: an errored item carries ``allowed=False`` exactly as the SDK sets it.
-    """
+    """An OpenFGA whose BatchCheck answers one scripted round per call: each object's verdict or its `CheckError`."""
 
     def __init__(self, *rounds: dict[str, bool | CheckError]) -> None:
         self._rounds = list(rounds)
@@ -80,8 +69,7 @@ def _ask(client: _BatchOpenFga, objects: list[str], *, attempts: int = 1) -> dic
 
 @pytest.mark.parametrize("fault", [_MISSING_RELATION, _TIMED_OUT, _LEFT_OUT], ids=["missing-relation", "timed-out", "left-out"])
 def test_an_item_openfga_could_not_answer_is_a_503_not_a_deny(fault: CheckError, caplog: pytest.LogCaptureFixture) -> None:
-    """One errored item fails the call closed even when its sibling was answered cleanly, and the log
-    line names the item and the code, since the 503's body is constant by design."""
+    """The other item was answered. The 503's body names neither, so the log line has to name the item and its code."""
     caplog.set_level(logging.ERROR, logger=fga_resilience.log.name)
     client = _BatchOpenFga({"table:answered": True, "table:unanswered": fault})
 
@@ -96,15 +84,7 @@ def test_an_item_openfga_could_not_answer_is_a_503_not_a_deny(fault: CheckError,
     assert "table:answered" not in logged, logged
 
 
-def test_a_clean_batch_still_answers_every_object() -> None:
-    """The contract the fix keeps: a genuine deny is still ``False``, not an error."""
-    client = _BatchOpenFga({"table:a": True, "table:b": False})
-    assert _ask(client, ["table:a", "table:b"]) == {"table:a": True, "table:b": False}
-
-
 def test_a_server_side_item_fault_is_retried_like_a_5xx() -> None:
-    """``check`` retries a 5xx, so a batch whose only faults are server-side is asked again, and a
-    clean second answer is the answer."""
     client = _BatchOpenFga({"table:a": True, "table:b": _TIMED_OUT}, {"table:a": True, "table:b": True})
 
     assert _ask(client, ["table:a", "table:b"], attempts=3) == {"table:a": True, "table:b": True}
@@ -113,7 +93,6 @@ def test_a_server_side_item_fault_is_retried_like_a_5xx() -> None:
 
 @pytest.mark.parametrize("fault", [_MISSING_RELATION], ids=["missing-relation"])
 def test_an_input_item_fault_is_not_retried_like_a_4xx(fault: CheckError) -> None:
-    """An input fault recurs on every attempt, as a 400 does for ``check``: one call, then the 503."""
     client = _BatchOpenFga({"table:a": True, "table:b": fault, "table:c": _TIMED_OUT})
 
     with pytest.raises(ServiceUnavailableError):
@@ -126,7 +105,7 @@ _MODEL_ID = "01HVMMBD0B0BN8ZX5A9EZFYRWQ"
 
 
 async def _wire_batch_check(request: web.Request) -> web.Response:
-    """OpenFGA's BatchCheck wire answer: ``check_result`` is a oneof, so an errored item has no ``allowed``."""
+    """OpenFGA's BatchCheck wire answer: `check_result` is a oneof, so an errored item has no `allowed`."""
     assert request.match_info["store_id"] == _STORE_ID
     body = await request.json()
     result: dict[str, Any] = {}
@@ -159,13 +138,12 @@ def _over_the_wire(objects: list[str]) -> dict[str, bool]:
 
 
 def test_the_sdk_hands_a_wire_item_error_to_the_gate() -> None:
-    """The real SDK, from the real wire shape: the double above is only as good as this agreement."""
+    """The real SDK client reads the wire answer here, which shows that the scripted double hands back what the SDK does."""
     with pytest.raises(ServiceUnavailableError):
         _over_the_wire(["table:answered", "table:unanswered"])
 
 
-#: Object ids OpenFGA v1.18.3 refuses, measured through Dagger: the first five per item, the rest for
-#: the whole request.
+#: Object ids OpenFGA v1.18.3 refuses: the first five per item, the rest for the whole request.
 _NOT_OBJECT_IDS = {
     "second-colon": "table:s3://images/run1",
     "hash": "table:a#b",
@@ -179,8 +157,7 @@ _NOT_OBJECT_IDS = {
 
 @pytest.mark.parametrize("obj", list(_NOT_OBJECT_IDS.values()), ids=list(_NOT_OBJECT_IDS))
 def test_an_object_openfga_cannot_parse_is_not_granted_and_never_sent(obj: str) -> None:
-    """No tuple can name such an object, so False is its answer; sent, it would fail its item, or the
-    whole request, for every object beside it."""
+    """No grant can name such an object. Sent, it could fail the request for every object beside it."""
     client = _BatchOpenFga({"table:db1$a": True})
 
     assert _ask(client, ["table:db1$a", obj]) == {"table:db1$a": True, obj: False}

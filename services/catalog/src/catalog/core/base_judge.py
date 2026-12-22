@@ -1,22 +1,8 @@
-"""Whether the bases a table's manifest declares are ones the catalog sanctioned — asked by every door that reads or vends it ([[LH-279]]).
+"""Whether the catalog sanctioned the bases a table's manifest declares.
 
-A MANIFEST'S BASE LIST IS A WRITER'S CLAIM. Any holder of the table's write vend can land an
-``UpdateBases`` commit, and a base pylance resolves a fragment through is a base the reader reads through:
-measured on pylance 12.0.0 (lh279 m2), a table that planted another table's root answered a query with
-the other table's rows, and a vend for it would have granted READ on that root. So the doors that hand
-out a table's rows or a credential for them ask :func:`lakehouse.records.base_registry.judge_bases`
-first — its own root, or the catalog's record — and refuse the rest with
-``InvalidTableStateError`` (code 19, 409): the caller holds the rung, the TABLE is in a state no read
-should serve. A 403 would send an operator to FGA tuples that are not what is wrong.
-
-THE JUDGE READS THE RECORD FROM THE CATALOG'S DATABASE (:mod:`lakehouse.records.base_registry`). ``LANCE_EXTERNAL_BLOB_BASES`` approves
-each external base for named warehouses, which is asked where a base is admitted (a create naming one, a registration)
-and recorded there ([[LH-410]]); the doors that read or vend judge by the record alone, so a base inside an approved entry
-that no door admitted has no standing. Whatever holds the catalog's ``Settings`` builds the judge through
-:meth:`BaseJudge.from_settings`, handed the read of whether a warehouse holds a bucket, and hands it on: a door to the table
-it acts on, and every caller of the dataset seam in :mod:`catalog.core.namespace` to that seam. A judge is built where it
-is asked, with the pool of whoever builds it. A dataset declaring only bases inside its own root is answered without
-asking it.
+Anyone holding a table's write credential can commit a base that points at another table's bytes, and Lance then reads
+through it. So every door that serves a table's rows or a credential for them asks here first. A base is sanctioned when
+it is the table's own location or stands in the catalog's record for that table (`lakehouse.records.base_registry`).
 """
 
 import logging
@@ -39,30 +25,28 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-#: How many refused bases a refusal names. A plant is one base; the bound keeps a manifest carrying
-#: thousands from turning one error body into a listing of them.
+#: How many refused bases a refusal names at most.
 _NAMED_BASES = 10
 
 
-#: Whether a warehouse holds a bucket, a deleted one whose bucket keeps its bytes included: the warehouse registry's read,
-#: handed in by whoever builds the judge, because the registry lives in ``catalog.services``, a layer above this one, and
-#: asked from the thread a judge runs on.
+#: Whether a warehouse holds a bucket, a deleted warehouse that kept its bytes included. Asked from the judge's own thread.
 type BucketHeld = Callable[[str], bool]
 
 
 class GovernedStorage(BaseModel):
-    """Storage the catalog governs, which no external blob base may reach ([[LH-209]]).
+    """Storage the catalog governs, which no external blob base may reach.
 
-    Lance resolves an external pointer relative to its base (``blob_id`` > 0), so a base covering governed
-    bytes lets every pointer through it name them. ``roots`` are the catalog and control roots;
-    ``governed_bucket`` answers whether a bucket is reserved or claimed by a warehouse.
+    Lance resolves an external blob's pointer relative to its base, so a base covering governed bytes would let a pointer
+    name any of them.
     """
 
+    #: The catalog's root and its control root.
     roots: list[str]
+    #: Whether a bucket is reserved or held by a warehouse.
     governed_bucket: Callable[[str], bool]
 
     def covers(self, base: str) -> bool:
-        """Whether ``base`` overlaps a governed root (either way) or sits in a governed bucket."""
+        """Whether `base` contains or lies in a governed root, or lies in a governed bucket."""
         if any(base_refs.location_in_store(root, base) or base_refs.location_in_store(base, root) for root in self.roots if root):
             return True
         return base_refs.store_of(base) == "s3" and self.governed_bucket(base.partition("://")[2].split("/", 1)[0])
@@ -77,50 +61,43 @@ def _governed_bucket(settings: Settings, held: BucketHeld, bucket: str) -> bool:
 
 
 class BaseJudge(BaseModel):
-    """What a declared base is judged against: the catalog's record, and, where a registration is being admitted, the
-    external blob bases approved for its warehouse."""
+    """Judges a table's declared bases against the catalog's record, and against `configured` where a table is registered."""
 
-    # A pool is no pydantic type; the judge reads the record through the pool it was handed.
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     #: Where the catalog's base records are read.
     database: SkipValidation[Database]
-    #: The ``LANCE_EXTERNAL_BLOB_BASES`` entries a plain (pointer) base may be admitted inside: those approved for the
-    #: registering table's warehouse at the register door, none at a door that reads or vends.
+    #: The external blob bases approved for the warehouse a table is being registered in. Empty at a door that reads or
+    #: vends, which judges by the record alone.
     configured: list[str]
-    #: Where a configured base earns no standing ([[LH-209]]): a plain base inside a configured entry that
-    #: covers governed storage is sanctioned only by the table's record. ``None`` judges configuration alone.
+    #: Storage in which a configured base is sanctioned only by the table's record; `None` for no such check.
     governed: GovernedStorage | None = None
 
     def read_record(self, location: str) -> base_registry.BaseRecord | None:
-        """The base record of the table rooted at ``location``; ``None`` when it has none.
+        """The base record of the table at `location`, or `None` when it has none.
 
         Raises:
-            ServiceUnavailableError: The catalog's database did not answer — never answered as "no record", which would
-                demote a recorded clone source and let its bytes be rewritten. Retryable: nothing was judged.
+            ServiceUnavailableError: The catalog's database did not answer. It is never answered as `None`: a clone's
+                source would then lose its protection, and its bytes could be rewritten.
         """
         return base_registry.read_base_record(self.database, location)
 
     @classmethod
     def from_settings(cls, settings: Settings, database: Database, *, held: BucketHeld) -> BaseJudge:
-        """The judge a catalog configured by ``settings`` answers with — the lifespan's and every door's."""
+        """The judge of every door that reads or vends: by the record alone."""
         return cls(
             database=database,
-            # The record alone ([[LH-410]]): an approved external base is approved for named warehouses, and that is
-            # asked where a base is admitted (a create naming one, a registration), which records it. A base no record
-            # holds is one no door admitted, whatever approved entry it lies inside.
+            # An approved external base is judged where a door admits it, which records it. One no record holds was never
+            # admitted, whatever approved prefix it lies under.
             configured=[],
             governed=GovernedStorage.from_settings(settings, held=held),
         )
 
     def judge(self, location: str, refs: Sequence[BasePathRef]) -> list[base_registry.BaseJudgement]:
-        """:func:`lakehouse.records.base_registry.judge_bases`, with a configured base that covers governed storage judged by the record alone.
+        """The standing of each of `refs`, the bases of the table at `location`.
 
-        A configured entry can cover governed storage, so CONFIGURED standing there would let a holder of a
-        table's write credential ``add_bases`` a prefix holding another tenant's bytes and have the blob door
-        serve them. It acts where a judge is given approved entries, the register door's admission; a door that
-        reads or vends is given none and judges by the record alone. The maintenance and lineage protection passes
-        keep configuration's standing, which only ever protects bytes from reclaim.
+        A configured base that covers governed storage is judged by the record alone. Otherwise a writer could add a base
+        over another tenant's bytes and have the blob door serve them.
         """
         judged = base_registry.judge_bases(location, refs, configured=self.configured, load_record=partial(self.read_record, location))
         governed = self.governed
@@ -140,17 +117,14 @@ def _foreign(location: str, refs: Sequence[BasePathRef]) -> list[BasePathRef]:
 
 
 def require_sanctioned_bases(location: str, refs: Sequence[BasePathRef], *, judge: BaseJudge) -> list[base_registry.BaseJudgement]:
-    """Every declared base's standing; raises when one is sanctioned by nothing.
+    """The standing of every declared base, refusing the table when one is sanctioned by nothing.
 
-    ``location`` is the table's root — for a branch handle too, whose base on its parent is the table's
-    own. ``judge`` is asked only when a base lies outside the root.
+    `location` is the table's root, for a branch too. The database is read only when a base lies outside it.
 
     Raises:
-        InvalidTableStateError: A base is not the table's own and not in its record (nor, for a judge given approved
-            entries, inside one). The
-            message names the bases and the remedy: restore the table to a version before the base
-            arrived (``Restore`` rolls the base list back), or drop it.
-        ServiceUnavailableError: The catalog's database did not answer a read of the table's record.
+        InvalidTableStateError: A base is sanctioned by nothing (409). It is not a 403, because the caller's grants are
+            fine and the table is what needs repair.
+        ServiceUnavailableError: The catalog's database did not answer.
     """
     if not _foreign(location, refs):
         return [base_registry.BaseJudgement(ref=ref, standing=base_registry.BaseStanding.OWN) for ref in refs]

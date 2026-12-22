@@ -1,9 +1,7 @@
-"""A write's event names the table its request proved before committing, whatever the location holds after.
+"""A table is deregistered just after a write to it commits, and the event still names the table the rows landed in.
 
-The door re-reads its table's row right before Lance commits (ADR 0173 §7), so the uuid it holds then is the table the
-rows landed in. A deregister landing between the commit and the event leaves no row at the location: a fresh read there
-names no table, and the commit's provenance, filed under the event's table uuid, goes with it. The event's `dataSource`
-facet is the location the read-back opened, which a reader of the event resolves the table by.
+The door knows the table from right before the commit. Asked again afterwards, the catalog has no table there, and the
+commit's provenance would be filed under none.
 """
 
 from typing import Any

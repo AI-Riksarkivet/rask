@@ -1,20 +1,4 @@
-"""The number a reclaimer exists to produce must be a metric, not only a log line.
-
-[[LH-099]]. With `bytes_removed` only on the per-dataset outcome and the audit line, and no instrument, the only bytes
-series the maintenance service exports is `maintenance.trash.bytes_reclaimed`, fed solely by the PURGE, so "how much did
-a pass get back" has no answer that outlives a log rotation. Measured on the deployed estate 2026-09-19, under the names
-of that day: `compaction_bytes_reclaimed_total` returns ZERO series from GreptimeDB while `compaction_runs_total`
-returns one, so a pass is observable except in the dimension it is for.
-
-It is also [[LH-102]]'s closing condition, which asks for "a recorded reclaimed-bytes figure". A figure
-recorded only in a log line is recorded for as long as the log lives.
-
-THIS HALF NEEDS NO DECISION, and the row says so. The control-EVENT question beside it — whether a
-person should be TOLD a table was compacted — is a separate owner call and is not touched here.
-
-Driven through one dataset's real pass on pylance (`table_pass.maintain_dataset`), with the catalog's vend behind respx,
-and read back from a real OpenTelemetry reader: the series carries the bytes the pass took off the store.
-"""
+"""How much a maintenance pass took off the store is a metric, so the answer outlives the logs."""
 
 from collections.abc import Callable
 from datetime import timedelta
@@ -45,7 +29,7 @@ def _bytes_under(uri: str) -> int:
 
 
 def _reclaimed(reader: InMemoryMetricReader) -> list[int]:
-    """Every point of `maintenance.bytes.reclaimed` as ``reader`` exports it."""
+    """Every point of `maintenance.bytes.reclaimed` as `reader` exports it."""
     data = reader.get_metrics_data()
     return [
         int(point.value)

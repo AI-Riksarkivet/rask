@@ -1,6 +1,4 @@
-"""An app under a real uvicorn, for a test whose claim is about the wire (how a request's query string and body are
-parsed, a client that speaks HTTP to a server, a stock client of the namespace doors), which `TestClient` cannot make:
-it calls the ASGI app in-process, with no socket and no server between."""
+"""An app under a real uvicorn, for a claim about the wire: `TestClient` calls the app in-process, with no HTTP parser."""
 
 import asyncio
 import threading
@@ -12,17 +10,21 @@ import uvicorn
 from fastapi import FastAPI
 
 
-#: The event loop each served app runs on, by its base URL, while :func:`serve` serves it.
+#: The event loop each served app runs on, by its base URL.
 _LOOPS: dict[str, asyncio.AbstractEventLoop] = {}
 
-#: How long a server may take to run its app's lifespan: a hang bound, far above a catalog's boot under a loaded suite.
+#: Far above a catalog's boot under a loaded suite, so that only a hang reaches it.
 _START_SECONDS = 150
 
 
 @contextmanager
 def serve(app: FastAPI) -> Generator[str]:
-    """``app`` under uvicorn on a thread, its lifespan run; yields its base URL once it accepts connections."""
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan="on"))
+    """Serve `app` on a thread with its lifespan run; yields its base URL once it accepts connections.
+
+    The parser and header limit are the ones the chart starts a service with (`rask.headerLimitArgs`).
+    """
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan="on", http="h11", h11_max_incomplete_event_size=65536)
+    server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + _START_SECONDS
@@ -41,5 +43,5 @@ def serve(app: FastAPI) -> Generator[str]:
 
 
 def loop_of(url: str) -> asyncio.AbstractEventLoop:
-    """The event loop of the app :func:`serve` serves at ``url``, for running a coroutine on the app's own loop."""
+    """The event loop of the app `serve` serves at `url`."""
     return _LOOPS[url]

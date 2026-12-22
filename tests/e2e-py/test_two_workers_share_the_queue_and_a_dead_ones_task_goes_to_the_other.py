@@ -1,73 +1,7 @@
-"""Maintenance's replicas share one work queue, and a dead replica's task goes to another ([[LH-494]] closes-when (b),
-ADR 0198 §2).
+"""Maintenance's workers share one queue on a real bus, and never run two passes over one table at once.
 
-The service's own worker (`maintenance.services.queue_worker.Worker` over `TaskQueue`) on the bus the lane stands up: the NATS
-fixture's three-node nats-server cluster in operator mode, the chart's stream Job run as `admin`, which declares
-MAINTENANCE_TASKS, MAINTENANCE_SCHEDULES and their two durables at the chart's default replicas, a copy on every server as
-on the estate, and every worker connected as `maintenance-worker`, presenting only its pod's token and granted a session
-by the stand-in signer under the scoped key of the row the render issues, so a call the chart does not grant fails here
-as it would on the estate. Only what a task runs is the
-test's: it records which worker ran it, and holds while the test holds it. The render shortens the consumer's ack wait to
-`_ACK_WAIT` seconds, so a dead worker's task moves within the test.
-
-ONE BUS FOR THE MODULE, ITS QUEUE DECLARED AFRESH FOR EACH TEST. The cluster and every user any test connects as are made
-once (`bus`); before each test the maintenance streams, the claims bucket and LINEAGE are deleted and the stream Job
-declares them again (`declared`), so no test reads a message, a delivery count or a claim another left, and a test that deletes a stream
-leaves nothing behind. A broker refusal of the worker's user fails the test that drew it.
-
-Each test claims one behaviour:
-
-* A pass that runs past twice its bound ends its worker's process (exit 70); a task that outlived its worker on every
-  `maintenance.queue.maxDeliver` delivery is ended unrun on the next, which frees its table and holds its next try a
-  recheck out.
-* A task put late in its worker's pull stays with that worker for as long as it beats, its lease counted from the task's
-  arrival; the queue refuses a second task for a table whose task is in flight; a worker killed mid-run (SIGKILL) has its
-  task go to another.
-* A worker the bus stops answering mid-pass (its connection cut through a `Link`) ends its process (exit 70) before the
-  ack wait its last answered heartbeat restarted runs out, though its records go to a Collector that never answers, so
-  its task, handed to the other worker, starts only once the first has ended. A worker asked to stop whose drain ends
-  with a pass still running does the same, and so does one whose pass ends while the bus is cut, so no ack held through
-  the cut frees the task the other worker then runs.
-* A task JetStream delivers to a pull its worker gave up on (one replayed, as a reconnect replays it, while the worker's
-  pass runs) is never run off that delivery: it waits out its ack wait and runs once, on the worker that pulled it next.
-* An ack the network held past its worker's lease lands on a delivery a live pass holds (the rig sends it, as a
-  partition that heals would), freeing the table's task under that pass; a task put for the table then waits out the live
-  pass's claim on it, and runs only once that pass is done.
-* A burst of follow-ups put at once, as replicas taking a burst of store events put them, holds one per table; each held
-  follow-up runs once; and two ready workers share the passes, each holding the first it takes so the other must take the
-  next, while a worker that is not ready takes none. A copied stream refuses a put racing another for its subject with
-  another code than a put after it (`nats_auth_rig.Broker`), and both mean the table is covered.
-* Three puts of one table's task at once queue one. A follow-up that fires while that task holds its table waits until
-  the task is done, then passes the table again: the commit it follows may be one the running pass read the table before.
-* A claim and its renewal asked again after an answer was lost find their own token; a claim another holds is neither
-  taken nor renewed; a release frees only its holder's claim.
-* A worker whose claims bucket the bus holds no longer ends its task loop on the first claim it asks; a claim the bus does
-  not answer holds the task until it is answered, spending no delivery.
-* A task whose run fails, an error or a native library's panic, comes back after its retry delay, and on its last delivery
-  is ended with its failure logged; an ended task's next try is held a recheck out; a message on the queue that is no task
-  is ended without running.
-* A store event is acknowledged once its table's pass is held, ended at once when it is no store event, delivered again
-  after its delivery's retry delay when the catalog's database did not answer the read of the table's row, and ended on its
-  last delivery when it answers none.
-* A commit announcement the catalog published, pulled from the commit lane's own consumer on LINEAGE
-  (`maintenance-arrival`) by the worker's own user (`Worker.run_arrivals` over `maintenance.services.arrival.Arrivals`),
-  is acknowledged once its table's pass is held, ended at once when its body is no envelope, and, when the catalog's
-  database answers no read of the table's row on any delivery, delivered again after its delivery's retry delay and ended on the worker's last.
-  This lane is the only proof of that loop: no offline test drives it.
-
-A replica started as the service starts it (`maintenance.services.tasks.running_worker`, its queue presenting the token
-its pod was given and reading no bus credential from anywhere) keeps its loops and its schedules: a loop that ends before the replica stops, with an
-error or without, ends the replica's process; the audit's and the scan's schedules are asserted at its start, and put
-back on the cadence the replica asserts them on once the bus loses them; and where its settings turn the commit lane on,
-it pulls that lane, so an announced write holds its table's pass.
-
-A worker's queue asks for its session again before the bus ends it, on the same client, while a pass runs across two
-session lengths and more: the pass runs once and is acknowledged. A worker whose session the bus ends all the same (its
-pod told a longer session than the signer grants) ends its process (exit 70, `maintenance_bus_closed`), and started
-again asks for a session again; a worker whose renewal the signers cannot answer is refused, says so once, and goes on
-asking, with its process kept, until they answer.
-
-Run by `dagger call nats-auth` (`make nats-auth`), beside the bus's permission proof, whose rig it shares.
+The tests kill workers, cut their connections and end their sessions. Each worker has only the rights that the chart
+grants it, and only the work of a task is replaced, by code that records who ran it and waits for the test.
 """
 
 import asyncio
@@ -113,7 +47,7 @@ from pydantic import BaseModel, SecretStr
 
 from lakehouse.database import Database, DatabaseSettings, open_database
 from lakehouse.events.control_emit import NoopControlEmitter
-from lakehouse.events.lineage_events import LANCE_FACET, DatasetUuids, with_dataset_uuids
+from lakehouse.events.lineage_events import LANCE_FACET, DatasetUuids
 from lakehouse.process.supervision import EndProcess, Supervisor, end_process
 from lakehouse.storage import store_session
 from lakehouse.storage.credential import S3KeyPair
@@ -142,6 +76,7 @@ from maintenance.services.store_events import StoreEvents
 from tests import seeding
 from tests.chart.chart_render import DEFAULT_ARGS, render
 from tests.database_credentials import CredentialIssuer
+from tests.dataset_uuid_stamp import with_dataset_uuids
 from tests.postgres_fixtures import pool_settings
 from tests.postgres_server import ROLES, PostgresDatabase, PostgresServer
 
@@ -150,45 +85,40 @@ pytestmark = pytest.mark.nats_auth
 
 REPO = Path(__file__).resolve().parents[2]
 _WORKER = "maintenance-worker"
-#: The catalog's own bus user, which announces each commit on `lineage.events.v1`.
+#: Announces each commit on `lineage.events.v1`.
 _CATALOG = "catalog"
-#: The store's own bus user, which publishes each object write on `store.events` (`deploy/fixtures/rustfs`).
+#: Publishes each object write on `store.events`.
 _STORE = "object-store"
-#: The test's own user, every JetStream call granted: it reads and purges what the worker's schedules leave on the bus,
-#: sees and replays the workers' pulls, and fires a schedule as the bus fires one.
+#: The test's own user, for reading and arranging the bus.
 _RIG = "rask-test-rig"
-#: How long a session lasts in every test but the session tests': longer than the module runs.
+#: Longer than the module runs, so that no session ends in a test that is not about sessions.
 _LONG_SESSION = 3600
-#: The session tests' session, as short as `BusSettings.session_seconds` allows: renewed 15 s in.
+#: The shortest session `BusSettings` accepts. A worker renews it 5 s before its end.
 _SHORT_SESSION = 20
-#: How long the signers stay away when a worker's renewal falls in the stretch: past the renewal and the session's end.
+#: Long enough to cover both the renewal and the end of a short session.
 _SIGNERS_AWAY = 15.0
 _RIG_GRANTS = Permissions(publish=("$JS.API.>", "$JS.ACK.>", "maintenance.due.>"), subscribe=("_INBOX.>", "$JS.API.CONSUMER.MSG.NEXT.>", f"{INBOX_PREFIX}.>"))
-#: The consumer's ack wait the render is given, and the heartbeat each worker beats inside it.
+#: Seconds without a heartbeat after which the bus gives a task to another worker, and seconds between heartbeats. The wait
+#: is short so that a dead worker's task moves while the test runs.
 _ACK_WAIT = 4
 _HEARTBEAT = 1
-#: The longest a fired follow-up waits for the task holding its table before it is moved again
-#: (`maintenance.services.queue_worker`'s retry, 60 s), with room for the move and the pass.
+#: A follow-up that finds its table busy is tried again after 60 s. This leaves room for that and for the pass.
 _FOLLOW_UP_WAIT = 75.0
-#: Deliveries of one task before a worker ends it; the consumer allows one more, on which the task is ended unrun.
+#: How many times a task may be delivered to run. The consumer allows one delivery more, on which a worker ends the task.
 _MAX_DELIVER = 2
-#: The exit a worker ends its process with once a pass runs past twice its bound, once the bus stops answering its
-#: heartbeats until the ack wait runs out, or once its drain ends with a pass still running (`maintenance.services.queue_worker`).
+#: The exit code of a worker that ends itself because it can no longer be sure of its hold on a task.
 _HUNG_EXIT = 70
-#: How long a worker in a process of its own drains once told to stop.
 _DOOMED_DRAIN = 1.0
-#: How far into a worker's 5 s pull its task is put: past the 4 s ack wait, so a lease counted from the pull's sending
-#: would run out before the task's first heartbeat.
+#: How far into a worker's 5 s wait for work its task is put. It is no less than the ack wait, so that a worker which
+#: counted its hold from the start of the wait would lose the task before its first heartbeat.
 _LATE_IN_PULL = 4.0
-#: How long a worker's pull waits at the server for a task (`maintenance.services.queue_worker`).
+#: How long a worker waits at the server for a task, as in `maintenance.services.queue_worker`.
 _FETCH_SECONDS = 5.0
-#: How long the link holds each frame a worker sends on its way to the broker: the time a slow path to the stream's leader
-#: adds, short of the heartbeat, within which a worker's claim and heartbeat must be answered.
+#: How long the link delays what a worker sends. It must stay below the heartbeat.
 _PULL_TRANSIT = 0.3
-#: A worker in a process of its own, its pass bound the third argument: it says which task it runs, then holds it until
-#: it is killed, its bound ends the process, `finish` on its stdin ends the pass, or `stop` there drains the worker. Its
-#: records go over OTLP to a Collector that takes the connection and never answers, as one behind a cut does, so an end
-#: that waited for its flush would outlive the worker's hold on its task.
+#: A worker in a process of its own. It prints the task it runs and holds it until `finish` on its stdin, or until the
+#: process ends. Its log records go to a collector that never answers, so that a worker which waited for them to be sent
+#: would end too late.
 _DOOMED = f"""
 import asyncio, logging, socket, sys
 from lakehouse.events.bus import BusSettings
@@ -237,8 +167,7 @@ async def main(url: str, max_pass: float) -> None:
 
 asyncio.run(main(sys.argv[1], float(sys.argv[2])))
 """
-#: A process of its own that connects to the bus as a worker does, presenting the token its environment names, says so,
-#: and holds the connection.
+#: A process that connects to the bus as a worker does, prints `connected` and keeps the connection.
 _HOLDING = """
 import asyncio, sys
 from lakehouse.events.bus import BusSettings
@@ -254,25 +183,30 @@ asyncio.run(main(sys.argv[1]))
 """
 
 
-#: The table each uuid this module minted stands for, so a run is read by the table's name.
+#: The name of the table behind each uuid.
 _TABLES: dict[str, str] = {}
 
 
 def _uuid_of(table: str) -> str:
-    """The uuid the table named ``table`` carries in this module: the same one each time it is asked."""
+    """The uuid of the table named `table`, the same one every time."""
     minted = str(uuid5(NAMESPACE_URL, table))
     _TABLES[minted] = table
     return minted
 
 
 def _table_of(task: Task) -> str:
-    """The name of the table ``task`` is about; empty for the audit and the scan, which name none."""
+    """The name of the table that `task` is about, or its uuid as it stands when this module did not name it."""
     return _TABLES.get(task.uuid, task.uuid)
 
 
 class _Runs:
-    """Which worker ran which table's task, in order. A table in `held` holds its run until the test sets its event; a
-    table in `at_start` has what its probe answers when the run starts kept in `seen`."""
+    """Which worker ran which table's task, in order.
+
+    Attributes:
+        held: The event that a table's run waits for before it ends.
+        at_start: A function to call when a table's run starts.
+        seen: What that function returned.
+    """
 
     def __init__(self) -> None:
         self.ran: list[tuple[str, str]] = []
@@ -296,17 +230,17 @@ class _Runs:
 
 
 class _Ended(Exception):  # noqa: N818 — a replica's end, raised where a worker ends its process
-    """Raised where an in-process replica's worker would end its process (`lakehouse.process.supervision.end_process`)."""
+    """Raised where a worker would end its process, which here is the test's own."""
 
 
 class _Replica:
-    """One worker as a replica runs it: a connection of its own as `maintenance-worker`, both of its loops, and the
-    consumer's lease. Where the worker would end its process, the replica stops its loops instead and keeps the reason
-    in `ended`, so the run fails on a named claim rather than losing the test runner."""
+    """One worker with a bus connection of its own, inside the test's process.
+
+    Where the worker would end its process, its loops stop and the reason goes to `ended`.
+    """
 
     def __init__(self, queue: TaskQueue, name: str, runs: _Runs, *, ready: Callable[[], bool], ended: list[str]) -> None:
         self.name = name
-        #: Each reason the replica ended where a worker ends its process, its queue's closing among them.
         self.ended = ended
         self._queue = queue
         self._worker = Worker(
@@ -340,8 +274,7 @@ class _Replica:
         raise _Ended(event)
 
     def task_loop_failure(self) -> BaseException | None:
-        """What ended the replica's task loop by an error, which a replica's supervisor ends the process on; none while
-        the loop runs, or once it was stopped."""
+        """The error that ended the task loop, or `None` while it runs and after it was stopped."""
         tasks_loop = self._loops[0]
         return tasks_loop.exception() if tasks_loop.done() and not tasks_loop.cancelled() else None
 
@@ -354,13 +287,13 @@ class _Replica:
 
 
 def _pods_environment(pod: Pod, session_seconds: int) -> dict[str, str]:
-    """The environment a worker's process runs in: this one's, less what names a bus, and its pod's token, CA and session."""
+    """The environment for a worker's process, with the pod's bus settings in place of any that the test run has."""
     inherited = {name: value for name, value in os.environ.items() if not name.startswith("RASK_BUS_")}
     return {**inherited, **pod.presenting(session_seconds)}
 
 
 async def _doomed(url: str, pod: Pod, max_pass_seconds: float) -> asyncio.subprocess.Process:
-    """A worker in a process of its own, its pass bound ``max_pass_seconds``."""
+    """Start a worker in a process of its own, with `max_pass_seconds` as the limit on a pass."""
     return await asyncio.create_subprocess_exec(
         *(sys.executable, "-c", _DOOMED, url, str(max_pass_seconds)),
         cwd=REPO,
@@ -371,7 +304,7 @@ async def _doomed(url: str, pod: Pod, max_pass_seconds: float) -> asyncio.subpro
 
 
 async def _holding(url: str, pod: Pod, log: Path, session_seconds: int) -> asyncio.subprocess.Process:
-    """A connection to the bus as a worker makes it, held in a process of its own that writes what it logs to ``log``."""
+    """Start a process that only holds a worker's connection to the bus, and that logs to `log`."""
     with log.open("wb") as logged:
         return await asyncio.create_subprocess_exec(
             *(sys.executable, "-c", _HOLDING, url),
@@ -383,11 +316,7 @@ async def _holding(url: str, pod: Pod, log: Path, session_seconds: int) -> async
 
 
 async def _said(process: asyncio.subprocess.Process) -> list[str]:
-    """The next line a worker in a process of its own printed, as words.
-
-    A worker that ended without a word fails here with how it ended: its exit code, beside the warnings it wrote to
-    stderr, which pytest shows with the failure.
-    """
+    """The words of the next line that `process` prints. Fails with the exit code when it ended without one."""
     assert process.stdout is not None
     line = await asyncio.wait_for(process.stdout.readline(), 60)
     if not line:
@@ -396,7 +325,7 @@ async def _said(process: asyncio.subprocess.Process) -> list[str]:
 
 
 async def _until(done: Callable[[], bool | Awaitable[bool]], seconds: float) -> bool:
-    """Whether ``done`` came true within ``seconds``, asked every 200 ms."""
+    """Whether `done` came true within `seconds`."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + seconds
     while True:
@@ -409,8 +338,7 @@ async def _until(done: Callable[[], bool | Awaitable[bool]], seconds: float) -> 
 
 
 def _declare_the_queue(bus: Rig, home: Path) -> None:
-    """The chart's stream Job, run as `admin` against this broker, as the estate runs it before maintenance starts and as
-    Kubernetes runs a Job that fails (`Rig.run_stream_job_until_done`)."""
+    """Create the streams and consumers with the chart's own stream Job."""
     runs = bus.run_stream_job_until_done(stream_job_script(bus.docs, bus.url), home, 300.0)
     done = runs[-1]
     assert done.returncode == 0, (
@@ -419,9 +347,7 @@ def _declare_the_queue(bus: Rig, home: Path) -> None:
 
 
 def _the_bus(tmp_path: Path) -> Rig:
-    """The bus as the chart declares it, at the lane's short timings: every user the render issues (`admin`, the worker's
-    and the catalog's, which announces each commit, session users; the store's static), the rig's own observer, and the
-    three-node cluster and its signers started."""
+    """Start the bus with the chart's users and permissions, and with this module's short waits."""
     tools = Tools.from_env(os.environ)
     values = Path(os.environ.get(VALUES_ENV) or REPO / "chart" / "values.yaml")
     queue_values = (
@@ -437,9 +363,10 @@ def _the_bus(tmp_path: Path) -> Rig:
 
 
 def _replica_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bus: _Bus) -> tuple[MaintenanceSettings, Pod]:
-    """A replica's settings as the service reads them, and its pod: the bus's token, CA and session length the chart
-    hands the pod, an object-store identity that is its ServiceAccount token as the pod's is, and the store session its
-    lifespan exchanges that token for already held: no test here reads an object."""
+    """The settings and the pod of a replica that is started as the service starts it.
+
+    Its session on the object store is made up, because no test here reads an object.
+    """
     (token := tmp_path / "token").write_text("a projected token")
     monkeypatch.setenv("MAINTENANCE_S3_WEB_IDENTITY_TOKEN_FILE", str(token))
     monkeypatch.setenv("MAINTENANCE_S3_STS_ENDPOINT", "http://store.example:9000")
@@ -452,18 +379,18 @@ def _replica_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bus: _Bus
             **{"task_heartbeat_seconds": _HEARTBEAT, "task_ack_wait_seconds": _ACK_WAIT, "task_max_deliver": _MAX_DELIVER},
         }
     )
-    # The session `lakehouse.storage.store_session.start_store_session` holds, which the store-events reader signs with.
+    # The reader of store events signs its requests with this session.
     sessions = store_session.SessionCache()
     monkeypatch.setattr(store_session, "SESSIONS", sessions)
     identity = settings.web_identity
     assert identity is not None, "the service holds no web identity, so it would sign with no session"
     session = S3KeyPair(access_key_id="TESTSESSION", secret_access_key=SecretStr("test-only"), session_token=SecretStr("test-only"))
-    sessions.keep(identity)  # as the service's start counts itself in before it holds a session
+    sessions.keep(identity)  # the service does this at its start, before it holds a session
     sessions.hold(identity, session, asked_at=sessions.now(), lifetime_seconds=3600)
     return settings, pod
 
 
-#: A database nothing serves: every task a replica here is handed runs nothing, so none reads a policy through it.
+#: A database that does not exist. The tasks of these replicas do nothing, so nothing connects to it.
 _NO_DATABASE: Final = DatabaseSettings.model_validate(
     {
         "database_host": "database.invalid",
@@ -475,10 +402,10 @@ _NO_DATABASE: Final = DatabaseSettings.model_validate(
 
 
 async def _start_replica(stack: AsyncExitStack, replica: tuple[MaintenanceSettings, Pod], bus: _Bus, *, end: EndProcess = end_process) -> TaskQueue:
-    """A replica started as the service starts it (`tasks.running_worker`), its queue presenting the token its pod was
-    given, run until ``stack`` closes; the queue it runs on. Every task it is handed runs nothing, so its pool on the
-    catalog's database connects nowhere. No secret store is named to it, so a bus credential it read from anywhere would
-    fail its start."""
+    """Start a replica as the service starts it, run it until `stack` closes, and return its queue.
+
+    It gets no secret store, so its pod's token is all it can sign in to the bus with.
+    """
     settings, pod = replica
     database = open_database(_NO_DATABASE, application_name=DATABASE_APPLICATION_NAME)
     stack.push_async_callback(database.dispose)
@@ -503,7 +430,7 @@ async def _returns(_worker: Worker) -> None:
 
 
 def _schedule_of(answer: dict[str, Any] | None) -> str | None:
-    """The `Nats-Schedule` header of a message a `STREAM.MSG.GET` answered with, or None when it found none."""
+    """The `Nats-Schedule` header in the answer to a `STREAM.MSG.GET`, or `None` when it found no message."""
     stored = (answer or {}).get("message")
     if not stored or not stored.get("hdrs"):
         return None
@@ -519,13 +446,13 @@ async def _is_held(read: Callable[[], Awaitable[datetime | None]]) -> bool:
 
 
 def _held_at(answer: dict[str, Any] | None) -> datetime | None:
-    """When the `@at` schedule a `STREAM.MSG.GET` answered with fires, or None when it found none."""
+    """When the `@at` schedule in the answer to a `STREAM.MSG.GET` fires, or `None` when it found no message."""
     schedule = _schedule_of(answer)
     return datetime.strptime(schedule.removeprefix("@at "), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC) if schedule else None
 
 
 def _write_event(key: str, *, bucket: object = "b") -> bytes:
-    """A store's event of one object write, in S3's record shape; a ``bucket`` that is no name is sent as it is."""
+    """An S3 event about one object write. A `bucket` that is not a string takes the place of the whole bucket record."""
     named = {"name": bucket} if isinstance(bucket, str) else bucket
     return json.dumps({"Records": [{"eventName": "s3:ObjectCreated:Put", "s3": {"bucket": named, "object": {"key": key}}}]}).encode()
 
@@ -547,16 +474,15 @@ async def _break_the_renewal(_rig: Client, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 class _Bus:
-    """The module's bus: the cluster, its signers and the users minted for it, the render its stream Job came from, and
-    what the servers had logged when the running test began, so a test reads only its own lines."""
+    """The bus that the tests of this module share, and what it logged during the running test."""
 
     def __init__(self, rig: Rig, home: Path) -> None:
         self.rig, self.home = rig, home
-        self.docs, self.broker = rig.docs, rig.broker
+        self.broker = rig.broker
         self._before: Counter[str] = Counter()
 
     async def queue(self, url: str | None = None, *, session_seconds: int = _LONG_SESSION) -> TaskQueue:
-        """A worker's queue connection as a pod of its own opens it, presenting that pod's token."""
+        """A worker's connection to the queue, signed in with the token of a pod of its own."""
         target = url or self.rig.url
         return await TaskQueue.connect(target, self.rig.pod(_WORKER).settings(target, session_seconds), name=_WORKER, loops=Supervisor())
 
@@ -567,12 +493,11 @@ class _Bus:
         return await self.rig.client(_RIG, answer_within=10.0)
 
     def declare(self) -> None:
-        """The chart's stream Job, run as `admin` (`_declare_the_queue`)."""
+        """Create the streams and consumers that are missing."""
         _declare_the_queue(self.rig, self.home)
 
     async def declare_afresh(self) -> None:
-        """Delete the maintenance streams, the claims bucket and the stream the commit lane reads, then have the stream Job
-        declare them again: no message, delivery count, consumer state or claim survives into the next test."""
+        """Delete the streams and the claims, and create them again empty, so that a test finds nothing of the last one."""
         rig = await self.observer()
         try:
             for stream in (TASKS_STREAM, SCHEDULES_STREAM, STORE_EVENTS_STREAM, f"KV_{CLAIMS_BUCKET}", ARRIVALS_STREAM):
@@ -583,17 +508,18 @@ class _Bus:
         self._before = Counter(self.broker.log_text().splitlines())
 
     def logged_since(self) -> str:
-        """What the servers logged since the running test began. Each line carries its time to the microsecond, so a line
-        logged before is told from a new one by its text."""
+        """What the servers logged since the running test began.
+
+        Every line has its time to the microsecond, so a new line never equals an old one.
+        """
         return "\n".join((Counter(self.broker.log_text().splitlines()) - self._before).elements())
 
     def refusals(self) -> list[Violation]:
-        """What the broker refused the worker's user since the running test began: a call the chart's table does not
-        grant."""
+        """The calls of a worker that the bus refused since the running test began."""
         return [v for v in violations(self.logged_since()) if self.rig.mint.user_of(v.user_key) == _WORKER]
 
     def granted(self) -> int:
-        """How many sessions the signers have granted the worker's user."""
+        """How many sessions workers have been granted."""
         return sum(1 for d in self.rig.signers.decisions() if (d.event, d.user) == ("bus_session_granted", _WORKER))
 
 
@@ -609,14 +535,14 @@ def bus(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Bus]:
 
 @pytest_asyncio.fixture
 async def declared(bus: _Bus) -> AsyncIterator[_Bus]:
-    """The module's bus with its queue freshly declared; a call the broker refused the worker fails the test."""
+    """The bus with an empty queue. The test fails if the bus refuses a worker any call."""
     await bus.declare_afresh()
     yield bus
     assert bus.refusals() == [], "the broker refused the worker a call the chart must grant"
 
 
 class _Pulls:
-    """Every pull a worker makes, as the rig sees it go by: its subject, its reply inbox, and when it was seen."""
+    """Every request for work that a worker sends: its subject, its reply inbox, and when it was seen."""
 
     def __init__(self) -> None:
         self.seen: list[tuple[str, str, float]] = []
@@ -625,14 +551,13 @@ class _Pulls:
         self.seen.append((msg.subject, msg.reply, asyncio.get_running_loop().time()))
 
     async def next_after(self, count: int, seconds: float) -> float:
-        """When the first pull after the ``count``-th was seen, waiting up to ``seconds`` for it."""
+        """When the first request after the `count`-th was seen, waiting up to `seconds` for it."""
         assert await _until(lambda: len(self.seen) > count, seconds), "no worker pulled"
         return self.seen[count][2]
 
 
 class _Fleet:
-    """What one test starts on the bus: the commit lane's connection, in-process replicas, workers in processes of their
-    own, the rig's connection; each stopped at the test's end."""
+    """The workers and connections that one test starts. All are stopped at its end."""
 
     def __init__(self, bus: _Bus) -> None:
         self.bus = bus
@@ -645,7 +570,7 @@ class _Fleet:
         self.on_stop: list[asyncio.Task[None]] = []
 
     async def lane(self) -> TaskQueue:
-        """A queue connection of the worker's user that runs no worker: what a test puts tasks on and reads with."""
+        """A connection to the queue that runs no worker. A test puts its tasks on the queue through it."""
         queue = await self.bus.queue()
         self.queues.append(queue)
         return queue
@@ -680,7 +605,7 @@ class _Fleet:
         return link
 
     async def pulls(self) -> _Pulls:
-        """The rig, watching every pull for a task."""
+        """Record from now on every request for a task."""
         pulls = _Pulls()
         rig = await self.rig()
         await rig.nc.subscribe(f"$JS.API.CONSUMER.MSG.NEXT.{TASKS_STREAM}.{TASK_CONSUMER}", cb=pulls.record)
@@ -688,7 +613,7 @@ class _Fleet:
         return pulls
 
     def ended(self) -> dict[str, list[str]]:
-        """The in-process replicas that ended where a worker ends its process, and why."""
+        """The replicas that would have ended their process, and why."""
         return {replica.name: replica.ended for replica in self.replicas if replica.ended}
 
     async def stop(self) -> None:
@@ -725,27 +650,19 @@ def _task(table: str, kind: TaskKind = "table") -> Task:
 # --- a worker's hold on its task --------------------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_a_pass_past_twice_its_bound_ends_its_workers_process(fleet: _Fleet) -> None:
-    lane = await fleet.lane()
-    assert await lane.enqueue(_task("hung")) is True, fleet.bus.refusals()
-    hung = await fleet.doomed(1)
-    assert await _said(hung) == ["running", _uuid_of("hung")], f"a worker did not take the task; refused: {fleet.bus.refusals()}"
-
-    ended = await _until(lambda: hung.returncode is not None, 30)
-
-    assert ended and hung.returncode == _HUNG_EXIT, f"a pass past twice its bound did not end its worker's process (exit {hung.returncode})"
-
-
 async def _outlived_every_delivery(fleet: _Fleet) -> tuple[TaskQueue, _Runs, bool]:
-    """A table task whose pass outlived its worker on each of its deliveries, the next delivery handed to a worker that
-    would run it: the commit lane, that worker's runs, and whether the task stopped holding its table."""
+    """Let one task end its worker on every delivery it may have, then start a healthy worker.
+
+    Returns:
+        A connection to the queue, the runs of the healthy worker, and whether the task left the queue.
+    """
     lane = await fleet.lane()
     assert await lane.enqueue(_task("killer")) is True, fleet.bus.refusals()
     for _ in range(_MAX_DELIVER):
         hung = await fleet.doomed(1)
         assert await _said(hung) == ["running", _uuid_of("killer")], f"a worker did not take the task its table held; refused: {fleet.bus.refusals()}"
         assert await _until(lambda hung=hung: hung.returncode is not None, 30), "a pass past twice its bound did not end its worker's process"
+        assert hung.returncode == _HUNG_EXIT, f"a pass past twice its bound ended its worker's process with exit {hung.returncode}"
     runs = _Runs()
     await fleet.start("next", runs)
 
@@ -756,25 +673,27 @@ async def _outlived_every_delivery(fleet: _Fleet) -> tuple[TaskQueue, _Runs, boo
 
 
 @pytest.mark.asyncio
-async def test_a_task_that_outlived_its_worker_on_every_delivery_is_ended_unrun(fleet: _Fleet) -> None:
-    _, runs, ended = await _outlived_every_delivery(fleet)
+async def test_a_task_that_outlived_its_worker_on_every_delivery_is_ended_unrun_and_holds_its_tables_next_try(fleet: _Fleet) -> None:
+    """A pass that hangs past twice its limit ends its worker. A task that does so every time is dropped, and its table's
+    next try is scheduled for later, so that the hourly audit does not queue the same task again at once."""
+    lane, runs, ended = await _outlived_every_delivery(fleet)
 
-    assert (ended, runs.times("killer")) == (True, 0), f"a task past its last delivery still held its table, or was run: {runs.ran}"
+    async def next_try_held() -> bool:
+        return _uuid_of("killer") in await lane.held("schedule", "table")
 
+    # The worker ends the task first and schedules the next try after that, hence the second wait.
+    next_try = await _until(next_try_held, 15)
 
-@pytest.mark.asyncio
-async def test_a_task_that_outlived_its_worker_on_every_delivery_holds_its_tables_next_try(fleet: _Fleet) -> None:
-    lane, _, _ = await _outlived_every_delivery(fleet)
-
-    assert _uuid_of("killer") in await lane.held("schedule", "table"), "an ended task's table holds no next try, so the hourly audit hands it back"
+    assert (ended, runs.times("killer"), next_try) == (True, 0, True), f"(ended, runs, next try held); runs: {runs.ran}"
 
 
 @pytest.mark.asyncio
 async def test_a_task_put_late_in_its_workers_pull_stays_with_it_while_it_beats(fleet: _Fleet) -> None:
+    """A worker on an idle queue has waited a while when a task comes. Its hold on the task counts from the task's
+    arrival, so its heartbeats must keep a second worker from getting the task."""
     lane = await fleet.lane()
     pulls = await fleet.pulls()
     dier = await fleet.doomed(600)
-    # The task arrives late in the doomed worker's pull, as one put on an idle queue arrives: timed from the pull itself.
     pulled_at = await pulls.next_after(0, 15)
     await asyncio.sleep(max(0.0, pulled_at + _LATE_IN_PULL - asyncio.get_running_loop().time()))
     assert await lane.enqueue(_task("dying")) is True, fleet.bus.refusals()
@@ -782,7 +701,7 @@ async def test_a_task_put_late_in_its_workers_pull_stays_with_it_while_it_beats(
     runs = _Runs()
     await fleet.start("second", runs)
 
-    # Three ack waits in which the task must stay with the worker that still beats for it: nothing to poll for.
+    # Nothing may happen in these three ack waits, so there is no condition to poll for.
     await asyncio.sleep(3 * _ACK_WAIT)
 
     assert runs.times("dying") == 0, "a live worker's task went to another: its heartbeat did not hold it"
@@ -819,6 +738,8 @@ async def test_a_killed_workers_task_goes_to_another_worker(fleet: _Fleet) -> No
 
 @pytest.mark.asyncio
 async def test_a_worker_the_bus_stops_answering_mid_pass_ends_its_process_before_its_task_runs_elsewhere(fleet: _Fleet) -> None:
+    """A worker that is cut off cannot know whether its task was given away. It must be gone before another worker starts
+    on the table, also when its log collector does not answer."""
     lane = await fleet.lane()
     link = await fleet.link()
     stranded = await fleet.doomed(600, url=link.url)
@@ -830,7 +751,7 @@ async def test_a_worker_the_bus_stops_answering_mid_pass_ends_its_process_before
 
     outage = asyncio.create_task(link.cut(4 * _ACK_WAIT))
     assert await _until(lambda: link.down, 5), "the link was never cut"
-    # Its last heartbeat was answered before the cut, so its lease runs out within one ack wait of it.
+    # The last heartbeat was answered before the cut, so the worker's hold ends within one ack wait from here.
     ended_itself = await _until(lambda: stranded.returncode is not None, _ACK_WAIT)
     moved = await _until(lambda: runs.times("cut") == 1, _ACK_WAIT + 15)
     await outage
@@ -861,8 +782,12 @@ async def test_a_worker_whose_drain_ends_mid_pass_ends_its_process_before_its_ta
 
 
 class _CutSettle(BaseModel):
-    """What a pass that ended once the bus was cut left: its worker's exit, whether its task reached the other worker,
-    and whether the queue took the task again once the bus was back."""
+    """The exit code of a worker whose pass ended while the bus was cut, and what became of its task.
+
+    Attributes:
+        moved: The other worker got the task.
+        put_again: Once the bus was back, the queue took a second task for the table.
+    """
 
     exit: int | None
     moved: bool
@@ -879,7 +804,7 @@ async def _a_pass_ends_in_a_bus_cut(fleet: _Fleet) -> _CutSettle:
     release = runs.held["settled"] = asyncio.Event()
     await fleet.start("second", runs)
     outage = asyncio.create_task(link.cut(4 * _ACK_WAIT))
-    # The pass ends once the cut stands, so its ack cannot be answered.
+    # The pass must end after the cut, so that its acknowledgement cannot get through.
     assert await _until(lambda: link.down, 5), "the link was never cut"
     assert settler.stdin is not None
     settler.stdin.write(b"finish\n")
@@ -887,34 +812,27 @@ async def _a_pass_ends_in_a_bus_cut(fleet: _Fleet) -> _CutSettle:
     await _until(lambda: settler.returncode is not None, 2 * _ACK_WAIT)
     moved = await _until(lambda: runs.times("settled") == 1, _ACK_WAIT + 15)
     await outage
-    # The bus is back: an ack held through the cut must not have freed the task the other worker still runs.
+    # The queue takes this only if a late acknowledgement freed the task that the other worker still runs.
     put_again = await lane.enqueue(_task("settled"))
     release.set()
     return _CutSettle(exit=settler.returncode, moved=moved, put_again=put_again)
 
 
 @pytest.mark.asyncio
-async def test_a_worker_whose_pass_ends_in_a_bus_cut_ends_its_process(fleet: _Fleet) -> None:
+async def test_a_worker_whose_pass_ends_in_a_bus_cut_ends_its_process_and_frees_nothing_once_the_bus_is_back(fleet: _Fleet) -> None:
+    """A refused second task shows that nothing was freed only if the other worker did get the first, hence `moved`."""
     settled = await _a_pass_ends_in_a_bus_cut(fleet)
 
-    assert settled.exit == _HUNG_EXIT, f"a worker whose pass ended in a bus cut kept its ack for after it (exit {settled.exit})"
-
-
-@pytest.mark.asyncio
-async def test_no_ack_held_through_a_bus_cut_frees_the_task_another_worker_runs(fleet: _Fleet) -> None:
-    """The task must have reached the other worker for its being refused a second put to say the ack did not free it."""
-    settled = await _a_pass_ends_in_a_bus_cut(fleet)
-
-    assert (settled.moved, settled.put_again) == (True, False), f"the task never moved, or an ack sent once the bus came back freed it: {settled}"
+    assert settled == _CutSettle(exit=_HUNG_EXIT, moved=True, put_again=False)
 
 
 @pytest.mark.asyncio
 async def test_a_task_delivered_as_its_workers_pull_runs_out_runs_on_that_delivery(fleet: _Fleet, maintenance_metrics: Measured) -> None:
-    """A pull's wait at the server counts from the request's arrival, and the server goes on answering it until the
-    worker's unsubscribe arrives too, so on a slow path to the stream's leader the server holds a pull past the moment
-    its worker stopped waiting, by the time the path takes. A task sent in that window answers a pull its worker must
-    still be reading: run then, and not handed on an ack wait later on a second delivery. The link slows every frame the
-    worker sends by `_PULL_TRANSIT`, and the task is put halfway through the window that opens."""
+    """On a slow network the server keeps a worker's request for work open a little longer than the worker's own clock
+    says. A task sent in that gap must still be read, or it would wait for a second delivery.
+
+    The link slows what the worker sends, which opens the gap, and the task is put in the middle of it.
+    """
     pulls = await fleet.pulls()
     link = await fleet.link()
     link.lag(_PULL_TRANSIT)
@@ -922,8 +840,8 @@ async def test_a_task_delivered_as_its_workers_pull_runs_out_runs_on_that_delive
     runs = _Runs()
     await fleet.start("puller", runs, url=link.url)
     arrived = await pulls.next_after(len(pulls.seen), 15)
-    # Placed in time, not waited for: the server holds this pull until `arrived + _FETCH_SECONDS`, and its worker, which
-    # sent it `_PULL_TRANSIT` earlier, would stop waiting `_PULL_TRANSIT` before that.
+    # The server keeps this request open until `arrived + _FETCH_SECONDS`. The worker sent it `_PULL_TRANSIT` earlier, so
+    # by its own clock the wait is over that much sooner.
     await asyncio.sleep(arrived + _FETCH_SECONDS - _PULL_TRANSIT / 2 - asyncio.get_running_loop().time())
 
     assert await lane.enqueue(_task("in-transit")) is True, fleet.bus.refusals()
@@ -936,6 +854,8 @@ async def test_a_task_delivered_as_its_workers_pull_runs_out_runs_on_that_delive
 
 @pytest.mark.asyncio
 async def test_a_task_delivered_to_a_pull_its_worker_gave_up_on_runs_once_on_the_worker_that_pulls_next(fleet: _Fleet) -> None:
+    """After a reconnect an old request for work can reach the bus again, and a task be sent to a worker that is busy and
+    does not expect it. That worker must not run it later, because by then another has it."""
     lane = await fleet.lane()
     pulls = await fleet.pulls()
     runs = _Runs()
@@ -946,7 +866,7 @@ async def test_a_task_delivered_to_a_pull_its_worker_gave_up_on_runs_once_on_the
     await fleet.start("beta", runs, ready=beta_ready.is_set)
     assert await lane.enqueue(_task("first")) is True
     assert await _until(lambda: runs.times("first") == 1, 15), f"the first task never ran; refused: {fleet.bus.refusals()}"
-    # Alpha's pull its running pass answered, replayed as a reconnect replays a pull it held back; the next task answers it.
+    # Send alpha's last request for work again, as a reconnect would. The next task is the answer to it.
     rig = await fleet.rig()
     await rig.nc.publish(pulls.seen[-1][0], json.dumps({"batch": 1, "expires": 30_000_000_000}).encode(), reply=pulls.seen[-1][1])
     await rig.settle()
@@ -955,7 +875,7 @@ async def test_a_task_delivered_to_a_pull_its_worker_gave_up_on_runs_once_on_the
     assert await _until(lambda: runs.times("late") == 1, _ACK_WAIT + 15), f"a task delivered to a pull its worker gave up on was never handed on: {runs.ran}"
 
     release_first.set()
-    # Alpha pulls again once its pass ends, and must not run the task its old pull was answered with: nothing to poll for.
+    # Alpha is free now and must not run the late task. Nothing may happen, so there is no condition to poll for.
     await asyncio.sleep(_ACK_WAIT)
     release_late.set()
 
@@ -966,6 +886,8 @@ async def test_a_task_delivered_to_a_pull_its_worker_gave_up_on_runs_once_on_the
 
 @pytest.mark.asyncio
 async def test_a_late_ack_that_frees_a_live_passs_task_lets_no_second_pass_of_its_table_run_beside_it(fleet: _Fleet) -> None:
+    """The network can deliver the acknowledgement of a worker that lost its task while another runs it. The queue then
+    takes a new task for the table, which must wait for the running pass because that pass holds a claim on the table."""
     lane = await fleet.lane()
     rig = await fleet.rig()
     deliveries: list[Msg] = []
@@ -981,7 +903,7 @@ async def test_a_late_ack_that_frees_a_live_passs_task_lets_no_second_pass_of_it
     await fleet.start("alpha", runs)
     assert await lane.enqueue(_task("fenced")) is True
     assert await _until(lambda: runs.times("fenced") == 1 and bool(deliveries), 15), f"the fenced task never ran; refused: {fleet.bus.refusals()}"
-    # A late ack on the delivery the live pass holds, as one the network held past a stale worker's lease lands.
+    # Stands in for the late acknowledgement.
     await rig.nc.publish(deliveries[0].reply, b"+ACK")
     await rig.settle()
 
@@ -990,7 +912,7 @@ async def test_a_late_ack_that_frees_a_live_passs_task_lets_no_second_pass_of_it
 
     assert await _until(freed, 10), "a late ack did not free the task a live pass holds"
     assert await lane.enqueue(_task("fenced")) is True, "the queue refused a task for a table whose task a late ack freed"
-    # The next task's delivery comes at once, and must wait out the live pass's claim: nothing to poll for.
+    # The new task must not start in this time, so there is no condition to poll for.
     await asyncio.sleep(2 * _ACK_WAIT)
     beside = runs.times("fenced")
     release.set()
@@ -1007,6 +929,8 @@ _BURST = [_task(f"burst-{n}") for n in range(6)]
 
 @pytest.mark.asyncio
 async def test_a_burst_of_follow_ups_holds_one_per_table(fleet: _Fleet) -> None:
+    """Several replicas can ask for a later pass of one table at the same moment. One request is kept, and the bus's
+    refusal of the others means that the table is covered, so it is no error."""
     lane = await fleet.lane()
     due = datetime.now(UTC) + timedelta(hours=1)
 
@@ -1026,16 +950,17 @@ async def test_each_follow_up_of_a_burst_runs_once(fleet: _Fleet) -> None:
         assert await lane.follow_up(task, due) is True
     assert await _until(lambda: all(runs.times(_table_of(task)) for task in _BURST), 30), f"the burst's passes did not all run: {runs.ran}"
 
-    # An ack wait past the last pass, in which no pass may run a second time: nothing to poll for.
+    # A task that was not acknowledged would come back in this time.
     await asyncio.sleep(_ACK_WAIT + 1)
 
     assert Counter(table for _, table in runs.ran) == Counter(_table_of(task) for task in _BURST), f"a burst's pass ran other than once: {runs.ran}"
 
 
 async def _a_held_burst(fleet: _Fleet) -> list[tuple[str, str]]:
-    """Two ready workers and one not ready, and a burst of follow-ups each ready worker holds the first pass of, so the
-    burst's second pass can only go to the other ready worker: the share is fixed by the holds, not by which pull the bus
-    answers first. Which worker took which of the first two passes, once every pass of the burst has run."""
+    """Run a burst of follow-ups with two ready workers and one that is not ready, and return who ran what, in order.
+
+    Each worker is kept in its first pass until two have started, so the second pass can only go to the other worker.
+    """
     lane = await fleet.lane()
     runs = _Runs()
     released = asyncio.Event()
@@ -1055,16 +980,10 @@ async def _a_held_burst(fleet: _Fleet) -> list[tuple[str, str]]:
 
 
 @pytest.mark.asyncio
-async def test_two_ready_workers_share_a_burst(fleet: _Fleet) -> None:
+async def test_a_burst_is_shared_by_the_ready_workers_alone(fleet: _Fleet) -> None:
     ran = await _a_held_burst(fleet)
 
     assert {name for name, _ in ran[:2]} == {"first", "second"}, f"the two ready workers did not share the burst: {ran}"
-
-
-@pytest.mark.asyncio
-async def test_a_worker_that_is_not_ready_takes_no_pass_of_a_burst(fleet: _Fleet) -> None:
-    ran = await _a_held_burst(fleet)
-
     assert "not-ready" not in {name for name, _ in ran}, f"a worker that was not ready took a pass: {ran}"
 
 
@@ -1078,8 +997,11 @@ async def test_three_puts_of_one_tables_task_at_once_queue_one(fleet: _Fleet) ->
 
 
 async def _a_follow_up_fires_while_its_tables_task_runs(fleet: _Fleet) -> tuple[TaskQueue, _Runs, int]:
-    """A table's task held running while its follow-up fires: the commit lane, the runs, and how many passes of the
-    table had run by the time the task was let finish."""
+    """Keep a table's task running until after its follow-up is due, then let it finish.
+
+    Returns:
+        A connection to the queue, the runs, and how many passes of the table had started before the task finished.
+    """
     lane = await fleet.lane()
     runs = _Runs()
     release = runs.held["busy"] = asyncio.Event()
@@ -1087,7 +1009,7 @@ async def _a_follow_up_fires_while_its_tables_task_runs(fleet: _Fleet) -> tuple[
     assert await lane.enqueue(_task("busy")) is True
     assert await _until(lambda: runs.times("busy") == 1, 15), f"the busy table's task never ran; refused: {fleet.bus.refusals()}"
     assert await lane.follow_up(_task("busy"), datetime.now(UTC) + timedelta(seconds=1)) is True
-    # The follow-up fires inside these seconds while the task still holds its table, and must not pass it: nothing to poll for.
+    # The follow-up comes due in this time and must not start a pass, so there is no condition to poll for.
     await asyncio.sleep(4)
     beside = runs.times("busy")
     release.set()
@@ -1095,20 +1017,15 @@ async def _a_follow_up_fires_while_its_tables_task_runs(fleet: _Fleet) -> tuple[
 
 
 @pytest.mark.asyncio
-async def test_a_follow_up_that_fires_while_its_tables_task_runs_does_not_pass_the_table_beside_it(fleet: _Fleet) -> None:
-    _, _, beside = await _a_follow_up_fires_while_its_tables_task_runs(fleet)
-
-    assert beside == 1, "a follow-up was passed while a task still held its table"
-
-
-@pytest.mark.asyncio
-async def test_a_follow_up_that_fires_while_its_tables_task_runs_passes_the_table_once_the_task_is_done(fleet: _Fleet) -> None:
-    """Done means the follow-up's pass ran and its table is held by nothing after it."""
-    lane, runs, _ = await _a_follow_up_fires_while_its_tables_task_runs(fleet)
+async def test_a_follow_up_that_fires_while_its_tables_task_runs_passes_the_table_only_once_the_task_is_done(fleet: _Fleet) -> None:
+    """The follow-up must not be dropped, because the running pass may have read the table before the commit that asked for
+    the follow-up."""
+    lane, runs, beside = await _a_follow_up_fires_while_its_tables_task_runs(fleet)
 
     async def passed_and_freed() -> bool:
         return runs.times("busy") == 2 and not await lane.held("task", "table")
 
+    assert beside == 1, "a follow-up was passed while a task still held its table"
     assert await _until(passed_and_freed, _FOLLOW_UP_WAIT), f"the follow-up was never passed, or its table stayed held: {runs.ran}"
 
 
@@ -1117,6 +1034,7 @@ async def test_a_follow_up_that_fires_while_its_tables_task_runs_passes_the_tabl
 
 @pytest.mark.asyncio
 async def test_a_claim_and_its_renewal_asked_again_find_their_own_token_standing(fleet: _Fleet) -> None:
+    """A worker that did not get the answer asks again. It must find that it holds the claim."""
     lane = await fleet.lane()
     mine = await lane.claim("table.asked-again", "mine", within=10)
     assert mine is not None, "the commit lane's connection could not claim a free table"
@@ -1130,7 +1048,7 @@ async def test_a_claim_and_its_renewal_asked_again_find_their_own_token_standing
 
 @pytest.mark.asyncio
 async def test_a_claim_another_holds_is_neither_taken_nor_renewed(fleet: _Fleet) -> None:
-    """A stale holder's renewal names a revision the holder's own renewal has since moved."""
+    """The other worker's renewal names an old revision, as that of a former holder would."""
     lane = await fleet.lane()
     mine = await lane.claim("table.held", "mine", within=10)
     assert mine is not None, "the commit lane's connection could not claim a free table"
@@ -1143,7 +1061,7 @@ async def test_a_claim_another_holds_is_neither_taken_nor_renewed(fleet: _Fleet)
 
 @pytest.mark.asyncio
 async def test_a_release_naming_a_revision_a_renewal_moved_frees_its_holders_claim(fleet: _Fleet) -> None:
-    """As when the renewal's answer was lost, the release names the revision before it; it finds its own token standing."""
+    """A worker that did not get the answer to its last renewal knows only the revision before it."""
     lane = await fleet.lane()
     mine = await lane.claim("table.released", "mine", within=10)
     assert mine is not None, "the commit lane's connection could not claim a free table"
@@ -1176,8 +1094,7 @@ async def test_a_release_by_a_former_holder_leaves_the_current_holders_claim(fle
 async def test_a_loop_that_ends_ends_its_replica(
     declared: _Bus, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loop: Callable[[Worker], Awaitable[None]]
 ) -> None:
-    """A replica's loop that ends before the replica stops ends its process, whether it raised or returned: a replica whose
-    loop is gone stays Ready with that loop's work undone, and only a new container repairs it (ADR 0203)."""
+    """Otherwise the replica would stay ready while the work of that loop is never done."""
     ended: list[tuple[str, object]] = []
 
     def record_the_end(event: str, **extra: object) -> None:
@@ -1201,25 +1118,16 @@ async def _cadences_held(reader: Client) -> list[bool]:
 
 
 @pytest.mark.asyncio
-async def test_a_replica_starts_with_the_audits_and_the_scans_schedules(fleet: _Fleet, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tasks, "run_task", _runs_nothing)
-    settings = _replica_settings(tmp_path, monkeypatch, fleet.bus)
-    reader = await fleet.rig()
-    async with AsyncExitStack() as stack:
-        await _start_replica(stack, settings, fleet.bus)
-        held = await _cadences_held(reader)
-    assert held == [True, True], "a replica started without the audit's and the scan's schedules"
-
-
-@pytest.mark.asyncio
 async def test_a_replica_puts_back_the_schedules_the_bus_lost(fleet: _Fleet, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The schedules of the audit and the scan are there when a replica has started, and come back after they are lost."""
     monkeypatch.setattr(tasks, "run_task", _runs_nothing)
     monkeypatch.setattr(tasks, "_CADENCE_SECONDS", 2.0)
     settings = _replica_settings(tmp_path, monkeypatch, fleet.bus)
     reader = await fleet.rig()
     async with AsyncExitStack() as stack:
         await _start_replica(stack, settings, fleet.bus)
-        assert await _until(lambda: _all_held(reader), 10), "a replica started without the audit's and the scan's schedules"
+        # Read once. If this polled, the loop that puts lost schedules back could hide that the start did not set them.
+        assert await _cadences_held(reader) == [True, True], "a replica started without the audit's and the scan's schedules"
         for subject in _CADENCES:
             await reader.request(f"$JS.API.STREAM.PURGE.{SCHEDULES_STREAM}", {"filter": subject})
 
@@ -1236,10 +1144,8 @@ async def _all_held(reader: Client) -> bool:
 
 @pytest.mark.asyncio
 async def test_a_worker_renews_its_session_on_its_client_while_a_pass_runs(fleet: _Fleet) -> None:
-    """A replica on sessions of `_SHORT_SESSION` s, as its table and its pod are both told, holds a pass across two
-    session lengths and more: its queue asks for a session again before each ends, on the same client, so the bus never
-    ends one, the replica is never ended, its heartbeats keep the task its own, and the pass runs once and is
-    acknowledged once it is done."""
+    """A pass can last longer than a session on the bus. The worker must renew in time, twice here, so that the bus never
+    ends its session, and the task runs once and is acknowledged."""
     bus, runs = fleet.bus, _Runs()
     release = runs.held["renewing"] = asyncio.Event()
     lane = await fleet.lane()
@@ -1265,9 +1171,8 @@ async def test_a_worker_renews_its_session_on_its_client_while_a_pass_runs(fleet
 
 @pytest.mark.asyncio
 async def test_a_worker_whose_session_the_bus_ends_ends_its_process(fleet: _Fleet, tmp_path: Path) -> None:
-    """A worker told a longer session than the signer grants (its pod not rolled after the table shortened the sessions)
-    never asks for one again before the bus ends it; nats-py closes for good on that end, and the worker ends its process
-    (exit 70, `maintenance_bus_closed`), so its pod, started again, asks for a session afresh."""
+    """A pod that was not restarted after sessions were made shorter renews too late. nats-py closes the connection for good
+    when the bus ends its session, so the worker must end too and let a new container sign in."""
     bus = fleet.bus
     log = tmp_path / "holding.log"
     with bus.rig.sessions_of(_SHORT_SESSION):
@@ -1282,10 +1187,9 @@ async def test_a_worker_whose_session_the_bus_ends_ends_its_process(fleet: _Flee
 
 @pytest.mark.asyncio
 async def test_a_worker_whose_renewal_the_signers_cannot_answer_says_so_once_and_asks_again(fleet: _Fleet, tmp_path: Path) -> None:
-    """The signers away from before a worker's renewal until past its session's end: the renewal drops the session and
-    no connect is taken, which the worker says once and goes on retrying with its process kept; once they answer it
-    connects again presenting its pod's token, which a new review of that token shows. Its process's environment and
-    its pod's files hold no seed, no NATS user JWT and no token."""
+    """The service that signs sessions is away when a worker must renew. The worker logs that once, keeps its process and
+    signs in again with its pod's token when the service is back. Its environment holds no credential at all, and its log
+    and its pod's files hold no signing key and no user JWT."""
     bus = fleet.bus
     log, pod = tmp_path / "holding.log", bus.rig.pod(_WORKER)
     token = pod.token_file.read_text()
@@ -1295,7 +1199,7 @@ async def test_a_worker_whose_renewal_the_signers_cannot_answer_says_so_once_and
         began = asyncio.get_running_loop().time()
         assert await _said(holding) == ["connected"], f"a worker could not connect presenting its pod's token: {log.read_text()[-600:]}"
         environment = dict(line.split("=", 1) for line in Path(f"/proc/{holding.pid}/environ").read_text(errors="replace").split("\0") if "=" in line)
-        # The renewal falls 15 s in; the signers leave 5 s before it and stay away past the session's end.
+        # The renewal comes 15 s in. The signers stop 5 s before it and stay away until after the session's end.
         await asyncio.sleep(max(0.0, began + _SHORT_SESSION - 10 - asyncio.get_running_loop().time()))
         await asyncio.to_thread(bus.rig.signers.stop)
         away = await _until(lambda: holding.returncode is not None, _SIGNERS_AWAY)
@@ -1315,10 +1219,10 @@ async def test_a_worker_whose_renewal_the_signers_cannot_answer_says_so_once_and
 
 
 class _StoreEvents:
-    """The service's own store-event handling (`maintenance.services.store_events.StoreEvents`) behind one worker, on a
-    control root of the test's own, reading which table holds a key from the rows of a catalog's database of the test's
-    own through maintenance's pool, where a read the database refuses is the database taken away. The worker ends an
-    event on the third delivery, which the consumer the render declares at `_MAX_DELIVER` allows (one past it)."""
+    """A worker that handles store events with the service's own code, and a database that says which table holds an object.
+
+    The worker ends an event it cannot handle on the third delivery, the last that the consumer allows.
+    """
 
     def __init__(self, fleet: _Fleet, control: Path, *, database_url: str, lane: Database) -> None:
         self.fleet = fleet
@@ -1329,8 +1233,7 @@ class _StoreEvents:
         self._loops: list[asyncio.Task[None]] = []
 
     def claim(self, table: str, *, readable: bool) -> None:
-        """Hold ``s3://b/<table>`` for the table's row, as its create leaves it; the database taken away where the read
-        of it is not ``readable``."""
+        """Register `table` at `s3://b/<table>`. Unless `readable`, the database then stops taking connections."""
         seeding.put_table(self.database_url, _uuid_of(table), name=f"lance_catalog$db${table}", location=f"s3://b/{table}", laid_out=False)
         if not readable:
             seeding.take_away(self.database_url)
@@ -1364,7 +1267,7 @@ class _StoreEvents:
         await store.settle()
 
     async def settled_after(self, deliveries: int, seconds: float) -> bool:
-        """Whether the event was handled ``deliveries`` times and its stream holds nothing, within ``seconds``."""
+        """Whether, within `seconds`, the event had been handled `deliveries` times and was gone from its stream."""
         reader = await self.fleet.rig()
 
         async def settled() -> bool:
@@ -1391,8 +1294,8 @@ class _StoreEvents:
 async def lane_database(
     postgres: PostgresServer, postgres_database: PostgresDatabase, issue_credential: CredentialIssuer, tmp_path: Path
 ) -> AsyncIterator[Database]:
-    """Maintenance's pool on this test's database, on a credential the store's engine issued it, opened on the test's own
-    loop, where the worker's lanes await it as the service's loop does."""
+    """Maintenance's connection pool on the test's database, opened on the test's own event loop because the workers that
+    use it run there."""
     settings = pool_settings(postgres, postgres_database, tmp_path / "maintenance-credential", issue_credential(ROLES.maintenance), role=ROLES.maintenance)
     database = open_database(settings, application_name=DATABASE_APPLICATION_NAME)
     try:
@@ -1406,8 +1309,7 @@ async def lane_database(
 async def store_events(
     fleet: _Fleet, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, postgres_database: PostgresDatabase, lane_database: Database
 ) -> AsyncIterator[_StoreEvents]:
-    # The delay is drawn at random beneath a bound that doubles (`redelivery_delay`, whose draw has a test of its own);
-    # drawn here at 6 s a delivery, each gap names the delivery it followed.
+    # The real delay is random. With 6 s per delivery so far, the tests can tell which delivery a wait came after.
     monkeypatch.setattr(worker_queue, "redelivery_delay", lambda delivered: 6.0 * delivered)
     control = tmp_path / "control"
     control.mkdir()
@@ -1470,17 +1372,13 @@ async def test_a_store_event_the_database_answers_on_no_delivery_is_ended_on_its
 
 
 def _write_announcement(location: str) -> bytes:
-    """The catalog's announcement of a write to the table at ``location``, naming no table uuid, so the lane reads the
-    table whose row holds it."""
+    """An announcement of a write at `location`. It names no table uuid, so the worker must look the table up."""
     event = {"run": {"facets": {LANCE_FACET: {"operation": "append"}}}, "outputs": [{"name": "db.t", "facets": {"dataSource": {"uri": location}}}]}
     return json.dumps({"specversion": "1.0", "id": f"announced-{location}", "source": "rask/lane", "type": "rask.test.lane.v1", "data": event}).encode()
 
 
 class _Announcements(_StoreEvents):
-    """The service's own handling of commit announcements (`maintenance.services.arrival.Arrivals`) behind one worker on
-    the commit lane's consumer, reading which table holds a location as `_StoreEvents` does. The worker ends an
-    announcement on its `_MAX_DELIVER`-th delivery, as the service's does (`maintenance.queue.maxDeliver`); the consumer
-    the render declares allows one more."""
+    """The same for the catalog's announcements of writes. The worker ends one it cannot handle on delivery `_MAX_DELIVER`."""
 
     async def deliver(self, body: bytes) -> None:
         queue = await self.fleet.lane()
@@ -1509,8 +1407,7 @@ class _Announcements(_StoreEvents):
         await catalog.js.publish("lineage.events.v1", body, timeout=10)
 
     async def settled_after(self, deliveries: int, seconds: float) -> bool:
-        """Whether the announcement was handled ``deliveries`` times and the lane's consumer holds nothing, within
-        ``seconds``."""
+        """Whether, within `seconds`, the announcement had been handled `deliveries` times and none was outstanding."""
         reader = await self.fleet.rig()
 
         async def settled() -> bool:
@@ -1520,7 +1417,7 @@ class _Announcements(_StoreEvents):
         return await _until(settled, seconds)
 
     def lane_calls(self) -> set[str]:
-        """The worker's calls on the commit lane's consumer since the test began, each settle folded to its grant."""
+        """The worker's calls to the bus about announcements since the test began, all acknowledgements as one subject."""
         key = self.fleet.bus.rig.mint.who(_WORKER)
         calls = {call.subject for call in client_calls(self.fleet.bus.logged_since()).get(key, set()) if f".{ARRIVALS_STREAM}." in call.subject}
         return {f"$JS.ACK.{ARRIVALS_STREAM}.{ARRIVALS_CONSUMER}.>" if subject.startswith("$JS.ACK.") else subject for subject in calls}
@@ -1530,8 +1427,7 @@ class _Announcements(_StoreEvents):
 async def announcements(
     fleet: _Fleet, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, postgres_database: PostgresDatabase, lane_database: Database
 ) -> AsyncIterator[_Announcements]:
-    # The delay is drawn at random beneath a bound that doubles (`redelivery_delay`, whose draw has a test of its own);
-    # drawn here at 6 s a delivery, each gap names the delivery it followed.
+    # The real delay is random. With 6 s per delivery so far, the test can tell which delivery a wait came after.
     monkeypatch.setattr(worker_queue, "redelivery_delay", lambda delivered: 6.0 * delivered)
     control = tmp_path / "control"
     control.mkdir()
@@ -1583,9 +1479,8 @@ async def test_an_announcement_whose_row_the_database_never_answers_comes_back_a
 async def test_a_replica_whose_commit_lane_is_on_holds_the_pass_an_announced_write_asks_for(
     fleet: _Fleet, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A replica started as the service starts it pulls the commit lane where its settings turn the lane on
-    (`MAINTENANCE_ARRIVAL_ENABLED`, the chart's `maintenance.arrivalEnabled`): a write the catalog announced holds its
-    table's pass."""
+    """With `arrival_enabled` set, a replica started as the service starts it schedules a pass for a table that the catalog
+    announced a write to."""
     monkeypatch.setattr(tasks, "run_task", _runs_nothing)
     plain, pod = _replica_settings(tmp_path, monkeypatch, fleet.bus)
     settings = (plain.model_copy(update={"arrival_enabled": True}), pod)
@@ -1615,7 +1510,7 @@ async def test_a_replica_whose_commit_lane_is_on_holds_the_pass_an_announced_wri
 
 
 class _Panic(BaseException):
-    """Where ``pyo3_runtime.PanicException`` sits: a BaseException that is no Exception and no request to stop."""
+    """Stands in for `pyo3_runtime.PanicException`, which is a `BaseException` and so passes an `except Exception`."""
 
 
 def _ends_its_process(event: str, **extra: object) -> NoReturn:
@@ -1623,7 +1518,7 @@ def _ends_its_process(event: str, **extra: object) -> NoReturn:
 
 
 async def _failing_worker(fleet: _Fleet, failure: type[BaseException], runs: list[float]) -> TaskQueue:
-    """A worker whose every run raises ``failure``, each run's time kept in ``runs``; the queue it pulls on."""
+    """Start a worker whose every run raises `failure` and adds its time to `runs`, and return its queue."""
     queue = await fleet.lane()
     loop = asyncio.get_running_loop()
 
@@ -1653,7 +1548,7 @@ _FAILURES = [pytest.param(RuntimeError, id="an-error"), pytest.param(_Panic, id=
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", _FAILURES)
 async def test_a_task_whose_run_fails_comes_back_after_its_retry_delay(fleet: _Fleet, monkeypatch: pytest.MonkeyPatch, failure: type[BaseException]) -> None:
-    # The delay is drawn at random beneath its bound; drawn here at 12 s, the gap between two runs is the rule's delay.
+    # The real delay is random. 12 s is long enough to tell from a delivery that only waited out the ack wait.
     monkeypatch.setattr(worker_queue, "redelivery_delay", lambda _delivered: 12.0)
     runs: list[float] = []
     queue = await _failing_worker(fleet, failure, runs)
@@ -1669,7 +1564,7 @@ async def test_a_task_whose_run_fails_comes_back_after_its_retry_delay(fleet: _F
 async def test_a_task_whose_run_fails_on_its_last_delivery_is_ended_with_its_failure_logged(
     fleet: _Fleet, maintenance_metrics: Measured, failure: type[BaseException], caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The worker serves on: a run's failure, a native library's panic included, is the task's, never the process's."""
+    """The worker itself keeps running, also after a panic in a native library."""
     caplog.set_level(logging.ERROR, logger=worker_queue.__name__)
     monkeypatch.setattr(worker_queue, "redelivery_delay", lambda _delivered: 1.0)
     runs: list[float] = []
@@ -1754,18 +1649,18 @@ def _counting_worker(queue: TaskQueue, name: str, max_deliver: int, ran: list[st
     ],
 )
 async def test_a_task_a_pull_answers_as_its_worker_stops(fleet: _Fleet, maintenance_metrics: Measured, allowed: int, taken_by: str) -> None:
-    """A pull in flight when a worker is asked to stop can still be answered. With a delivery to spare the task is given
-    back at once and another replica runs it, rather than its pass starting under the drain; on the last delivery the
-    worker allows it is handled where it arrived, since a hand-back would spend the consumer's last delivery and leave
-    the task on the queue, undelivered, for good. Either way the task's wait is recorded once, at its first delivery, and
-    the delivery the hand-back causes is counted as a redelivery, though no run failed."""
+    """A worker that is asked to stop can still be sent a task. It gives the task back for another replica to run. On the
+    last delivery it must run the task itself, because a task given back then would stay on the queue for good.
+
+    The task's wait is counted once either way, and a task given back counts as redelivered.
+    """
     ran: list[str] = []
     pulls = await fleet.pulls()
     stopping = _counting_worker(await fleet.lane(), "stopping", allowed, ran)
     lane = await fleet.lane()
     first = asyncio.create_task(stopping.run_tasks())
     fleet.on_stop.append(first)
-    # Its first pull is out, and waits up to five seconds for a task.
+    # The worker's request for work stays open for up to five seconds, so the task put below answers it.
     await pulls.next_after(0, 15)
     stopping.stop()
     assert await lane.enqueue(_task("late")) is True
@@ -1798,9 +1693,8 @@ async def test_a_connection_whose_bus_is_gone_still_closes(fleet: _Fleet) -> Non
 
 @pytest.mark.asyncio
 async def test_an_idle_worker_stops_and_closes_its_connection_at_once(fleet: _Fleet) -> None:
-    """A worker with nothing to do stops within one pull's wait, and its connection then closes at once: each loop ends
-    the subscription it pulled on, so the connection's drain waits on none (measured on the estate before each did:
-    an idle worker took 34 s to stop, the client's 30 s drain timeout, on every rollout)."""
+    """Each loop must end its own subscription. Closing the connection waits up to 30 s for one that is still open, and
+    every rollout would take that much longer."""
     rig = await fleet.rig()
     pulled: set[str] = set()
 
@@ -1849,11 +1743,10 @@ async def test_an_idle_worker_stops_and_closes_its_connection_at_once(fleet: _Fl
 )
 @pytest.mark.asyncio
 async def test_two_tasks_holding_one_claim_never_run_at_once(fleet: _Fleet, monkeypatch: pytest.MonkeyPatch, first: Task, second: Task) -> None:
-    """The audit and the scan each repair the estate from a drift report of their own, and a table's orphan check reads
-    the files its pass's cleanup deletes, so each pair holds one claim: one waits out the other's while it runs, on two
-    replicas, and runs once it is done."""
-    # The give-back's delay is drawn at random beneath 15 s; drawn here at the bound, the second delivery comes after the
-    # release below, where a short draw would spend the task's last delivery on the claim still held.
+    """The audit and the scan each repair the lakehouse from their own report of what is wrong, and a table's orphan check
+    reads files that the table's pass deletes. So of each pair one must wait, also on another replica."""
+    # The real delay is random up to 15 s. With a short one the waiting task would use up its last delivery before the
+    # first is released below.
     monkeypatch.setattr(worker_queue, "redelivery_delay", lambda _delivered: 15.0)
     lane = await fleet.lane()
     runs = _Runs()
@@ -1864,8 +1757,8 @@ async def test_two_tasks_holding_one_claim_never_run_at_once(fleet: _Fleet, monk
     assert await lane.enqueue(second) is True
     assert await _until(lambda: len(runs.ran) >= 1, 15), f"neither task ran: {runs.ran}"
 
-    # The other's first delivery waits one ack wait for the claim, and comes back after its retry delay: nothing to poll
-    # for while it must not run, and released before its second delivery, which a held claim would give back again.
+    # The other task must not run in this time, so there is no condition to poll for. The release has to come before its
+    # second delivery, which is its last.
     await asyncio.sleep(3 * _ACK_WAIT)
     beside = list(runs.ran)
     release.set()
@@ -1875,19 +1768,15 @@ async def test_two_tasks_holding_one_claim_never_run_at_once(fleet: _Fleet, monk
 
 
 class _OutlastedAudit(BaseModel):
-    """What an audit that found the scan's claim held on every delivery left: whether it left the queue, which passes
-    ran meanwhile, and which kinds the ended-tasks count was told of."""
+    """Whether an audit left the queue while a scan ran, and which passes had run by then."""
 
     left: bool
     ran: list[tuple[str, str]]
-    ended: list[str]
 
 
-async def _an_audit_the_scan_outlasts(fleet: _Fleet, monkeypatch: pytest.MonkeyPatch) -> _OutlastedAudit:
+async def _an_audit_the_scan_outlasts(fleet: _Fleet) -> _OutlastedAudit:
     runs = _Runs()
     release = runs.held[""] = asyncio.Event()
-    ended: list[str] = []
-    monkeypatch.setattr(worker_queue, "record_task_ended", lambda *, kind: ended.append(kind))
     lane = await fleet.lane()
     reader = await fleet.rig()
     for name in ("scan-replica", "audit-replica"):
@@ -1901,27 +1790,21 @@ async def _an_audit_the_scan_outlasts(fleet: _Fleet, monkeypatch: pytest.MonkeyP
         return answer is not None and "error" in answer
 
     left = await _until(the_audit_left_the_queue, 120)
-    # Read before the scan is let go: a replica stopped mid-pass leaves its task to the other, which would run it.
+    # Read this before the scan may end, so that no later run counts.
     ran = list(runs.ran)
     release.set()
-    return _OutlastedAudit(left=left, ran=ran, ended=ended)
+    return _OutlastedAudit(left=left, ran=ran)
 
 
 @pytest.mark.asyncio
-async def test_an_audit_the_scan_outlasts_leaves_the_queue_unrun(fleet: _Fleet, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An audit that finds the scan's claim held on every delivery leaves the queue on its last delivery without running;
-    its next firing brings it back."""
-    audit = await _an_audit_the_scan_outlasts(fleet, monkeypatch)
+async def test_an_audit_the_scan_outlasts_leaves_the_queue_unrun_and_uncounted(fleet: _Fleet, maintenance_metrics: Measured) -> None:
+    """An audit that finds the scan running on every delivery is dropped until its next scheduled time. Nothing failed, so
+    the count of ended tasks, which raises an alert, must stay at zero."""
+    audit = await _an_audit_the_scan_outlasts(fleet)
 
-    assert (audit.left, audit.ran) == (True, [("scan-replica", "")]), f"the audit stayed queued, or ran beside the scan: {audit}"
-
-
-@pytest.mark.asyncio
-async def test_an_audit_the_scan_outlasts_is_not_counted_as_a_task_that_ended(fleet: _Fleet, monkeypatch: pytest.MonkeyPatch) -> None:
-    """It failed at nothing, so the count the ended-tasks alert reads is not told of it."""
-    audit = await _an_audit_the_scan_outlasts(fleet, monkeypatch)
-
-    assert audit.ended == [], f"the audit was counted as ended: {audit}"
+    ended = maintenance_metrics.by("maintenance.tasks.ended", "lance.maintenance.kind")
+    # Only the count of runs is compared, because either replica may have taken the scan.
+    assert (audit.left, len(audit.ran), ended) == (True, 1, {}), f"the audit stayed queued, ran beside the scan, or was counted: {audit}"
 
 
 @pytest.mark.parametrize(
@@ -1935,9 +1818,8 @@ async def test_an_audit_the_scan_outlasts_is_not_counted_as_a_task_that_ended(fl
 async def test_a_pass_whose_claim_is_gone_ends_its_replica(
     fleet: _Fleet, monkeypatch: pytest.MonkeyPatch, act: Callable[[Client, pytest.MonkeyPatch], Awaitable[None]], reason: str
 ) -> None:
-    """A pass renews its claim on its table with each heartbeat, and one that finds the claim no longer its own cannot
-    tell whether another pass has taken the table: the replica ends itself rather than run beside it. So does one whose
-    heartbeat ends by an error nothing expected, since the pass would run on with nothing vouching for it."""
+    """A pass renews its claim on the table with every heartbeat. When the claim is lost, or the heartbeat stops, another
+    pass may start on the table, so the replica must end itself."""
     runs = _Runs()
     runs.held["claimed"] = asyncio.Event()
     lane = await fleet.lane()
@@ -1954,9 +1836,8 @@ async def test_a_pass_whose_claim_is_gone_ends_its_replica(
 
 @pytest.mark.asyncio
 async def test_a_worker_whose_claims_bucket_is_gone_ends_its_task_loop(fleet: _Fleet) -> None:
-    """A worker binds the claims bucket before it takes a task; one the bus deleted since answers each claim with no
-    stream, and the bucket's own lookup says it is gone for good. The task loop ends on the first claim, so the process
-    ends and starts again, where a worker that kept asking would hold its task until the pass's hung bound ended it."""
+    """The bucket is deleted after the worker has opened it. The worker must stop at its first claim and not keep asking,
+    because a claim can never succeed again and the worker would hold its task all that time."""
     runs = _Runs()
     lane = await fleet.lane()
     rig = await fleet.rig()
@@ -1975,10 +1856,8 @@ async def test_a_worker_whose_claims_bucket_is_gone_ends_its_task_loop(fleet: _F
 
 @pytest.mark.asyncio
 async def test_a_task_whose_claim_the_bus_does_not_answer_is_held_until_it_is_and_then_runs(fleet: _Fleet) -> None:
-    """A claim the bus does not answer, its publish lost on the way as the network loses one, says nothing of whether
-    another pass holds the table: the worker keeps the task and asks again, and runs it once the claim is answered,
-    without spending a delivery on it. A bucket the bus holds no longer is an answer for good, which ends the worker's
-    task loop instead (`test_a_worker_whose_claims_bucket_is_gone_ends_its_task_loop`)."""
+    """A claim lost on the network does not tell whether another pass has the table. The worker must keep the task and ask
+    again, without using up one of the task's deliveries."""
     runs = _Runs()
     lane = await fleet.lane()
     rig = await fleet.rig()
@@ -1986,8 +1865,8 @@ async def test_a_task_whose_claim_the_bus_does_not_answer_is_held_until_it_is_an
     link.drop(f"$KV.{CLAIMS_BUCKET}.>")
     replica = await fleet.start("waiting", runs, url=link.url)
     assert await lane.enqueue(_task("unclaimed")) is True
-    # Longer than the worker's wait between asks, and well inside the first redelivery delay (15 s): nothing to poll for
-    # while the task must not run.
+    # The task must not run in this time, so there is no condition to poll for. It is long enough for the worker to ask
+    # more than once.
     await asyncio.sleep(_ACK_WAIT)
     ran_unclaimed = list(runs.ran)
 
@@ -2003,10 +1882,15 @@ async def test_a_task_whose_claim_the_bus_does_not_answer_is_held_until_it_is_an
 # --- bounds -----------------------------------------------------------------------------------------------------------
 
 
-async def _a_task_run_past_twice_the_checks_bound(fleet: _Fleet, task: Task) -> list[str]:
-    """``task`` run for four seconds, past twice the orphan check's one-second bound and well inside the pass bound, by a
-    worker whose bounds are each kind's own (`maintenance.orphanCheck.maxSeconds` for a check,
-    `maintenance.queue.maxPassSeconds` for the others): where the worker ended its process, in that time."""
+async def _a_task_run_past_twice_the_checks_bound(fleet: _Fleet, task: Task, *, ends: bool) -> list[str]:
+    """Run `task` for over two seconds on a worker that allows an orphan check 1 s and any other task 600 s.
+
+    Args:
+        ends: Whether the worker is expected to end its process, which is then waited for.
+
+    Returns:
+        Why the worker ended its process, or an empty list when it did not.
+    """
     runs = _Runs()
     ended: list[str] = []
     runs.held[_table_of(task)] = asyncio.Event()
@@ -2034,8 +1918,11 @@ async def _a_task_run_past_twice_the_checks_bound(fleet: _Fleet, task: Task) -> 
     fleet.on_stop.append(asyncio.create_task(replica.run_tasks()))
     assert await lane.enqueue(task) is True
     assert await _until(lambda: runs.times(_table_of(task)) == 1, 15), f"the task never ran: {runs.ran}"
-    # Past twice the check's bound, inside the pass's: an end, or none, is what these seconds show.
-    await asyncio.sleep(4)
+    if ends:
+        await _until(lambda: bool(ended), 15)
+    else:
+        # Nothing may happen in this time, which is past twice the limit of a check.
+        await asyncio.sleep(4)
     return ended
 
 
@@ -2043,14 +1930,14 @@ async def _a_task_run_past_twice_the_checks_bound(fleet: _Fleet, task: Task) -> 
 async def test_an_orphan_check_past_twice_its_own_bound_ends_its_replica(fleet: _Fleet) -> None:
     checking = _task("checking", kind="orphans")
 
-    ended = await _a_task_run_past_twice_the_checks_bound(fleet, checking)
+    ended = await _a_task_run_past_twice_the_checks_bound(fleet, checking, ends=True)
 
     assert ended == [f"maintenance_task_hung {checking.subject('task')}"], f"the check ran past twice its bound and its replica lived on: {ended}"
 
 
 @pytest.mark.asyncio
 async def test_a_pass_as_long_as_that_is_within_the_pass_bound(fleet: _Fleet) -> None:
-    ended = await _a_task_run_past_twice_the_checks_bound(fleet, _task("passing"))
+    ended = await _a_task_run_past_twice_the_checks_bound(fleet, _task("passing"), ends=False)
 
     assert ended == [], f"a pass within the pass bound ended its replica: {ended}"
 
@@ -2060,8 +1947,8 @@ async def test_a_pass_as_long_as_that_is_within_the_pass_bound(fleet: _Fleet) ->
 
 @pytest.mark.asyncio
 async def test_a_tables_first_check_is_held_once_and_a_held_one_keeps_its_time(fleet: _Fleet) -> None:
-    """A table's pass holds its check only where none is held (`TaskQueue.schedule_first`): a second hold is refused and
-    the first one's time stands, so a check's own interval is never replaced by a pass's."""
+    """Every pass of a table asks for the table's first orphan check. That must not move a check that is already scheduled,
+    because checks have an interval of their own."""
     lane = await fleet.lane()
     rig = await fleet.rig()
     check = _task("first-check", kind="orphans")
@@ -2076,8 +1963,8 @@ async def test_a_tables_first_check_is_held_once_and_a_held_one_keeps_its_time(f
 
 @pytest.mark.asyncio
 async def test_a_fired_schedule_that_is_no_task_is_ended_and_not_delivered_again(fleet: _Fleet) -> None:
-    """What a schedule fires is moved onto the queue as the task it carries; one that carries none can never be moved, so
-    it is ended, where giving it back would deliver it for ever (the consumer of fired schedules has no delivery bound)."""
+    """The worker moves what a schedule fires onto the queue. A message that holds no task can never be moved, and would
+    come back for ever if it were given back, because this consumer has no limit on deliveries."""
     reader = await fleet.rig()
     await fleet.start("mover", _Runs())
 
@@ -2093,15 +1980,15 @@ async def test_a_fired_schedule_that_is_no_task_is_ended_and_not_delivered_again
 
 @pytest.mark.asyncio
 async def test_a_fired_schedule_whose_move_the_bus_lost_is_moved_again(fleet: _Fleet) -> None:
-    """A fired schedule whose task's publish never reached the bus, while the replica's pulls and settles still did, is
-    given back and moved again once publishes flow: its task runs once, and not before."""
+    """When only the message that puts the task on the queue is lost, the schedule must be given back and the task run once
+    later."""
     runs = _Runs()
     link = await fleet.link()
     lane = await fleet.lane()
     replica = await fleet.start("mover", runs, url=link.url)
     link.drop("maintenance.task.>")
     assert await lane.follow_up(_task("moved"), datetime.now(UTC) + timedelta(seconds=1)) is True
-    # The mover gives the fired schedule back once its publish goes unanswered, which the broker traces.
+    # `-NAK` in the bus's log shows that the worker gave the schedule back.
     assert await _until(lambda: "-NAK" in fleet.bus.logged_since(), 30), "the mover never gave back the schedule whose move was lost"
     before = list(runs.ran)
 
@@ -2115,10 +2002,8 @@ async def test_a_fired_schedule_whose_move_the_bus_lost_is_moved_again(fleet: _F
 @pytest.mark.asyncio
 @pytest.mark.parametrize("held", [pytest.param(False, id="queued-directly"), pytest.param(True, id="held-as-a-follow-up")])
 async def test_a_tasks_run_is_a_span_of_its_own_linked_to_the_trace_that_queued_it(fleet: _Fleet, monkeypatch: pytest.MonkeyPatch, held: bool) -> None:
-    """A task's run is a consumer span that starts a trace of its own and links to the span the task was queued under,
-    whether it was put on the queue directly or held as a schedule the worker moved there when it fired: the context
-    rides the message's headers across both hops. A link and not a parent, since each pass holds its table's next pass
-    from inside its own span, and a parent would chain every pass of a table into one trace."""
+    """The link must survive a schedule too, where the worker moves the task onto the queue. The queuing span may not be
+    the parent: each pass schedules the table's next one, so all passes of a table would end up in one trace."""
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -2145,7 +2030,6 @@ async def test_a_tasks_run_is_a_span_of_its_own_linked_to_the_trace_that_queued_
     )
 
 
-#: The name of the span a table task's run is.
 _TASK_SPAN = "process maintenance.task.table"
 
 
@@ -2157,10 +2041,9 @@ def _task_spans(exporter: InMemorySpanExporter) -> list[ReadableSpan]:
 async def test_a_fired_schedule_the_queue_refuses_is_counted_and_given_back(
     fleet: _Fleet, maintenance_metrics: Measured, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A fired schedule the queue does not take (its stream is gone, as on a bus whose stream Job has not run again yet)
-    is counted on `maintenance.schedules.not_queued` and given back, and is moved once the queue takes it again."""
-    # The give-back's delay is drawn at random beneath 15 s; drawn here at 5 s, the count reads 1 for five seconds before
-    # the schedule is refused again, where a draw shorter than one poll counts it twice before the count is read.
+    """The stream of the queue is missing when a schedule fires. The refusal must be counted, and the task queued once the
+    stream is there again."""
+    # The real delay is random. A very short one would have the schedule refused twice before the test reads the count.
     monkeypatch.setattr(worker_queue, "redelivery_delay", lambda _delivered: 5.0)
     rig = await fleet.rig()
     dropped = await rig.request(f"$JS.API.STREAM.DELETE.{TASKS_STREAM}")
@@ -2190,13 +2073,12 @@ async def test_a_fired_schedule_the_queue_refuses_is_counted_and_given_back(
 
 # --- the sampler and the task timings ---------------------------------------------------------------------------------
 
-#: How old the newest of the sampled messages is when the sampler reads them, in seconds.
+#: Seconds that the sampled messages have waited, at the least, when their age is read.
 _AGED = 5.0
 
 
 class _Backlog:
-    """A task running and one queued behind it on the queue, and, when asked, a store event delivered twice and unsettled,
-    with when each was put."""
+    """One running task, one task waiting behind it and, if asked for, a store event delivered twice and not acknowledged."""
 
     def __init__(self, fleet: _Fleet) -> None:
         self.fleet = fleet
@@ -2222,8 +2104,7 @@ class _Backlog:
             events = await rig.js.pull_subscribe_bind(durable="maintenance-store-events", stream=STORE_EVENTS_STREAM)
             await (await events.fetch(1, timeout=5))[0].nak()
             await events.fetch(1, timeout=5)
-            # An age is read over elapsed time: this ages the oldest message well past the tolerance the reading is held
-            # to, so an age read as 0 is told apart.
+            # The messages must be older than the 1.5 s tolerance of the test, or an age wrongly read as 0 would pass.
             await asyncio.sleep(_AGED - (self.clock() - self.published_at))
         return lane
 
@@ -2232,10 +2113,8 @@ class _Backlog:
 async def test_the_sampler_reads_each_streams_depth_and_age_and_each_durables_backlog_as_the_bus_holds_them(
     fleet: _Fleet, maintenance_metrics: Measured
 ) -> None:
-    """The worker's sampler (`maintenance.services.queue_sampler.sample_queue`), as `maintenance-worker` under the grants the
-    render issues, reads each stream's depth and its oldest message's age, and each durable's messages not yet delivered,
-    deliveries awaiting an ack and redeliveries: a task running and one queued behind it, and a store event delivered
-    twice and unsettled; and, where the commit lane runs, its consumer's, which holds nothing."""
+    """One task runs, one waits, and a store event was delivered twice and not acknowledged. The gauges must show exactly
+    that, read with the rights that the chart gives a worker."""
     backlog = _Backlog(fleet)
     lane = await backlog.build(with_a_store_event=True)
 
@@ -2257,8 +2136,8 @@ async def test_the_sampler_reads_each_streams_depth_and_age_and_each_durables_ba
 
 @pytest.mark.asyncio
 async def test_a_stream_the_sampler_cannot_read_keeps_its_gauges_at_their_last_values(fleet: _Fleet, maintenance_metrics: Measured) -> None:
-    """Each read the bus did not answer is counted under what was asked about, on a series the first sample created at
-    0: a stream the Job did not converge pages on that count, where its gauges only stand still."""
+    """The gauges of a missing stream only stand still, so the failed reads are counted too. That count must exist at 0 from
+    the first sample on."""
     backlog = _Backlog(fleet)
     lane = await backlog.build(with_a_store_event=True)
     assert await sample_queue(lane) == 0
@@ -2304,8 +2183,7 @@ async def test_a_task_is_timed_from_its_claim_to_its_acknowledgement(fleet: _Fle
 
 @pytest.mark.asyncio
 async def test_a_tasks_wait_is_timed_from_its_queuing_to_its_first_delivery(fleet: _Fleet, maintenance_metrics: Measured) -> None:
-    """The first task is delivered as it is queued; the second waits behind it from its queuing, before `published_at`,
-    until the first is released."""
+    """The first task is delivered at once. The second waits from just before `published_at` until the first is released."""
     backlog = _Backlog(fleet)
     await backlog.build(with_a_store_event=False)
     released_at = backlog.clock()

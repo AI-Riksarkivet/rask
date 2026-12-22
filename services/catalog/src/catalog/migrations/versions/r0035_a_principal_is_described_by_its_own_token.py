@@ -1,19 +1,7 @@
-"""A principal's profile: the name and email its own verified token gave, so a granter finds a person by them.
+"""The name and email each principal's own verified token gave, so that a person can be found by them.
 
-One row a principal, keyed by the principal key every grant and offboarding record names (``rask.principals``,
-OpenFGA's ``user:`` object), written only at ``GET /management/v1/me`` from the caller's own verified token
-(`catalog.services.principal_profiles`), and read by the principal search door. ``kind`` is derived from the principal's
-idp id, as `lakehouse.governed.principal.Principal.is_machine` derives it, never from a claim. It holds no grant: a
-profile describes who a principal is, and OpenFGA alone says what it may do. The offboarding door nulls the name and the
-email in the transaction that records the deletion.
-
-The table is the estate's people and machines, and the search reads it whole: a substring of a name, an email or a key is
-matched case-insensitively, which no B-tree serves, and a trigram index would need ``pg_trgm``, an extension the
-platform's Postgres must offer and its owner create. So no index beyond the key. Measured on Postgres 19.0 with 20,000
-profiles (3.2 MB): a page of 51 is a sequential scan of 267 shared buffers and a top-N sort, 3.5 to 3.9 ms whether the
-text matches 11 profiles, 111 or none.
-
-Expand only: a new table no previous image reads, so it declares no floor.
+It grants nothing. The search matches a substring, which an ordinary index cannot serve, so it scans the table: about 4 ms
+with 20,000 profiles.
 
 Revision ID: 0035
 """
@@ -46,8 +34,7 @@ def upgrade() -> None:
         sa.CheckConstraint("first_seen <= last_seen", name="principal_profiles_seen"),
         schema=SCHEMA,
     )
-    # Least privilege, reviewed with the table: the catalog inserts a profile, moves it on a later sign-in and nulls its
-    # name and email at offboarding, and deletes none; maintenance reads none.
+    # No DELETE: an offboarding empties the name and email and keeps the row.
     grant("SELECT, INSERT, UPDATE", _PROFILES, to="catalog")
 
 

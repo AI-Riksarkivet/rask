@@ -1,17 +1,8 @@
-"""What a dataset's indices cover, read off its manifest: the evidence of which ones an optimize is due on.
+"""Reads what a dataset's indices cover off its manifest, to tell which ones an optimize is due on.
 
-Read-only. Maintenance builds and optimizes no index (ADR 0156 C6); it names the ones a bring-your-own job should
-optimize, on the table's due record (:mod:`lakehouse.records.maintenance_due`, :mod:`maintenance.services.due`).
-
-READ OFF THE MANIFEST ALONE ([[LH-575]]). ``describe_indices()`` lists each index's segments with the fragments each
-covers, and each fragment's live rows are its physical rows less the deletions its manifest entry records; neither
-reads an object. Measured on pylance 13.0.0, the rows left unindexed and the segment count read this way equal
-``stats.index_stats``' ``num_unindexed_rows`` and ``num_indices`` on a covering BTREE, a BTREE after an append, one
-whose unindexed fragment lost rows to a delete, an IVF_FLAT after five plain optimizes and one after an append beside
-them. ``index_stats`` is asked nothing: it reads the
-index's own files under ``_indices/``, which maintenance's store session is granted no read on, since they hold the
-table's values; it panics on a JSON index (``lance-index/src/scalar/json.rs:95``, a ``todo!()``); and with two segments
-covering one fragment it commits index migrations, then crashes the process (measured on #796's work, 2026-11-12).
+Never call `stats.index_stats` here. It reads files under `_indices/`, which maintenance's store session may not read. On
+pylance 13.0.0 it also panics on a JSON index, and with two segments covering one fragment it commits index changes and
+then crashes the process.
 """
 
 from typing import Final
@@ -21,23 +12,20 @@ import lance
 from lakehouse.records.maintenance_due import IndexDue
 
 
-#: Segments tolerated before an optimize is due on an index no compaction waits for. One is the steady state after an
-#: optimize that appended rather than merged; a handful is where query fan-out starts to show.
+#: An index with more segments than this is due a merge even when no compaction follows.
 MAX_SEGMENTS: Final = 4
 
 
 def _live_rows(fragment: lance.LanceFragment) -> int:
-    """The rows ``fragment`` holds, as its manifest entry records them: its physical rows less the ones it deleted."""
     deleted = fragment.metadata.deletion_file.num_deleted_rows if fragment.metadata.deletion_file is not None else 0
     return fragment.metadata.physical_rows - (deleted or 0)
 
 
 def user_indices(ds: lance.LanceDataset) -> list[IndexDue]:
-    """Every user index of ``ds`` with the live rows it leaves uncovered and its segment count, in name order. A system
-    index (``__``-named) is the table's own and never listed.
+    """Every index of `ds` with the live rows it leaves uncovered and its segment count, by name.
 
-    A describe that fails raises: it says nothing about the indices, and read as "none" it deleted the table's due record
-    (:func:`maintenance.services.due.refresh_due` keeps the record and the pass asks again).
+    System indices (`__` names) are left out. A describe that fails raises: read as "no indices", it would delete the
+    table's due record.
     """
     described = list(ds.describe_indices())
     live = {fragment.fragment_id: _live_rows(fragment) for fragment in ds.get_fragments()}
@@ -52,16 +40,17 @@ def user_indices(ds: lance.LanceDataset) -> list[IndexDue]:
 
 
 def segments_to_merge(index: IndexDue, *, compaction_follows: bool) -> int | None:
-    """The ``num_indices_to_merge`` an optimize of ``index`` passes, or ``None`` when covering its unindexed rows is all
-    it needs: its segment count where it holds more than :data:`MAX_SEGMENTS` (a plain ``optimize_indices()`` appends a segment
-    to a vector index each round rather than merging, measured on pylance 13.0.0, IVF_FLAT one more per round while BTREE
-    and INVERTED stay at 1), or more than one where a compaction follows, which merges only fragments the same segments
-    cover (measured on pylance 15.0.0: an IVF_FLAT in 2 segments kept a compaction at 2 fragments, and 1 once merged)."""
+    """The `num_indices_to_merge` an optimize of `index` passes, or `None` when it needs no merge.
+
+    A plain `optimize_indices()` appends one more segment to a vector index each time (pylance 13.0.0), so segments are
+    merged past `MAX_SEGMENTS`. Before a compaction any second segment is merged, because compaction only joins fragments
+    that the same segments cover (pylance 15.0.0).
+    """
     if index.segments > MAX_SEGMENTS or (compaction_follows and index.segments > 1):
         return index.segments
     return None
 
 
 def optimize_due(index: IndexDue, *, compaction_follows: bool) -> bool:
-    """Whether an optimize is due on ``index``: it leaves live rows uncovered, or its segments are to be merged."""
+    """Whether `index` leaves live rows uncovered or has segments to merge."""
     return index.unindexed_rows > 0 or segments_to_merge(index, compaction_follows=compaction_follows) is not None

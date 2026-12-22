@@ -1,13 +1,7 @@
-"""A door that answers bytes must say so in the OpenAPI the estate generates clients from.
+"""A door that answers bytes says so in the OpenAPI that clients are generated from.
 
-FastAPI takes the 200 content type from `responses=` on the decorator. The `media_type` passed to the
-`Response` object is set at request time and the schema generator never sees it — so a door can answer
-`application/vnd.apache.arrow.file` for its whole life while its published contract says
-`application/json`, and nothing complains.
-
-THAT CONTRACT IS CONSUMED, not decorative: `docs/catalog-openapi.json` is committed and gated for
-drift, and `frontend/console/src/lib/api/generated/catalog.ts` is generated from it — so a client built
-from the catalog's own spec is told to parse Arrow as JSON ([[LH-186]]).
+FastAPI takes the 200 content type from `responses=` on the decorator and never sees the `media_type` a `Response` is built
+with, so without `responses=` an Arrow door is published as JSON.
 """
 
 import logging
@@ -40,7 +34,6 @@ def _declared_media(route_path: str, method: str) -> set[str]:
     ],
 )
 def test_an_arrow_door_declares_arrow_and_not_json(path: str, method: str, expected: str) -> None:
-    """A generated client dispatches on this. Declaring JSON tells it to parse an Arrow FILE as text."""
     declared = _declared_media(path, method)
 
     assert expected in declared, f"{method.upper()} {path} answers {expected} but its contract declares {declared or 'nothing'}"

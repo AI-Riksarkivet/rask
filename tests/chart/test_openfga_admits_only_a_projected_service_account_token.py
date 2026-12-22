@@ -1,14 +1,7 @@
-"""OpenFGA authenticates every caller by a projected ServiceAccount token, and every FGA client the chart renders presents one ([[XC-077]]).
+"""OpenFGA admits only the ServiceAccounts of the chart's own FGA clients, each by a token projected for its audience.
 
-Measured live on helm rev 283: the deployed OpenFGA ran with no `OPENFGA_AUTHN_*` at all, the playground on and
-CORS `*`, so any pod, a user's workload included, could write `estate#admin` for itself or replace the model.
-
-The server half: OpenFGA runs OIDC with the audience the clients project and admits only their ServiceAccounts, fetches keys from the issuer mirror
-the chart renders (the k3s issuer refuses an unauthenticated fetch), accepts the cluster issuer as the tokens'
-`iss`, and serves no playground and no CORS origin. The client half: each container that names an OpenFGA
-address reads `RASK_FGA_TOKEN_FILE` from a projected token volume for that audience, and its account, qualified by
-the release namespace, is on OpenFGA's subject list, which names no other account. Whether the deployed server
-then answers an uncredentialed call 401 is the live probe's (`scratch/probe_openfga_authn.py`).
+A caller it did not authenticate could write itself the estate's admin or replace the model. OpenFGA fetches the token
+keys from the issuer mirror, since the cluster's own issuer refuses a fetch with no credential.
 """
 
 import subprocess
@@ -42,13 +35,12 @@ def test_openfga_runs_oidc_against_the_mirrored_cluster_issuer_with_no_playgroun
     assert server.get("OPENFGA_HTTP_CORS_ALLOWED_ORIGINS", "*") != "*"
 
 
-#: The accounts that write to OpenFGA ([[LH-442]], [[XC-011]]): the catalog, which also grants the estate's first tuples
-#: from its declaration, and the hook that publishes the model, whatever else the release runs.
+#: The accounts that write to OpenFGA: the catalog, and the hook that publishes the model.
 _WRITERS = {"catalog", "hooks"}
 
 
 def _projected(pod: dict, container: dict, path: str) -> set[tuple[str | None, str]]:
-    """The (audience, file) of the projected ServiceAccount token mounted where ``path`` lives."""
+    """The (audience, file) of the projected ServiceAccount token mounted where `path` lives."""
     token = PurePosixPath(path)
     mount = next((m for m in container.get("volumeMounts") or [] if PurePosixPath(m["mountPath"]) == token.parent), None)
     volume = next((v for v in pod.get("volumes") or [] if mount and v["name"] == mount["name"]), {})
@@ -72,8 +64,7 @@ def test_only_a_tuple_writer_holds_an_openfga_token_and_no_governed_service_deci
     )
     config_map = next(d for d in docs if d.get("kind") == "ConfigMap" and d["metadata"]["name"] == subjects_ref["name"])
     admitted = set(config_map["data"][subjects_ref["key"]].split(","))
-    # OpenFGA reads its subjects into its env at start, so only a change to its pod template reaches a running server:
-    # the pod names the clients it admits, and a change to them restarts it.
+    # OpenFGA reads its subjects once, at start; naming its clients on the pod template restarts it when they change.
     server_pod = next(d for d in docs if d.get("kind") == "Deployment" and d["metadata"]["name"] == "rask-openfga")["spec"]["template"]
     named = (server_pod["metadata"].get("annotations") or {}).get("rask.dev/openfga-clients", "")
     writers = {f"system:serviceaccount:default:rask-sa-{w}" for w in _WRITERS}
@@ -112,11 +103,9 @@ def test_only_a_tuple_writer_holds_an_openfga_token_and_no_governed_service_deci
         f"OpenFGA admits {sorted(admitted)}; its clients are {sorted(openfga_clients)}; the writers are {sorted(writers)}; its pod names {named!r}"
     )
     deciding = {subject for subject, roles in seeded.items() if "decider" in roles}
-    # The release runs no check-only service: a client that decides through the catalog is granted its role at the
-    # catalog's doors as its own identity ([[LH-563]]), so the declaration grants no decision role.
+    # A client that decides through the catalog is granted that role at the catalog's doors, as its own identity.
     assert deciding == set(), f"the declaration grants decision roles to {sorted(deciding)}"
-    # The estate's only roles are maintenance's, which reaches the store's grants only through the
-    # catalog: its reclaim of the trash and its drift reconciler ([[XC-084]]).
+    # Maintenance reclaims the trash and reports drift, both through the catalog.
     assert {subject: roles for subject, roles in seeded.items() if subject not in deciding} == {
         "kubernetes~system:serviceaccount:default:rask-sa-maintenance": ["reclaimer", "reconciler"]
     }, seeded
@@ -144,19 +133,28 @@ def test_only_a_tuple_writer_holds_an_openfga_token_and_no_governed_service_deci
             'mounts the Secret "other-infra-credentials" as openfga-config, but this release renders the datastore credentials as "rask-infra-credentials"',
             id="another-releases-credentials",
         ),
-        # The catalog trusts a ListObjects answered before OpenFGA's deadline as whole, so the two are one value.
+        # The catalog takes a list answered before the deadline as whole, so both of OpenFGA's deadlines must equal its own.
         pytest.param(
-            ("--set-string", "auth.fgaListObjectsDeadline=5s"),
+            ("--set-string", "auth.fgaListDeadline=5s"),
             'OpenFGA\'s OPENFGA_LIST_OBJECTS_DEADLINE is "3s", but the catalog trusts a list answered before "5s"',
-            id="a-list-deadline-other-than-openfgas",
+            id="a-list-objects-deadline-other-than-the-catalogs",
+        ),
+        pytest.param(
+            (
+                "--set-json",
+                'openfga.extraEnvVars=[{"name":"OPENFGA_AUTHN_OIDC_ISSUER_ALIASES","value":"https://kubernetes.default.svc.cluster.local"},'
+                '{"name":"OPENFGA_AUTHN_OIDC_SUBJECTS","valueFrom":{"configMapKeyRef":{"name":"rask-openfga-authn","key":"subjects"}}},'
+                '{"name":"OPENFGA_LIST_OBJECTS_DEADLINE","value":"3s"},{"name":"OPENFGA_LIST_USERS_DEADLINE","value":"5s"}]',
+            ),
+            'OpenFGA\'s OPENFGA_LIST_USERS_DEADLINE is "5s", but the catalog trusts a list answered before "3s"',
+            id="a-list-users-deadline-other-than-the-catalogs",
         ),
     ],
 )
 def test_a_name_the_subchart_cannot_template_is_refused_unless_it_is_this_releases(values: tuple[str, ...], refusal: str) -> None:
-    """Subchart values cannot template, so the account OpenFGA runs as and the Secret holding its datastore DSN are
-    written out with the release's name. A render where either names anything else is refused: the pod would run as an
-    account holding an API token or one that does not exist, or keep the token of the account it started as ([[XC-156]]),
-    or start with no DSN ([[XC-036]])."""
+    """A subchart's values cannot template, so the account OpenFGA runs as and the Secret holding its database address are
+    written out with the release's name, and one that names anything else would start OpenFGA under a wrong account or
+    with no database."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_text(*DEFAULT_ARGS, *values)
 

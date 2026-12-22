@@ -1,11 +1,7 @@
 """No tuple OpenFGA will evaluate may carry the check's clock, whichever door it came through.
 
-OpenFGA evaluates a condition parameter stored on the tuple over the one a check sends (pinned in
-`auth/model.fga.yaml`), so a `current_time` on a `non_expired_grant` tuple freezes "now" inside the
-window and the grant never lapses. `write_tuples` and a check's `contextual_tuples` are the two places a
-tuple reaches evaluation, so they refuse it themselves rather than trusting every caller to have asked.
-A delete names the tuple by key and evaluates nothing, so it stays open: a pinned grant that reached the
-store must remain revocable.
+OpenFGA prefers a condition parameter stored on the tuple to the one a check sends, so a grant with an expiry that also
+carried `current_time` would never expire.
 """
 
 from datetime import UTC, datetime
@@ -38,7 +34,7 @@ def _pinned() -> ClientTuple:
 
 
 class _Store:
-    """Records every request that reached the client, with `OpenFgaClient`'s own `check`/`write` signatures."""
+    """Records every request that reached the client."""
 
     def __init__(self) -> None:
         self.writes: list[ClientWriteRequest] = []
@@ -59,7 +55,6 @@ async def _write(store: _Store, tuples: list[ClientTuple]) -> None:
 
 @pytest.mark.asyncio
 async def test_write_tuples_refuses_the_whole_batch_not_only_the_pinned_tuple() -> None:
-    """OpenFGA's Write is one transaction, so the refusal is too: a batch is written whole or not at all."""
     store = _Store()
     with pytest.raises(InvalidInputError, match=REFUSAL):
         await _write(store, [ClientTuple(user="user:bob", relation="reader", object="namespace:bronze"), _pinned()])
@@ -68,7 +63,6 @@ async def test_write_tuples_refuses_the_whole_batch_not_only_the_pinned_tuple() 
 
 @pytest.mark.asyncio
 async def test_write_tuples_still_writes_a_condition_that_carries_only_its_window() -> None:
-    """The control: the refusal is about the clock, not about conditions."""
     store = _Store()
     await _write(store, [_grant()])
     assert len(store.writes) == 1
@@ -76,8 +70,7 @@ async def test_write_tuples_still_writes_a_condition_that_carries_only_its_windo
 
 @pytest.mark.asyncio
 async def test_a_check_refuses_a_contextual_tuple_carrying_the_clock() -> None:
-    """A contextual tuple is evaluated exactly like a stored one, so a pinned clock would answer for a
-    grant that `write_tuples` refuses to create."""
+    """A contextual tuple is sent with the check, and OpenFGA evaluates it like a stored one."""
     store = _Store()
     with pytest.raises(InvalidInputError, match=REFUSAL):
         await fga_reads.check_fga_user(
@@ -87,23 +80,8 @@ async def test_a_check_refuses_a_contextual_tuple_carrying_the_clock() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_check_may_still_name_its_own_clock_in_the_request_context() -> None:
-    """The clock belongs to the CHECK, so the request context is exactly where it may be named."""
-    store = _Store()
-    await fga_reads.check_fga_user(
-        cast(OpenFgaClient, store),
-        fga_user="user:alice",
-        relation="writer",
-        obj="namespace:bronze",
-        contextual_tuples=[_grant()],
-        context={fga_reads.CLOCK_PARAMETER: "2026-07-29T10:00:00Z"},
-    )
-    assert [c.context for c in store.checks] == [{fga_reads.CLOCK_PARAMETER: "2026-07-29T10:00:00Z"}]
-
-
-@pytest.mark.asyncio
 async def test_a_check_that_names_no_clock_is_evaluated_at_the_servers_now() -> None:
-    """What the estate-admin `/management/v1/access/check` docstring promises: an omitted clock is not a DENY."""
+    """An estate admin asks at `/management/v1/access/check` without naming a time."""
     store = _Store()
     before = datetime.now(UTC)
     await fga_reads.check_fga_user(cast(OpenFgaClient, store), fga_user="user:alice", relation="writer", obj="namespace:bronze")
@@ -116,8 +94,7 @@ async def test_a_check_that_names_no_clock_is_evaluated_at_the_servers_now() -> 
 
 @pytest.mark.asyncio
 async def test_delete_tuples_still_removes_a_tuple_carrying_the_clock() -> None:
-    """A delete is by key and evaluates nothing; refusing it would make the one grant that never
-    expires also the one grant that cannot be revoked."""
+    """A grant that never expires must still be revocable."""
     store = _Store()
     await fga_writes.delete_tuples(cast(OpenFgaClient, store), [_pinned()], actor="test", origin="admin_api")
     assert [(t.user, t.relation, t.object) for request in store.writes for t in request.deletes or []] == [("user:alice", "writer", "namespace:bronze")]

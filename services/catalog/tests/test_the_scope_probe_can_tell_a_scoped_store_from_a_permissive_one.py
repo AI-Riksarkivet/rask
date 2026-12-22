@@ -1,17 +1,7 @@
-"""The vend probe's IO half — the part that decides whether the estate's storage story is true.
+"""The warehouse storage probe tells a store that enforces a credential's scope from one that accepts it and ignores it.
 
-`summarize_probe` is a pure reducer over checks somebody else produced. These drive the half that
-PRODUCES them — the vend, the two writes, the refusal that IS the finding — reduce what it produced,
-and pin the door's own gate.
-
-WHAT THESE FAKE AND WHAT THEY DO NOT. The store's real enforcement is precisely what the probe exists
-to measure at runtime and is not knowable offline, so it is modelled here in both directions: a store
-that honours the session policy and one that accepts it and ignores it. What is under test is the
-probe's ability to TELL THEM APART and to say so — because a probe that misreports an over-permissive
-store is worse than no probe, and its own module records why: such a store is "UNDETECTABLE AFTER THE
-FACT". The fake fails as the S3 client fails: a refusal is a ``ClientError`` carrying the store's status and
-code, and a request the store never answered is a transport error, so the probe is held to telling those
-two apart as well.
+Both kinds of store are faked. A fake refusal is a `ClientError` with the store's status and code, and a request the
+store never answered is a transport error, which the probe must not read as a refusal.
 """
 
 import asyncio
@@ -40,7 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 ROOT = "s3://tenant-bucket/acme/warehouse"
-#: The warehouse the door probes, and the bucket whose root its row serves it from.
+#: The warehouse the door probes, and its bucket.
 WAREHOUSE, WAREHOUSE_BUCKET = "acme-wh", "tenant-bucket"
 
 
@@ -65,7 +55,7 @@ class _Vendor:
         self.asked.append((table_location, tier))
         if self._error is not None:
             raise self._error
-        # Keyed by the tier it was vended at, which is how the store below tells the two credentials apart.
+        # The key names the tier, so the store below can tell the two credentials apart.
         return (
             None
             if self._credentials is None
@@ -77,34 +67,30 @@ class _Vendor:
     def vend_reclaim(self, scope: ReclaimScope, *, session_name: str) -> VendedSession | None:
         raise AssertionError("the scope probe vends no reclaim")
 
+    def policy_characters(self, *, table_location: str, tier: str, bases: Sequence[str] = (), data_directories: Sequence[str] = ()) -> int | None:
+        raise AssertionError("the scope probe registers no table")
+
 
 class _Store:
     """An object store that either honours the credential's prefix or ignores it.
 
-    `scoped_to=None` is the over-permissive store: it accepts every key, which is exactly what a store
-    that takes the inline session policy and drops it looks like from outside.
-
-    `conditional` selects the put-if-not-exists behaviour: ``honours`` refuses a conditional put on a key
-    that exists; ``ignores`` overwrites it; ``rejects`` raises on the header itself, which is what a store
-    with no support at all does.
-
-    `unanswered` names a key the store never answers a put of: the request leaves and nothing comes back.
+    `scoped_to=None` accepts every key, as a store that ignores the session policy does. `conditional` says what a put with
+    `If-None-Match` does on a key that exists: `honours` refuses it, `ignores` overwrites the key, `rejects` raises on the
+    header itself. `unanswered` names a key whose put gets no answer.
     """
 
     def __init__(self, *, scoped_to: str | None, conditional: str = "honours", unanswered: str | None = None) -> None:
         self._scoped_to = scoped_to
         self._conditional = conditional
         self._unanswered = unanswered
-        #: The tier of the credential the next request is signed with (:meth:`signed_as`).
+        #: The tier of the credential the next request is signed with.
         self._tier = "probe"
         self.keys: dict[str, bytes] = {}
-        #: Every key a PUT was attempted at, kept whether or not it survived. What the probe TRIED is a
-        #: different question from what it left behind, and the probe now cleans up after itself — so a
-        #: test that read `keys` to learn where it wrote would be reading the cleanup, not the attempt.
+        #: Every key a put was tried at. `keys` cannot say, since the probe deletes what it wrote.
         self.attempted: list[str] = []
 
     def signed_as(self, tier: str) -> _Store:
-        """This store as the ``tier`` credential reaches it: one store, whichever credential signs."""
+        """This same store, with its next request signed by the `tier` credential."""
         self._tier = tier
         return self
 
@@ -117,7 +103,7 @@ class _Store:
         if self._unanswered is not None and Key.endswith(self._unanswered):
             raise EndpointConnectionError(endpoint_url="http://store:9000")
         self._check(Key)
-        # A store that honours the policy holds the write tier to it as well: no final manifest, nothing under `_refs/`.
+        # The write tier's policy allows no final manifest and nothing under `_refs/`.
         if self._scoped_to is not None and self._tier == "write" and (Key.endswith(".manifest") or "/_refs/" in Key):
             raise answered(403, "AccessDenied")
         if IfNoneMatch is not None:
@@ -150,10 +136,9 @@ def _creds() -> VendedSession:
 
 
 class _Installed:
-    """The store the probe will build, plus the prefix a SCOPED one refuses to write outside of.
+    """The store the probe will build, and the prefix a scoped one refuses to write outside of.
 
-    Held rather than returned because `run_scope_probe` constructs the client itself — the prefix has
-    to be settable before the probe runs and the store readable after it.
+    `run_scope_probe` builds its own client, so a test sets the prefix before the run and reads the store after it.
     """
 
     def __init__(self) -> None:
@@ -163,7 +148,7 @@ class _Installed:
 
 @pytest.fixture
 def store_factory(monkeypatch: pytest.MonkeyPatch) -> Callable[..., _Installed]:
-    """Install a store in place of the real S3 client and hand back a handle to it."""
+    """Install a store in place of the real S3 client."""
 
     def _install(*, scoped: bool, conditional: str = "honours", unanswered: str | None = None) -> _Installed:
         installed = _Installed()
@@ -191,7 +176,6 @@ class TestTheProbeTellsTheTwoStoresApart:
     def test_a_store_that_honours_the_policy_reports_the_refusal_as_a_pass(self, store_factory: Callable[..., _Installed]) -> None:
         vendor = _Vendor(credentials=_creds())
         installed = store_factory(scoped=True)
-        # The probe vends for `<root>/_validate/<uuid>`; the scoped store refuses anything outside it.
         installed.prefix = "acme/warehouse/_validate/"
 
         checks = _run(vendor)
@@ -207,8 +191,7 @@ class TestTheProbeTellsTheTwoStoresApart:
         assert installed.store is not None and installed.store.keys == {}, "the probe left objects behind"
 
     def test_a_store_that_ignores_the_policy_is_the_finding(self, store_factory: Callable[..., _Installed]) -> None:
-        """The headline case. Every write the probe expects to land does, so a probe that only asked "did the
-        writes work" would report a healthy warehouse on a store that hands out the whole bucket."""
+        """Every write the probe expects to land does land here, although a vended credential reaches the whole bucket."""
         vendor = _Vendor(credentials=_creds())
         installed = store_factory(scoped=False)
         installed.prefix = "acme/warehouse/_validate/"
@@ -221,15 +204,14 @@ class TestTheProbeTellsTheTwoStoresApart:
         assert outcomes["read_inside"] == "pass"
         assert outcomes[SCOPE_CHECK] == "fail"
         assert report.enforced is False
-        assert report.outcome != "ok"
+        assert report.outcome == "fail", "a store that ignores the policy must not pass its own validation"
         detail = next(c.detail for c in checks if c.name == SCOPE_CHECK)
         assert "OUTSIDE" in detail, "the report must say what the store did, not merely that a step failed"
 
 
 class TestAnUnexercisedControlIsUNKNOWNNotHealthy:
     def test_a_warehouse_that_vends_nothing_reports_enforced_None(self, store_factory: Callable[..., _Installed]) -> None:
-        """Server-mediated (Mode B) is not a failure and not a pass: no credential was issued, so
-        nothing was learned about scope."""
+        """The catalog issued no credential, so nothing was learned about its scope."""
         vendor = _Vendor(credentials=None)
         store_factory(scoped=True)
 
@@ -251,9 +233,7 @@ class TestAnUnexercisedControlIsUNKNOWNNotHealthy:
         assert endpoint.summarize_probe(checks).enforced is None
 
     def test_a_store_that_refuses_the_first_write_learns_nothing_about_scope(self, store_factory: Callable[..., _Installed]) -> None:
-        """An unreachable store and an over-permissive one are different faults. If the probe could not
-        write inside its own prefix, the scope question was never asked — reporting `False` here would
-        raise a false alarm about a store that may be perfectly scoped."""
+        """The probe could not write inside its own prefix, so a write outside it says nothing about the scope."""
         vendor = _Vendor(credentials=_creds())
         installed = store_factory(scoped=True)
         installed.prefix = "somewhere/else/"  # nothing the probe writes will be accepted
@@ -266,10 +246,10 @@ class TestAnUnexercisedControlIsUNKNOWNNotHealthy:
         assert endpoint.summarize_probe(checks).enforced is None
 
     def test_a_write_outside_the_store_never_answered_learns_nothing_about_scope(self, store_factory: Callable[..., _Installed]) -> None:
-        """A request the store did not answer is no refusal: the store may honour the scope or ignore it, and the probe
-        has not learned which. Read as the refusal the check wanted, an outage at that moment would report a guarantee
-        nothing tested. So the check is unmeasured, the report fails on the store not answering, naming the step, and
-        the cleanup does not chase a key nothing says landed with a delete a scoped credential is refused."""
+        """Read as a refusal, an outage at that moment would report a guarantee nothing tested.
+
+        The cleanup skips the key too, since a scoped credential may not delete it and nothing says it landed.
+        """
         vendor = _Vendor(credentials=_creds())
         installed = store_factory(scoped=True, unanswered="_validate_scope_probe_should_fail")
         installed.prefix = "acme/warehouse/_validate/"
@@ -284,28 +264,13 @@ class TestAnUnexercisedControlIsUNKNOWNNotHealthy:
 
 
 class TestConditionalPut:
-    """A store that ignores put-if-not-exists loses a commit silently, and nothing asked it.
+    """Lance commits by a put that must fail when the manifest already exists.
 
-    [[LH-040]]. `lance_docs/lance/format/table/transaction.md` § "Commit Protocol" → "Storage Primitives" is the authority:
-    Lance commits rely on the object store's **put-if-not-exists**, which guarantees "that exactly one
-    writer succeeds when multiple writers attempt to create the same manifest file concurrently". Take
-    the primitive away and two writers both "succeed" writing the same manifest, and the loser's commit
-    is gone with no error anywhere. A warehouse names a BUCKET on the catalog's own endpoint, so there is
-    one store to ask, and the validate door is the place that asks an object store to prove something.
-
-    THREE BEHAVIOURS, NOT TWO, and the difference decides what an operator does. A store may honour the
-    header, IGNORE it (accepting the second write — the silent, dangerous case a naive probe would score
-    as a pass), or REJECT it outright (a loud failure that proves nothing about a second writer). The
-    first is safe, the second is unsafe, and the third is UNKNOWN — the same three-valued rule
-    `vend_probe` applies to `enforced`: an unexercised control must not be reported as a guarantee.
+    On a store that ignores that condition two writers both succeed on one version, and one commit is lost with no error.
     """
 
     def test_a_store_that_ignores_the_header_is_reported_unsafe(self, store_factory: Callable[..., _Installed]) -> None:
-        """THE DANGEROUS CASE, and the reason a probe that only checked "did the write work" is worthless.
-
-        This store accepts both conditional puts. Every call returns 200, every log line reads normal, and
-        two concurrent Lance writers would both believe they committed the same manifest version.
-        """
+        """This store answers both conditional puts with success."""
         store_factory(scoped=False, conditional="ignores")
         report = endpoint.summarize_probe(_run(_Vendor(credentials=_creds())))
 
@@ -315,12 +280,7 @@ class TestConditionalPut:
         assert report.outcome == "fail", "a store that cannot hold a Lance commit must not pass its own validation"
 
     def test_a_store_that_rejects_the_header_is_unknown_not_unsafe(self, store_factory: Callable[..., _Installed]) -> None:
-        """The third behaviour, kept apart from the second on purpose.
-
-        Rejecting the header is a loud failure that proves nothing about what a SECOND writer would see, so
-        reporting it as `commit_safe=False` would claim a measurement nobody made — the same rule
-        `vend_probe` states for `enforced`: an unexercised control is UNKNOWN.
-        """
+        """A store that rejects the header says nothing about what a second writer would see."""
         store_factory(scoped=False, conditional="rejects")
         report = endpoint.summarize_probe(_run(_Vendor(credentials=_creds())))
 
@@ -331,8 +291,7 @@ class TestConditionalPut:
 
 class TestTheProbeAsksForTheCredentialItThenTests:
     def test_each_run_uses_a_fresh_prefix(self, store_factory: Callable[..., _Installed]) -> None:
-        """Two operators validating at once must not collide, and a leftover object from a crashed run
-        must not make the next one's cleanup look successful."""
+        """Two probes at once must not collide, nor one meet what a crashed run left behind."""
         first = _Vendor(credentials=_creds())
         second = _Vendor(credentials=_creds())
         installed = store_factory(scoped=False)
@@ -345,12 +304,9 @@ class TestTheProbeAsksForTheCredentialItThenTests:
 
 
 class TestTheDoorGatesBeforeItWrites:
-    """The probe WRITES to a tenant's bucket, so its gate is the create/lifecycle rung and not a read
-    one — and a denial must be indistinguishable from a missing warehouse.
+    """The probe writes to a tenant's bucket, so its door asks for the right to create a warehouse.
 
-    That collapse is the estate's no-existence-oracle rule (audit #4): a destructive or tenant-writing
-    door that answered 403 for "not yours" and 404 for "no such thing" is an id enumerator. Both
-    answers are the SAME exception here, which a per-branch test is the only way to keep true.
+    A refused caller gets the answer a missing warehouse gets, or the door would tell which warehouse ids exist.
     """
 
     @staticmethod
@@ -373,8 +329,7 @@ class TestTheDoorGatesBeforeItWrites:
         held: str | None,
         admitted: bool,
     ) -> None:
-        """Judged on the real model: the gate is ``can_create_warehouse`` on the warehouse's project, its admin's alone, so
-        a member, the rung below, is answered exactly what a missing warehouse answers and the probe never writes."""
+        """The door asks for `can_create_warehouse` on the project, which its admin holds and a member does not."""
         from catalog.core.not_found import WarehouseNotFoundError
         from lakehouse.governed import fga_provision
 
@@ -415,9 +370,7 @@ class TestTheDoorGatesBeforeItWrites:
 
     @pytest.mark.anyio
     async def test_a_permitted_caller_probes_the_warehouses_own_root(self, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> None:
-        """The happy path, and the one assertion that matters in it: the root the probe writes under
-        comes off the warehouse's ROW, its bucket's, not off the request. A door that took a caller-supplied root
-        would write into any bucket the catalog can reach, under an admin gate for a different one."""
+        """The root comes from the warehouse's row. Taken from the request, it could name any bucket the catalog reaches."""
         seeding.put_warehouse(catalog_database.url, {"id": WAREHOUSE, "bucket": WAREHOUSE_BUCKET, "project": "acme"})
 
         seen: list[str] = []

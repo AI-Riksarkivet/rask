@@ -1,21 +1,7 @@
-"""A pipeline or the console follows new commits at the catalog's commit feed (ADR 0231, [[LH-629]]).
+"""A follower reads new commits at `GET /management/v1/commit-events`, each event as it was published.
 
-`GET /management/v1/commit-events` reads the commit topic's durable stream by sequence, as the control poll reads the
-control topic's (ADR 0216): the cursor it answers is the stream's sequence, the same on every replica, so any replica
-answers any cursor, and ``reset`` says the stream no longer holds what followed it. A caller naming no cursor is
-answered the newest page, and one naming 0 reads from the oldest message the stream still holds. An event is served as it was
-published, the envelope with the OpenLineage event its producer signed inside, unchanged; only to a caller who may see
-every table it names, judged at each read, so a revoked grant takes effect at the next read; and only where it matches
-the ``table`` and ``namespace`` filters, a page that served nothing still moving the cursor; the filters are applied
-before a signature is checked or a table judged. An account holding the estate's event-feed relation reads every event.
-A forged event is passed over, and one whose signers' keys cannot be read yet ends the page before it; each replica
-judges a message once and counts what it passes over once. A replica serves as many pages at once as its seats allow,
-apart from its writes, and a catalog named no bus answers 503.
-
-Driven through the catalog's doors over HTTP: the governed catalog as deployed (a loopback Dex, a real OpenFGA, its
-database, moto) announcing every write through its real emitter on a bus double whose stream the door reads
-(`tests.bus_double.BusDouble`); and, for the cursor and the signatures, the real catalog app built twice, each under its
-own lifespan, on one bus, standing for two replicas, the keys read from the suite's secret store double.
+The cursor is the stream's own sequence, so any replica answers any cursor. `reset` says the stream no longer holds what
+followed it. Without a cursor the newest page is answered, and 0 reads from the oldest message still held.
 """
 
 import asyncio
@@ -65,7 +51,7 @@ def _rows(*ids: int) -> bytes:
 
 
 def _run(label: str, *inputs: str) -> dict[str, str]:
-    """The Context a pipeline's write names its run in, each input read at version 1."""
+    """The headers a pipeline's write names its run and inputs in, each input read at version 1."""
     named = [{"table": name.split("$"), "version": 1} for name in inputs]
     return {**_ARROW, "x-rask-run-id": "4c1e3c6a-6d0b-4e0f-9a51-3b7e0f0d2a11", "x-rask-job-namespace": "pipelines", "x-rask-job": label} | (
         {"x-rask-inputs": json.dumps(named)} if named else {}
@@ -80,8 +66,7 @@ def bus() -> BusDouble:
 
 @pytest.fixture
 def catalog(governed_catalog: GovernedCatalog, bus: BusDouble, monkeypatch: pytest.MonkeyPatch) -> GovernedCatalog:
-    """The governed catalog announcing every write through its real emitter on ``bus``, and reading the feed off it;
-    alice holds namespaces ``lance_catalog$db`` and ``lance_catalog$other``."""
+    """The governed catalog, announcing on `bus` and reading the feed off it. alice owns two namespaces."""
     state = app_of(governed_catalog.client).state
     publisher = OwedPublisher(bus, state.database, timeout_seconds=5.0, lineage_topic=_TOPIC)
     wiring = LineageWiring(job_namespace="lance-catalog", dataset_namespace="lance-namespace://localhost/api/catalog")
@@ -119,8 +104,10 @@ def _refusal(answer: httpx2.Response) -> tuple[int, str | None, int | None, str 
 
 
 def test_a_commit_is_served_to_a_reader_of_its_tables_as_the_bus_took_it(catalog: GovernedCatalog, bus: BusDouble, monkeypatch: pytest.MonkeyPatch) -> None:
-    """And a page the bus does not answer is the spec's 503 code 17, told when to try again, and counted; a catalog named
-    no bus answers the same 503, never a cursor that would move a follower back, and counts no unread stream."""
+    """A bus that does not answer, or a catalog that was given none, is a 503 that says when to try again.
+
+    A page with a cursor would move the follower back.
+    """
     exported = Exported()
     monkeypatch.setattr(commit_events, "_unreadable", exported.meter.create_counter("catalog.commit_feed.unreadable"))
     catalog.ok(f"/v1/table/{_RAW}/create", "alice", content=_rows(1, 2), headers=_ARROW)
@@ -143,7 +130,7 @@ def test_a_commit_is_served_to_a_reader_of_its_tables_as_the_bus_took_it(catalog
 
 
 class _HeldBus(BusDouble):
-    """A bus whose reads wait until the test lets them go, so the test holds pages of the feed in flight."""
+    """A bus whose reads wait until the test lets them go."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -160,8 +147,7 @@ class _HeldBus(BusDouble):
 def test_a_page_past_the_feeds_seats_is_answered_429_and_counted_while_the_writes_keep_theirs(
     catalog: GovernedCatalog, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two seats, both held by pages whose reads wait: the next page is refused 429 with ``Retry-After`` and counted, a
-    bulk write still commits, and once the pages are answered a seat is free again."""
+    """Two pages wait on the bus and hold both seats. Once they are answered, a seat is free again."""
     exported = Exported()
     monkeypatch.setattr(load_shed, "_pages_shed", exported.meter.create_counter("catalog.commit_feed.shed"))
     state = app_of(catalog.client).state
@@ -178,7 +164,7 @@ def test_a_page_past_the_feeds_seats_is_answered_429_and_counted_while_the_write
             assert time.monotonic() < deadline, "the two pages never reached the bus"
             time.sleep(0.01)
         try:
-            # From a thread of its own and bounded: a page admitted past the seats waits on the held bus with the others.
+            # On a thread and bounded, since a page wrongly admitted would wait on the held bus with the others.
             third = pool.submit(catalog.client.get, _FEED, headers=catalog.bearer("alice"))
             try:
                 refused: tuple[object, ...] = _refusal(third.result(timeout=5))
@@ -196,8 +182,9 @@ def test_a_page_past_the_feeds_seats_is_answered_429_and_counted_while_the_write
 
 
 def test_a_reader_is_served_only_while_it_holds_a_grant_on_every_table_an_event_names(catalog: GovernedCatalog, bus: BusDouble) -> None:
-    """An event naming a dataset no table uuid identifies, here an input whose name resolved to nothing when it was
-    announced, is served to no per-table reader, whatever it holds on the rest."""
+    """An input whose name resolved to no table when it was announced has nothing to hold a grant on, so its event is
+    served to no such reader.
+    """
     catalog.ok(f"/v1/table/{_RAW}/create", "alice", content=_rows(1), headers=_ARROW)
     announced = copy.deepcopy(bus.sent[-1].envelope)
     announced["id"] = "with-an-unidentified-input"
@@ -216,9 +203,10 @@ def test_a_reader_is_served_only_while_it_holds_a_grant_on_every_table_an_event_
 def test_the_filters_keep_a_tables_or_a_namespaces_events_and_a_page_that_served_none_moves_the_cursor(
     catalog: GovernedCatalog, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A page that served events is audited under the door's name; a page that served none and reset nothing is not, so
-    a polling follower does not flood the trail. The filter is applied before a table is judged: a page filtered to one
-    table asks OpenFGA about that table alone, whatever else its events name."""
+    """The filter applies before a table is judged, so OpenFGA is asked about the named table alone.
+
+    A page that served nothing is not audited, or a polling follower would flood the trail.
+    """
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
     other = "lance_catalog$other$t"
     catalog.ok(f"/v1/table/{_RAW}/create", "alice", content=_rows(1), headers=_ARROW)
@@ -267,10 +255,9 @@ def test_the_event_feed_account_reads_every_event_and_one_naming_no_table(catalo
 
 
 def test_a_page_judged_per_table_names_at_most_one_batch_of_tables(catalog: GovernedCatalog, bus: BusDouble) -> None:
-    """One batch being `fga_reads.CHECKS_PER_BATCH` tables, a read after a cursor ends before the announcement naming
-    one table more, which the next page starts at; the newest-messages read serves the newest announcements naming one
-    batch, its cursor at the head; and the event-feed account's page is bounded by ``limit`` alone. Bob holds every
-    table but one, so its announcement is asked about and hidden wherever it falls."""
+    """A batch is `fga_reads.CHECKS_PER_BATCH` tables. A read after a cursor stops there and the next page goes on, while a
+    read of the newest page keeps the newest batch. The event-feed account's page is bounded by `limit` alone.
+    """
     batch = fga_reads.CHECKS_PER_BATCH
     uuids = [f"00000000-0000-4000-8000-{n:012d}" for n in range(batch + 5)]
     for n, table_uuid in enumerate(uuids):
@@ -293,15 +280,13 @@ def test_a_page_judged_per_table_names_at_most_one_batch_of_tables(catalog: Gove
     assert ([served["seq"] for served in newest["events"]], newest["cursor"]) == ([seq for seq in seqs[-batch:] if seq != hidden], seqs[-1])
 
 
-# --- Two replicas on one bus, verifying what they serve ---------------------------------------------------------------
-
 CATALOG = "kubernetes~system:serviceaccount:default:rask-sa-catalog"
 MAINTENANCE = "kubernetes~system:serviceaccount:default:rask-sa-maintenance"
 _TABLE_UUID = "0b7f6a0e-6a52-4c7a-9a64-3f2d6a1c9e10"
 
 
 def _announcement(n: int, author: str, table_uuid: str) -> dict[str, Any]:
-    """An OpenLineage run announcing version ``n`` of the table ``table_uuid``, authored by ``author``."""
+    """An OpenLineage run announcing version `n` of the table `table_uuid`, authored by `author`."""
     output = {"namespace": "lance-namespace://catalog", "name": "lance_catalog$db$t", "facets": {"rask_lance": {"tableUuid": table_uuid}}}
     facets = {"rask_author": {"name": author, "sub": author}, "rask_lance": {"operation": "insert", "version": n}}
     return {"eventType": "COMPLETE", "eventTime": "2026-11-30T12:00:00+00:00", "run": {"runId": f"run-{n}", "facets": facets}, "outputs": [output]}
@@ -316,7 +301,7 @@ class _Replicas:
         self.signers = signers
 
     def publish(self, *events: dict[str, Any]) -> None:
-        """Put ``events`` on the commit topic's stream, each in an envelope as its producer publishes it."""
+        """Put `events` on the commit topic's stream, each in its envelope."""
         for event in events:
             self.bus.take(_TOPIC, {"specversion": "1.0", "id": f"{event['run']['runId']}@COMPLETE", "source": "rask", "type": "rask.lineage", "data": event})
 
@@ -339,10 +324,7 @@ def replicas(
     secret_store: SecretStoreDouble,
     respx_allows_unused_routes: None,
 ) -> Iterator[_Replicas]:
-    """The catalog app built twice from its module, as two pods build it, each started by its own lifespan on the one
-    bus; the doors verify every event under an enforcing rule, each start reading the signers' keys from the store. A
-    service with a secret store signs its store requests with its ServiceAccount token alone, exchanged on the module's
-    moto STS, as the deployed catalog's is."""
+    """The catalog app built twice, as two pods build it, on one bus. Each verifies every event and reads the keys itself."""
     import catalog.main
 
     signers = {identity: event_signer(identity) for identity in (CATALOG, MAINTENANCE)}
@@ -391,7 +373,7 @@ def replicas(
 def test_a_follower_handed_to_another_replica_misses_nothing_and_resets_only_when_the_stream_moved_on(
     replicas: _Replicas, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A page that answers ``reset`` is counted under an outcome of its own."""
+    """A page that answers `reset` is counted under an outcome of its own."""
     exported = Exported()
     monkeypatch.setattr(commit_events, "_pages", exported.meter.create_counter("catalog.commit_feed.pages"))
     replicas.publish(*(replicas.signed(n, CATALOG) for n in (1, 2, 3)))
@@ -415,9 +397,10 @@ def test_a_follower_handed_to_another_replica_misses_nothing_and_resets_only_whe
 def test_each_replica_judges_a_message_once_and_one_whose_keys_cannot_be_read_yet_again_once_they_can(
     replicas: _Replicas, secret_store: SecretStoreDouble, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A forged event and a message that is no announcement are passed over and counted once a replica, however often
-    they are read; a signature is checked once a replica, except while its signers' keys cannot be read, which ends the
-    page before the event until they can."""
+    """A forged event, and a message that is no announcement, are passed over and counted once by each replica.
+
+    While the signers' keys cannot be read, the page ends before the event.
+    """
     exported = Exported()
     monkeypatch.setattr(commit_events, "_checks", exported.meter.create_counter("catalog.commit_feed.signature_checks"))
     monkeypatch.setattr(commit_events, "_events", exported.meter.create_counter("catalog.commit_feed.events"))

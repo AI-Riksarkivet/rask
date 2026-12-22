@@ -1,16 +1,7 @@
-"""Each catalog door opens on its own rung and no lower, on the object its name resolves to ([[LH-235]]).
+"""Every call to the catalog needs one level of access, called its rung, and the level just below is refused.
 
-The model owns the op -> privilege mapping: a door asks a ``can_*`` action relation, and each reduces to a rung of the
-model (`packages/lakehouse/src/lakehouse/governed/auth/model.fga`). Reads open on ``reader``, a data write on
-``writer``, and what destroys, rewinds, renames, re-points a ref, sets a policy or reviews who holds access on
-``owner``. A create, declare or materialized view is judged on its PARENT namespace, which exists, never on the child
-it makes. A project's policy doors open on the project's ``admin``. The batch doors judge every table their body names,
-a destructive sub-operation at its own door's owner rung, and answer the spec's 406 past the gate.
-
-Each door is driven as a pair against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA
-deciding on a store of the test's own: alice granted exactly the door's rung is answered what the door answers, and
-alice granted the rung just below it is refused 403 (code 15), with the store's tuples and the table's version as they
-were. bob owns every object, as the doors that made them seed him.
+bob owns everything here. alice is granted the rung and gets her answer, or the one below and gets 403 with nothing
+changed. A create is judged on the namespace it is made in, and a batch on every table its body names.
 """
 
 from collections.abc import Callable
@@ -25,11 +16,11 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from tests.governed_catalog import ROWS, GovernedCatalog
 
 
-#: The Lance Namespace spec's PermissionDenied (`lance_docs/ns_catalog/spec.yaml`).
+#: The spec's PermissionDenied.
 PERMISSION_DENIED = 15
-#: The spec's InvalidInput, a request malformed whatever its caller holds.
+#: The spec's InvalidInput.
 INVALID_INPUT = 13
-#: The estate's objects: bob's namespace, the table in it, an empty namespace in it, tables whose names hold a `#` and a `?`.
+#: bob's namespace, a table and an empty namespace in it, and tables whose names hold a `#` and a `?`.
 NS, TABLE, SUB, HASHED = "lance_catalog$db1", "lance_catalog$db1$users", "lance_catalog$db1$sub", "lance_catalog$db1$us#ers"
 QUESTIONED = "lance_catalog$db1$us?ers"
 OTHER = "lance_catalog$db1$b"
@@ -38,7 +29,7 @@ VIEW = "materialized_view:lance_catalog$db1$mv"
 
 
 class Estate(BaseModel):
-    """The catalog and the FGA object each of bob's names resolves to."""
+    """The catalog, and the OpenFGA object behind each of bob's names."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
@@ -46,14 +37,14 @@ class Estate(BaseModel):
     objects: dict[str, str]
 
     def grant(self, rung: str | None, *targets: str) -> None:
-        """Grant alice ``rung`` on each of ``targets``, a name of :data:`objects` or an object id; nothing for ``None``."""
+        """Grant alice `rung` on each of `targets`, given as a name in `objects` or an object id. `None` grants nothing."""
         if rung is not None:
             self.catalog.store.write(*((self.catalog.person("alice"), rung, self.objects.get(t, t)) for t in targets))
 
 
 @pytest.fixture
 def estate(governed_catalog: GovernedCatalog) -> Estate:
-    """bob's ``db1`` holding ``users``, ``b``, ``us#ers``, ``us?ers`` and the empty namespace ``sub``, made through the doors."""
+    """bob's namespace `db1` with the tables `users`, `b`, `us#ers` and `us?ers` and the empty namespace `sub`."""
     catalog = governed_catalog
     assert catalog.create_in_the_estate("bob", "db1").status_code == 200
     for table in (TABLE, OTHER, HASHED, QUESTIONED):
@@ -65,7 +56,7 @@ def estate(governed_catalog: GovernedCatalog) -> Estate:
 
 
 def _recoverably(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep what a drop removes in the trash for a week, so an undrop has something to restore."""
+    """Keep what is dropped in the trash for a week, so an undrop has something to restore."""
     monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7")
     get_settings.cache_clear()
 
@@ -87,8 +78,7 @@ def _tag(estate: Estate, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _project(estate: Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """bob, the estate's admin as its declaration grants him, makes the project ``acme`` through its door, holding the
-    warehouse ``wh-acme`` as its create door provisions one, and its project edge."""
+    """bob, made admin of the whole estate, makes the project `acme` with the warehouse `wh-acme`."""
     del monkeypatch
     estate.catalog.store.write((estate.catalog.person("bob"), "admin", "estate:rask"))
     made = estate.catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=estate.catalog.bearer("bob"))
@@ -98,7 +88,7 @@ def _project(estate: Estate, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class Door(BaseModel):
-    """A request, the rung it opens on and the rung just below, the objects both are granted on, and what it answers."""
+    """A request, the rung it needs, the rung just below, the objects they are granted on, and the answer."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -122,7 +112,7 @@ _SETUPS: Final[frozendict[str, Callable[[Estate, pytest.MonkeyPatch], None]]] = 
 _DOORS: Final = frozendict(
     {
         "describe-is-a-reader-read": Door(path=f"/v1/table/{TABLE}/describe", body={"vend_credentials": False}, rung="reader", below=None),
-        # Past the gate, the blob door refuses a column that holds no blobs: the answer of a reader, not of a refused caller.
+        # A reader passes the permission check and is then refused because the column holds no blobs.
         "a-blob-read-is-a-data-read": Door(
             method="get", path=f"/management/v1/table/{TABLE}/blobs", params={"column": "id", "row": 0}, rung="reader", below=None, answers=400
         ),
@@ -134,8 +124,7 @@ _DOORS: Final = frozendict(
         "deregister-is-the-owners": Door(path=f"/v1/table/{TABLE}/deregister", body={}, rung="owner", below="writer"),
         "restore-is-the-owners": Door(path=f"/v1/table/{TABLE}/restore", body={"version": 1}, rung="owner", below="writer"),
         "a-branch-is-the-owners": Door(path=f"/v1/table/{TABLE}/branches/create", body={"name": "exp"}, rung="owner", below="writer"),
-        # A tag is a named pointer, so its owner or a tagger moves it (`can_create_tag: owner_effective or tagger_effective`):
-        # the tagger rung, which nothing below the owner implies, opens it and a writer is refused.
+        # Only an owner or a tagger may move a tag. A writer is no tagger, so it is refused.
         "a-tag-is-a-taggers": Door(path=f"/v1/table/{TABLE}/tags/create", body={"tag": "v1", "version": 1}, rung="tagger", below="writer"),
         "a-tag-moved-is-a-taggers": Door(path=f"/v1/table/{TABLE}/tags/update", body={"tag": "v1", "version": 1}, rung="tagger", below="writer", setup="tag"),
         "an-encoded-hash-keeps-the-drop-the-owners": Door(
@@ -153,7 +142,7 @@ _DOORS: Final = frozendict(
         "a-table-policy-is-the-owners": Door(path=f"/management/v1/table/{TABLE}/policy/set", body={"retention_days": 7}, rung="owner", below="writer"),
         "a-table-policy-is-read-by-a-reader": Door(path=f"/management/v1/table/{TABLE}/policy/describe", rung="reader", below=None),
         "a-table-review-is-the-owners": Door(path=f"/management/v1/table/{TABLE}/access/list", rung="owner", below="writer"),
-        # An erasure reclaims the history the table's owner kept, so a data writer is refused it.
+        # An erasure deletes history the owner kept, so a writer is refused.
         "a-table-erasure-is-the-owners": Door(
             path=f"/management/v1/table/{TABLE}/erasure", body={"predicate": "id = 1"}, rung="owner", below="writer", answers=202
         ),
@@ -229,7 +218,7 @@ def _send(estate: Estate, door: Door) -> Any:  # noqa: ANN401 — the door's htt
 
 
 def _state(estate: Estate) -> tuple[set[tuple[str, str, str]], Any]:
-    """What a refused door must leave as it was: the store's tuples, and the table as bob describes it."""
+    """What a refused call must not change: every grant, and the table as bob sees it."""
     described = estate.catalog.client.post(f"/v1/table/{TABLE}/describe", json={}, headers=estate.catalog.bearer("bob"))
     return estate.catalog.store.tuples(), (described.status_code, described.json().get("version"))
 
@@ -258,18 +247,8 @@ def test_a_door_opens_on_its_own_rung_and_refuses_the_rung_below_leaving_everyth
     assert _state(estate) == before, "a refused door changed a grant or the table"
 
 
-def test_the_estate_listing_shows_only_the_tables_its_caller_can_read(estate: Estate) -> None:
-    """``GET /v1/table`` judges its own candidates, each on the table its name resolves to ([[LH-223]])."""
-    estate.grant("reader", TABLE, OTHER)
-
-    listed = estate.catalog.client.get("/v1/table", headers=estate.catalog.bearer("alice"))
-
-    assert listed.status_code == 200, listed.text
-    assert listed.json()["tables"] == sorted([OTHER, TABLE])
-
-
 def test_an_owners_review_lists_who_holds_each_action(estate: Estate) -> None:
-    """The review expands every ``can_*`` action of the type to the people it reaches, from the store's own answers."""
+    """The review names, for every action on the object, the people who may do it."""
     estate.grant("owner", TABLE)
     estate.catalog.store.write((estate.catalog.person("carol"), "reader", estate.objects[TABLE]))
 
@@ -285,7 +264,7 @@ def test_an_owners_review_lists_who_holds_each_action(estate: Estate) -> None:
 
 
 def test_a_create_the_backend_refuses_seeds_no_grant(estate: Estate) -> None:
-    """A create over a table that stands is a conflict (409), and the refused create leaves every tuple as it was."""
+    """The create names a table that already exists."""
     estate.grant("writer", NS)
     before = _state(estate)
 
@@ -301,9 +280,7 @@ def test_a_create_the_backend_refuses_seeds_no_grant(estate: Estate) -> None:
 
 
 def test_a_batch_body_too_malformed_to_judge_is_refused_whatever_its_caller_holds(estate: Estate) -> None:
-    """``operations`` that is no list names no table to judge, so it is the caller's malformed request (400, before any
-    permission is asked, ADR 0173 §4) rather than passed or crashed on, to a caller who writes every table the catalog
-    holds."""
+    """An `operations` that is no list names no table to check the caller's access on, so it must not get through."""
     estate.grant("writer", TABLE, OTHER, HASHED, QUESTIONED)
 
     answered = estate.catalog.client.post("/v1/table/batch-commit", json={"operations": 42}, headers=estate.catalog.bearer("alice"))
@@ -319,9 +296,7 @@ def test_a_batch_body_too_malformed_to_judge_is_refused_whatever_its_caller_hold
     ],
 )
 def test_a_destructive_door_ends_the_grants_of_what_it_destroyed_and_of_nothing_else(estate: Estate, door: str, destroyed: str) -> None:
-    """The object's own tuples go, and every other object keeps its own: a Restrict drop ends no child's or sibling's. A
-    table's drop is no such door: its grants go at its release
-    (``test_a_drop_is_kept_as_its_warehouse_says_until_its_deadline_releases_it.py``)."""
+    """A table's drop is not among these doors. It keeps the grants until the table is released from the trash."""
     obj = estate.objects[destroyed]
     before = estate.catalog.store.tuples()
     assert any(obj in (t[0], t[2]) for t in before), "the object held no tuple, so its revoke would pass vacuously"

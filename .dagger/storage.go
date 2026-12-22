@@ -8,35 +8,16 @@ import (
 	"dagger/rask/internal/dagger"
 )
 
-// rustfsImage is the S3-compatible backend the storage smoke, the RustFS lifecycle, the provisioning and the governed
-// lanes run against: the development fixture's tag and digest (deploy/fixtures/rustfs/chart/values.yaml), so CI runs the
-// server the estate runs. Pinned rather than `:latest`: a smoke test whose backend version changes underneath it cannot
-// tell a rask regression from an upstream one. The pin must take a multipart upload from pyarrow, which a service's own
-// writes through `lakehouse.storage.objectfs` send: measured with pyarrow 25.0.0, 1.0.1 (2026-10-17) and 1.0.3
-// (2026-10-18) take it, and 1.0.0-alpha.60 answers its `UploadPart` with `XAmzContentSHA256Mismatch`.
+// rustfsImage is the object store of the lanes, the development fixture's pin (deploy/fixtures/rustfs/chart/values.yaml).
+// A pin must take pyarrow's multipart upload, which 1.0.0-alpha.60 refused with `XAmzContentSHA256Mismatch`.
 const rustfsImage = "rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b"
 
-// rustfsUser owns a cache volume mounted at the image's data path. The server runs as the image's own user (uid 10001
-// in 1.0.3, `rustfs@1.0.3:Dockerfile:107-125`), and a volume mounted root-owned stops it at boot with `Permission denied
-// (os error 13)` (measured 2026-10-18).
+// rustfsUser is the image's own user, which must own a cache volume mounted at the data path, or the server stops at boot
+// with `Permission denied (os error 13)`.
 const rustfsUser = "rustfs"
 
-// SmokeRustfs proves `lakehouse.storage` works against a REAL S3 backend rather than moto.
-//
-// It REPLACES three make targets — `rustfs-up`, `smoke-rustfs`, `rustfs-down` — and collapsing them
-// is what makes the Dagger form strictly better rather than a trade. The old shape started a DETACHED
-// container, ran a script against `localhost:9000`, and left the operator to remember the teardown;
-// its `docker run` was one of the estate's last three, and the objection to converting it was that
-// `as-service up` holds a terminal where `up -d` does not.
-//
-// That objection only applies to a two-step shape. As ONE function the service is bound for exactly
-// the life of the exec: nothing is detached, nothing leaks if the smoke fails, no host port is taken
-// (so it cannot collide with a `make dev-*` stack or a second developer), and there is no teardown to
-// forget. `dagger call smoke-rustfs` is the whole thing.
-//
-// The credentials are env-driven on purpose — the estate's storage layer must swap
-// RustFS, a platform's S3 and AWS with environment variables alone, and hard-coding them here would quietly test a
-// narrower contract than the one `lakehouse.storage` promises.
+// SmokeRustfs runs scripts/smoke_rustfs.py, `lakehouse.storage` configured by environment variables alone, against a
+// RustFS service.
 func (m *Rask) SmokeRustfs(
 	ctx context.Context,
 	// +defaultPath="/"
@@ -55,33 +36,14 @@ func (m *Rask) SmokeRustfs(
 		WithEnvVariable("RASK_S3_ENDPOINT_URL", "http://rustfs:9000").
 		WithEnvVariable("AWS_ACCESS_KEY_ID", "rustfsadmin").
 		WithEnvVariable("AWS_SECRET_ACCESS_KEY", "rustfsadmin").
-		WithEnvVariable("AWS_REGION", "us-east-1").
 		WithEnvVariable("RASK_S3_INSECURE", "1").
 		WithEnvVariable("RASK_SMOKE_BUCKET", "rask-rustfs-smoke").
 		WithExec([]string{"uv", "run", "--no-sync", "python", "scripts/smoke_rustfs.py"}).
 		Stdout(ctx)
 }
 
-// RustfsProvisioning proves the store's IAM against a RustFS service bound to this one exec:
-// tests/e2e-py/test_a_policy_the_store_refuses_fails_the_provisioning_hook.py runs `scripts/rustfs_admin.py` through the
-// CLI the hook runs, and holds a policy the store refuses to failing the run and leaving the stored one; and
-// tests/e2e-py/test_a_reclaim_session_deletes_one_tables_bytes_and_nothing_else.py runs maintenance's purge under a session minted
-// with the policy the catalog builds for one trash record, which moto cannot enforce ([[XC-084]]); and
-// tests/e2e-py/test_the_store_answers_maintenance_which_buckets_send_store_events.py reads buckets' event configuration
-// under maintenance's rendered canned policy, as its hourly audit does; and
-// tests/e2e-py/test_a_bucket_at_its_quota_refuses_a_write_in_words_the_lakehouse_reads.py sets a hard quota on a bucket
-// and holds the store's refusal of a write past it to the words the lakehouse answers 507 for (ADR 0234), since moto
-// enforces no quota.
-//
-// The suite's Postgres server is laid out where `make postgres` puts it (`.localbin/postgres` under the source), as Test
-// lays it out: tests/e2e-py/test_maintenance_s3_e2e.py runs maintenance's real pass, which reads the policy that governs a
-// table from the catalog's database.
-//
-//	dagger call rustfs-provisioning
-//
-// The store boots as the fixture boots it (deploy/fixtures/rustfs): the root pair from files through
-// `RUSTFS_ACCESS_KEY_FILE` and `RUSTFS_SECRET_KEY_FILE`, never env, with a secret made for this run, which reaches the
-// test only as the file the script reads.
+// RustfsProvisioning runs the `rustfs_provisioning` tests, which need what moto does not enforce (policies, sessions,
+// quotas, bucket events), against a RustFS service that takes its root pair from files, as the fixture's does.
 func (m *Rask) RustfsProvisioning(
 	ctx context.Context,
 	// +defaultPath="/"
@@ -97,8 +59,7 @@ func (m *Rask) RustfsProvisioning(
 	if err != nil {
 		return "", err
 	}
-	// A notify target, as the fixture names one, so the store takes a bucket's event configuration: RustFS 1.0.3 refuses
-	// one while it has no target ("No notify targets configured", measured 2026-11-10).
+	// RustFS 1.0.3 refuses a bucket's event configuration while it has no notify target.
 	bus := dag.Container().From(natsImage).WithExposedPort(4222).AsService()
 	store := dag.Container().
 		From(rustfsImage).
@@ -115,7 +76,7 @@ func (m *Rask) RustfsProvisioning(
 		WithExposedPort(9000).
 		AsService()
 
-	// The renderable chart: the bucket-events test reads maintenance's canned policy off the render.
+	// The bucket-events test reads maintenance's canned policy off the chart's render.
 	return withRenderableChart(m.base(src)).
 		WithDirectory("/src/.localbin/postgres", postgres).
 		WithServiceBinding("rustfs", store).
@@ -123,7 +84,7 @@ func (m *Rask) RustfsProvisioning(
 		WithEnvVariable("RASK_RUSTFS_PROVISIONING_ENDPOINT", "http://rustfs:9000").
 		WithEnvVariable("RASK_RUSTFS_PROVISIONING_ROOT_ACCESS_KEY", "rustfsadmin").
 		WithEnvVariable("RASK_RUSTFS_PROVISIONING_ROOT_SECRET_FILE", "/run/secrets/rustfs/secret_key").
-		// `--require-live`: a skip in a lane that stood its store up is a test that ran nowhere, so it fails the lane.
+		// `--require-live` fails the lane on a skipped test.
 		WithExec([]string{
 			"uv", "run", "--no-sync", "pytest",
 			"tests/e2e-py/test_a_policy_the_store_refuses_fails_the_provisioning_hook.py",
@@ -139,19 +100,7 @@ func (m *Rask) RustfsProvisioning(
 		Stdout(ctx)
 }
 
-// RustfsLifecycle runs the catalog lifecycle e2e with the bytes on a RustFS service bound to this one exec,
-// proving the catalog speaks plain S3 through `lakehouse.storage` rather than one store's dialect. The catalog keeps its
-// own records in a database provisioned and migrated as a release does it (`catalogDatabase`).
-//
-// ORDERING IS THE INTERESTING PART, and it needs BOTH halves below. Dagger has no "after this one-shot
-// completed" condition on a service binding, so `Sync` supplies the sequencing: the bootstrap is forced
-// to finish before the catalog service is constructed.
-//
-// That alone is NOT enough, and the failure is worth knowing about because it looks like a catalog
-// bug. Dagger services are reference-counted: `Sync` completing drops rustfs to zero references, so
-// it stops and takes the bucket with it, and the catalog then starts a fresh empty one. The first
-// run of this function died on `NoSuchBucket: Volume not found` from inside pylance. The cache volume
-// on the service is what makes the bootstrap durable across that restart.
+// RustfsLifecycle runs the catalog lifecycle e2e (tests/e2e-py/test_e2e.py) with its tables on a RustFS service.
 func (m *Rask) RustfsLifecycle(
 	ctx context.Context,
 	// +defaultPath="/"
@@ -161,8 +110,6 @@ func (m *Rask) RustfsLifecycle(
 	identity := m.laneIdentity(src)
 	rustfs := laneRustfs(identity, "rask-rustfs-e2e-"+runToken())
 
-	// The bucket and the catalog's canned policy, before anything reads them, as the chart's provisioning hook makes them.
-	// `Sync` is what orders this against the catalog below.
 	if err := m.provisionLaneStore(ctx, src, rustfs, "rustfs"); err != nil {
 		return "", err
 	}
@@ -177,21 +124,13 @@ func (m *Rask) RustfsLifecycle(
 	return m.base(src).
 		WithServiceBinding("catalog", catalog).
 		WithEnvVariable("LANCE_REST_E2E_URL", "http://catalog:2333").
-		// `--require-live`: a skip in a lane that stood its stack up is a test that ran nowhere, so it fails the lane.
+		// `--require-live` fails the lane on a skipped test.
 		WithExec([]string{"uv", "run", "--no-sync", "pytest", "tests/e2e-py/test_e2e.py", "-v", "-rs", "--require-live"}).
 		Stdout(ctx)
 }
 
-// laneRustfs is a RustFS service trusting the lane's stand-in issuer, its data on the cache volume `volume`.
-//
-// A VOLUME, because Dagger services are REFERENCE-COUNTED and a lane uses this one more than once. The bootstrap creates
-// the bucket, `Sync` forces it to finish, and finishing drops rustfs to zero references, so it STOPS. The catalog then
-// starts a fresh one, and the first thing the lifecycle test saw was `NoSuchBucket: Volume not found`.
-//
-// PER-RUN rather than a fixed name: a shared volume leaks the estate forward, and the governance chain proved that is not
-// theoretical: a namespace left by an earlier run made `create` answer 409 where the test expected 200, and dropping the
-// bucket in the bootstrap did nothing, because Dagger caches that exec by its inputs and the command never changes. A
-// fresh volume gives durability inside the run and isolation between runs.
+// laneRustfs is a RustFS service trusting the lane's stand-in issuer, its data on the cache volume `volume`, without which
+// the bucket is lost between two steps (governedStack). Name the volume with runToken.
 func laneRustfs(identity laneIdentity, volume string) *dagger.Service {
 	return trustingLaneIssuer(dag.Container().
 		From(rustfsImage).
@@ -199,9 +138,6 @@ func laneRustfs(identity laneIdentity, volume string) *dagger.Service {
 		WithEnvVariable("RUSTFS_SECRET_KEY", "rustfsadmin").
 		WithEnvVariable("RUSTFS_ADDRESS", ":9000").
 		WithMountedCache("/data", dag.CacheVolume(volume), dagger.ContainerWithMountedCacheOpts{Owner: rustfsUser}).
-		// NO `/data` argument. The image has no ENTRYPOINT to prepend it to, so passing it makes Dagger try to EXECUTE
-		// `/data` (`exec /data: permission denied`); the image's own default is already right, the shape `SmokeRustfs`
-		// above uses and proves.
 		WithExposedPort(9000), identity.Issuer).
 		AsService()
 }
@@ -210,11 +146,7 @@ func laneRustfs(identity laneIdentity, volume string) *dagger.Service {
 // serving on 2333 with no authentication.
 func onLaneRustfs(catalog *dagger.Container, rustfs *dagger.Service, identity laneIdentity) *dagger.Container {
 	return withLaneStoreSession(catalog.WithServiceBinding("rustfs", rustfs), identity.CatalogToken, "rustfs").
-		// THE POSTURE, DECLARED. `assert_authentication_configured` refuses to boot on the AMBIGUITY between "open
-		// because I meant it" and "open because nothing set it", so a lane that names neither never comes up: measured
-		// 2026-09-24, the lifecycle lane died with `start ... (aliased as catalog): exit code: 3` and nothing but the
-		// container log naming why. Open is what these lanes mean: they drive the catalog with no tokens, because what
-		// is under test is the store and the schema beneath it.
+		// These lanes send no tokens, and a catalog with no authentication configured refuses to boot without this.
 		WithEnvVariable("RASK_INSECURE_ALLOW_UNAUTHENTICATED", "true").
 		WithEnvVariable("LANCE_REST_IMPL", "dir").
 		WithEnvVariable("LANCE_REST_ROOT", "s3://lance-catalog").

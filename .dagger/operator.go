@@ -25,16 +25,13 @@ const (
 )
 
 const (
-	// laneKubeIssuer is the API server's address in the operator lane and the `iss` of every ServiceAccount token it
-	// signs, which the catalog verifies the operator's token against, as the chart points it at the cluster's issuer.
+	// laneKubeIssuer is the lane's API server and the `iss` of every ServiceAccount token it signs.
 	laneKubeIssuer = "https://kube:6443"
-	// laneOperatorNamespace and the operator's ServiceAccount, `rask-operator` in it, name the account the lane's estate
-	// declaration grants `operator`, as the lakehouse chart's `operator.serviceAccount` does.
+	// laneOperatorPrincipal is the ServiceAccount the lane's estate declaration grants `operator`.
 	laneOperatorNamespace = "rask-operator"
 	laneOperatorPrincipal = "kubernetes~system:serviceaccount:" + laneOperatorNamespace + ":rask-operator"
-	// laneAuditorPrincipal is the estate admin the lane's test reads the catalog as, so what it finds does not depend on
-	// what the operator may see: a person, as the catalog holds every estate administrator to be, signed in at the
-	// stack's Dex with the password grant its sign-in client serves.
+	// laneAuditorPrincipal is the estate admin the test reads the catalog as, so what it finds does not depend on what the
+	// operator may see.
 	laneAuditorPrincipal = laneIDP + "~alice"
 	// laneAuditDir is where the lane's collector writes the catalog's exported logs and the test reads them.
 	laneAuditDir = "/audit"
@@ -61,11 +58,9 @@ service:
     metrics: { receivers: [otlp], exporters: [nop] }
 `
 
-// OperatorLane proves the rask operator against real collaborators (#891): a real Kubernetes API server and etcd, the
-// operator's manager running as its own ServiceAccount under the Role its chart renders, and a real catalog on the
-// governed stack (OpenFGA, the object store, the catalog's database) that verifies the operator's token against that
-// API server as the cluster's issuer, as the chart's catalog does. The catalog's exported logs reach a collector whose
-// file the test reads, so the audit trail is read where a platform reads it.
+// OperatorLane runs operator/test/lane: the operator as its own ServiceAccount under its chart's Role, against a real
+// Kubernetes API server and a real catalog on the governed stack, which verifies the operator's token against that API
+// server. The test reads the audit trail from the collector the catalog exports to.
 func (m *Rask) OperatorLane(
 	ctx context.Context,
 	// +defaultPath="/"
@@ -105,7 +100,7 @@ func (m *Rask) OperatorLane(
 			"--tls-private-key-file=/pki/kube.key",
 			"--client-ca-file=/pki/ca.crt",
 			"--service-account-issuer=" + laneKubeIssuer,
-			// Advertised under the name its serving certificate holds; by default the keys' address is the server's IP.
+			// By default the keys' address is the server's IP, which its certificate does not name.
 			"--service-account-jwks-uri=" + laneKubeIssuer + "/openid/v1/jwks",
 			"--service-account-key-file=/pki/sa.pub",
 			"--service-account-signing-key-file=/pki/sa.key",
@@ -113,14 +108,11 @@ func (m *Rask) OperatorLane(
 			"--authorization-mode=RBAC",
 		}).
 		AsService()
-	// The API server signs every token of the run with the key it started with, so it stays up from the first token to
-	// the last check.
 	if kube, err = kube.Start(ctx); err != nil {
 		return "", fmt.Errorf("starting the API server: %w", err)
 	}
 
-	// The catalog fetches the issuer's discovery and keys with a ServiceAccount token, as the chart's does on a cluster
-	// whose issuer serves them only to an authenticated caller.
+	// The API server serves its keys only to an authenticated caller, so the catalog fetches them with a token of its own.
 	fetchToken := dag.Container().
 		From(goImage).
 		WithServiceBinding("kube", kube).
@@ -179,14 +171,10 @@ test -s /out/token`}).
 		WithEnvVariable("RASK_SA_AUDIENCE", "rask-catalog").
 		WithEnvVariable("RASK_SA_FETCH_TOKEN_FILE", "/var/run/secrets/rask/sa-fetch/token").
 		WithEnvVariable("RASK_SA_CA_FILE", "/var/run/secrets/rask/sa-fetch/ca.crt").
-		// The estate declaration the lakehouse chart renders with `operator.enabled`, which the catalog converges.
 		WithNewFile("/etc/rask/declaration/declaration.json", string(declaration)).
 		WithEnvVariable("LANCE_DECLARATION_FILE", "/etc/rask/declaration/declaration.json").
 		WithEnvVariable("LANCE_DECLARATION_CONVERGE_PERIOD_SECONDS", "5").
-		// Control events announced as the chart's default `catalog.controlEmit` announces them, so a grant the operator
-		// makes is read at the events door as a door's grant is.
 		WithEnvVariable("LANCE_CONTROL_EMIT_ENABLED", "true").
-		// The audit trail exported as the chart's lance.otelEnv exports it.
 		WithServiceBinding("collector", collector).
 		WithNewFile("/var/run/secrets/rask/otlp/token", "lane").
 		WithEnvVariable("RASK_AUDIT_ENABLED", "true").
@@ -198,13 +186,12 @@ test -s /out/token`}).
 		WithEnvVariable("OTEL_LOGS_EXPORTER", "otlp").
 		WithEnvVariable("OTEL_METRIC_EXPORT_INTERVAL", "5000").
 		WithEnvVariable("OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED", "true").
-		// Its output is kept beside the collector's file, so a failed run shows what the catalog said.
+		// The catalog's own output goes here too, for a failed run to print.
 		WithMountedCache(laneAuditDir, audit, dagger.ContainerWithMountedCacheOpts{Owner: "10001"}).
-		// The engine sets its own OTLP endpoints in every exec for its own telemetry, over any the container declares, so
-		// the catalog's start clears them and names the collector itself; otherwise the trail goes to the engine.
+		// Dagger sets its own OTLP endpoints in every exec, over the container's, which would send the trail to the engine.
 		WithDefaultArgs([]string{"sh", "-c", "unset $(env | sed -n 's/^\\(OTEL_EXPORTER_OTLP_[A-Z_]*\\)=.*/\\1/p'); " +
 			"export OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318 OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf; " +
-			"exec opentelemetry-instrument uvicorn catalog.main:app --host 0.0.0.0 --port 2333 > " + laneAuditDir + "/catalog.log 2>&1"}).
+			"exec opentelemetry-instrument uvicorn catalog.main:app --host 0.0.0.0 --port 2333 --http h11 --h11-max-incomplete-event-size 65536 > " + laneAuditDir + "/catalog.log 2>&1"}).
 		AsService()
 
 	return dag.Container().
@@ -218,7 +205,7 @@ test -s /out/token`}).
 		WithServiceBinding("catalog", catalog).
 		WithServiceBinding("dex", stack.Dex).
 		WithEnvVariable("LANE_DEX_URL", "http://dex:5556/dex").
-		// The development Dex's sign-in client secret (.docker/dex.config.yaml), a fixture value the governance suite uses too.
+		// The fixture value .docker/dex.config.yaml sets.
 		WithSecretVariable("LANE_DEX_CLIENT_SECRET", dag.SetSecret("lane-dex-client-secret", "lance-catalog-secret")).
 		WithMountedCache(laneAuditDir, audit, dagger.ContainerWithMountedCacheOpts{Owner: "10001"}).
 		WithEnvVariable("LANE_KUBE_URL", laneKubeIssuer).
@@ -227,8 +214,6 @@ test -s /out/token`}).
 		WithEnvVariable("LANE_AUDIT_FILE", laneAuditDir+"/logs.jsonl").
 		WithEnvVariable("LANE_OPERATOR_NAMESPACE", laneOperatorNamespace).
 		WithEnvVariable("LANE_OPERATOR_PRINCIPAL", laneOperatorPrincipal).
-		// A failed run prints what reached the collector, and what the catalog and the collector logged at WARNING and above:
-		// the one account of a refusal the catalog answered 5xx, or of an export that never arrived.
 		WithExec([]string{"sh", "-cu", `
 go test -tags lane -count=1 -timeout 20m -v ./test/lane/... && exit 0
 rc=$?
@@ -243,8 +228,8 @@ exit $rc`}).
 		Stdout(ctx)
 }
 
-// newLanePKI is one run's cluster trust: a CA, the API server's serving pair for the name `kube`, a client pair in
-// `system:masters` for the lane's own setup, and the ServiceAccount signing pair.
+// newLanePKI makes a CA, the API server's serving pair for the name `kube`, a client pair in `system:masters` for the
+// lane's setup, and the ServiceAccount signing pair.
 func newLanePKI() (*dagger.Directory, error) {
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -330,9 +315,8 @@ func privatePEM(key *ecdsa.PrivateKey) ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), nil
 }
 
-// OperatorCheck is the operator's gate (make check, CI): everything `go generate` writes is current (the catalog client
-// from docs/catalog-openapi.json, the deep copies, the resource definitions and the Role from the code's markers), then
-// gofmt, vet and the module's tests, then golangci-lint, the lane's build tag included.
+// OperatorCheck is the operator's gate: what `go generate` writes is current, then gofmt, vet, the module's tests and
+// golangci-lint, the lane's build tag included. OperatorFixed applies the fixes.
 func (m *Rask) OperatorCheck(
 	ctx context.Context,
 	// +defaultPath="/"
@@ -379,8 +363,8 @@ echo "generated, formatted, vetted and tested"`}).
 	return checked + linted, nil
 }
 
-// OperatorFixed is the operator gate's write half: golangci-lint's own fixes and formatters applied to operator/, which
-// `dagger call operator-fixed export --path=operator` writes back. What it cannot fix, the gate still reports.
+// OperatorFixed returns operator/ with golangci-lint's fixes and formatters applied and its code regenerated:
+// `dagger call operator-fixed export --path=operator`.
 func (m *Rask) OperatorFixed(
 	// +defaultPath="/"
 	// +optional
@@ -392,7 +376,7 @@ func (m *Rask) OperatorFixed(
 		WithMountedCache("/root/.cache/go-build", dag.CacheVolume("rask-operator-gobuild")).
 		WithMountedCache("/root/.cache/golangci-lint", dag.CacheVolume("rask-operator-golangci")).
 		WithDirectory("/src/operator", src.Directory("operator")).
-		// go generate builds the catalog's client from the document the catalog publishes.
+		// `go generate` builds the catalog's client from this.
 		WithFile("/src/docs/catalog-openapi.json", src.File("docs/catalog-openapi.json")).
 		WithWorkdir("/src/operator").
 		WithExec([]string{"sh", "-c", "golangci-lint fmt ./... && golangci-lint run --build-tags lane --fix ./... >/dev/null; golangci-lint fmt ./... && go generate ./..."}).

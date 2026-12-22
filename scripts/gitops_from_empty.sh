@@ -1,22 +1,17 @@
 #!/usr/bin/env bash
-# Install rask the way a GitOps platform does, onto the cluster KUBECONFIG names, which must be empty ([[XC-164]]): the
-# development fixtures as scripts/install_from_empty.sh installs them, this tree's chart packaged and served from inside
-# the cluster as a classic Helm repository, Argo CD from its pinned upstream release, and an Argo CD Application
-# installing rask with the governed stack's values (scripts/stack_values.sh, the console on) under automated sync. Phase 1
-# passes when Argo CD reports the release Synced and Healthy and every workload is Ready. Phase 2 changes one input (CHANGE
-# below) on the Application and, relying on automated sync alone, checks item by item that the cluster converged on it
-# (CHECKS below).
+# Install rask with Argo CD onto the cluster KUBECONFIG names, which must be empty, from this tree's chart served inside
+# the cluster as a Helm repository. Phase 1 passes when Argo CD reports the release Synced and Healthy and every workload
+# is Ready. Phase 2 changes the Application's values (CHANGE) and checks that automated sync alone brings the cluster to
+# them (CHECKS).
 #
-# The images the render names (`<component>:dev`, image.localImages) must already be pullable by the cluster:
-# `dagger call gitops-from-empty` builds them into a registry its k3s mirrors.
+# The cluster must already be able to pull the images the render names (`<component>:dev`): `dagger call
+# gitops-from-empty` builds them into a registry its k3s mirrors.
 #
-# Every wait is bounded (SYNC_TIMEOUT for Argo CD, TIMEOUT for the workloads, CHECK_WINDOW for each check). On a failure
-# it prints install_from_empty.sh's diagnostics and Argo CD's own view of the release.
+# SYNC_TIMEOUT bounds the waits for Argo CD, TIMEOUT those for the workloads, CHECK_WINDOW each check.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Argo CD, pinned by exact release. Its core install is the controllers without the API server, its UI or Dex: the
-# Application is the whole interface this lane drives.
+# The core install is the controllers without the API server, the UI or Dex.
 ARGOCD_VERSION="${ARGOCD_VERSION:?the Argo CD release, pinned in .dagger/gitops.go (argoCDVersion), which the Dagger lane passes}"
 ARGOCD_MANIFEST="https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/core-install.yaml"
 
@@ -27,13 +22,13 @@ CHECK_WINDOW="${CHECK_WINDOW:-180}"
 REPO_NAMESPACE=chart-repo
 REPO_URL="http://rask-charts.$REPO_NAMESPACE.svc.cluster.local"
 
-# ── Phase 2's one changed input: merged into the Application's values (a JSON merge patch). ─────────────────────────
+# Phase 2's change, merged into the Application's values.
 CHANGE='
 nats: { streamMaxAgeSeconds: 259200 }
 catalog: { commitReconcile: { periodSeconds: 660 } }
 maintenance: { vendWriteCredentials: false }
 '
-# ── What CHANGE must converge to, one function each (defined under "Checks" below). ─────────────────────────────────
+# What the cluster must look like after CHANGE, one function each.
 CHECKS=(check_lineage_max_age check_catalog_restarted check_maintenance_tuple_revoked check_nats_stream_job_reran)
 
 # shellcheck source=scripts/stack_values.sh
@@ -58,7 +53,7 @@ argocd_view() {
     ((.status.resources // [])[] | select(.status != "Synced" or ((.health.status // "Healthy") != "Healthy"))
       | "    \(.kind)/\(.name) status=\(.status // "-") health=\(.health.status // "-") \(.health.message // "") hook=\(.hook // false) prune=\(.requiresPruning // false)"),
     "status.resources: \((.status.resources // []) | length) in all"' || echo "(no Application)"
-  # A hook Job Argo CD waits on can hold no pod at all (a ServiceAccount not yet created): its events say why.
+  # A Job can have no pod at all, for want of its ServiceAccount, and only its events say so.
   for j in $(kubectl get jobs -o json 2>/dev/null | jq -r '.items[] | select((.status.succeeded // 0) < 1) | .metadata.name'); do
     echo "--- UNFINISHED JOB: $j"
     kubectl describe job "$j" 2>/dev/null | sed -n '/Events:/,$p' | head -15 || true
@@ -87,8 +82,8 @@ diagnose() {
 }
 trap diagnose EXIT
 
-# values_json [<helm value args>...]: the values those arguments set, as one JSON object, read by Helm's own parser (a
-# throwaway chart whose only template prints its values).
+# values_json [<helm value args>...]: the values those arguments set, as one JSON object. Helm parses them, by rendering a
+# throwaway chart that prints its values.
 values_json() {
   local d
   d="$(mktemp -d)"
@@ -116,8 +111,8 @@ wait_for() {
   done
 }
 
-# Argo CD's verdict on the release, for a sync operation started at or after SINCE (epoch seconds): 0 when Synced, Healthy
-# and Succeeded, 2 when the operation Failed or Errored, 1 otherwise.
+# argocd_reconciled: for a sync that started at or after SINCE (epoch seconds), return 0 when the release is Synced and
+# Healthy and the sync Succeeded, 2 when it Failed or Errored, 1 otherwise.
 SINCE=0
 argocd_reconciled() {
   local app
@@ -138,9 +133,9 @@ workloads_ready() {
   for s in $(kubectl get statefulsets -o name); do kubectl rollout status "$s" --timeout="$TIMEOUT" || return 1; done
 }
 
-# ── Checks: each prints its evidence and returns 0 when the item converged. ─────────────────────────────────────────
+# Each check prints what it read and returns 0 once the cluster has converged.
 
-# (a) The LINEAGE stream's max_age is CHANGE's 259200 s (72 h, in nanoseconds on the stream), read through the nats fixture's nats-box.
+# The stream gives max_age in nanoseconds.
 check_lineage_max_age() {
   local info age
   info="$(kubectl exec deploy/rask-nats-box -c nats-box -- nats --server nats://rask-nats:4222 stream info LINEAGE --json 2>&1)" || true
@@ -149,8 +144,7 @@ check_lineage_max_age() {
   [ "$age" = 259200000000000 ]
 }
 
-# (b) The catalog reads the commit reconcile's period from its environment at start, so every catalog pod must be one
-# created after the change; terminating pods are listed and not counted.
+# The catalog reads the commit reconcile's period at start, so every catalog pod must be newer than the change.
 check_catalog_restarted() {
   local pods
   pods="$(kubectl get pods -l app.kubernetes.io/component=catalog -o json)"
@@ -162,10 +156,8 @@ check_catalog_restarted() {
     [ "$(kubectl get deploy rask-catalog -o jsonpath='{.status.conditions[?(@.type=="Available")].status}')" = True ]
 }
 
-# (c) OpenFGA's tuples, read through its HTTP API from inside the catalog container (its NetworkPolicy reaches OpenFGA),
-# with a token OpenFGA admits: rask-sa-hooks's (the model hook's), projected for its audience, given on stdin.
-# The store every reader and writer names (lakehouse.governed.auth.write_model.STORE_NAME); each store of that name is
-# read, the newest being the one the services use.
+# OpenFGA's tuples are read from inside the catalog's container, which the NetworkPolicy lets reach OpenFGA, with the model
+# hook's token on stdin. Every store of this name is read.
 FGA_STORE="lance-catalog"
 FGA_OBJECT="warehouse:lance_catalog"
 FGA_RELATION="maintenance"
@@ -210,7 +202,7 @@ check_maintenance_tuple_revoked() {
   grep -qx 'total=0' <<<"$out"
 }
 
-# (d) The bootstrap Jobs ran again: a pod of the nats stream Job started after the change, and its Job completed.
+# A pod of the stream Job was created after the change, and its Job completed.
 check_nats_stream_job_reran() {
   local pods job ok=1
   pods="$(kubectl get pods -l app.kubernetes.io/component=nats-stream -o json)"
@@ -241,7 +233,7 @@ run_check() {
   sed 's/^/     /' <<<"$out"
 }
 
-# ── Phase 1: from empty to reconciled ───────────────────────────────────────────────────────────────────────────────
+# Phase 1: from empty to reconciled.
 echo "==> fixtures"
 # shellcheck disable=SC2119 # this install passes the Dex fixture no values of its own
 install_stack_fixtures
@@ -252,7 +244,6 @@ helm package ./chart -d "$PKG" >/dev/null
 CHART_VERSION="$(helm show chart ./chart | awk '/^version:/ {print $2}')"
 helm repo index "$PKG" --url "$REPO_URL"
 ls -l "$PKG"
-# A ConfigMap holds at most 1 MiB in all.
 size="$(du -cb "$PKG"/* | awk 'END {print $1}')"
 echo "repository files: $size bytes (a ConfigMap holds 1048576)"
 [ "$size" -lt 1000000 ] || { echo "!! the packaged chart does not fit in a ConfigMap; serve it another way"; exit 1; }
@@ -296,7 +287,7 @@ echo "manifest sha256=$(sha256sum "$MANIFEST" | cut -d' ' -f1) bytes=$(wc -c <"$
 grep -E '^kind:' "$MANIFEST" | sort | uniq -c
 grep -E '^\s+image:' "$MANIFEST" | sort -u || true
 kubectl create namespace argocd
-# Server-side: the CRDs exceed the last-applied annotation a client-side apply writes.
+# Server-side, because the CRDs are too large for the annotation a client-side apply writes.
 kubectl -n argocd apply --server-side --force-conflicts -f "$MANIFEST" >/dev/null
 for w in $(kubectl -n argocd get deploy,statefulset -o name); do kubectl -n argocd rollout status "$w" --timeout=300s; done
 
@@ -305,7 +296,7 @@ start_job_recorder "$JOB_LOGS"
 VALUES_JSON="$(values_json "${HELM_SET[@]}" --set console.enabled=true)"
 CHANGE_JSON="$(values_json -f <(printf '%s' "$CHANGE"))"
 echo "values: $VALUES_JSON"
-# The project every Application names; Argo CD's API server creates it, and a core install runs none.
+# Argo CD's API server creates the default project, and a core install has no API server.
 kubectl apply -f - <<'EOF'
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
@@ -330,9 +321,9 @@ workloads_ready
 kubectl get pods -o wide
 echo "==> phase 1 PASSED in $(($(date +%s) - PHASE1_START))s: $(kubectl get deploy,statefulset --no-headers | wc -l) workloads Ready"
 
-# ── Phase 2: one input changed ──────────────────────────────────────────────────────────────────────────────────────
+# Phase 2: the values changed.
 echo "==> phase 2 baseline"
-# The tuple must be there before the change, or its revocation check measures nothing; the rest is evidence.
+# The tuple must be there before the change, or the check that it was revoked shows nothing.
 run_check check_maintenance_tuple_present
 check_lineage_max_age || true
 kubectl get pods -l app.kubernetes.io/component=catalog -o custom-columns='POD:.metadata.name,CREATED:.metadata.creationTimestamp'
@@ -341,7 +332,6 @@ kubectl get pods -l app.kubernetes.io/component=nats-stream -o custom-columns='P
 echo "==> phase 2: the change"
 printf '%s\n' "$CHANGE"
 CHANGED_AT=$(date +%s)
-# The change is made to the Application alone: automated sync carries it to the cluster, with no sync requested by hand.
 kubectl -n argocd patch application "$RELEASE" --type merge -p "$(jq -n --argjson c "$CHANGE_JSON" '{spec: {source: {helm: {valuesObject: $c}}}}')"
 SINCE=$CHANGED_AT
 PHASE2=0

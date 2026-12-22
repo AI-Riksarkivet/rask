@@ -1,13 +1,12 @@
-"""What a warehouse's delete does to the store and the catalog's records: which namespaces it holds, each table's
-detach or destruction, the bytes a purge may delete, and the trash records it ends.
+"""What a warehouse's delete does to the store and the catalog's records.
 
-The door authorizes the caller, plans the delete, announces each step and ends grants; nothing here reads a request
-or a grant.
+Nothing here checks a permission or ends a grant: the door that calls it does.
 """
 
 import logging
 from contextlib import suppress
 from functools import partial
+from typing import cast
 
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
@@ -17,6 +16,7 @@ from lance_namespace import (
     InvalidInputError,
     InvalidTableStateError,
     LanceNamespace,
+    LanceNamespaceError,
     NamespaceNotFoundError,
     TableNotFoundError,
 )
@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict
 
 from catalog.core import native
 from catalog.core.config import CatalogStore, Settings
-from catalog.services import clone_endings, namespace_subtrees, object_endings, table_claims
+from catalog.services import clone_endings, namespace_subtrees, object_endings, request_lease, table_claims
 from catalog.services.clone_ending_records import FiledEnding
 from catalog.services.governed_object import GovernedObject, UnidentifiedTable
 from catalog.services.tables import destroy
@@ -39,9 +39,9 @@ log = logging.getLogger(__name__)
 
 
 async def namespaces_in(ns: LanceNamespace, warehouse_id: str) -> list[str]:
-    """The namespaces directly under warehouse ``warehouse_id``'s own name, as sorted ids: its contents for a delete.
+    """The ids of the namespaces directly in the warehouse, sorted.
 
-    A warehouse whose row is gone holds none: a half-finished earlier delete dropped it last.
+    There are none when the warehouse's own namespace is gone, which an earlier unfinished delete dropped last.
     """
     try:
         _response, names = await namespace_subtrees.drain_namespaces(ns, [warehouse_id])
@@ -51,69 +51,82 @@ async def namespaces_in(ns: LanceNamespace, warehouse_id: str) -> list[str]:
 
 
 class NamespaceSubtree(BaseModel):
-    """A namespace directly in the warehouse and what the catalog lists under it, enumerated before the cascade changes anything."""
+    """A namespace directly in the warehouse and everything beneath it, listed before the delete changes anything."""
 
     model_config = ConfigDict(frozen=True)
 
     segments: list[str]
-    #: The namespace's uuid, ``None`` when the backend no longer has it.
+    #: `None` when the backend no longer has the namespace.
     uuid: str | None
     descendants: list[GovernedObject]
-    #: The tables listed under it that no uuid identifies, detached by the cascade with nothing of theirs to end.
+    #: The tables beneath it that have no uuid.
     unidentified: list[UnidentifiedTable]
 
     @property
     def tables(self) -> list[list[str]]:
-        """Every table listed under it, those no uuid identifies among them."""
+        """Every table beneath it, with or without a uuid."""
         return [*(item.segments for item in self.descendants if item.kind == "table"), *(item.segments for item in self.unidentified)]
 
     @property
     def namespaces(self) -> list[list[str]]:
-        """Every namespace in the subtree, deepest first and its own last, so each is empty when its own drop runs."""
+        """Every namespace in the subtree, deepest first, so each is empty when it is dropped."""
         nested = sorted((item.segments for item in self.descendants if item.kind == "namespace"), key=len, reverse=True)
         return [*nested, self.segments]
 
     @property
     def guarded(self) -> list[GovernedObject]:
-        """Every object in the subtree whose protection the cascade is held to: its descendants and the namespace itself."""
+        """Every object whose deletion protection can stop the delete: the descendants and the namespace itself."""
         own = [GovernedObject(kind="namespace", segments=self.segments, uuid=self.uuid)] if self.uuid is not None else []
         return [*self.descendants, *own]
 
 
-async def detach_table(ns: LanceNamespace, settings: CatalogStore, database: Database, *, segments: list[str], purge: bool, table_uuid: str) -> bool:
-    """Detach one table the cascade listed from the catalog, its bytes left in place; ``False`` for one it did not detach.
+async def detach_table(
+    ns: LanceNamespace, settings: CatalogStore, database: Database, *, segments: list[str], purge: bool, force: bool, table_uuid: str
+) -> bool:
+    """Take one table out of the catalog and leave its bytes, so that it can be registered again.
 
-    DETACH, NOT DROP: the warehouse's delete takes bytes only on ``?purge_bucket=true``, and that holds for the tables in its
-    namespaces as much as for the bucket. A detached table's bytes stay where a later ``register_table`` can attach
-    them again; a purge takes them with the bucket, and then their base record goes with them ([[LH-279]]), or it
-    would sanction its bases for the next table registered at the location. The table's row goes either way,
-    as at the deregister door ([[LH-204]]).
+    `purge` is for a delete that also empties the bucket. It deletes the table's data directories, which may be outside the
+    bucket, and its base record, which would otherwise allow those bases to the next table registered at the location. The
+    directories go before the deregister, because a repeated delete no longer sees a deregistered table.
 
-    A purge deletes the table's data directories BEFORE the deregister ([[LH-286]]): they are on approved bases, which
-    the bucket purge does not reach, and the deregister is the step a re-issued call can no longer see past, so a delete
-    that fails leaves the table registered for the re-issue to detach again.
+    A detach that fails while the table is still registered can be repeated.
 
-    ``table_uuid`` is the uuid the cascade listed the table by. Its name is resolved again as its turn comes and the
-    deregister owed on its row as that resolution read it, as the deregister door owes its own ([[LH-586]]): a rename
-    landing while the row goes answers 409 rather than carrying the table out of a cascade that then ends its grants,
-    and a table that left since the listing, by a drop of its own or by a rename, is neither detached nor ended here.
-    A detach that fails with the row in place puts the mark back.
+    Args:
+        ns: The warehouse's namespace.
+        settings: The catalog's store settings.
+        database: The catalog's database.
+        segments: The table's name.
+        purge: Whether the bucket is emptied too.
+        force: Whether the caller overrides the table's protection.
+        table_uuid: The uuid the table was listed under.
+
+    Returns:
+        `False` when the table had left the name, or left it during the call.
 
     Raises:
-        ConcurrentModificationError: The table changed, or another request is acting on it; nothing of it changed here.
+        ProtectedTableError: The table is protected and `force` is not set. Nothing was changed.
+        ConcurrentModificationError: Another table took the name, the table changed, or another request is acting on it.
+            Nothing was changed.
+        LeftToTheCatalogError: The table is detached, but a later write that ends it was refused. The catalog ends it.
     """
     canonical = fga_ids.canonical_object_id(segments)
     resolved = await run_in_threadpool(table_claims.resolve, ns, database, segments)
     if not table_claims.still_listed(resolved, listed_uuid=table_uuid):
         return False
-    # The location the name resolved to and the mark holds, spelled as the store opens it: the records kept there are
-    # keyed by the path it decodes to.
     location = str(resolved.location)
-    # A clone's ending is filed in the mark's transaction (ADR 0198 §1), so a tag release failing below is finished by
-    # maintenance's audit, where a re-issued cascade would no longer list the clone it belongs to.
+    # A clone's ending is filed in the mark's transaction, so the catalog can finish a tag release that fails below. A
+    # repeated delete would no longer list the clone.
     intent = await run_in_threadpool(partial(clone_endings.intent_for, database, location, table=canonical, forget_record=purge, door="warehouse_cascade"))
     marked = await run_in_threadpool(
-        partial(table_claims.mark, database, resolved, step="deregister", verb="deregister", then=None if intent is None else clone_endings.files(intent))
+        partial(
+            table_claims.mark,
+            database,
+            resolved,
+            step="deregister",
+            verb="deregister",
+            force=force,
+            then=None if intent is None else clone_endings.files(intent),
+        )
     )
     ending = None if intent is None else FiledEnding(**intent.model_dump(), filing=marked.by)
     try:
@@ -121,24 +134,26 @@ async def detach_table(ns: LanceNamespace, settings: CatalogStore, database: Dat
             await _delete_table_directories(database, location, table_uuid=table_uuid, ending=ending, settings=settings)
         await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=segments))
     except TableNotFoundError:
-        # Only the deregister answers this: the ``__manifest`` row went by another hand, which the catalog settles from
-        # the step owed, and this ending's finish releases what the clone held.
+        # Another request removed the name. The catalog settles the step this one owes, and finishing the clone's ending
+        # releases the clone's tags.
         await run_in_threadpool(table_claims.leave_to_the_catalog, database, marked)
         return False
     except Exception:
-        # A failed native call leaves the ending: a describe cannot tell whether the row it followed is still the
-        # clone's, and the finish judges it on its own reads once a request's lease has passed. The mark is put back,
-        # for the re-issue that finishes the cascade.
+        # The mark is undone so that the delete can be repeated. The clone's ending stays: the call may have landed, and
+        # the catalog judges that once the request's lease has passed.
         await run_in_threadpool(table_claims.put_back, ns, database, marked)
         raise
-    # What the catalog promised a clone among the bytes ends before the table's row does, as at the deregister door: a
-    # tag that cannot be deleted leaves the location held, and no clone registered there can hold its name.
+    # The clone's tags go before its row. If one cannot be deleted, the row keeps the location taken, and no later clone
+    # there can end up owning that tag.
     so = settings.storage_options()
-    if purge:
-        await run_in_threadpool(partial(base_registry.forget_base_record, database, location, uuid=table_uuid, storage_options=so))
-    else:
-        await run_in_threadpool(partial(base_registry.release_clone_sources, database, location, uuid=table_uuid, storage_options=so))
-    await run_in_threadpool(table_claims.end, database, marked)
+    release = base_registry.forget_base_record if purge else base_registry.release_clone_sources
+    try:
+        await run_in_threadpool(partial(release, database, location, uuid=table_uuid, storage_options=so))
+        await run_in_threadpool(table_claims.end, database, marked)
+    except LanceNamespaceError as exc:
+        await run_in_threadpool(table_claims.leave_to_the_catalog, database, marked)
+        request_lease.raise_as_landed(f"the deregister of {canonical}", exc)
+        raise
     if ending is not None:
         await run_in_threadpool(clone_endings.clear_ending, database, ending)
     return True
@@ -152,25 +167,25 @@ async def _delete_table_directories(
     ending: FiledEnding | None,
     settings: CatalogStore,
 ) -> None:
-    """Delete the data directories of the table at ``location`` for a purge."""
+    """Delete the data directories of the table at `location`."""
     try:
         await run_in_threadpool(
             partial(data_directories.delete_table_directories, database, location, uuid=table_uuid, storage_options=settings.storage_options())
         )
     except Exception:
-        # A delete that fails releases the clone's ending before the failure is answered: this request has not touched
-        # the ``__manifest`` row, so the clone's holds are its own still.
+        # The table is still registered, so a clone keeps its tags and its ending is withdrawn.
         if ending is not None:
             await run_in_threadpool(clone_endings.clear_ending, database, ending)
         raise
 
 
 async def require_no_outside_clones(ns: LanceNamespace | None, settings: CatalogStore, *, subtrees: list[NamespaceSubtree], trashed: list[TrashRecord]) -> None:
-    """Refuse a ``?purge_bucket=true`` that would destroy a table a registered clone outside the warehouse reads, before
-    anything changes (ADR 0198 §1): the purge empties the bucket, so a source's bytes go whatever its clones' tags say.
+    """Refuse a purge that would destroy a table read by a registered clone outside the warehouse.
+
+    The purge empties the bucket, and a clone's tag on its source does not stop that.
 
     Raises:
-        InvalidTableStateError: A table in the warehouse, live or trashed, is read by a clone outside it (code 19, 409).
+        InvalidTableStateError: A table in the warehouse, live or trashed, is read by a clone outside it.
         ServiceUnavailableError: A table's tags could not be listed.
     """
     so = settings.storage_options()
@@ -190,26 +205,24 @@ async def require_no_outside_clones(ns: LanceNamespace | None, settings: Catalog
 
 
 async def _live_table_locations(ns: LanceNamespace | None, subtrees: list[NamespaceSubtree]) -> dict[str, str]:
-    """Where each table ``subtrees`` lists stands, by its canonical id."""
+    """The location of each table in `subtrees`, by its canonical id. A table gone since it was listed is left out."""
     located: dict[str, str] = {}
-    # None for a warehouse whose store is not opened, and a table gone since it was listed is left out.
-    if ns is None:
+    if ns is None:  # the warehouse's store was not opened
         return located
     for table in [table for subtree in subtrees for table in subtree.tables]:
         with suppress(TableNotFoundError):
-            described: DescribeTableResponse = await run_in_threadpool(native.call, ns, "describe_table", DescribeTableRequest(id=table))
+            answered = await run_in_threadpool(native.call, ns, "describe_table", DescribeTableRequest(id=table))
+            described = cast("DescribeTableResponse", answered)  # typed by the method's name
             if described.location:
                 located[fga_ids.canonical_object_id(table)] = described.location
     return located
 
 
 async def forget_trashed(settings: CatalogStore, database: Database, entry: TrashRecord, *, purge: bool) -> None:
-    """End what one trashed object kept for an undrop besides its grants, as the trash's own ending does
-    (:func:`catalog.services.object_endings.end_what_it_keeps`): a table's base record, then its row.
+    """End what a trashed object kept for an undrop, except its grants.
 
-    A purge deletes a trashed table's data directories before its base record ([[LH-286]]): they are on approved bases,
-    which the bucket purge does not reach, and nothing names them once the record is gone. Without one the bytes stay,
-    as the bucket does, where a later register can attach them again.
+    With `purge` a table's data directories are deleted first. They may be outside the bucket, and nothing names them once
+    the records are gone. Without it the bytes stay, and the table can be registered again.
     """
     uuid = entry.uuid
     so = settings.storage_options()
@@ -219,13 +232,13 @@ async def forget_trashed(settings: CatalogStore, database: Database, entry: Tras
 
 
 def require_bucket_purgeable(settings: Settings, record: WarehouseRecord) -> None:
-    """Refuse a ``?purge_bucket=true`` of reserved platform storage, which no warehouse owns.
+    """Refuse to purge a reserved platform bucket.
 
-    The create door refuses a warehouse over one of the reserved buckets (the catalog root and registry, the data bases),
-    and the purge asks again rather than trusting the create's history, since purging one would take the whole estate's
-    registry with it. ``InvalidInputError`` (400), matching create's own wording for the same bucket, BEFORE any
-    irreversible step, so a refusal costs nothing. A bucket backs one warehouse (ADR 0230 §1), so no other warehouse's
-    data is in it.
+    A warehouse's create refuses these buckets too. The purge checks again because emptying one would destroy the catalog's
+    own data.
+
+    Raises:
+        InvalidInputError: The bucket is reserved.
     """
     bucket = record.bucket
     if bucket in settings.reserved_bucket_set:

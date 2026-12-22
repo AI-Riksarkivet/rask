@@ -1,14 +1,9 @@
-"""The namespaces a root's ``__manifest`` records, each by the uuid it carries: where a namespace stands.
+"""The namespaces that exist, read from the `__manifest` index of each root.
 
-A namespace is a row of its root's index and nothing else (``lance_docs/ns_catalog/catalog/dir/index.md`` § Manifest Table
-Schema): the row's ``object_id`` is its name and its JSON ``metadata`` its properties, among them the ``rask.uuid`` its
-create minted (ADR 0173 §6), which its grants are held by (``namespace:<uuid>``, ADR 0173 §8). So the uuids the indexes
-of every root record are the namespaces that stand, and a grant on a uuid none of them records is held on a namespace
-that does not. The catalog judges a revoke by this reading and maintenance's drift report finds ghosts by it, so the two
-read one definition. Blocking IO.
-
-A revoke justified by a namespace's absence from an index rests on this read, so its callers open the index on an
-evidence session (``lance_session.fresh_session``), and a display of names on their process's shared one.
+A namespace is one row of its root's index (`lance_docs/ns_catalog/catalog/dir/index.md`, Manifest Table Schema). Grants
+are held on the `rask.uuid` in the row's properties, so a grant on a uuid that no index records is on a namespace that
+does not exist. A caller that revokes on that ground opens the index on a session of its own
+(`lance_session.fresh_session`), since a shared one can answer from an old copy. Every call here blocks.
 """
 
 import json
@@ -32,23 +27,22 @@ _COLUMNS = ["object_id", "object_type", "metadata"]
 
 
 class RecordedNamespaces(BaseModel):
-    """The namespaces some indexes record: each one's name by the uuid it carries, and the names of those carrying none."""
+    """The namespaces some indexes record."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: Each namespace's catalog id, by the uuid its properties carry.
+    #: Each namespace's catalog id, by its uuid.
     by_uuid: dict[str, str] = Field(default_factory=dict)
-    #: The catalog id of each namespace whose properties carry no uuid, which no door leaves: a reading holding one cannot
-    #: say which uuid that namespace's grants are held by.
+    #: The catalog ids of the namespaces that carry no uuid. While there is one, a uuid missing from `by_uuid` may be its.
     unidentified: list[str] = Field(default_factory=list)
 
 
 def recorded_namespaces(roots: Iterable[str], storage_options: StorageOptions, *, session: lance.Session) -> RecordedNamespaces:
-    """Every namespace the indexes at ``roots`` record; a root holding no index records none.
+    """Every namespace the indexes at `roots` record; a root without an index records none.
 
     Raises:
         OSError: The store did not answer, or refused a read.
-        ValueError: Lance refused the index's open or its read.
+        ValueError: Lance refused to open or read an index.
         RuntimeError: Lance failed otherwise.
     """
     by_uuid: dict[str, str] = {}
@@ -63,9 +57,7 @@ def recorded_namespaces(roots: Iterable[str], storage_options: StorageOptions, *
 
 
 def open_index(root: str, storage_options: StorageOptions, *, session: lance.Session) -> lance.LanceDataset | None:
-    """``root``'s index, opened on ``session``; ``None`` where no namespace was ever created at the root.
-
-    Probed first, so a root holding no index answers ``None`` rather than an absent dataset's error.
+    """The index of `root`, or `None` when no namespace was ever created there.
 
     Raises:
         OSError: The store did not answer, or refused a read.
@@ -79,7 +71,7 @@ def open_index(root: str, storage_options: StorageOptions, *, session: lance.Ses
 
 
 def _namespace_rows(root: str, storage_options: StorageOptions, *, session: lance.Session) -> list[tuple[str, str | None]]:
-    """Each namespace row of ``root``'s index, as its catalog id and its ``metadata``."""
+    """Each namespace row of the root's index, as its catalog id and its `metadata`."""
     if (index := open_index(root, storage_options, session=session)) is None:
         return []
     rows = index.to_table(columns=_COLUMNS, filter="object_type = 'namespace'").to_pylist()
@@ -87,7 +79,7 @@ def _namespace_rows(root: str, storage_options: StorageOptions, *, session: lanc
 
 
 def _uuid_in(metadata: str | None) -> str | None:
-    """The uuid a namespace row's ``metadata`` carries, or ``None`` where it carries none or is not a JSON object."""
+    """The uuid in a row's `metadata`, or `None` when it has none or is not a JSON object."""
     try:
         properties = json.loads(metadata or "{}")
     except ValueError:

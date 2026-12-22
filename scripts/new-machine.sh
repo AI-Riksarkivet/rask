@@ -184,18 +184,15 @@ finish() {
 # Replace the example below. Set TOTAL_STAGES to match the stages you write.
 # ──────────────────────────────────────────────────────────────────────────
 
-# rask on a new computer: the toolchain, the repo, the handover kit, and the estate rebuilt from empty.
-# Run on the NEW machine after copying the kit made on the old one (see HANDOVER.md in the kit):
-#   tar xzf rask-handover-*.tar.gz -C ~   &&   bash ~/rask-handover-*/new-machine.sh   (or scripts/new-machine.sh)
-# Every stage is safe to re-run: each skips what is already done.
+# Set rask up on a new computer: the toolchain, the repository, the handover kit and the estate. Run it on the new machine
+# with the kit made on the old one (see HANDOVER.md in the kit). Every stage skips what is already done.
+#   tar xzf rask-handover-*.tar.gz -C ~   &&   bash ~/rask-handover-*/new-machine.sh
 
 TOTAL_STAGES=8
 have() { command -v "$1" >/dev/null 2>&1; }
-# The toolchain's pins. This runs from the handover kit before the repository is cloned, so it carries its own copies:
-# bun's version is frontend/package.json's packageManager and its digests that release's SHASUMS256.txt, and uv's
-# installer digest is read off https://astral.sh/uv/<version>/install.sh (2026-11-25). prek's version is the one the hooks
-# were last measured with (prek 0.5.3, 2026-11-26). The Dagger CLI has no pin here: the repository's own scripts/dagger.sh
-# fetches the one dagger.json names, the first time a target needs it.
+# This runs before the repository is cloned, so it carries its own pins. bun's version is the packageManager of
+# frontend/package.json, and its digests come from that release's SHASUMS256.txt. uv's digest is that of
+# https://astral.sh/uv/<version>/install.sh.
 BUN_VERSION="1.4.4"
 UV_VERSION="0.13.10"
 PREK_VERSION="0.5.3"
@@ -204,7 +201,7 @@ UV_INSTALLER_SHA256="51781aafe6950cc659f79873e1bdca55fbb9da6e0ef650bf98093a0f0aa
 banner "rask on a new computer"
 
 stage "Prerequisites"
-say "The estate runs on k3s (sudo). Docker hosts the dev image registry and the Dagger engine; nothing else uses it."
+say "The estate runs on k3s (sudo). Docker runs the Dagger engine and nothing else."
 for tool in git curl unzip sudo make docker; do
   if have "$tool"; then step "$tool: found"; else warn "$tool: missing"; SKIPPED+=("install $tool"); fi
 done
@@ -217,8 +214,6 @@ pause
 stage "Command-line tools"
 say "uv (Python), bun (frontend), prek (git hooks), gh and Claude Code."
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
-# Every download below is pinned by version and held to its sha256 before it runs or is unpacked: a script piped from a
-# moved URL runs whatever that URL serves that day.
 # bun_archive: bun's archive name and digest for this machine, or nothing on an architecture no digest is pinned for.
 bun_archive() {
   case "$(uname -m)" in
@@ -226,19 +221,18 @@ bun_archive() {
     aarch64) echo "bun-linux-aarch64 baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e" ;;
   esac
 }
-# fetch_pinned URL SHA256 FILE: URL saved as FILE once its digest is SHA256; otherwise FILE is removed, the mismatch is
-# said, and it fails.
+# fetch_pinned URL SHA256 FILE: save URL as FILE if its digest is SHA256; otherwise remove FILE, warn and fail.
 fetch_pinned() {
   if curl -fsSL -o "$3" "$1" && echo "$2  $3" | sha256sum --check --strict --status -; then return 0; fi
   rm -f "$3"
   warn "$1 does not match its pinned digest"
   return 1
 }
-# skip_install TOOL: record that TOOL was not installed, and why, for the closing summary.
+# skip_install TOOL: list TOOL in the closing summary as not installed.
 skip_install() { SKIPPED+=("install $1 (its download did not match its pinned digest, or no digest is pinned for $(uname -m))"); }
 if ! have uv; then
   step "installing uv $UV_VERSION"
-  # uv's own installer, which holds the archive it fetches to that release's published checksum.
+  # The installer checks the archive it fetches against that release's published checksum.
   installer="$(mktemp)"
   if fetch_pinned "https://astral.sh/uv/$UV_VERSION/install.sh" "$UV_INSTALLER_SHA256" "$installer"; then sh "$installer"; rm -f "$installer"; else skip_install uv; fi
 fi
@@ -314,7 +308,7 @@ say "This installs k3s and helm (sudo), the pinned tools into .localbin, starts 
 say "and starts the Dagger engine that may push to that registry."
 if confirm "Install and configure them now?"; then
   make k3s-install
-  # k3s-install brings helm, which make bootstrap requires on PATH before it fetches the rest into .localbin.
+  # First, because it installs helm, which make bootstrap needs on PATH.
   make bootstrap
   make dev-registry
   make dagger-engine
@@ -330,8 +324,7 @@ if confirm "Build every pinned image and install? (a long run, once)"; then
   export KUBECONFIG="$HOME/.kube/k3s.yaml"
   push() { bash scripts/dagger-image.sh "$@" || { warn "build failed: $*"; SKIPPED+=("build $*"); }; }
   pins() { sed -n 's/^ *\([a-z0-9-]*\): *"\([^"]*\)".*/\1 \2/p' "$1"; }
-  # make k3s-up reads the release's image tags from the pins file alone, so a stem it does not name is pinned to this
-  # checkout's commit and built under that tag below.
+  # make k3s-up takes its image tags from the pins file alone, so a stem the file does not name is pinned to this commit.
   head=$(git rev-parse --short=9 HEAD)
   for stem in lance-rest-catalog web-console; do
     grep -q "^ *$stem:" deploy/values-live-pins.yaml 2>/dev/null || make k3s-pins TAGS="$stem=$head"

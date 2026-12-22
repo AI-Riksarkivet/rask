@@ -1,19 +1,7 @@
-"""A route suffix no rung map declares is REFUSED, and every route the catalog mounts declares one.
+"""A route whose suffix no rung map declares is refused, and every route the catalog mounts declares one.
 
-`catalog.api.authz.route_guard.authorize` gates a `{id}` route by the rung its suffix resolves to. A suffix the
-maps do not name has two possible answers, and only one of them is fail-closed. A DEFAULT rung is a
-permission nobody chose: at the writer rung it is one every plain data writer already holds, so a new
-destructive verb ships open to all of them with nothing red, and a new read door refuses its whole
-audience while the audit trail records a write. A REFUSAL is loud for every caller, owners included,
-so the omission cannot survive the first request.
-
-The refusal is the spec's `InternalError` (code 18, "Unexpected server/implementation error"), not
-`PermissionDenied`: authorization runs after routing matched, so only a route shipped without its rung
-reaches it. Code 15 would send the caller to ask for access no grant can give, and a 4xx stays off the
-5xx series alerting pages on.
-
-The walk at the bottom is what makes the refusal safe to ship: it drives the real guard over every
-mounted route, so a route added without a rung fails HERE rather than in front of its first caller.
+A default rung would open a new destructive door to everyone who holds that rung. The refusal is a 500: no grant could
+let the caller in, and an operator has to hear of it.
 """
 
 import asyncio
@@ -47,8 +35,7 @@ from tests.catalog_settings import governed_settings
 
 _ID = "acme$events"
 
-#: Nothing calls a method on it: `fga_reads.check` is replaced below before it is used, and a door that asked anything
-#: else of OpenFGA would fail on it.
+#: Never called: `fga_reads.check` is replaced below, and a door that asked anything else of OpenFGA would fail here.
 _CLIENT = cast("OpenFgaClient", object())
 
 
@@ -87,10 +74,7 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
 
 class _EveryNameHolds(Resolver):
-    """Every name holds an object, keyed by a uuid derived from the name, and the trash holds none; no store is read.
-
-    The claim here is which doors declare a rung, not how a name resolves, so every name resolves.
-    """
+    """Every name resolves, to a uuid derived from it, and the trash is empty."""
 
     def __init__(self) -> None:
         pass
@@ -115,6 +99,9 @@ class _EveryNameHolds(Resolver):
         del kind, segments
         return []
 
+    async def dropped_to_revoke_on(self, kind: str, segments: list[str]) -> list[TrashRecord]:
+        return await self.trashed(kind, segments)
+
     def admit_trashed(self, kind: str, segments: list[str], records: list[TrashRecord]) -> None:
         del kind, segments, records
 
@@ -127,13 +114,11 @@ def _authorize(template: str, body: dict[str, object] | None = None, query: str 
     )
 
 
-_UNDECLARED = "a_verb_nobody_declared"
-
-
 @pytest.mark.parametrize(
     ("template", "resource"),
     [
         ("/management/v1/table/{id}/a_verb_nobody_declared", "table:acme$events"),
+        ("/management/v1/table/{id}/", "table:acme$events"),
         ("/v1/namespace/{id}/a_verb_nobody_declared", "namespace:acme$events"),
         ("/v1/materialized_view/{id}/a_verb_nobody_declared", "materialized_view:acme$events"),
         ("/v1/transaction/{id}/a_verb_nobody_declared", "transaction:acme$events"),
@@ -143,32 +128,25 @@ _UNDECLARED = "a_verb_nobody_declared"
 def test_the_guard_refuses_an_undeclared_door_before_asking_openfga(
     asked: list[tuple[str, str]], caplog: pytest.LogCaptureFixture, template: str, resource: str
 ) -> None:
-    """Through `authorize`, not only the resolver: a guard that caught the refusal and fell back would
-    leave a resolver-level assertion green while the route stayed open. The transaction and classification
-    rows are here because those doors resolve in their own branches, which never consult
-    `action_relation`.
-
-    The refusal is a DECISION like every other the guard makes, so it writes the same `audit()` record,
-    and its ERROR line names the path and suffix because the 500 body an operator's caller sees is
-    redacted."""
+    """The transaction and classification doors have cases of their own, since they never consult `action_relation`. The
+    ERROR line has to name the path and suffix, because the 500 body the caller sees is redacted."""
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
 
     with pytest.raises(InternalError, match="declares no rung"):
         _authorize(template)
 
     assert asked == [], f"the guard asked OpenFGA {asked} for a door nobody declared"
+    suffix = template.split("/{id}/", 1)[1]
     audited = [r.__dict__ for r in caplog.records if r.name == AUDIT_LOGGER]
     assert [(r["audit.action"], r["audit.outcome"], r["audit.subject"], r["audit.resource"], r["audit.reason"], r["audit.suffix"]) for r in audited] == [
-        ("authz", AuditOutcome.FAILURE, "dex~alice", resource, "undeclared_door", _UNDECLARED)
+        ("authz", AuditOutcome.FAILURE, "dex~alice", resource, "undeclared_door", suffix)
     ], audited
     path = template.replace("{id}", _ID)
     errors = [r for r in caplog.records if r.name == decisions.log.name and r.levelno == logging.ERROR]
-    assert [(r.getMessage(), r.__dict__.get("path"), r.__dict__.get("suffix")) for r in errors] == [("undeclared_door", path, _UNDECLARED)]
+    assert [(r.getMessage(), r.__dict__.get("path"), r.__dict__.get("suffix")) for r in errors] == [("undeclared_door", path, suffix)]
 
 
 def test_an_undeclared_door_answers_the_specs_internal_error_on_the_wire(asked: list[tuple[str, str]]) -> None:
-    """The status and code a client reads, through the real problem handlers: 500 with code 18, the
-    detail redacted like every 5xx, and the endpoint never ran."""
     ran: list[str] = []
     router = APIRouter(dependencies=[Depends(route_guard.authorize)])
 
@@ -201,8 +179,8 @@ def _choices(annotation: object) -> list[str]:
 
 
 def _guarded_doors() -> list[tuple[str, str]]:
-    """Every mounted route the router guard authorizes by its `{id}`, once bare and once per value of each
-    closed-vocabulary query parameter: a value can turn a read into a write (`credentials?tier=write`)."""
+    """Every mounted route the guard authorizes by its `{id}`, bare and with each value of its closed-vocabulary query
+    parameters, since a value can turn a read into a write (`credentials?tier=write`)."""
     doors: set[tuple[str, str]] = set()
     for path, route in router_walk.mounted():
         if not router_walk.names_a_guarded_object(path):
@@ -241,9 +219,8 @@ def judged(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return recorded
 
 
-#: The table and view doors that only READ, each with the query that keeps it one. Written out here rather
-#: than derived from the router's maps, so a door those maps misclassify, or a door nobody has listed yet,
-#: must reach the write judge (ADR 0160): a door is a write until this list says otherwise.
+#: The table and view doors that only read, each with the query that keeps it one. Written out by hand: derived from the
+#: router's maps, it would agree with a door they misclassify. A door not listed here has to reach the write judge.
 _READ_DOORS: frozenset[tuple[str, str]] = frozenset(
     {
         *((suffix, "") for suffix in ("access/my-permissions", "analyze_plan", "blobs", "branches/deleted/list", "branches/list", "changes")),
@@ -263,12 +240,8 @@ _READ_DOORS: frozenset[tuple[str, str]] = frozenset(
 def test_every_guarded_route_resolves_to_a_declared_rung_and_every_write_reaches_the_write_judge(
     asked: list[tuple[str, str]], judged: list[str], template: str, query: str
 ) -> None:
-    """A mounted route whose suffix no map declares is refused for everyone, so it must fail here first.
-
-    And every table or view door that is not a listed read is decided by the write judge, with FGA on and
-    with it off, so a new write door cannot skip it. The grant doors are the exception: they write tuples,
-    not the table, and are authorized from the body by the rung being handed out.
-    """
+    """The write judge decides every table and view door that is no listed read, with authorization on and off. The grant
+    doors are the exception: they write tuples, and are authorized by the rung the body hands out."""
     _authorize(template, _grant_body(template), query)
     assert asked, f"{template}?{query} was waved through without a single check"
 
@@ -289,9 +262,8 @@ def test_every_guarded_route_resolves_to_a_declared_rung_and_every_write_reaches
     assert len(judged) == 1, f"{template}?{query} skips the write judge with FGA off"
 
 
-#: The namespace doors that only READ, each with the method that serves it. Written out, as the table doors above are:
-#: a namespace door's rung is read off the last word of its path, so one that changes something and ends in `list` or
-#: `describe` would be asked a reader's rung. A namespace door asks more than a read until this list says otherwise.
+#: The namespace doors that only read, each with its method. Written out by hand: a namespace door's rung is read off the
+#: last word of its path, so one that changes something and ends in `list` or `describe` would ask only a reader's rung.
 _NAMESPACE_READ_DOORS: frozenset[tuple[str, str]] = frozenset(
     {
         ("access/my-permissions", "POST"),
@@ -309,7 +281,6 @@ _NAMESPACE_READ_DOORS: frozenset[tuple[str, str]] = frozenset(
 
 
 def test_a_namespace_door_asks_a_read_rung_only_where_it_is_listed_as_a_read() -> None:
-    """[[LH-289]]: the namespace doors the router asks a reader's rung on are exactly the ones listed as reads."""
     asked_as_a_read: set[tuple[str, str]] = set()
     for path, route in router_walk.mounted():
         if not router_walk.names_a_guarded_object(path) or rungs.resource_for(router_walk.PARAM.sub("x", path)) != "namespace":

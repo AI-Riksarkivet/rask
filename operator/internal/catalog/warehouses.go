@@ -10,10 +10,9 @@ import (
 
 // Warehouse is a warehouse as git declares it.
 type Warehouse struct {
-	ID      string
-	Project string
-	Bucket  string
-	// Protected is the deletion protection, sent set or cleared so the create converges on it either way.
+	ID        string
+	Project   string
+	Bucket    string
 	Protected bool
 	// Profile is what a drop under the warehouse does; mode estate clears the warehouse's own.
 	Profile doors.DeleteProfile
@@ -21,11 +20,9 @@ type Warehouse struct {
 	Adopt bool
 }
 
-// ReadWarehouse is the read door's record of warehouse id, or ErrNotFound where the operator may read none. The door
-// answers the declaring identity 403, not 404, for a warehouse that does not stand as well as for one git does not
-// declare, since that identity holds no grant on any warehouse and is admitted only to those marked git's; so the 403 is
-// this identity's absence, and is read so only where the operator has proved it holds its role (Client.Authorized). A
-// role the operator lacks would refuse its create too, which reports it.
+// ReadWarehouse is the read door's record of warehouse id, or ErrNotFound where none stands that git declares. The door
+// answers the operator 403 in that case, and the same 403 where the operator lacks its role, which Client.Authorized
+// tells apart.
 func (c *Client) ReadWarehouse(ctx context.Context, id string) (*doors.WarehouseResponse, error) {
 	read, err := c.api.GetWarehouseManagementV1WarehousesWarehouseIdGetWithResponse(ctx, id,
 		&doors.GetWarehouseManagementV1WarehousesWarehouseIdGetParams{})
@@ -45,9 +42,9 @@ func (c *Client) ReadWarehouse(ctx context.Context, id string) (*doors.Warehouse
 		read.ApplicationproblemJSONDefault)
 }
 
-// CreateWarehouse makes the warehouse, marked as git's, or converges one git declares on its protection and delete
-// profile. The catalog refuses one whose id, project or bucket another warehouse holds, and, without Adopt, one that
-// stands and git does not declare, with the problem NotDeclaredByGit names.
+// CreateWarehouse makes the warehouse, marked as git's, or sets the protection and delete profile of one git already
+// declares. The catalog refuses one that stands in another project or on another bucket, a bucket another warehouse
+// holds, and, without Adopt, one git does not declare, with the problem NotDeclaredByGit names.
 func (c *Client) CreateWarehouse(ctx context.Context, wanted Warehouse) error {
 	managed := doors.CreateWarehouseRequestManagedByGit
 

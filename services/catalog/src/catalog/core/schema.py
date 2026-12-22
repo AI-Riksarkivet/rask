@@ -1,17 +1,7 @@
-"""The catalog's database schema: which revision this image was built for, which one the database holds, and the
-migration that brings it there (ADR 0230 §11).
+"""The catalog's database schema: the migration that applies it, and the check that an image can run on it (ADR 0230 §11).
 
-The release's migration Job runs :func:`migrate` (``python -m catalog.schema migrate``) as the migrator role: every
-pending revision in ONE transaction, behind a transaction-scoped advisory lock, so two runs at once apply each revision
-once and a failed run leaves the schema where it was. It connects on a credential the store's database engine issues it
-for that one migration, held in memory and ended with its store login when the migration ends ([[LH-614]]). A catalog pod waits for the image's revision (:func:`wait`, its
-init step) and checks again before it serves (:func:`require_schema`). A schema behind the image refuses it: the image's
-code needs what a pending revision makes. A schema ahead of it is judged by the schema's FLOOR, the oldest image head
-still right for it, which each revision may raise (``serves_from`` in the revision file, written by the migration in the
-transaction that applies the revision, ADR 0230 §11): every revision keeps the previous image correct until a contract
-step says otherwise, so an image starts against a newer schema whose floor it knows, and refuses one whose floor it does
-not. The image needs no knowledge of the revisions after its own for that: the floor is a revision of the schema's
-chain, and on that chain a revision the image knows is at or below the image's head, one it does not know above it.
+A schema behind the image refuses it. A newer schema is accepted while the image is at or above the schema's floor, the
+oldest image that still works on it. A revision that breaks older images raises the floor with `serves_from` in its file.
 There are no down migrations.
 """
 
@@ -29,7 +19,7 @@ from alembic.script import Script, ScriptDirectory
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import ServiceUnavailableError
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import Connection, column, func, select, table
+from sqlalchemy import Connection, column, func, select, table, true
 from sqlalchemy import exc as sa_exc
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
@@ -74,36 +64,35 @@ __all__ = [
     "wait",
 ]
 
-#: Where the revisions live, read from the installed package.
 _SCRIPT_LOCATION: Final = "catalog:migrations"
-#: The key of the transaction-scoped advisory lock every migration run takes first: any fixed bigint no other code of
-#: this database takes.
+#: The advisory lock every migration takes first, so that two at once run one after the other. No other code may use it.
 _MIGRATION_LOCK: Final = 0x7261736B5F6D6967
-#: How often a waiting pod and a migrator still waiting for its role ask again.
 _POLL_SECONDS: Final = 2.0
-#: The key of :class:`MigrationRoles` in Alembic's ``config.attributes``, which ``env.py`` hands to each revision.
+#: How long the migrator retries a refused connection. In development its role may not have been created yet.
+_CONNECT_WAIT_SECONDS: Final = 600
+#: How long a revision waits for a lock before the migration fails, for the Job to run again. While an `ALTER TABLE` waits,
+#: every reader of the table waits behind it.
+_LOCK_TIMEOUT_SECONDS: Final = 10
+#: The key of `MigrationRoles` in Alembic's `config.attributes`.
 MIGRATION_ROLES: Final = "roles"
-#: What the migration Job's connections report to the server, apart from the catalog pods' own.
 _MIGRATE_APPLICATION_NAME: Final = "rask-catalog-migrate"
-#: What a pod's wait for its schema reports to the server, whichever process's init step it is.
 _WAIT_APPLICATION_NAME: Final = "rask-schema-wait"
-#: The module constant a revision declares the schema's floor in once it is applied: the oldest image head still right
-#: for the schema. A revision without it leaves the floor where it was.
+#: The module constant in which a revision declares the schema's new floor. Without it the floor stays where it was.
 SERVES_FROM: Final = "serves_from"
-#: The one-row table the floor is recorded in, made by revision 0033, and its column.
+#: The one-row table the floor is recorded in, and its column.
 _FLOOR_TABLE: Final = "schema_floor"
 _FLOOR_COLUMN: Final = "serves_from"
 
 
 class SchemaSettings(DatabaseSettings):
-    """The pod's wait for its schema (``python -m catalog.schema wait``)."""
+    """The settings of `python -m catalog.schema wait`."""
 
-    #: How long a pod waits for a schema still behind before it refuses; inside the release's own timeout.
+    #: Seconds a pod waits for the migration before it fails. Keep it below the timeout of the Helm release.
     database_schema_wait_seconds: float = Field(default=600, gt=0, alias="RASK_DATABASE_SCHEMA_WAIT_SECONDS")
 
 
 class StoreIssue(BaseModel):
-    """The store's database engine a migration is issued its credential by: the engine's mount, and its role there."""
+    """Where the secret store issues the migration's database credential: the engine's mount, and the role in it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -112,28 +101,19 @@ class StoreIssue(BaseModel):
 
 
 class MigrateSettings(DatabaseAddress):
-    """The migration Job (``python -m catalog.schema migrate``), connecting as the migrator role on a credential from one
-    source (:meth:`credential_source`): the store's database engine issues one for this migration alone, as the chart's
-    Job is; or one is handed to it as files, as a lane or the suite does, which run no secret store."""
+    """The settings of `python -m catalog.schema migrate`.
 
-    #: How long the migrator retries a connection the server refuses: in development its role appears once the
-    #: database's provisioning step has run.
-    database_connect_wait_seconds: float = Field(default=600, gt=0, alias="RASK_DATABASE_CONNECT_WAIT_SECONDS")
+    The credential comes either from the secret store, or from files where no secret store runs.
+    """
+
     database_catalog_role: str = Field(alias="RASK_DATABASE_CATALOG_ROLE")
     database_maintenance_role: str = Field(alias="RASK_DATABASE_MAINTENANCE_ROLE")
-    #: How long each revision's change waits for a lock another session holds before the run fails on one line, for the
-    #: Job to run it again: a live table's first ALTER would otherwise queue behind a transaction held across an OpenFGA
-    #: call and hold that table's readers behind it. Set after the advisory lock, so a second migration waits for the
-    #: first as long as its Job's deadline lets it.
-    database_lock_timeout_seconds: float = Field(default=10, gt=0, alias="RASK_DATABASE_LOCK_TIMEOUT_SECONDS")
-    #: The directory holding a credential handed to the migration as the files ``username`` and ``password``.
+    #: The directory with the credential in the files `username` and `password`.
     database_credentials_dir: Path | None = Field(default=None, alias="RASK_DATABASE_CREDENTIALS_DIR")
-    #: The mount of the store's database engine and the engine role it issues the migration's credential as, each one
-    #: segment of the store's path, refused at the start rather than after a login.
+    #: The mount of the store's database engine, and the role there that issues the credential.
     database_credentials_mount: str | None = Field(default=None, alias="RASK_DATABASE_CREDENTIALS_MOUNT", pattern=rf"^{STORE_PATH_SEGMENT}$")
     database_engine_role: str | None = Field(default=None, alias="RASK_DATABASE_ENGINE_ROLE", pattern=rf"^{STORE_PATH_SEGMENT}$")
-    #: The store the migration logs in to when its engine issues the credential, from `RASK_SECRET_STORE_*` as every
-    #: login's is; unread when the credential is handed as files.
+    #: The secret store, from `RASK_SECRET_STORE_*`. Not used when the credential comes from files.
     secret_store: SecretStoreSettings = Field(default_factory=SecretStoreSettings, exclude=True)
 
     @model_validator(mode="after")
@@ -142,7 +122,7 @@ class MigrateSettings(DatabaseAddress):
         return self
 
     def credential_source(self) -> Path | StoreIssue:
-        """The one source of the migration's credential: the directory of files it is handed, or the store's engine.
+        """Where the credential comes from: a directory of files, or the secret store.
 
         Raises:
             ValueError: The settings name both sources, neither, or half of the store's.
@@ -159,7 +139,7 @@ class MigrateSettings(DatabaseAddress):
 
 
 class MigrationRoles(BaseModel):
-    """The roles a revision grants to, as the platform names them."""
+    """The database roles a revision grants to, by the names this deployment gives them."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -168,35 +148,49 @@ class MigrationRoles(BaseModel):
 
 
 def grant(privileges: str, table_name: str, *, to: Literal["catalog", "maintenance"]) -> None:
-    """Grant ``privileges`` on ``table_name`` in the catalog's schema to the base role ``to`` names, from the revision
-    running now, which :func:`migrate` hands the roles as the platform names them.
+    """Grant `privileges` on a table of the catalog's schema, from the revision being applied.
 
     Raises:
-        TypeError: Something other than :func:`migrate` runs the revision, and hands it no roles.
+        TypeError: The revision was not started by `migrate`.
+    """
+    op.execute(f"GRANT {privileges} ON {SCHEMA}.{table_name} TO {_quoted_role(to)}")
+
+
+def revoke(privileges: str, table_name: str, *, of: Literal["catalog", "maintenance"]) -> None:
+    """Revoke `privileges` on a table of the catalog's schema, from the revision being applied.
+
+    Raises:
+        TypeError: The revision was not started by `migrate`.
+    """
+    op.execute(f"REVOKE {privileges} ON {SCHEMA}.{table_name} FROM {_quoted_role(of)}")
+
+
+def _quoted_role(role: Literal["catalog", "maintenance"]) -> str:
+    """The database name of `role`, quoted for SQL.
+
+    Raises:
+        TypeError: The revision was not started by `migrate`, so it was given no roles.
     """
     roles = context.config.attributes.get(MIGRATION_ROLES)
     if not isinstance(roles, MigrationRoles):
         raise TypeError(f"the roles a revision grants to are a MigrationRoles, not {type(roles).__name__}")
-    grantee = op.get_bind().dialect.identifier_preparer.quote_identifier(roles.catalog if to == "catalog" else roles.maintenance)
-    op.execute(f"GRANT {privileges} ON {SCHEMA}.{table_name} TO {grantee}")
+    return op.get_bind().dialect.identifier_preparer.quote_identifier(roles.catalog if role == "catalog" else roles.maintenance)
 
 
 class SchemaMismatchError(RuntimeError):
-    """The database's schema is not one this image is right for."""
+    """This image cannot run on the database's schema."""
 
 
 class SchemaAheadError(SchemaMismatchError):
-    """The database's schema is at a revision this image does not know, and its floor is above this image's head: a
-    newer release migrated it past what this image is right for."""
+    """A newer release has migrated the schema past what this image can run on."""
 
 
 class SchemaFloorError(SchemaMismatchError):
-    """A revision declares a floor the schema cannot take: not a revision id, above the revision declaring it, or below
-    the floor the schema records. The migration that applied it is rolled back."""
+    """A revision declares a floor that is no revision, lies above itself, or lies below the recorded floor."""
 
 
 class SchemaState(BaseModel):
-    """What the database records of its schema: the revision it holds and its floor, each ``None`` where unrecorded."""
+    """The revision and the floor the database records, each `None` when it records none."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -211,7 +205,7 @@ def _config() -> Config:
 
 
 def head() -> str:
-    """The revision this image was built for: its newest."""
+    """The newest revision in this image."""
     revision = ScriptDirectory.from_config(_config()).get_current_head()
     if revision is None:
         raise SchemaMismatchError("this image carries no revision of the catalog's database schema")
@@ -219,23 +213,22 @@ def head() -> str:
 
 
 def _known() -> frozenset[str]:
-    """Every revision of this image's chain, from the first to its head."""
+    """Every revision in this image."""
     return frozenset(script.revision for script in ScriptDirectory.from_config(_config()).walk_revisions())
 
 
 async def state(database: Database) -> SchemaState:
-    """The revision the database holds and its floor, each ``None`` before the revision that records it.
+    """Read the revision and the floor from the database.
 
     Raises:
         ServiceUnavailableError: The database did not answer.
-        InternalError: The database refused the read (a privilege, a name it does not know).
+        InternalError: The database refused the read.
     """
     async with database.reading() as session:
         return await _held(await session.connection())
 
 
 async def _held(connection: AsyncConnection) -> SchemaState:
-    """What the database ``connection`` reaches records of its schema."""
     return SchemaState(
         revision=await _one_value(connection, "alembic_version", "version_num"),
         serves_from=await _one_value(connection, _FLOOR_TABLE, _FLOOR_COLUMN),
@@ -243,20 +236,18 @@ async def _held(connection: AsyncConnection) -> SchemaState:
 
 
 async def _one_value(connection: AsyncConnection, table_name: str, column_name: str) -> str | None:
-    """The one value of ``column_name`` in the one-row table ``table_name``, or ``None`` before a revision made it."""
+    """The value of `column_name` in a one-row table, or `None` when the table does not exist yet or is empty."""
     found = await connection.execute(select(func.to_regclass(f"{SCHEMA}.{table_name}").is_not(None)))
     if found.scalar_one() is not True:
         return None
-    return (await connection.execute(select(column(column_name)).select_from(table(table_name, schema=SCHEMA)))).scalar_one_or_none()
+    value = (await connection.execute(select(column(column_name)).select_from(table(table_name, schema=SCHEMA)))).scalar_one_or_none()
+    return value if isinstance(value, str) else None
 
 
 def _judge(held: SchemaState, newest: str) -> str | SchemaMismatchError:
-    """The revision a schema recorded as ``held`` is at, when an image whose newest revision is ``newest`` is right for
-    it (the image's own, or one ahead of it whose floor is in the image's chain), or what refuses it.
+    """The revision the schema is at when this image can run on it, else the error that says why not.
 
-    The chain is linear and every release extends the one before, so a revision on the schema's chain that this image
-    knows is at or below the image's head, and one it does not know is above it: the image judges the floor by its own
-    chain alone.
+    The revisions form one line and each release adds to its end, so a floor this image does not know is above it.
     """
     if held.revision == newest:
         return newest
@@ -275,8 +266,7 @@ def _judge(held: SchemaState, newest: str) -> str | SchemaMismatchError:
 
 
 async def _verdict(database: Database, newest: str) -> str | SchemaMismatchError | ServiceUnavailableError:
-    """The revision the database's schema is at, when this image is right for it, or what refuses it: a mismatch, or
-    the database not answering."""
+    """Like `_judge`, with an unanswered read as one more error to return."""
     try:
         return _judge(await state(database), newest)
     except ServiceUnavailableError as unanswered:
@@ -284,37 +274,35 @@ async def _verdict(database: Database, newest: str) -> str | SchemaMismatchError
 
 
 async def require_schema(database: Database) -> None:
-    """Return when this image is right for the database's schema: its own revision, or a newer one whose floor is at or
-    below this image's head.
+    """Refuse a schema this image cannot run on.
 
     Raises:
-        SchemaMismatchError: The schema is behind this image's revision, or ahead of it with a floor above it.
+        SchemaMismatchError: The schema is behind this image, or its floor is above it.
         ServiceUnavailableError: The database did not answer.
-        InternalError: The database refused the read (a privilege, a name it does not know).
+        InternalError: The database refused the read.
     """
     if isinstance(verdict := _judge(await state(database), head()), SchemaMismatchError):
         raise verdict
 
 
 async def wait(settings: SchemaSettings) -> str:
-    """Wait until this image is right for the database's schema (:func:`require_schema`), and return the revision the
-    database holds; a pod's init step. A database that does not answer yet is asked again, as a schema still behind is,
-    and so is a login it refuses, which reaches the catalog as a failed connection (:mod:`lakehouse.database`) and which
-    in development heals once the role is provisioned. A statement the database refuses (a privilege, a name) is not
-    asked again.
+    """Wait until this image can run on the schema, and return the revision the database is at.
+
+    Retries for `database_schema_wait_seconds` while the schema is behind, the database does not answer or it refuses the
+    login.
 
     Raises:
-        SchemaMismatchError: The schema is ahead of this image with a floor above it, at once, or still behind once
-            ``database_schema_wait_seconds`` have passed.
-        ServiceUnavailableError: The database still did not answer once ``database_schema_wait_seconds`` had passed.
-        InternalError: The database refused the read (a privilege, a name it does not know), at once.
+        SchemaMismatchError: The schema was still behind when the time ran out, or its floor is above this image, which is
+            raised at once.
+        ServiceUnavailableError: The database still did not answer when the time ran out.
+        InternalError: The database refused the read. Raised at once.
     """
     database = open_database(settings, application_name=_WAIT_APPLICATION_NAME)
     deadline = time.monotonic() + settings.database_schema_wait_seconds
     newest = head()
     try:
         while not isinstance(verdict := await _verdict(database, newest), str):
-            # Retrying never makes a newer schema older, nor lowers its floor.
+            # A floor is never lowered, so waiting would not help.
             if isinstance(verdict, SchemaAheadError) or time.monotonic() >= deadline:
                 raise verdict
             await asyncio.sleep(_POLL_SECONDS)
@@ -324,10 +312,8 @@ async def wait(settings: SchemaSettings) -> str:
 
 
 def upgrade(connection: Connection, roles: MigrationRoles, revision: str = "head") -> None:
-    """Apply the revisions from the one ``connection``'s database holds up to ``revision``, inside the transaction
-    ``connection`` holds, each granting to ``roles``. The release always applies its image's newest (:func:`migrate`); a
-    test of a revision that moves rows stops at the revision before it."""
-    # Alembic writes its version table into the schema before the first revision runs.
+    """Apply the pending revisions up to `revision`, inside the transaction `connection` is in."""
+    # Alembic writes its version table into the schema before the first revision, so the schema must exist.
     connection.execute(CreateSchema(SCHEMA, if_not_exists=True))
     config = _config()
     config.attributes["connection"] = connection
@@ -336,13 +322,11 @@ def upgrade(connection: Connection, roles: MigrationRoles, revision: str = "head
 
 
 def record_floor(*, ctx: MigrationContext, step: MigrationInfo) -> None:
-    """Record the floor the revision ``step`` applied declares (:data:`SERVES_FROM`), in the transaction that applied it,
-    from Alembic's ``on_version_apply`` hook, which the migration environment installs. A revision that declares none
-    leaves the floor where it was.
+    """Record the floor declared by the revision just applied, in its transaction. Alembic's `on_version_apply` hook.
 
     Raises:
-        TypeError: Alembic hands something other than a catalog revision, or no connection.
-        SchemaFloorError: The revision declares a floor the schema cannot take (:func:`declare_floor`).
+        TypeError: Alembic gave no connection, or something that is not a revision script.
+        SchemaFloorError: The declared floor is not a valid one.
     """
     if not step.is_upgrade:
         return
@@ -356,12 +340,11 @@ def record_floor(*, ctx: MigrationContext, step: MigrationInfo) -> None:
 
 
 def declare_floor(connection: Connection, revision: str, declared: object) -> None:
-    """Record ``declared``, the floor revision ``revision`` declares, on ``connection``'s database; ``None`` (no
-    declaration) leaves the floor where it was.
+    """Record `declared` as the schema's floor; `None` leaves the floor where it was.
 
     Raises:
-        SchemaFloorError: ``declared`` is not a revision id, is not a revision at or below ``revision``, or is below the
-            floor the schema records: a schema contracted for an image is never right for it again.
+        SchemaFloorError: `declared` is not a revision at or below `revision`, or is below the recorded floor, which can
+            only rise.
     """
     if declared is None:
         return
@@ -379,13 +362,13 @@ def declare_floor(connection: Connection, revision: str, declared: object) -> No
 
 
 def _chain(scripts: ScriptDirectory, revision: str) -> frozenset[str]:
-    """``revision`` and every revision below it."""
+    """`revision` and every revision before it."""
     return frozenset(script.revision for script in scripts.iterate_revisions(revision, "base"))
 
 
-async def _connect_patiently(engine: AsyncEngine, wait_seconds: float) -> AsyncConnection:
-    """A connection, retried while the server refuses it until ``wait_seconds`` pass."""
-    deadline = time.monotonic() + wait_seconds
+async def _connect_patiently(engine: AsyncEngine) -> AsyncConnection:
+    """Connect, retrying a refused connection for `_CONNECT_WAIT_SECONDS`."""
+    deadline = time.monotonic() + _CONNECT_WAIT_SECONDS
     while True:
         try:
             return await engine.connect()
@@ -395,18 +378,18 @@ async def _connect_patiently(engine: AsyncEngine, wait_seconds: float) -> AsyncC
             await asyncio.sleep(_POLL_SECONDS)
 
 
-async def _apply(connection: AsyncConnection, roles: MigrationRoles, *, lock_timeout_seconds: float) -> str:
-    """Every pending revision on ``connection``, in one transaction behind the advisory lock, each change waiting at most
-    ``lock_timeout_seconds`` for a lock another session holds, and the revision the database holds after. A schema ahead
-    of this image whose floor it knows is left as it is: a rollback's Job applies nothing.
+async def _apply(connection: AsyncConnection, roles: MigrationRoles) -> str:
+    """Apply the pending revisions in one transaction, and return the revision the database is at.
+
+    A newer schema this image can run on is left as it is, which is what a rollback meets.
 
     Raises:
-        SchemaAheadError: The database holds a revision this image does not know, with a floor above this image's head;
-            nothing was applied.
+        SchemaAheadError: The schema's floor is above this image. Nothing was applied.
     """
     async with connection.begin():
         await connection.execute(select(func.pg_advisory_xact_lock(_MIGRATION_LOCK)))
-        await connection.execute(select(func.set_config("lock_timeout", f"{round(lock_timeout_seconds * 1000)}ms", True)))
+        # Set after the advisory lock, so that a second migration waits for the first as long as it takes.
+        await connection.execute(select(func.set_config("lock_timeout", f"{_LOCK_TIMEOUT_SECONDS}s", true())))
         newest = head()
         verdict = _judge(await _held(connection), newest)
         if isinstance(verdict, SchemaAheadError):
@@ -418,23 +401,22 @@ async def _apply(connection: AsyncConnection, roles: MigrationRoles, *, lock_tim
 
 
 async def migrate(settings: MigrateSettings) -> str:
-    """Apply every pending revision as the migrator, in one transaction behind the advisory lock, and return the revision
-    the database holds after: a run that finds the schema at its head, or ahead of it with a floor at or below it,
-    applies nothing.
+    """Apply every pending revision in one transaction, and return the revision the database is at.
+
+    May be run again at any time: it applies nothing when none is pending, and a failed run leaves the schema as it was.
 
     Raises:
-        SchemaAheadError: The database holds a revision this image does not know, with a floor above this image's head;
-            nothing was applied.
-        ServiceUnavailableError: The store gave the migration no login, or issued it no database credential.
+        SchemaAheadError: The schema's floor is above this image. Nothing was applied.
+        ServiceUnavailableError: The secret store refused the login, or issued no database credential.
     """
     roles = MigrationRoles(catalog=settings.database_catalog_role, maintenance=settings.database_maintenance_role)
     async with _migrators_credential(settings) as credential:
         connect = connector(settings, credential=credential, application_name=_MIGRATE_APPLICATION_NAME)
         engine = create_async_engine("postgresql+psycopg://", async_creator=connect, poolclass=NullPool)
         try:
-            connection = await _connect_patiently(engine, settings.database_connect_wait_seconds)
+            connection = await _connect_patiently(engine)
             try:
-                return await _apply(connection, roles, lock_timeout_seconds=settings.database_lock_timeout_seconds)
+                return await _apply(connection, roles)
             finally:
                 await connection.close()
         finally:
@@ -443,13 +425,12 @@ async def migrate(settings: MigrateSettings) -> str:
 
 @asynccontextmanager
 async def _migrators_credential(settings: MigrateSettings) -> AsyncGenerator[CredentialSource]:
-    """The credential the migration connects with: its files', read at each connection, or one the store's database
-    engine issues it for this migration, held in memory and ended with the migration's login however the block ends,
-    which ends its lease: it outlives the migration only when the process is killed outright.
+    """The credential the migration connects with, from files or issued by the secret store for this migration only.
+
+    An issued credential is revoked when the block ends, unless the process is killed first.
 
     Raises:
-        ServiceUnavailableError: The store gave the migration no login, or issued it no credential, on one line the
-            release's operator reads.
+        ServiceUnavailableError: The secret store refused the login, or issued no credential.
     """
     source = settings.credential_source()
     if isinstance(source, Path):
@@ -468,7 +449,7 @@ async def _migrators_credential(settings: MigrateSettings) -> AsyncGenerator[Cre
             raise ServiceUnavailableError(f"the migration was issued no database credential: {unserved}") from unserved
         yield held_credential(DatabaseCredential(username=issued.username, password=issued.password))
     finally:
-        # Every exit after a login ends it, a failed issue's too: an issue whose answer was lost still issued a credential.
+        # Also after a failed issue: when only its answer was lost, a credential exists and ends with this login.
         try:
             await run_in_threadpool(store.revoke_own_login)
         finally:

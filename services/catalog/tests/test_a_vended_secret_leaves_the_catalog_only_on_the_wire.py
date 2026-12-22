@@ -1,12 +1,6 @@
-"""[[LH-072]] A vend's secret and session token leave the catalog only in the body that hands the vend to its caller.
+"""A vend's secret and session token leave the catalog only in the body that hands the vend to its caller.
 
-A vend is the catalog's own token exchanged for a session narrowed to one table ([[XC-083]], ADR 0170): short-lived, and
-still a credential. Inside the catalog its secret access key and session token are `SecretStr`, so a repr, a str, a model
-dump, a log line or an error that echoes the vend carries neither. A client is handed one flat `storage_options` map
-(`lance_docs/ns_catalog/spec.yaml:2883-2892`), the expiry beside it on the management door and inside it on a spec
-door, at the keys `lance_docs/lance/guide/object_store.md:343-363` names.
-
-Only the STS exchange is faked: the vendor, its storage options builder and both doors are the deployed ones.
+Only the STS exchange is faked.
 """
 
 import json
@@ -56,7 +50,7 @@ def _vendor(*, encryption: EncryptionAtRest | None = None) -> WebIdentityVendor:
 
 
 def test_a_vend_renders_neither_its_secret_nor_its_session_token(caplog: pytest.LogCaptureFixture) -> None:
-    """Every way the catalog turns an object into text, short of the call that hands the vend over."""
+    """Every way the catalog turns an object into text, except the call that hands the vend over."""
     vend = _vendor(encryption=EncryptionAtRest(algorithm="aws:kms", kms_key_id="arn:aws:kms:eu-north-1:123456789012:key/k")).vend(
         table_location=_LOCATION, tier="write", session_name="writer"
     )
@@ -86,18 +80,16 @@ class _Namespace:
         return DescribeTableResponse(location=_LOCATION)
 
     def describe_namespace(self, request: Any) -> DescribeNamespaceResponse:  # noqa: ANN401 — the backend's request model
-        """The namespace declares no tier; the write judge reads it before a write-tier vend."""
+        """A namespace with no run rule, which the write judge reads before a write-tier vend."""
         return DescribeNamespaceResponse(properties={})
 
 
 @pytest.fixture
 def doors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, catalog_database: PostgresDatabase) -> Iterator[TestClient]:
-    """Both doors that answer a vend, on the deployed vendor, over a catalog whose own connection is plaintext and root-keyed.
+    """Both doors that answer a vend, over a catalog whose own connection is plaintext and holds the root key.
 
-    A door that merged the catalog's own connection into the vend, either way round, would hand a reader the root secret
-    or hand the https store a plaintext permit, so the root pair and `allow_http=true` are what that connection carries.
-    The manifest read is the catalog's own open, not the vend, and needs a live store. The control root, where each door
-    is a local directory; each door reads the table's uuid from its row.
+    A door that merged that connection into the vend would hand a reader the root secret, or permit plaintext to an https
+    store.
     """
     application = FastAPI(lifespan=catalog_database_lifespan)
     install_problem_handlers(application, logging.getLogger(__name__))
@@ -118,10 +110,8 @@ def doors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, catalog_database: Pos
         yield client
 
 
-#: The vend each door answers this rig with: the https store's address with no plaintext permit, each in the spelling a
-#: conflicting environment cannot override and with the S3 service endpoint, S3 Express and signing pinned beside it
-#: ([[LH-238]]), the vended key pair and session pinned to the static provider ([[LH-219]]), and none of the catalog's
-#: own connection. Compared as JSON values, since an object's key order is nothing a client reads (RFC 8259 §4).
+#: The vend each door answers here. Its options are spelled out in full, in the spelling the client's own environment
+#: cannot override.
 _OPTIONS = {
     "aws_endpoint": "https://s3.example.com",
     "aws_endpoint_url_s3": "https://s3.example.com",

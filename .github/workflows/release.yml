@@ -1,32 +1,24 @@
 name: Lakehouse release
 
-# A lakehouse release ([[XC-187]], decided by the owner 2026-11-03): pushing the tag `lakehouse-vX.Y.Z` publishes the
-# catalog, console and operator images (amd64 + arm64, one index each), the product chart pinned to the catalog's and the
-# console's indexes' digests, and the operator's two charts (its resource definitions, and the operator pinned to its
-# index's digest), all at that one version, to public GHCR, each image held to the scan gate before it is pushed, every
-# index and every chart signed as this workflow,
-# and each platform's manifest attested its CycloneDX SBOM the same way ([[XC-202]]); the tag itself is the pin for the Dagger module another repository calls to stand the lakehouse
-# up (`dagger call lakehouse --version X.Y.Z --chart oci://<registry>/charts/rask --repository <owner>/<name>`), which verifies those signatures. Each index is built from the image
-# references by digest its image jobs returned ([[XC-215]]), never from a tag, so what is signed is what passed the scan
-# gate. Nothing else publishes.
+# Pushing the tag `lakehouse-vX.Y.Z` publishes the images and the charts at that version to GHCR (.dagger/release.go). The
+# image jobs hand the publish job references by digest, because a tag could be moved between the scan and the signature.
 on:
   push:
     tags:
       - 'lakehouse-v*'
 
-# One release per tag, never cancelled: a half-published release is a chart that names an image nobody pushed.
+# A cancelled release could leave some of its images and charts published without the others.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-# The job's own token pushes the packages; no long-lived registry secret exists.
 permissions:
   contents: read
   packages: write
 
 jobs:
-  # Each architecture is built natively on a runner of its own: an emulated build of this image dies in its import
-  # gate (SIGILL in a native wheel), so emulation cannot cut a release.
+  # Each architecture needs a runner of its own: under emulation the catalog image's import gate dies with SIGILL in a
+  # native wheel.
   image:
     strategy:
       matrix:
@@ -41,7 +33,7 @@ jobs:
           DAGGER_NO_NAG: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
-        # The references by digest it prints are this architecture's scanned images, which the publish job joins.
+        # It prints the images it scanned, by digest.
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/pushed"
@@ -57,7 +49,7 @@ jobs:
   publish:
     needs: image
     runs-on: ubuntu-latest
-    # The OIDC token cosign exchanges for this workflow's signing certificate; only this job signs.
+    # cosign exchanges the OIDC token (`id-token`) for the signing certificate.
     permissions:
       contents: read
       packages: write
@@ -75,9 +67,9 @@ jobs:
           DAGGER_NO_NAG: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
-        # The request token reaches curl on stdin and the Sigstore token Dagger as a file only this user reads: an argv is
-        # readable through /proc by anything on the runner, and the environment is inherited by every process the step
-        # starts. `shell: bash` runs the step with pipefail, so a failed publish fails the job rather than passing as tee.
+        # Any process on the runner can read an argument, and every process the step starts inherits its environment, so
+        # the request token goes to curl on stdin and the Sigstore token to Dagger in a file. `shell: bash` sets pipefail,
+        # without which `tee` would hide a failed publish.
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#lakehouse-v}"

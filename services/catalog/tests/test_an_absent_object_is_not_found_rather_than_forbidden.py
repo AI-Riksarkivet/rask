@@ -1,30 +1,7 @@
 """A caller who can see above a name is told it is not found, whether it is absent or only hidden from them.
 
-`authorize` is a router-wide dependency, so it answers before any endpoint runs: an object with no
-tuples fails the FGA check and the request is refused 403 `PermissionDenied`, whether the object is
-forbidden or simply does not exist. Measured on the deployed catalog 2026-09-11: an absent table under
-a namespace alice holds `can_get_metadata`, `can_create_table` AND `can_delete` on answered 403 code 15
-where the Lance Namespace spec prescribes 404 `TableNotFound` — a stock client cannot tell "ask someone
-for access" from "you typed the wrong name".
-
-THE OWNER'S RULE (2026-09-11): **404 on READ doors, 403 kept on destructive ones.** The estate's
-no-existence-oracle property is deliberate and documented for `delete_warehouse` / `delete_project` /
-`_set_warehouse_status`, which collapse PermissionDenied into NotFound precisely so a destructive door
-cannot enumerate ids. That stays: a destructive door is a write door, refused by the write judge, and the probe never
-sees it.
-
-THE SAFETY PROPERTY, which is the half worth more than the feature ([[LH-236]], the owner's word of 2026-10-31): a READ
-door answers a name the caller cannot see exactly as it answers an absent one, at every depth, so the answer depends
-only on what the caller already sees above the name. Seeing a namespace does not mean seeing its children: the model
-grants `can_get_metadata` on a namespace upward from any one child (`model.fga`, `can_get_metadata from child`), and the
-listing shows each child only to a caller who holds it. Converting an absence alone would answer 404 for a ghost and 403
-for a hidden sibling, and so name every table and namespace the listing hides. A caller who sees nothing above the
-name is answered 403 either way.
-
-Every decision is the real model's, on a store of this test's own ([[LH-235]]): alice creates `db1`, two tables and a
-namespace `private` in it through the doors, which seed the tuples, and grants bob `reader` on one of the tables, which
-lights `can_get_metadata` on `db1` through its `child` edge and nothing on the other table or on `private`. Carol holds
-nothing.
+A read door must answer the two alike: 404 for the absent name and 403 for the hidden one would tell the caller which names
+exist. A caller who sees nothing above the name gets 403 either way, and a write door keeps its 403.
 """
 
 from typing import Any
@@ -36,7 +13,7 @@ from fastapi.testclient import TestClient
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
 
-#: The Lance Namespace spec's error codes a stock client reads (`lance_docs/ns_catalog/spec.yaml`).
+#: The Lance Namespace spec's error codes a stock client reads.
 NAMESPACE_NOT_FOUND, TABLE_NOT_FOUND, PERMISSION_DENIED = 1, 4, 15
 
 
@@ -82,11 +59,10 @@ def test_a_refused_read_answers_not_found_alike_for_an_absent_and_a_hidden_name_
 
 @pytest.fixture
 def cascaded(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """alice's ``tree$kids`` with the subtree dropped by a CASCADE on ``tree``, as ``request.param`` names.
+    """alice's `tree$kids`, dropped by a cascade on `tree` in the way `request.param` names.
 
-    ``recoverable`` and ``destroyed`` drop it with and without a grace period beside :func:`estate`'s ``db1``, where
-    alice owns ``db1$sub$leaf`` too and drops ``db1$sub`` the same way; ``recreated`` drops it recoverably and bob
-    creates a ``tree`` of his own.
+    `recoverable` and `destroyed` drop it with and without a grace period, and `db1$sub` the same way. `recreated` drops it
+    recoverably, and bob then creates a `tree` of his own.
     """
     layout = request.param
     monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "0" if layout == "destroyed" else "7")
@@ -141,12 +117,12 @@ def test_a_namespace_a_cascade_dropped_is_not_found_to_a_caller_who_held_a_right
     ],
 )
 def test_a_caller_holding_nothing_on_a_warehouse_learns_neither_its_names_nor_whether_it_exists(estate: Any, name: str) -> None:
-    """Carol holds nothing on the estate's warehouse, and there is no warehouse ``nowarehouse`` ([[LH-593]])."""
+    """Carol holds nothing on the estate's warehouse, and there is no warehouse `nowarehouse`."""
     answered = estate.client.post(f"/v1/namespace/{name}/describe", json={}, headers=estate.bearer("carol"))
 
     assert answered.status_code == 403
     assert answered.headers["content-type"] == "application/problem+json"
-    # `instance` is the request's own trace id (ADR 0209), which names the occurrence and nothing about the object.
+    # `instance` is the request's own trace id, which says nothing about the object.
     assert {key: value for key, value in answered.json().items() if key != "instance"} == {
         "type": "https://lance.org/problems/permissiondeniederror",
         "title": "PermissionDeniedError",
@@ -158,9 +134,8 @@ def test_a_caller_holding_nothing_on_a_warehouse_learns_neither_its_names_nor_wh
 
 
 def test_a_door_served_under_a_root_path_is_decided_like_any_other(estate: Any) -> None:  # noqa: ANN401 — the catalog conftest's GovernedCatalog
-    """A server that mounts the catalog under a prefix (uvicorn's ``--root-path``) hands every request a path that begins
-    with it. The route is matched with the prefix taken off, so the guard reads the path the same way: carol, who holds
-    nothing, is refused the count of a table she cannot see, as she is with no prefix."""
+    """Under uvicorn's `--root-path` every request path begins with the prefix, while the route is matched without it, so
+    the guard has to read the path without it too. Carol holds nothing."""
     prefixed = TestClient(estate.client.app, root_path="/api/catalog")
     # On the loop the app's lifespan built its OpenFGA client on.
     prefixed.portal = estate.client.portal

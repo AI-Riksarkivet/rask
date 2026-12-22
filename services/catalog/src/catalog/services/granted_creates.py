@@ -1,15 +1,12 @@
-"""A create's row and the grants that come with it, as one outcome (ADR 0230 §6, [[LH-617]]).
+"""Creates a row together with its grants: the grants are written before the commit, so no row stands without them.
 
-The grants are written before the commit, so no project or warehouse stands without them, and a new row's grants are
-taken back when its create fails, without taking back the grants of another create of the same id. Every create of an
-id takes the id's lock first, so creates of one id are ordered. A grant that fails is taken back while its transaction
-still holds the id, before a create waiting on it has written anything; a commit the database refuses is taken back
-under the id's lock, and only while no row of the id stands, so a create of the id that committed since keeps what it
-wrote. After a commit whose outcome is unknown nothing is taken back, since the row may stand.
+A failed create takes its grants back, but never those of another create of the same id. Every create holds the id's lock
+while it works, and grants are taken back only under that lock and while no row of the id stands.
 """
 
 import logging
 from collections.abc import Awaitable, Callable
+from typing import Protocol
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -22,7 +19,13 @@ from lakehouse.problems.ns_errors import CommitOutcomeUnknownError
 log = logging.getLogger(__name__)
 
 
-async def create_with_grants[T, G](  # noqa: PLR0913 — a create's four steps, each its caller's own
+class _OwesTheEvents[T, G](Protocol):
+    """Writes the events of a created row, given the row and what its grants answered."""
+
+    def __call__(self, session: AsyncSession, written: T, /, *, granted: G) -> Awaitable[list[OwedEvent | None]]: ...
+
+
+async def create_with_grants[T, G](
     database: Database,
     *,
     key: str,
@@ -30,17 +33,24 @@ async def create_with_grants[T, G](  # noqa: PLR0913 — a create's four steps, 
     grant: Callable[[T], Awaitable[G]],
     stands: Callable[[AsyncSession], Awaitable[bool]],
     take_back: Callable[[], Awaitable[None]],
-    owe: Callable[[AsyncSession, T, G], Awaitable[list[OwedEvent | None]]],
+    owe: _OwesTheEvents[T, G],
 ) -> tuple[T, bool, G, list[OwedEvent | None]]:
-    """Write a create's row with ``write``, then its grants with ``grant``, then what announces them with ``owe``, in one
-    transaction under the id's lock ``key``; what ``write`` answered, whether its row is new, what ``grant`` answered,
-    and the events owed, which commit with the row or not at all.
+    """Write a row, its grants and the events that announce them, in one transaction under the id's lock.
 
-    ``write`` answers what it wrote and whether the row is new; ``stands`` says whether a row of the id stands;
-    ``take_back`` revokes every grant on the object, as best effort.
+    Args:
+        database: The catalog's database.
+        key: The lock of the id being created.
+        write: Writes the row, and answers it and whether it is new.
+        grant: Writes the grants of the row.
+        stands: Whether a row of the id stands.
+        take_back: Revokes every grant on the object, or raises.
+        owe: Writes the events, which commit with the row or not at all.
+
+    Returns:
+        The row, whether it is new, what `grant` answered, and the events owed.
 
     Raises:
-        CommitOutcomeUnknownError: The commit's outcome is unknown; nothing was taken back.
+        CommitOutcomeUnknownError: The commit's outcome is unknown. Nothing was taken back, since the row may stand.
         ConcurrentModificationError: Another write of the id held it past the wait; retry.
     """
     new, granted = False, False
@@ -48,9 +58,12 @@ async def create_with_grants[T, G](  # noqa: PLR0913 — a create's four steps, 
         async with database.writing() as session, waiting_at_most(session, what=key):
             await hold_key(session, key)
             written, new = await write(session)
-            answered = await _granted(written, new=new, grant=grant, take_back=take_back)
+            if new:
+                # Security: a create that stopped before its commit left its grants on the id, maybe for another project.
+                await take_back()
+            answered = await _granted(written, key=key, new=new, grant=grant, take_back=take_back)
             granted = True
-            owed = await owe(session, written, answered)
+            owed = await owe(session, written, granted=answered)
     except CommitOutcomeUnknownError:
         raise
     except Exception:
@@ -60,27 +73,38 @@ async def create_with_grants[T, G](  # noqa: PLR0913 — a create's four steps, 
     return written, new, answered, owed
 
 
-async def _granted[T, G](written: T, *, new: bool, grant: Callable[[T], Awaitable[G]], take_back: Callable[[], Awaitable[None]]) -> G:
-    """What ``grant`` answers for ``written``; a failing grant of a new row takes back what it wrote first, while the
-    caller's transaction still holds the id, so no create waiting on the id has written anything to lose."""
+async def _granted[T, G](written: T, *, key: str, new: bool, grant: Callable[[T], Awaitable[G]], take_back: Callable[[], Awaitable[None]]) -> G:
+    """What `grant` answers for `written`. If it fails for a new row, its grants are taken back, and a failure of that is logged.
+
+    The caller's transaction still holds the id, so a create waiting for it has no grants yet to lose.
+    """
     try:
         return await grant(written)
     except Exception:
         if new:
-            await take_back()
+            try:
+                await take_back()
+            except Exception as exc:  # noqa: BLE001 — the create's own failure is what the caller is told
+                _log_not_taken_back(key, exc)
         raise
 
 
 async def _take_back_unless_made(
     database: Database, *, key: str, stands: Callable[[AsyncSession], Awaitable[bool]], take_back: Callable[[], Awaitable[None]]
 ) -> None:
-    """Take back a refused create's grants under the id's lock ``key``, unless a row of the id stands: another create of
-    the id committed since, and the grants are its own. Best effort, and never raised: the caller is answering the
-    failure that brought it here, and a grant left behind names an object no row holds, which the drift repair revokes."""
+    """Take back a refused create's grants, unless a row of the id stands: then another create owns them.
+
+    A failure is logged and not raised. The next create of the id revokes a grant left behind, or the drift repair does where
+    it is switched on.
+    """
     try:
         async with database.writing() as session, waiting_at_most(session, what=key):
             await hold_key(session, key)
             if not await stands(session):
                 await take_back()
     except Exception as exc:  # noqa: BLE001 — the create's own failure is what the caller is told
-        log.warning("seed_not_taken_back", extra={"object": key, "error": str(exc)[:300]})
+        _log_not_taken_back(key, exc)
+
+
+def _log_not_taken_back(key: str, exc: Exception) -> None:
+    log.warning("seed_not_taken_back", extra={"object": key, "error": str(exc)[:300]})

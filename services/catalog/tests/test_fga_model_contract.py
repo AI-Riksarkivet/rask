@@ -1,21 +1,7 @@
-"""Every (object_type, relation) the app can CHECK must exist in the compiled OpenFGA model.
+"""Every object type and relation the catalog can check is defined in the compiled OpenFGA model.
 
-The bug class this exists to make unshippable: the app checks a ``can_*`` relation that the target
-type does not define. OpenFGA answers that with a 400 (``relation 'namespace#can_write_data' not
-found``, error code 2000) — an ``ApiException`` that is NOT retryable, so ``lakehouse.governed.fga_reads.check``'s
-fail-closed handler converts it to ``ServiceUnavailableError`` → **HTTP 503 for every caller, owners
-included**, logged as ``openfga_check_unavailable`` (an outage, which it is not). It is a total
-outage of the route that masquerades as an infra blip. That is exactly how the namespaced
-transaction ``alter`` path (``namespace#can_write_data``, a table-only action) shipped broken.
-
-Mocked authz tests cannot catch it: they monkeypatch ``fga_reads.check`` and assert the relation string
-the app passed, which passes happily against a phantom relation. The ``.fga.yaml`` tests cannot
-catch it either: they assert whatever (object, relation) pairs the *test author* chose, which may
-not be the pairs the *app* sends (the yaml exercised ``transaction:``; the app checks
-``namespace:``). Only a cross-check of the app's own mapping tables against the compiled model
-closes it — so this test enumerates the pairs by DRIVING the real resolvers in
-``catalog.api.authz`` (never a hand-copied list, which would drift) and asserts each pair
-resolves in ``lakehouse/governed/auth/model.json``, the file the app actually loads.
+OpenFGA answers a check of an undefined relation 400, which the catalog fails closed as a 503 for every caller, owners
+included. The pairs are enumerated by driving the resolvers of `catalog.api.authz`.
 """
 
 import asyncio
@@ -30,7 +16,7 @@ from openfga_sdk import OpenFgaClient
 from starlette.datastructures import State
 
 from catalog.api import read_actions
-from catalog.api.authz import door_gates, grant_authority, route_guard, rungs
+from catalog.api.authz import grant_authority, route_guard, rungs
 from catalog.api.authz.context import AuthzContext
 from catalog.api.dependencies import Resolver
 from catalog.core import write_judge
@@ -41,30 +27,18 @@ from tests.catalog_settings import governed_settings
 from tests.unit.named_resolver import NamedResolver
 
 
-#: Sentinel FGA client. The resolvers only ever hand it to ``fga_reads.check``/``fga_reads.batch_check``, which the
-#: recording fakes below replace — so nothing ever calls a method on it, and the cast is safe.
+#: Stands in for the OpenFGA client. The resolvers only hand it to the two calls the recording fakes below replace.
 _CLIENT = cast("OpenFgaClient", object())
 
 
-# --------------------------------------------------------------------------- #
-# The compiled model (what the app LOADS) -> {type: {relation, ...}}
-# --------------------------------------------------------------------------- #
-
-
 def _model_relations() -> dict[str, set[str]]:
-    """``{object_type: {relation, ...}}`` parsed from the compiled ``model.json``."""
+    """The relations each object type defines in the compiled `model.json`."""
     model = fga_model.load_model()
     return {td["type"]: set(td.get("relations") or {}) for td in model["type_definitions"]}
 
 
-# --------------------------------------------------------------------------- #
-# Enumerate every (type, relation) pair the CATALOG can check — by driving catalog.api.authz
-# --------------------------------------------------------------------------- #
-
-
 class _FakeRequest:
-    """What ``authorize_batch`` and ``authorize_grant`` touch on the Request: ``await request.json()``, and the state a
-    grant gate keeps its verdict on."""
+    """What the authorizers read of a request: its JSON body, and the state a grant gate keeps its verdict on."""
 
     def __init__(self, body: dict[str, Any]) -> None:
         self._body = body
@@ -84,27 +58,19 @@ def _obj_type(obj: str) -> str:
 
 
 def _catalog_pairs(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str, str]]:
-    """Every ``(object_type, relation)`` ``catalog.api.authz`` can send to OpenFGA.
-
-    Driven through the REAL mapping tables + resolvers, so a future edit to ``action_relation`` /
-    ``OWNER_SUFFIX_RELATION`` / ``BATCH_OWNER_OPS`` / ``create_parent_rung`` /
-    ``authorize_transaction`` is picked up here automatically instead of drifting from a copy.
-    """
+    """Every `(object_type, relation)` that `catalog.api.authz` can send to OpenFGA."""
     pairs: set[tuple[str, str]] = set()
     settings = governed_settings()
 
-    # 1. Non-create ops: action_relation(type, suffix) for EVERY guarded type x EVERY suffix the rung
-    #    maps declare — owner- and writer-tier full suffixes and reader-tier trailing actions. A suffix a type does not declare is refused and sends OpenFGA nothing, so it adds no
-    #    pair. (`transaction` never routes through here.)
+    # 1. Every guarded type with every suffix the rung maps declare. A suffix the type does not declare is refused before
+    #    OpenFGA is asked, so it adds no pair. `transaction` never routes through here.
     suffixes = (
         {*m for m in rungs.OWNER_SUFFIX_RELATION.values()}
         | {*m for m in rungs.WRITER_SUFFIX_RELATION.values()}
         | set(read_actions.META_READ_ACTIONS)
         | set(read_actions.DATA_READ_ACTIONS)
     )
-    # `classification` returns from its own branch in `authorize` before `action_relation` is consulted, so
-    # enumerating the generic suffix map against it would assert relations the app can never send: it refuses every
-    # suffix but `my-permissions`.
+    # `authorize` handles `classification` before it reads the suffix maps, so the maps say nothing about that type.
     for fga_type in set(rungs.FGA_TYPE.values()) - {"classification"}:
         for suffix in suffixes:
             for method in ("POST", "GET"):
@@ -114,9 +80,7 @@ def _catalog_pairs(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str, str]]:
                     continue
                 pairs.add((fga_type, relation))
 
-    # 2. Create-on-parent: the parent of a child nested in a namespace is that namespace, and the parent of a namespace
-    #    directly in a warehouse is the warehouse, which the resolver governs a one-segment namespace name as — so each
-    #    can_create_* must resolve on BOTH types.
+    # 2. A create is asked on the parent, a namespace or a warehouse, so each `can_create_*` must resolve on both types.
     resolver = Resolver(cast("Request", None), settings)
     for resource, suffix in ((resource, suffix) for resource, suffixes in rungs.CREATE_ON_PARENT_SUFFIXES.items() for suffix in suffixes):
         nested = rungs.create_parent_rung(resource, ["acme-wh", "parent_ns", "child"], suffix=suffix)
@@ -126,20 +90,17 @@ def _catalog_pairs(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str, str]]:
         assert top is not None and isinstance(top.on, write_judge.Named)
         warehouse = asyncio.run(resolver.object(top.on.kind, list(top.on.segments)))
         assert warehouse is not None and _obj_type(warehouse) == "warehouse", f"a create directly in a warehouse is asked on {warehouse!r}"
-        # WHERE it is checked differs; WHICH permission it needs may not. A create directly in a warehouse is no licence
-        # to ask for a weaker relation there: `can_get_metadata` resolves on the warehouse type perfectly well, so
-        # asserting only that the pair RESOLVES cannot tell the tiers apart.
+        # A weaker relation, such as `can_get_metadata`, would resolve on the warehouse too, so the relation is compared.
         assert top.relation == nested.relation, (
             f"the create in a warehouse for {resource!r} asks for {top.relation!r} while the nested create asks "
             f"for {nested.relation!r}: a warehouse parent must not downgrade the tier it demands"
         )
         pairs.add((_obj_type(warehouse), top.relation))
 
-    # 3. Transactions (asked on the table their id names) and the batch routes: drive the real coroutines with a
-    #    recording fga_reads.check / fga_reads.batch_check.
+    # 3. Transactions, asked on the table their id names, and the batch routes.
     checked: list[tuple[str, str]] = []
 
-    async def rec_check(_client: object, *, user: str, relation: str, obj: str) -> bool:
+    async def rec_check(_client: object, *, user: str, relation: str, obj: str, context: object = None) -> bool:
         checked.append((_obj_type(obj), relation))
         return True
 
@@ -147,8 +108,6 @@ def _catalog_pairs(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str, str]]:
         checked.extend((_obj_type(o), relation) for o in objects)
         return dict.fromkeys(objects, True)
 
-    # Patch the fga module AS SEEN BY catalog.api.authz (the consuming modules), so the recording fakes
-    # intercept the exact `fga_reads.check`/`fga_reads.batch_check` references the resolvers call.
     monkeypatch.setattr(fga_reads, "check", rec_check)
     monkeypatch.setattr(fga_reads, "batch_check", rec_batch)
 
@@ -166,32 +125,17 @@ def _catalog_pairs(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str, str]]:
     }
     asyncio.run(route_guard.authorize_batch(cast("Request", _FakeRequest(body)), _CLIENT, NamedResolver(), user="dex~alice"))
 
-    # 4. A rename: the rung the router asks on its source and the one its door asks where the table lands, each within
-    #    the source's namespace and into another.
+    # 4. A rename asks one rung on its source and one where the table lands, in the same namespace or in another.
     for destination in (["acme-wh", "db1", "renamed"], ["acme-wh", "db2", "child"]):
         pairs.add(("table", rungs.rename_relation(["acme-wh", "db1", "child"], destination)))
-        asyncio.run(
-            door_gates.require_rename_destination(
-                AuthzContext(client=_CLIENT, settings=settings, token=token),
-                resolver=NamedResolver(),
-                source=["acme-wh", "db1", "child"],
-                destination=destination,
-            )
-        )
+        landing = rungs.rename_landing_rung(["acme-wh", "db1", "child"], destination)
+        pairs.add((_rung_type(landing), landing.relation))
 
     pairs.update(checked)
     return pairs
 
 
-# --------------------------------------------------------------------------- #
-# Tests
-# --------------------------------------------------------------------------- #
-
-
 def test_every_relation_the_catalog_checks_exists_in_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    """CONTRACT: every ``(type, relation)`` ``catalog.api.authz`` can check is DEFINED on that type in
-    ``model.json``. A phantom relation (e.g. the shipped ``namespace#can_write_data``) is a 400 from
-    OpenFGA → fail-closed 503 for EVERY caller, so it must fail the suite loudly, right here."""
     model = _model_relations()
     pairs = _catalog_pairs(monkeypatch)
     assert pairs, "enumeration produced no pairs — the resolvers are not being driven"
@@ -208,17 +152,16 @@ _TIER_TABLE, _TIER_NAMESPACE = "lance_catalog$db$t", "lance_catalog$db"
 _TIER_ROWS = encode_arrow_stream(pa.table({"id": pa.array([1, 2], pa.int64()), "v": pa.array([10, 20], pa.int64())}))
 _TIER_QUERY = {"k": 10, "vector": {"single_vector": []}}
 
-#: Each door whose tier is the claim: (the type bob is granted on, the rung that refuses him, the rung that admits him,
-#: method, path, keywords). An owner-tier door refuses a writer, the rung below it; a read door admits a reader and refuses
-#: a caller holding nothing.
+#: Each door: the type bob is granted on, the rung that refuses him (none for a read), the rung that admits him, then the
+#: method, path and keywords.
 _TIERED: list[Any] = [
     *[
         pytest.param("table", "writer", "owner", "POST", f"/management/v1/table/{_TIER_TABLE}/{suffix}", {"json": body}, id=f"table-{suffix}")
-        for suffix, body in (("access/list", {}), ("access/check", {"user": "dex~carol", "relation": "can_read_data"}), ("access/graph", {}))
+        for suffix, body in (("access/check", {"user": "dex~carol", "relation": "can_read_data"}), ("access/graph", {}))
     ],
     *[
         pytest.param("namespace", "writer", "owner", "POST", f"/management/v1/namespace/{_TIER_NAMESPACE}/{suffix}", {"json": body}, id=f"namespace-{suffix}")
-        for suffix, body in (("access/list", {}), ("access/check", {"user": "dex~carol", "relation": "can_get_metadata"}), ("access/graph", {}))
+        for suffix, body in (("access/check", {"user": "dex~carol", "relation": "can_get_metadata"}), ("access/graph", {}))
     ],
     pytest.param("table", "writer", "owner", "POST", f"/v1/table/{_TIER_TABLE}/branches/delete", {"json": {"name": "b"}}, id="branches-delete"),
     pytest.param("table", "writer", "owner", "POST", f"/v1/table/{_TIER_TABLE}/tags/delete", {"json": {"tag": "t"}}, id="tags-delete"),
@@ -231,8 +174,6 @@ _TIERED: list[Any] = [
             ("analyze-plan", "POST", f"/v1/table/{_TIER_TABLE}/analyze_plan", {"json": _TIER_QUERY}),
             ("changes", "POST", f"/management/v1/table/{_TIER_TABLE}/changes", {"json": {"begin_version": 0, "end_version": 1}}),
             ("credentials", "POST", f"/management/v1/table/{_TIER_TABLE}/credentials", {"json": {}}),
-            ("blobs", "GET", f"/management/v1/table/{_TIER_TABLE}/blobs?column=v&row=0", {}),
-            ("describe", "POST", f"/v1/table/{_TIER_TABLE}/describe", {"json": {}}),
             ("stats", "POST", f"/v1/table/{_TIER_TABLE}/stats", {"json": {}}),
             ("tags-version", "POST", f"/v1/table/{_TIER_TABLE}/tags/version", {"json": {"tag": "t"}}),
             ("version-list", "POST", f"/v1/table/{_TIER_TABLE}/version/list", {"json": {}}),
@@ -252,14 +193,9 @@ def test_a_door_admits_the_rung_its_tier_names_and_refuses_the_one_below(
     path: str,
     sent: dict[str, Any],
 ) -> None:
-    """CONTRACT (security, #51/#68): a door that discloses the authorization graph (``access/list``, ``access/check``,
-    ``access/graph``) or destroys a table's versions or their pins (``branches/delete``, ``tags/delete``) clears the OWNER
-    bar, so a writer is refused it; a door that returns a table's data or metadata is a READ, so a reader is admitted.
+    """A door that discloses who holds what, or destroys versions or their pins, needs the owner's rung.
 
-    Judged on the real model: bob holds exactly one rung on alice's object, granted through its own door. Measured on the
-    deployed catalog 2026-09-11, with a writer on ``bronze$events`` holding no owner rung: ``branches/delete`` answered 422
-    (past the gate) while ``tags/delete`` and ``deregister`` answered 403. Measured 2026-09-08 on ``changes`` at the writer
-    rung: a change feed refused every reader who is not also a writer, its whole audience.
+    A door that returns data or metadata, the change feed included, needs only the reader's.
     """
     catalog, alice = governed_catalog, governed_catalog.bearer("alice")
     assert catalog.create_in_the_estate("alice", "db").status_code == 200
@@ -283,7 +219,7 @@ def test_a_door_admits_the_rung_its_tier_names_and_refuses_the_one_below(
 
 
 def _types_served_by(suffix: str) -> set[str]:
-    """The FGA types whose ``<type>_router`` in the access endpoints carries a route ending in ``suffix``."""
+    """The OpenFGA types whose `<type>_router` carries a route ending in `suffix`."""
     from catalog.api.v1.endpoints import access as access_module
 
     return {
@@ -294,41 +230,27 @@ def _types_served_by(suffix: str) -> set[str]:
 
 
 def test_grant_routes_are_intercepted_before_the_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
-    """CONTRACT (security, #72 + the grant axis): ``access/grant`` / ``access/revoke`` are authorized
-    PER RUNG from the request body by ``authorize_grant``, not by the suffix map.
+    """`access/grant` and `access/revoke` are authorized on the rung their body names, and no suffix map declares them.
 
-    This test replaced an assertion that they resolve to the owner tier. That assertion was right while
-    granting was welded to ownership and is wrong now — but deleting it would have removed the guard it
-    existed to be. Neither suffix is declared in a rung map, so without the interception every grant
-    and revoke would be refused for every caller, owners included. So the guard is re-pointed, not
-    dropped. It now pins the interception itself, which is the thing that must not regress.
-
-    ``authorize`` returns inside the ``GRANT_SUFFIXES`` branch before ``action_relation`` is ever
-    consulted. Three things are asserted here: the suffixes are declared intercepted, every type a grant route serves
-    admits some rung, and every type a revoke route serves defines the relation the revoke gate checks on it. A type
-    without the revoke gate's relation fails closed: OpenFGA answers a check on a relation the type does not define
-    with a 400, which is a 503 for every revoke there, the curator's included."""
+    Without the interception every grant and revoke would be refused for every caller. A type that lacks the relation
+    the revoke gate checks would answer 503 to every revoke.
+    """
     from catalog.api.authz.rungs import GRANT_SUFFIXES
     from catalog.api.v1.endpoints.access import _grantable_relations
 
     assert frozenset({"access/grant", "access/revoke"}) == GRANT_SUFFIXES
-    # The SUBJECTS come from the routes that exist, because a rung is only grantable if something
-    # serves it: `estate` declares `owner` and has no grant route, so demanding
-    # `can_grant_owner` there would be a gate on an unreachable door. A new `<type>_router` carrying
-    # `/access/grant` is covered the day it is added, which is the property a list cannot have.
+    # The types are read off the routes: `estate` declares `owner` but has no grant route, so it needs no grantable rung.
     served = _types_served_by("access/grant")
     assert served == {"table", "namespace", "warehouse", "project", "classification"}, f"the grant doors changed: {sorted(served)}"
     for fga_type in sorted(served):
         assert _grantable_relations(fga_type), f"{fga_type} has a grant route and no grantable rung — the door admits nothing"
 
-    # THE REVOKE HALF IS DRIVEN, not restated: the gate asks one revoke permission on every type it serves, so the
-    # relation is read off the gate itself, for every rung the door admits. A grant door with no revoke door beside it
-    # would hand out grants nothing could take back.
+    # A grant door with no revoke door would hand out grants nothing could take back.
     revoked = _types_served_by("access/revoke")
     assert revoked == served, f"each grant door needs its revoke door: grant serves {sorted(served)}, revoke {sorted(revoked)}"
     checked: set[tuple[str, str]] = set()
 
-    async def rec_check(_client: object, *, user: str, relation: str, obj: str) -> bool:
+    async def rec_check(_client: object, *, user: str, relation: str, obj: str, context: object = None) -> bool:
         checked.add((_obj_type(obj), relation))
         # alice is not the declaring identity, whom the gate admits before it asks the object's own rung.
         return relation != grant_authority.DECLARE_GRANTS

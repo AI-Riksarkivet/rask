@@ -1,18 +1,13 @@
-"""The catalog's provenance as rows of its database (ADR 0231): the one seam that writes and reads them.
+"""Which tables were written from which, as rows of the catalog's database (ADR 0231).
 
-Four tables hold it. ``provenance`` is one row a commit the catalog announced, written with the event the commit owes, so
-a commit has both or neither (:func:`record`). ``provenance_links`` is one row a pair of tables one was written from,
-confirmed by a commit or a clone's registration and never deleted: what a walk reads (:func:`walk`). ``provenance_declared``
-is one row a pair of tables a door declared just before it filed its pending commit entry (:func:`declare`), ADR
-0183's record written before the commit, so an erasure's walk (:func:`derived_to_the_last`), which reads both, finds a
-commit that landed while the catalog died before announcing it. Nothing deletes a declaration: no door, commit or
-reconcile pass can tell every commit that failed from one that landed with its answer lost, and a declaration deleted
-for a landed commit would release an erasure wrongly. A commit that failed after declaring leaves its pair declared,
-which an erasure of the input then names, the safe direction; the lineage doors read only links. ``provenance_tables``
-is where each table named in them was last seen, its location's claim naming it now.
+`provenance` holds a row for each commit the catalog announced, `provenance_links` a row for each pair of tables a commit or
+a clone's registration confirmed, and `provenance_tables` where each table was last seen. `provenance_declared` holds the
+pairs a door declared before its commit, so an erasure also finds a commit that landed while the catalog died before
+announcing it.
 
-Every function runs in the session its caller's one transaction holds, and none calls the bus. A commit's links are
-upserted in the order of their input's uuid, so two commits never lock links in opposite orders.
+Never delete a declaration. A failed commit cannot always be told from one that landed with its answer lost, and an erasure
+that misses a landed commit is released too early. Commits upsert their links in order of the input's uuid, so that two
+commits do not deadlock.
 """
 
 from collections.abc import Sequence
@@ -58,15 +53,15 @@ __all__ = [
     "walk",
 ]
 
-#: The most tables one walk answers: a walk that reaches more says it is incomplete.
+#: The most tables one walk answers. A walk that reaches more sets `Walk.beyond`.
 MAX_TABLES: Final = 500
 
-#: Which way a walk goes: to what a table was written from, or to what was written from it.
+#: `upstream` leads to what a table was written from, `downstream` to what was written from it.
 type Direction = Literal["upstream", "downstream"]
 
 
 class SeenTable(BaseModel):
-    """A table as provenance names it: its uuid, the name it was recorded under, and where it lives when known."""
+    """A table as provenance names it, with its location where that is known."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -80,8 +75,7 @@ async def _execute(session: AsyncSession, statement: Any, params: dict[str, Any]
 
 
 async def _see(session: AsyncSession, tables: Sequence[SeenTable]) -> None:
-    """Record where each of ``tables`` was seen: its name, and its location where one is given; a row that already says
-    so is left as it is."""
+    """Record each table's name, and its location where one is given."""
     latest = {table.uuid: table for table in tables}
     if not latest:
         return
@@ -110,8 +104,7 @@ _DECLARE: Final = text(
 
 
 async def declare(session: AsyncSession, *, output: SeenTable, inputs: Sequence[SeenTable]) -> None:
-    """Record that a commit of ``output`` about to be made declares it read ``inputs``: each pair neither declared nor
-    confirmed yet, and where each table was seen. A pipeline that runs again declares nothing new."""
+    """Record, before a commit of `output`, that it reads `inputs`. Repeating it writes nothing new."""
     await _see(session, [output, *inputs])
     if not inputs:
         return
@@ -135,9 +128,10 @@ _CLONE_LINK: Final = text(
 
 
 async def record(session: AsyncSession, commit: Commit) -> None:
-    """Record ``commit`` in ``session``'s transaction, the one that owes its event: its row, each link it confirms, and
-    where each table was seen. Every statement is idempotent, so the commit
-    reconcile records a commit its door recorded already, and changes nothing."""
+    """Record `commit` and the links it confirms.
+
+    Call it in the transaction that records the commit's event, so a commit has both or neither. It may be repeated.
+    """
     ref, incarnation = commit.ref or "", (commit.incarnation or "") if commit.ref else ""
     inputs = sorted({entry.uuid: entry for entry in commit.inputs}.values(), key=lambda entry: entry.uuid)
     stored = [{"uuid": str(entry.uuid), "version": entry.version, **({"branch": entry.branch} if entry.branch else {})} for entry in inputs]
@@ -179,8 +173,7 @@ async def record(session: AsyncSession, commit: Commit) -> None:
 
 
 async def link_clone(session: AsyncSession, *, clone: SeenTable, sources: Sequence[SeenTable]) -> None:
-    """Record that the registered shallow clone ``clone`` reads through ``sources``: links confirmed by the registration,
-    which no version commit declares, so they name no commit."""
+    """Record that the registered shallow clone `clone` reads through `sources`. These links name no commit."""
     if not sources:
         return
     await _execute(session, _CLONE_LINK, {"out_table": clone.uuid, "sources": sorted({source.uuid for source in sources})})
@@ -188,7 +181,7 @@ async def link_clone(session: AsyncSession, *, clone: SeenTable, sources: Sequen
 
 
 def link_clone_from_thread(database: Database, *, clone: SeenTable, sources: Sequence[SeenTable]) -> None:
-    """:func:`link_clone` in a transaction of its own, from a worker thread, on the loop of the request that started it.
+    """`link_clone` from a worker thread, in a transaction of its own on the request's event loop.
 
     Raises:
         ServiceUnavailableError: The database did not answer.
@@ -203,13 +196,7 @@ def link_clone_from_thread(database: Database, *, clone: SeenTable, sources: Seq
 
 
 class Declaration:
-    """What one door declares of the commit it is about to make: the inputs its run names, written just before each
-    attempt of that commit files its pending entry.
-
-    Args:
-        database: The catalog's database.
-        inputs: The tables the commit declares it read.
-    """
+    """The inputs a door declares for the commit it is about to make."""
 
     def __init__(self, database: Database, *, inputs: Sequence[SeenTable]) -> None:
         self._database = database
@@ -217,15 +204,16 @@ class Declaration:
 
     @property
     def inputs(self) -> list[SeenTable]:
-        """The tables the commit declares it read."""
+        """The tables the commit reads."""
         return list(self._inputs)
 
     async def declare(self, output: SeenTable) -> None:
-        """Declare the inputs for a commit of ``output``, in a transaction of its own, before the commit can land. An
-        attempt that declares again writes nothing new.
+        """Declare the inputs for a commit of `output`, in a transaction of its own.
+
+        Call it before each attempt of the commit, and make no commit if it raises.
 
         Raises:
-            ServiceUnavailableError: The database did not answer: the commit is refused.
+            ServiceUnavailableError: The database did not answer.
             InternalError: The database refused a statement.
         """
         if not self._inputs:
@@ -234,12 +222,12 @@ class Declaration:
             await declare(session, output=output, inputs=self._inputs)
 
     def declare_from_thread(self, output: SeenTable) -> None:
-        """:meth:`declare`, from the worker thread a commit is made on, on the request's event loop."""
+        """`declare` from a worker thread, on the request's event loop."""
         anyio.from_thread.run(partial(self.declare, output))
 
 
 class WalkedTable(BaseModel):
-    """A table a walk reached, at the fewest links from where it started."""
+    """A table a walk reached. `depth` is the fewest links from the start."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -248,7 +236,7 @@ class WalkedTable(BaseModel):
 
 
 class Walk(BaseModel):
-    """The tables a walk reached within its depth, at most :data:`MAX_TABLES`, and whether more lie beyond."""
+    """The tables a walk reached, at most `MAX_TABLES`, and whether more lie beyond them."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -256,12 +244,10 @@ class Walk(BaseModel):
     beyond: bool
 
 
-#: One step of an upstream walk: the tables the frontier was written from that the walk has not met, at most ``limit``.
 _UPSTREAM_STEP: Final = text(
     "SELECT DISTINCT in_table AS tbl FROM rask.provenance_links WHERE out_table = ANY(CAST(:frontier AS uuid[])) "
     "AND NOT in_table = ANY(CAST(:met AS uuid[])) ORDER BY tbl LIMIT :limit"
 )
-#: One step of a downstream walk: the tables written from the frontier that the walk has not met, at most ``limit``.
 _DOWNSTREAM_STEP: Final = text(
     "SELECT DISTINCT out_table AS tbl FROM rask.provenance_links WHERE in_table = ANY(CAST(:frontier AS uuid[])) "
     "AND NOT out_table = ANY(CAST(:met AS uuid[])) ORDER BY tbl LIMIT :limit"
@@ -274,9 +260,8 @@ async def _step(session: AsyncSession, direction: Direction, *, frontier: Sequen
     return [row.tbl for row in rows]
 
 
-#: One step of an erasure's walk: the tables a commit confirmed, or a door declared, written from the frontier. A
-#: declaration counts before its commit settles, since a table it names may hold the subject already. Only the frontier
-#: is sent: each level reads the links out of it through the indexes on the input, whatever the walk has met.
+#: One step of an erasure's walk. It counts a declared pair whose commit is not confirmed, since the table may already hold the
+#: data to erase.
 _DERIVED_STEP: Final = text(
     "SELECT out_table AS tbl FROM rask.provenance_links WHERE in_table = ANY(CAST(:frontier AS uuid[])) "
     "UNION SELECT out_table FROM rask.provenance_declared WHERE in_table = ANY(CAST(:frontier AS uuid[]))"
@@ -284,12 +269,9 @@ _DERIVED_STEP: Final = text(
 
 
 async def derived_to_the_last(session: AsyncSession, start: UUID) -> list[WalkedTable]:
-    """Every table written from ``start``, or from a table written from it, to the last one, nearest first, each once; the
-    start is never in its own answer.
+    """Every table written from `start`, directly or through others, nearest first and without `start` itself.
 
-    A link a commit confirmed and an input a door declared before a commit are both followed: a superset is the
-    direction an erasure needs. Breadth first, one query a level over the frontier alone, the tables already met
-    left out here, so a level's work is the links out of its frontier.
+    It has no limit, and it follows declared pairs too, so it can name a table whose commit failed. An erasure must miss none.
     """
     met, frontier, tables = {start}, [start], list[WalkedTable]()
     depth = 0
@@ -313,8 +295,7 @@ _FIRST_DECLARED: Final = text(
 
 
 async def first_declared(session: AsyncSession, tables: Sequence[UUID], *, inputs: Sequence[UUID]) -> dict[UUID, datetime]:
-    """When each of ``tables`` was first declared written from one of ``inputs``: the earliest of a confirmed link's first
-    declaration and a standing declaration's time, for those any names."""
+    """When each of `tables` was first declared or confirmed as written from one of `inputs`. The others are left out."""
     if not tables or not inputs:
         return {}
     rows = await _execute(session, _FIRST_DECLARED, {"tables": sorted(set(tables)), "inputs": sorted(set(inputs))})
@@ -322,11 +303,7 @@ async def first_declared(session: AsyncSession, tables: Sequence[UUID], *, input
 
 
 async def walk(session: AsyncSession, start: UUID, *, direction: Direction, depth: int) -> Walk:
-    """The tables ``direction`` of ``start`` within ``depth`` links, nearest first; the start is never in its own answer.
-
-    Breadth first, one query a level, each limited to the room the answer has left, so a walk stops when its answer is
-    full; it looks one step further only to learn whether more lies beyond the depth asked or past :data:`MAX_TABLES`.
-    """
+    """The tables within `depth` links of `start`, nearest first and without `start` itself. It reads confirmed links only."""
     met, frontier, tables = {start}, [start], list[WalkedTable]()
     level = 0
     while frontier and level < depth:
@@ -344,7 +321,7 @@ async def walk(session: AsyncSession, start: UUID, *, direction: Direction, dept
 
 
 class FoundLink(BaseModel):
-    """A link between two tables, and the newest commit that declared it with what that commit named of its input."""
+    """A link between two tables, and the newest commit that confirmed it. A clone's link names no commit."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -377,7 +354,7 @@ def _input_of(inputs: list[dict[str, Any]] | None, in_table: UUID) -> dict[str, 
 
 
 async def links_among(session: AsyncSession, tables: Sequence[UUID]) -> list[FoundLink]:
-    """Every link between two of ``tables``, each with the newest commit that declared it."""
+    """Every link between two of `tables`."""
     if not tables:
         return []
     rows = await _execute(session, _LINKS_AMONG, {"tables": sorted(set(tables))})
@@ -405,18 +382,24 @@ async def links_among(session: AsyncSession, tables: Sequence[UUID]) -> list[Fou
 
 
 async def seen(session: AsyncSession, tables: Sequence[UUID]) -> dict[UUID, SeenTable]:
-    """Where each of ``tables`` was last seen, for those provenance names: one array bind, as an erasure's walk names every
-    table derived from its source, with no bound."""
+    """Where each of `tables` was last seen. A table provenance does not name is left out."""
     if not tables:
         return {}
+    # One array parameter: an erasure's walk names any number of tables.
     rows = await session.exec(select(ProvenanceTableRow).where(col(ProvenanceTableRow.table_uuid) == any_(literal(sorted(set(tables)), ARRAY(Uuid)))))
     return {row.table_uuid: SeenTable(uuid=row.table_uuid, name=row.name, location=row.location) for row in rows}
 
 
 async def commit_at(session: AsyncSession, table: UUID, *, ref: str | None, incarnation: str, version: int) -> ProvenanceRow | None:
-    """The commit of ``version`` on ``ref`` (``None``: main) of ``table`` in ``incarnation`` (``""`` on main), one lookup
-    by the row's key: a branch created again under its name numbers its versions again, so the caller names the
-    incarnation it means. ``None`` where none is recorded."""
+    """The recorded commit of `version`, or `None`.
+
+    Args:
+        session: The session to read in.
+        table: The table's uuid.
+        ref: The branch, or `None` for main.
+        incarnation: Which branch of that name is meant, since one made again numbers its versions again. Ignored for main.
+        version: The version on that ref.
+    """
     rows = await session.exec(
         select(ProvenanceRow).where(
             col(ProvenanceRow.table_uuid) == table,
@@ -428,16 +411,11 @@ async def commit_at(session: AsyncSession, table: UUID, *, ref: str | None, inca
     return rows.first()
 
 
-#: The commits of one table recorded since a time: one range of the index on ``(table_uuid, recorded_at)`` (revision
-#: 0010), which carries the three columns answered, so neither the key's other columns nor the heap are read for them.
+#: Answered from the index on `(table_uuid, recorded_at)` alone, which carries these three columns.
 _RECORDED_SINCE: Final = text("SELECT ref, incarnation, version FROM rask.provenance WHERE table_uuid = :table AND recorded_at >= :since")
 
-#: Which of some versions of one ref are recorded: one probe of the primary key ``(table_uuid, ref, incarnation,
-#: version)`` per version asked. The ``LIMIT`` inside the lateral subquery leaves the planner no other shape than a nested
-#: loop over the asked versions with the key's four columns as its index condition, under a custom plan and the generic
-#: plan a prepared statement settles on alike, so its cost is the versions asked and never the table's history. A plain
-#: ``version = ANY(:versions)`` lets a generic plan read the table's whole history through ``(table_uuid,
-#: recorded_at)``: measured on Postgres 19.0 with a 300,000-row table, 3,485 buffers per ref against 25 for 8 versions here.
+#: The `LIMIT` in the lateral subquery holds Postgres to one primary key lookup for each version asked. With
+#: `version = ANY(:versions)` the generic plan of a prepared statement reads the table's whole history (Postgres 19.0).
 _RECORDED_AMONG: Final = text(
     "SELECT asked.version FROM unnest(CAST(:versions AS bigint[])) AS asked(version) CROSS JOIN LATERAL"
     " (SELECT 1 FROM rask.provenance AS p WHERE p.table_uuid = :table AND p.ref = :ref AND p.incarnation = :incarnation"
@@ -446,7 +424,7 @@ _RECORDED_AMONG: Final = text(
 
 
 class CommitWho(BaseModel):
-    """Who made one commit the catalog recorded: its author and the run that names it, each where it is recorded."""
+    """The author of a recorded commit and the run that made it, where they were recorded."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -456,8 +434,7 @@ class CommitWho(BaseModel):
     job: str | None = None
 
 
-#: The commits recorded for some versions of one ref: one probe of the primary key a version asked, the lateral
-#: ``LIMIT`` holding the plan to that shape under a generic plan too (:data:`_RECORDED_AMONG`).
+#: The lateral `LIMIT` is there for the reason given at `_RECORDED_AMONG`.
 _COMMITS_AMONG: Final = text(
     "SELECT asked.version, hit.author, hit.run_id, hit.job_namespace, hit.job FROM unnest(CAST(:versions AS bigint[])) AS asked(version)"
     " CROSS JOIN LATERAL (SELECT p.author, p.run_id, p.job_namespace, p.job FROM rask.provenance AS p WHERE p.table_uuid = :table"
@@ -466,9 +443,7 @@ _COMMITS_AMONG: Final = text(
 
 
 async def commits_among(session: AsyncSession, table: UUID, *, versions: Sequence[int]) -> dict[int, CommitWho]:
-    """Who made each of ``versions`` of ``table``'s main, for those the catalog recorded: one statement, whatever the number
-    of versions asked. Main is the ref ``""`` in the incarnation ``""``, so no branch's version of the same number answers
-    for it."""
+    """Who made each of `versions` on `table`'s main. A version the catalog did not record is left out."""
     if not versions:
         return {}
     rows = await _execute(session, _COMMITS_AMONG, {"table": table, "ref": "", "incarnation": "", "versions": list(versions)})
@@ -476,20 +451,17 @@ async def commits_among(session: AsyncSession, table: UUID, *, versions: Sequenc
 
 
 async def recorded_since(session: AsyncSession, table: UUID, *, since: datetime) -> frozenset[tuple[str, int]]:
-    """Each commit of ``table`` the catalog recorded at or after ``since``, as the ref's key a commit's mark is kept under
-    (`catalog.services.commit_rows.ref_key`) and its version.
+    """The commits of `table` recorded at or after `since`, each as its `commit_rows.ref_key` and version.
 
-    ``since`` is judged against ``recorded_at``, the database's own clock when the row was written, never the commit's
-    time, which its writer stamped on its own clock: a row is recorded after its commit lands, so a commit the store
-    stamped inside a window has its row recorded inside it, whatever the writer's clock said.
+    `since` is compared with the database's time of recording. A commit's own time comes from its writer's clock, which may be
+    wrong.
     """
     rows = await _execute(session, _RECORDED_SINCE, {"table": table, "since": since})
     return frozenset((commit_rows.ref_key(row.ref or None, row.incarnation or None), int(row.version)) for row in rows)
 
 
 async def recorded_among(session: AsyncSession, table: UUID, *, branch: str | None, branch_identifier: str | None, versions: Sequence[int]) -> frozenset[int]:
-    """Which of ``versions`` of ``table``'s ref ``branch`` (``None`` for main) at incarnation ``branch_identifier`` the
-    catalog recorded, whenever it recorded them: one statement, whatever the number of versions asked."""
+    """Which of `versions` the catalog recorded on `branch`, or on main for `None`."""
     if not versions:
         return frozenset()
     params = {"table": table, "ref": branch or "", "incarnation": branch_identifier or "", "versions": list(versions)}

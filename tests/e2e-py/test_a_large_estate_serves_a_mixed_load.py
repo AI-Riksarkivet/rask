@@ -1,24 +1,7 @@
-"""An estate of many tenants and tables serves a mixed load, its listings and maintenance's due list within stated bounds,
-the operator converges and releases its tenants within one recheck period, and nothing is lost or doubled (XC-244).
+"""An estate of many tenants and tables serves a mixed load and its listings within their time bounds, and loses nothing.
 
-The leg declares :data:`TENANTS` scratch tenants to the rask operator as a team declares its own (`declared_tenants`: a
-project and a warehouse with its own bucket each, in the namespace the estate's operator watches for `load-*` ids) and
-times until the operator holds every one Ready. A recheck asks the catalog a subset of what a first reconcile asks, its
-reads alone (`operator/internal/controller`: `ReadProject`, `Members`, `ReadWarehouse`), so a first pass over the estate
-within :data:`OPERATOR_BOUND_SECONDS`, the operator's recheck period, bounds the pass each period makes. The dev estate's
-operator exports no telemetry, so the pass is timed by the resources' own Ready conditions.
-
-The leg then seeds :data:`TABLES_EACH` tables in each tenant through the catalog's doors (the owner's 100 tenants and 2,000
-tables in all, 2026-12-19) and drives the mixed workload against one of them, with the warehouse listing in the mix, at the
-catalog's autoscaler floor of two replicas. On the quiet estate it asks as the estate admin each read whose cost grows with
-the estate (:func:`_reads`), the three the operator's recheck makes among them. Every tenant is released by the operator
-and then ended at the catalog's doors afterwards, whatever the drive did; a remnant fails the leg.
-
-What must hold is `load_checks.judged`'s, each door's p99 under its ceiling (`load_checks.CEILINGS_MS`), each quiet read's
-p95 under its bound, and the operator's convergence and release each within :data:`OPERATOR_BOUND_SECONDS`.
-
-Marker `load`, run only with `--load`. `RASK_LOAD_SIZE_TENANTS`, `RASK_LOAD_SIZE_TABLES_EACH` and `RASK_LOAD_SIZE_SECONDS`
-shrink a trial.
+The rask operator makes the tenants from declared resources and must finish within its recheck period. Run only with
+`--load`; `RASK_LOAD_SIZE_TENANTS`, `RASK_LOAD_SIZE_TABLES_EACH` and `RASK_LOAD_SIZE_SECONDS` shrink a trial.
 """
 
 import os
@@ -43,20 +26,21 @@ TENANTS = int(os.environ.get("RASK_LOAD_SIZE_TENANTS", "100"))
 TABLES_EACH = int(os.environ.get("RASK_LOAD_SIZE_TABLES_EACH", "20"))
 SECONDS = float(os.environ.get("RASK_LOAD_SIZE_SECONDS", "300"))
 WORKERS = int(os.environ.get("RASK_LOAD_WORKERS", "16"))
+#: The floor of the catalog's autoscaler.
 REPLICAS = 2
-#: How many tenants are furnished, seeded and ended at once.
+#: How many tenants are set up, and deleted, at once.
 AT_ONCE = 8
-#: The p95 bound of each quiet read, in milliseconds: the read doors' load ceiling halved, since nothing else is asking.
+#: The p95 bound in milliseconds of a read made while nothing else runs: half the ceiling under load.
 QUIET_BOUND_MS = 2_000
-#: The operator's recheck period (`recheckSeconds` in operator/charts/rask-operator): every declaration is converged,
-#: and every one let go, within one period.
+#: The operator's recheck period (`recheckSeconds` in operator/charts/rask-operator). A recheck asks the catalog less than
+#: the first pass does, so a first pass within one period shows that every later one fits too.
 OPERATOR_BOUND_SECONDS = float(os.environ.get("RASK_LOAD_OPERATOR_RECHECK_SECONDS", "300"))
-#: How long the leg waits on the operator at most, past its bound, so a slow pass is measured rather than cut off.
+#: How long to wait for the operator at most. It is longer than the bound, so that a slow pass is still measured.
 OPERATOR_WAIT_SECONDS = 3 * OPERATOR_BOUND_SECONDS
 
 
 class Estate(BaseModel):
-    """The seeded tenants, the tables of the one the drive runs against, and how long the operator took to converge them."""
+    """The tenants, the tables of the first one, which the load drives, and how long the operator took to converge them."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -75,7 +59,7 @@ def _seeded(tenant: Tenant) -> list[str]:
 
 
 def _reads(project: str) -> list[TimedRead]:
-    """The reads whose cost grows with the estate, and the operator's recheck of ``project`` and its warehouse."""
+    """The reads whose cost grows with the estate, and those the operator's recheck makes for `project`."""
     return [
         TimedRead(door="list warehouses", path="/v1/namespace/$/list", params={"limit": 1000}, bound_ms=QUIET_BOUND_MS),
         TimedRead(door="list projects", path="/management/v1/projects", bound_ms=QUIET_BOUND_MS),
@@ -87,8 +71,10 @@ def _reads(project: str) -> list[TimedRead]:
 
 
 def _within_bound(what: str, timed: declared_tenants.Timed) -> list[str]:
-    """What is wrong with the operator having ``what`` the tenant resources as ``timed`` says; nothing when it finished
-    every one within its recheck period."""
+    """The failure to report when the operator did not finish within its recheck period, or an empty list.
+
+    `what` is the verb for the message, `converged` or `released`.
+    """
     if timed.unfinished:
         return [f"the operator had not {what} {len(timed.unfinished)} resources after {timed.seconds:.0f} s: {timed.unfinished[:10]}"]
     if timed.seconds > OPERATOR_BOUND_SECONDS:

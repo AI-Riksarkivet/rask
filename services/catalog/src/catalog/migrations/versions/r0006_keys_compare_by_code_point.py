@@ -1,11 +1,9 @@
-"""Every key and ordering column of the catalog's records compares by code point (collation "C"), whatever the
-database's own collation.
+"""Every key and ordering column compares by code point (collation `C`), whatever the database's own collation.
 
-The catalog pages a listing by a key and orders names as Python does, by code point. A database created with a
-language's collation (the development fixture's `en_US.utf8`, a platform cluster's default) orders `a-ac` after `aab`,
-which made a paged root listing skip a warehouse (the Postgres foundation review's F1, measured 2026-11-29). Declared on
-the columns, the order travels with the schema and each column's index still serves it; equality is unchanged, since
-every collation involved is deterministic.
+The catalog pages listings in the order Python gives names, by code point. Under a language's collation such as
+`en_US.utf8` the order differs, and a paged listing skips rows. Give every later text key column the same collation.
+
+The change of type locks each table against reads and writes while it runs, and rebuilds the indexes on the columns.
 
 Revision ID: 0006
 """
@@ -22,7 +20,6 @@ down_revision = "0005"
 branch_labels = None
 depends_on = None
 
-#: Each table's text columns that key it, reference another table's key, or order a listing.
 _KEYS: Final = frozendict(
     principals=("principal",),
     roles=("project", "name"),

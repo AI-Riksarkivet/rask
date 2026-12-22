@@ -1,25 +1,7 @@
-"""[[LH-279]] A base a writer planted in its own manifest is refused, reported, and freezes nothing — one test per clause.
+"""What the catalog does with a table whose files lie in another table.
 
-THE PLANT is the confused-deputy write the row closes: with the table's own write credential (here the
-estate key, as a write vend could), ``add_bases`` lands an ``UpdateBases`` commit naming another table's
-root or the bucket root. Measured on pylance 12.0.0 (lh279 m2/m4/p1/p3): the planting table answered a
-query with the victim's rows, ``/commit`` accepted a fragment spliced through the base, and maintenance and
-the purge refused the victim as a "shallow-clone source".
-
-ONE ESTATE, ON MOTO: a fresh bucket per test holding the catalog's ``dir`` namespace, its control root
-(the shipped chart roots both at the bucket) and the configured external blob base ``models/``; the
-real catalog app over its HTTP doors; the real pass and purge pre-pass over the same bucket. Every table below is created through the catalog's create door, so its base record is written by
-the production writer. Each plant is asserted to be in the manifest before anything is judged, because a
-fixture that fails to plant proves nothing.
-
-The clauses (design.md §3), each one test:
-
-(1) ``/commit`` of a fragment spliced through the planted base is refused and the table is unchanged;
-(2) ``/credentials``, ``describe(vend)`` and ``query_table`` refuse the planting table 409;
-(3) the victim is compacted by maintenance and at the catalog's compact door, and deletable by the purge;
-(4) the maintenance pass names the plant: the tip's base is reported as unrecorded;
-(5) a shallow clone registered through the door keeps the source version it reads by a tag (ADR 0198 §1);
-and, from the row's How, register location-exclusivity.
+A writer can name another table's directory as a base in its own manifest and so read that table's rows. The catalog
+must refuse such a base. A registered shallow clone does it rightly, and the catalog then keeps what the clone reads.
 """
 
 import asyncio
@@ -32,7 +14,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 from urllib.parse import quote
 
 import boto3
@@ -85,10 +67,6 @@ from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
 from tests.postgres_server import PostgresDatabase
 
 
-if TYPE_CHECKING:
-    pass
-
-
 logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
 _ROWS = pa.table({"id": pa.array([1, 2, 3], pa.int64()), "ssn": ["111-victim", "222-victim", "333-victim"]})
@@ -103,11 +81,11 @@ def _s3(url: str) -> S3Client:
 
 
 class _Estate:
-    """The catalog on a fresh bucket, and three tables created through it: the victim, a bystander, the attacker."""
+    """The catalog on a bucket of the test's own, with three tables: the victim, a bystander and the attacker."""
 
     def __init__(self, url: str, client: TestClient, bucket: str, databases: tuple[str, Database]) -> None:
         self.url = url
-        #: The catalog's database as the server's superuser reaches it, and maintenance's pool on it.
+        #: The superuser's address of the catalog's database, and maintenance's own pool on it.
         self.database_url, self.maintenance_database = databases
         self.client = client
         self.bucket = bucket
@@ -119,11 +97,9 @@ class _Estate:
         self.victim = self.create("lance_catalog$db$victim", fragments=3)
         self.bystander = self.create("lance_catalog$db$bystander", fragments=3)
         self.attacker = self.create("lance_catalog$db$attacker", rows=_MINE)
-        #: The attacker's version before anything was planted on it.
-        self.clean_version = self.open(self.attacker).version
 
     def trashed(self, table: str) -> list[str]:
-        """The uuid of each table the trash holds that was dropped under the name ``table``."""
+        """Returns the uuid of each table in the trash that was dropped under the name `table`."""
         return [str(row["object_uuid"]) for row in seeding.trashed(self.database_url) if row["kind"] == "table" and row["dropped_as"] == table]
 
     def create(self, table: str, *, rows: pa.Table = _ROWS, fragments: int = 1) -> str:
@@ -165,7 +141,7 @@ class _Estate:
 
 @pytest.fixture
 def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase, maintenance_database: Database) -> Iterator[_Estate]:
-    bucket = f"lh279-{uuid.uuid4().hex[:10]}"
+    bucket = f"planted-{uuid.uuid4().hex[:10]}"
     _s3(moto_url).create_bucket(Bucket=bucket)
     for key, value in {
         "LANCE_REST_IMPL": "dir",
@@ -190,7 +166,7 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, catalog_database: Pos
 
 @pytest.fixture(params=["another_table", "bucket_root"])
 def planted(request: pytest.FixtureRequest, estate: _Estate) -> str:
-    """The estate key's ``add_bases`` on the attacker: another table's root, or the whole bucket."""
+    """Adds a base to the attacker's manifest that is not its own, and returns it."""
     base, is_root = (estate.victim, True) if request.param == "another_table" else (estate.root, False)
     estate.open(estate.attacker).add_bases([lance.DatasetBasePath(base, name="pin", is_dataset_root=is_root)])
     declared = [normalise(ref.path) for ref in manifest_base_path_refs(estate.open(estate.attacker))]
@@ -198,35 +174,33 @@ def planted(request: pytest.FixtureRequest, estate: _Estate) -> str:
     return base
 
 
-def _spliced_fragment(estate: _Estate, base: str) -> dict[str, Any]:
-    """The victim's first fragment, its data files re-pointed through the planted base — what a write vend can forge.
-
-    Through a bucket-root base the file's path must name the victim's directory, which pylance escapes
-    (``victim%2Fdata%2F…``), so that splice cannot resolve; the refusal must cover it all the same.
-    """
+def _spliced_fragment(estate: _Estate) -> dict[str, Any]:
+    """Returns the victim's first fragment with its files read through the base planted at the victim, as a writer could
+    forge it."""
     pin = next(key for key, declared in estate.open(estate.attacker).base_paths().items() if declared.name == "pin")
-    prefix = "" if base == estate.victim else f"{estate.victim.removeprefix(f'{estate.root}/')}/data/"
     fragment = json.loads(json.dumps(estate.open(estate.victim).get_fragments()[0].metadata.to_json()))
     for data_file in fragment["files"]:
         data_file["base_id"] = pin
-        data_file["path"] = f"{prefix}{data_file['path']}"
     for key in ("row_id_meta", "created_at_version_meta", "last_updated_at_version_meta"):
         fragment.pop(key, None)
     return fragment
 
 
 def _splice(estate: _Estate, base: str) -> None:
-    """Commit the spliced fragment DIRECTLY, as a write vend reaching ``_versions/`` can ([[LH-202]]) — through a root plant."""
+    """Commits that fragment to the attacker without asking the catalog, which makes the victim's rows readable there.
+
+    Does nothing for a base at the bucket's root: pylance escapes the slashes in a file's path, so the file is not found.
+    """
     if base != estate.victim:
         return
-    fragment = lance.FragmentMetadata.from_json(json.dumps(_spliced_fragment(estate, base)))
+    fragment = lance.FragmentMetadata.from_json(json.dumps(_spliced_fragment(estate)))
     attacker = estate.open(estate.attacker)
     lance.LanceDataset.commit(estate.attacker, lance.LanceOperation.Append([fragment]), read_version=attacker.version, storage_options=estate.key.in_clear())
     rows = estate.open(estate.attacker).to_table().column("ssn").to_pylist()
     assert "222-victim" in rows, f"precondition: the splice makes the victim's rows readable through the attacker, got {rows}"
 
 
-def _refused(resp: Any, code: int) -> None:  # noqa: ANN401 — an httpx.Response from the TestClient
+def _refused(resp: Any, code: int) -> None:  # noqa: ANN401
     assert resp.status_code == (409 if code == _INVALID_TABLE_STATE else 400), f"{resp.status_code}: {resp.text}"
     assert resp.headers["content-type"] == "application/problem+json", resp.headers
     assert resp.json()["code"] == code, resp.text
@@ -237,9 +211,9 @@ def _unanswered(_database: Database, _location: str) -> base_registry.BaseRecord
 
 
 def _maintained_through(client: TestClient, estate: _Estate, token_file: Path) -> DatasetResult:
-    """Maintenance's real pass on the attacker, its credential asked of this catalog's own vend door over HTTP.
+    """Runs maintenance's pass on the attacker, which asks this catalog for its credential.
 
-    ``token_file`` stands in for the pod's projected `rask-catalog` token: without one maintenance sends no request.
+    Without a token in `token_file` maintenance sends no request.
     """
 
     def _forward(request: httpx.Request) -> httpx.Response:
@@ -247,34 +221,30 @@ def _maintained_through(client: TestClient, estate: _Estate, token_file: Path) -
         return httpx.Response(answer.status_code, content=answer.content, headers={"content-type": answer.headers.get("content-type", "")})
 
     token_file.write_text("sa-token\n")
-    # Every version but the current one reclaimable, and one enough to expire: the pass asks for a credential.
+    # One old version is enough to expire, so the pass has something to write and asks for a credential.
     settings = estate.maintenance(catalog_url="http://catalog.test", catalog_identity_token_file=str(token_file), min_versions_to_expire=1)
     now = datetime.now(UTC)
-    # The uuids of the warehouse's row and the namespace as their `__manifest` rows hold them, read here through the
-    # catalog's describe door; the table's is in the row its create took (ADR 0173 §8).
     ids = TableIds(
         by_location={normalise(estate.attacker): "lance_catalog$db$attacker"},
         namespace_uuids={name: estate.namespace_uuid(name) for name in ("lance_catalog", "lance_catalog$db")},
     )
     readings = table_pass.PassReadings(
         table_ids=ids,
-        context=PlanContext(policies=[], now=now, older_than=timedelta(0)),
+        context=PlanContext(policy=None, now=now, older_than=timedelta(0)),
         table="lance_catalog$db$attacker",
         owners=policy_owners(ids, "lance_catalog$db$attacker", database=estate.maintenance_database),
         database=estate.maintenance_database,
     )
-    # Asked only when the pass finds something to write; a refusal's `vend_denied` is the door's own answer.
+    # A pass that finds nothing to write asks for no credential, so the route need not be called.
     with respx.mock(base_url="http://catalog.test", assert_all_called=False) as catalog:
         catalog.post("/management/v1/table/lance_catalog$db$attacker/credentials").mock(side_effect=_forward)
         return table_pass.maintain_dataset(estate.attacker, readings=readings, settings=settings)
 
 
 def test_the_vend_and_read_doors_refuse_the_planting_table(estate: _Estate, planted: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Closes-when (2): no credential for the planting table, and no row read through it.
+    """The catalog gives no credential for such a table and reads no row of it.
 
-    Nor through the deployment's ambient key: maintenance, the one consumer holding it, stops on the refusal,
-    and on a door that could not decide — a 5xx, the catalog's own when the record behind the judge cannot be
-    read — rather than signing the pass itself.
+    Maintenance holds a store key of its own here. It must not use it when the catalog refuses, or could not decide.
     """
     _splice(estate, planted)
 
@@ -284,18 +254,14 @@ def test_the_vend_and_read_doors_refuse_the_planting_table(estate: _Estate, plan
     catalog = TestClient(estate.client.app, raise_server_exceptions=False)
     assert _maintained_through(catalog, estate, tmp_path / "rask-catalog-token").refused_by == "vend_denied", "the refusal became an ambient-key pass"
 
-    # The table's own path in another store is not its own: a `file://` base reads the catalog pod's disk. On a
-    # table declaring no other base, so nothing but that base's standing decides whether it is judged at all.
+    # The same path in another store is not the table's own: a `file://` base would read the catalog pod's disk.
     lance.write_dataset(_MINE, f"{estate.root}/plain", storage_options=estate.key.in_clear(), data_storage_version="2.2", enable_stable_row_ids=True)
     assert estate.client.post("/v1/table/lance_catalog$db$plain/register", json={"location": "plain"}).status_code == 200
     estate.open(f"{estate.root}/plain").add_bases([lance.DatasetBasePath(f"file:///{estate.bucket}/plain", name="local", is_dataset_root=True)])
     _refused(estate.client.post("/v1/table/lance_catalog$db$plain/query", json=_QUERY), _INVALID_TABLE_STATE)
 
-    # An encoded dot segment defeats a SPELLING comparison but not the object store. `<own>/%2e%2e/<victim>`
-    # is textually inside db$escape's own root, and pylance 12.0.0 percent-decodes and resolves it to the
-    # victim (lh279 r3 a_escape), so a fragment spliced through it reads the victim's rows. Judged own by the
-    # spelling the doors would vend and read the victim through db$escape's own credential; the base names no
-    # location (a `%` escape), so credentials, describe(vend) and query refuse it 409.
+    # `<own>/%2e%2e/<victim>` reads as if it were inside the table's own directory. pylance decodes it and opens the
+    # victim, so the doors must not judge it by its spelling.
     escape = estate.create("lance_catalog$db$escape", rows=_MINE)
     victim_dir = estate.victim.removeprefix(f"{estate.root}/")
     estate.open(escape).add_bases([lance.DatasetBasePath(f"{escape}/%2e%2e/{victim_dir}", name="pin", is_dataset_root=True)])
@@ -317,9 +283,7 @@ def test_the_vend_and_read_doors_refuse_the_planting_table(estate: _Estate, plan
     _refused(estate.client.post("/v1/table/lance_catalog$db$escape/describe", json={"vend_credentials": True}), _INVALID_TABLE_STATE)
     _refused(estate.client.post("/v1/table/lance_catalog$db$escape/query", json=_QUERY), _INVALID_TABLE_STATE)
 
-    # A `?` names no location: the store keeps a `?` spelling under a re-encoded name (measured on pylance 13.0.0, [[LH-435]]),
-    # so comparing the spelling cannot say where the base opens. Inside db$marked's own root as spelled, it is refused 409
-    # at each door, by the same rule as the escape above ([[LH-510]]).
+    # pylance re-encodes a `?` in a path, so the spelling does not say where such a base opens either.
     marked = estate.create("lance_catalog$db$marked", rows=_MINE)
     estate.open(marked).add_bases([lance.DatasetBasePath(f"{marked}/sub?x", name="pin", is_dataset_root=False)])
     declared = [ref.path for ref in manifest_base_path_refs(estate.open(marked))]
@@ -328,8 +292,7 @@ def test_the_vend_and_read_doors_refuse_the_planting_table(estate: _Estate, plan
     _refused(estate.client.post("/v1/table/lance_catalog$db$marked/describe", json={"vend_credentials": True}), _INVALID_TABLE_STATE)
     _refused(estate.client.post("/v1/table/lance_catalog$db$marked/query", json=_QUERY), _INVALID_TABLE_STATE)
 
-    # The catalog's database not answering the record the judge must read: a typed, retryable 503, and the pass stops as
-    # a failure.
+    # The catalog cannot read which bases it recorded for the table, so it can decide nothing.
     monkeypatch.setattr(base_registry, "read_base_record", _unanswered)
     unjudged = catalog.post("/management/v1/table/lance_catalog$db$attacker/credentials")
     assert unjudged.status_code == 503 and unjudged.json()["title"] == "ServiceUnavailableError", unjudged.text
@@ -338,8 +301,7 @@ def test_the_vend_and_read_doors_refuse_the_planting_table(estate: _Estate, plan
 
 
 def test_the_victim_is_maintained_and_deletable_under_the_plant(estate: _Estate, planted: str, maintenance_database: Database) -> None:
-    """Closes-when (3), at each consumer of a table's bytes: its own pass and the purge. A table's pass reads no other
-    table's manifest, so another table's plant cannot freeze it, and the purge deletes what its record names."""
+    """What one writer puts in its own manifest must not stop the work on somebody else's table."""
     settings = estate.maintenance()
 
     for table, location in (("lance_catalog$db$victim", estate.victim), ("lance_catalog$db$bystander", estate.bystander)):
@@ -354,11 +316,9 @@ def test_the_victim_is_maintained_and_deletable_under_the_plant(estate: _Estate,
 
 
 def test_the_maintenance_pass_names_the_plant(estate: _Estate, planted: str, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """Closes-when (4), on the planting table's own pass: the planted base is reported as unrecorded.
+    """The pass on the attacker reports the base, also once the version that added it has been cleaned up.
 
-    A state compare against the table's base record, not a version count: after an append and
-    ``cleanup_old_versions(older_than=0)`` the planting version is gone while the tip still declares the base
-    (lh279 p2), and the base is still named.
+    Every later version still names the base.
     """
     catalog = TestClient(estate.client.app, raise_server_exceptions=False)
     plant_version = estate.open(estate.attacker).version
@@ -380,7 +340,7 @@ def test_the_maintenance_pass_names_the_plant(estate: _Estate, planted: str, tmp
 
 
 def _reads_cold(uri: str, key: dict[str, str]) -> list[int]:
-    """The rows at ``uri`` from a FRESH interpreter: Lance caches per process, so only a cold read is about the files."""
+    """Returns the ids at `uri`, read by a new process: this one may have the files in Lance's cache."""
     script = textwrap.dedent(
         f"""
         import json, lance
@@ -392,35 +352,34 @@ def _reads_cold(uri: str, key: dict[str, str]) -> list[int]:
     return json.loads(done.stdout.strip())
 
 
-#: What the registered clone reads: its source's three fragments of ``_ROWS``.
+#: What a clone reads of a source with three fragments of `_ROWS`.
 _CLONED_IDS = sorted([1, 2, 3] * 3)
 
 
-def _unregistered_clone(estate: _Estate, source: str = "lance_catalog$db$raw tier") -> tuple[str, str]:
-    """A ``source`` made through the catalog and a shallow clone of its latest version at ``cleaned``, under no name yet:
-    the source's location and the clone's.
+def _unregistered_clone(estate: _Estate, source: str = "lance_catalog$db$raw tier", *, at: str = "cleaned") -> tuple[str, str]:
+    """Creates `source` and a shallow clone of it at `at`, and returns both locations.
 
-    The source's name is one the catalog percent-encodes into its location (``raw tier``), as the claim, the tag and
-    the clone's base all spell it while the store keeps the decoded directory (lh279 r6 spellings).
+    The space in the source's name is percent-encoded in its location, while the store keeps the directory with a space.
     """
     raw = estate.create(source, fragments=3)
-    clone = f"{estate.root}/cleaned"
+    clone = f"{estate.root}/{quote(at)}"
     made = estate.open(raw)
     made.shallow_clone(clone, made.version, storage_options=estate.key.in_clear())
     return raw, clone
 
 
-def _registered_clone(estate: _Estate, table: str = "lance_catalog$db$cleaned", source: str = "lance_catalog$db$raw tier") -> tuple[str, str]:
-    """:func:`_unregistered_clone`, registered as ``table``."""
-    raw, clone = _unregistered_clone(estate, source)
-    registered = estate.client.post(f"/v1/table/{table}/register", json={"location": "cleaned"})
+def _registered_clone(
+    estate: _Estate, table: str = "lance_catalog$db$cleaned", source: str = "lance_catalog$db$raw tier", *, at: str = "cleaned"
+) -> tuple[str, str]:
+    """Does what `_unregistered_clone` does, and registers the clone as `table`."""
+    raw, clone = _unregistered_clone(estate, source, at=at)
+    registered = estate.client.post(f"/v1/table/{table}/register", json={"location": at})
     assert registered.status_code == 200, registered.text
     return raw, clone
 
 
 def test_a_registered_clone_reads_after_its_source_is_cleaned(estate: _Estate) -> None:
-    """Closes-when (c) of ADR 0198 §1: the register door tags the source version a shallow clone reads, so the clone
-    reads cold after its source is overwritten, compacted and cleaned at age 0."""
+    """Registering the clone puts a tag on the source version it reads, and a cleanup keeps a tagged version."""
     raw, clone = _registered_clone(estate)
     lance.write_dataset(_MINE, raw, mode="overwrite", storage_options=estate.key.in_clear())
     estate.open(raw).optimize.compact_files()
@@ -431,14 +390,13 @@ def test_a_registered_clone_reads_after_its_source_is_cleaned(estate: _Estate) -
 
 
 def _cleaned_at_age_zero(estate: _Estate, source: str) -> None:
-    """Overwrite ``source`` and reclaim every version nothing keeps, as its maintenance would once they aged out."""
+    """Overwrites `source` and deletes every version that no tag keeps."""
     lance.write_dataset(_MINE, source, mode="overwrite", storage_options=estate.key.in_clear())
     estate.open(source).cleanup_old_versions(older_than=timedelta(0), delete_unverified=True, error_if_tagged_old_versions=False)
 
 
 def test_a_clone_of_a_clone_reads_after_the_clone_between_is_deregistered(estate: _Estate) -> None:
-    """A clone of a clone reads the first source's files where they are, so its registration tags that source too: the
-    end of the clone between them releases only that clone's own tag."""
+    """It reads the files of the first source, so it needs a tag of its own there."""
     raw, cleaned = _registered_clone(estate)
     served = f"{estate.root}/served"
     between = estate.open(cleaned)
@@ -452,8 +410,8 @@ def test_a_clone_of_a_clone_reads_after_the_clone_between_is_deregistered(estate
 
 
 def test_a_clone_registered_again_once_its_first_version_is_gone_keeps_its_source(estate: _Estate) -> None:
-    """A clone's own expiry removes the version whose transaction names its source, so a later registration of it tags
-    the source from the catalog's record of the first: it is never governed with no tag."""
+    """Only a clone's first version says what it was cloned from. Once that version is cleaned up, the catalog has to know
+    the source from its own record."""
     raw, clone = _registered_clone(estate)
     for _ in range(2):
         estate.open(clone).insert(_MINE)
@@ -469,8 +427,7 @@ def test_a_clone_registered_again_once_its_first_version_is_gone_keeps_its_sourc
 
 
 def test_a_clone_of_a_source_branch_is_registered_and_keeps_the_branch_version(estate: _Estate) -> None:
-    """A clone made from a source's branch names the branch's directory, inside the source's root: its registration tags
-    the branch version on the source table, and the clone reads after the source is cleaned."""
+    """The base of such a clone is the branch's directory inside the source, and the tag must go on the source table."""
     raw = estate.create("lance_catalog$db$raw", fragments=3)
     clone = f"{estate.root}/cleaned"
     estate.open(raw).create_branch("exp", estate.open(raw).version, storage_options=estate.key.in_clear())
@@ -487,18 +444,24 @@ def test_a_clone_of_a_source_branch_is_registered_and_keeps_the_branch_version(e
 
 
 def test_a_source_a_registered_clone_reads_is_not_destroyed(estate: _Estate) -> None:
-    """A drop destroying a table's bytes is refused while a registered clone reads through them."""
-    _, clone = _registered_clone(estate)
+    """The source's key holds a space and a `%`. The catalog answers it percent-encoded, and the store lists it as it is."""
+    name = "räw 100%"
+    raw, clone = f"{estate.root}/{quote(name)}", f"{estate.root}/cleaned"
+    source = lance.write_dataset(_ROWS, raw, storage_options=estate.key.in_clear(), data_storage_version="2.2", enable_stable_row_ids=True)
+    source.shallow_clone(clone, source.version, storage_options=estate.key.in_clear())
+    for table, location in (("raw", name), ("cleaned", "cleaned")):
+        registered = estate.client.post(f"/v1/table/lance_catalog$db${table}/register", json={"location": location})
+        assert registered.status_code == 200, registered.text
+    assert _clone_tags(estate, raw) == [clone_sources.tag_of(clone)], "precondition: the registration tagged the source"
 
-    refused = estate.client.post("/v1/table/lance_catalog$db$raw%20tier/drop", params={"purge": "true"}, json={})
+    refused = estate.client.post("/v1/table/lance_catalog$db$raw/drop", params={"purge": "true"}, json={})
 
     _refused(refused, _INVALID_TABLE_STATE)
-    assert _reads_cold(clone, estate.key.in_clear()) == _CLONED_IDS, "the refused drop changed what the clone reads"
+    assert _reads_cold(clone, estate.key.in_clear()) == [1, 2, 3], "the refused drop changed what the clone reads"
 
 
 class _ThrottledTagListings:
-    """An S3 client whose every listing under a dataset's ``_refs/tags/`` answers SlowDown: the store failing the
-    question a drop asks of who reads a table's bytes, and nothing else."""
+    """An S3 client that fails only when a table's tags are listed."""
 
     def __init__(self, inner: S3Client) -> None:
         self._inner = inner
@@ -511,8 +474,6 @@ class _ThrottledTagListings:
 
 
 class _ThrottledTagPages:
-    """A paginator that answers SlowDown for a listing under ``_refs/tags/`` and pages every other one as the store does."""
-
     def __init__(self, inner: Paginator) -> None:
         self._inner = inner
 
@@ -523,8 +484,7 @@ class _ThrottledTagPages:
 
 
 def test_a_drop_whose_tags_the_store_cannot_list_destroys_nothing(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A drop destroying a table's bytes first asks the store which registered clones read them; a store that does not
-    answer that listing is an outage, answered 503 code 17 with the table and its bytes standing."""
+    """The tags say whether a clone still reads the table's files. When they cannot be listed, the drop must not go on."""
     real_client = storage_client.s3_client
     monkeypatch.setattr(storage_client, "s3_client", lambda *args, **kwargs: _ThrottledTagListings(real_client(*args, **kwargs)))
 
@@ -536,8 +496,7 @@ def test_a_drop_whose_tags_the_store_cannot_list_destroys_nothing(estate: _Estat
 
 
 def test_a_cascade_destroying_a_source_a_clone_outside_it_reads_is_refused(estate: _Estate) -> None:
-    """A namespace cascade that would destroy a table's bytes is refused while a registered clone outside the namespace
-    reads through them (``clone_sources.destroy_order``), before it destroys anything: its other tables stand."""
+    """The refusal comes before anything is destroyed, so the namespace's other tables are still there."""
     assert estate.client.post("/v1/namespace/lance_catalog$lake/create", json={}).status_code == 200
     others = ["lance_catalog$lake$alpha", "lance_catalog$lake$omega"]
     for table in others:
@@ -553,8 +512,7 @@ def test_a_cascade_destroying_a_source_a_clone_outside_it_reads_is_refused(estat
 
 
 def test_a_trashed_source_a_clone_reads_is_vended_no_session_to_delete_its_bytes(estate: _Estate) -> None:
-    """The trash's reclaim door vends no session deleting a released table's bytes while a registered clone reads them
-    (``trash_reclaim.clone_refusal``), and counts the refusal on its row."""
+    """The source's time in the trash is over, so its bytes may go. The catalog notes on its row why they did not."""
     _, clone = _registered_clone(estate)
     assert estate.client.post("/v1/table/lance_catalog$db$raw%20tier/drop", json={}).status_code == 200
     (dropped,) = estate.trashed("lance_catalog$db$raw tier")
@@ -574,8 +532,7 @@ def test_a_trashed_source_a_clone_reads_is_vended_no_session_to_delete_its_bytes
 
 @pytest.mark.parametrize(("purge", "tags"), [pytest.param("true", 0, id="a-destroyed-clone-frees-it"), pytest.param("false", 1, id="a-trashed-clone-keeps-it")])
 def test_a_clones_end_frees_its_source(estate: _Estate, purge: str, tags: int) -> None:
-    """The clone's own end deletes the tag it holds, so its source keeps no version for it. A clone in the trash can be
-    undropped, so its source keeps the version it reads until the trash ends the clone."""
+    """A destroyed clone's tag is deleted from its source. A clone in the trash can come back, so its tag stays."""
     raw, _ = _registered_clone(estate)
 
     dropped = estate.client.post("/v1/table/lance_catalog$db$cleaned/drop", params={"purge": purge}, json={})
@@ -593,15 +550,14 @@ def _clone_tags(estate: _Estate, source: str) -> list[str]:
 
 
 def _finished_by_maintenance(estate: _Estate) -> clone_endings_audit.CloneEndingsReport:
-    """Maintenance's audit step asking the real catalog to finish every clone's ending it lists, once a request's lease has
-    passed since each was filed."""
+    """Runs maintenance's audit step, which asks the catalog to finish each clone's ending that it finds."""
     settings = estate.maintenance(catalog_url=CATALOG_URL)
     with catalog_doors(estate.client):
         return asyncio.run(clone_endings_audit.finish_clone_endings(settings))
 
 
 def _ended_by(estate: _Estate, path: str, params: dict[str, str]) -> int:
-    """The status a clone's end at ``path`` answers; an error the door does not handle is the 500 a server answers it with."""
+    """Returns the status of the request. The test client raises an error the catalog did not handle; a server answers 500."""
     body = {"behavior": "Cascade"} if path.startswith("/v1/namespace/") else {}
     try:
         return estate.client.post(path, params=params, json=body).status_code
@@ -620,13 +576,12 @@ def _ended_by(estate: _Estate, path: str, params: dict[str, str]) -> int:
 def test_a_clones_end_that_cannot_delete_its_tag_is_finished_by_maintenance(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, table: str, path: str, params: dict[str, str], answered: int
 ) -> None:
-    """A door ending a clone files the clone's ending before its row goes (ADR 0198 §1, owner 2026-11-10 "Intent
-    record"): a tag the store will not delete at that door is left standing with the ending and the clone's row holding
-    its location, so no clone registered there next takes a tag of its name, the door answering as it did. A deregister
-    leaves its step owed on the row, which the catalog's timer settles once the lease is out; maintenance's audit then
-    has the catalog finish the ending, after which the source can be destroyed. The clone's base record stays with its
-    bytes: a deregister keeps both, and a destroying door leaves both to the clone's trash task. The fourth
-    door, the warehouse cascade, is `test_a_warehouse_cascade_revokes_a_grant_only_once_its_object_is_gone.py`'s."""
+    """The catalog writes down that the clone is ending before it removes it, so a tag it cannot delete is not forgotten.
+
+    Until the tag is gone the clone keeps its location: a tag is named after the location, so a new clone there would
+    share it. Once maintenance has had the ending finished, the source can be destroyed. The clone's base record goes only
+    with its bytes.
+    """
     assert estate.client.post("/v1/namespace/lance_catalog$clones/create", json={}).status_code == 200
     raw, clone = _registered_clone(estate, table)
     clone_uuid = estate.table_uuid(table)
@@ -641,7 +596,7 @@ def test_a_clones_end_that_cannot_delete_its_tag_is_finished_by_maintenance(
         seeding.age_table_step(estate.database_url, clone_uuid, by=2 * request_lease.LEASE)
         assert estate.client.portal is not None
         assert estate.client.portal.call(owed_steps.tick, Tick(app_of(estate.client), get_settings())).settled == 1
-    # Each ending was filed a moment ago; a finish acts on one only once the door that filed it can no longer be at work.
+    # A finish leaves a young ending alone, because the request that filed it may still be running.
     monkeypatch.setattr(request_lease, "LEASE", timedelta(0))
 
     finished = _finished_by_maintenance(estate)
@@ -657,8 +612,10 @@ def test_a_clones_end_that_cannot_delete_its_tag_is_finished_by_maintenance(
 
 
 def _ending_left_by_a_deregister(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str, str]:
-    """A registered clone whose deregister could not delete its tag (503): the source, the clone, and the finish door's
-    path for the ending the door left."""
+    """Deregisters a clone whose tag cannot be deleted.
+
+    Returns the source, the clone, and the path that finishes the ending this leaves.
+    """
     raw, clone = _registered_clone(estate)
     real_delete = clone_sources.delete_tag
     monkeypatch.setattr(clone_sources, "delete_tag", _a_store_that_will_not_delete_a_tag)
@@ -678,7 +635,6 @@ def _a_backend_that_will_not_deregister(real_call: Callable[..., object]) -> Cal
 
 
 def _a_backend_that_removes_the_row_then_fails(real_call: Callable[..., object]) -> Callable[..., object]:
-    """A backend whose first deregister removes the row and then answers nothing."""
     removed: list[bool] = []
 
     def _call(ns: LanceNamespace, operation: str, *args: object) -> object:
@@ -703,9 +659,7 @@ def _a_judgement_refusing_the_drop(*_args: object, **_kwargs: object) -> None:
     ],
 )
 def test_a_door_refused_before_its_row_would_go_files_no_ending(estate: _Estate, monkeypatch: pytest.MonkeyPatch, table: str, path: str) -> None:
-    """A destructive drop and a destroying cascade file a clone's ending only once every judgement of the drop has passed,
-    right before the row goes: a judgement's refusal files none, so none refuses a registration at the location or is
-    asked about by the audit. The clone keeps its row and its tag."""
+    """An ending says that the clone is going. A refused drop leaves the clone where it is, with its tag."""
     assert estate.client.post("/v1/namespace/lance_catalog$clones/create", json={}).status_code == 200
     raw, clone = _registered_clone(estate, table)
     if "namespace" in path:
@@ -723,8 +677,7 @@ def test_a_door_refused_before_its_row_would_go_files_no_ending(estate: _Estate,
 
 
 def test_a_drop_whose_clone_ending_cannot_be_filed_changes_nothing(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A destructive drop files a clone's ending in the transaction that marks the table's row: a filing the database does
-    not answer answers 503 code 17 with the row in place, the mark rolled back with it, and no ending standing."""
+    """The ending and the mark on the table's row are written in one transaction, so neither is there without the other."""
     raw, clone = _registered_clone(estate)
 
     async def _a_database_that_will_not_file(*_args: object, **_kwargs: object) -> object:
@@ -740,43 +693,24 @@ def test_a_drop_whose_clone_ending_cannot_be_filed_changes_nothing(estate: _Esta
     assert _clone_tags(estate, raw) == [clone_sources.tag_of(clone)]
 
 
-def _the_marks_refused(estate: _Estate, _monkeypatch: pytest.MonkeyPatch, _source: str) -> None:
-    """The catalog's database refusing the catalog's role every write of a commit mark, as an operator's revoked grant
-    leaves it, for the rest of the test."""
+def test_a_registration_the_database_refuses_the_commit_mark_of_registers_nothing(estate: _Estate) -> None:
+    """Registering also records the dataset's latest version. A missing right in the database is a defect of the
+    installation (code 18), which trying again does not cure."""
+    _unregistered_clone(estate)
     with psycopg.connect(estate.database_url, autocommit=True) as superuser:
         superuser.execute("REVOKE INSERT ON rask.commit_marks FROM rask_catalog")
 
-
-type _Fault = Callable[[_Estate, pytest.MonkeyPatch, str], None]
-
-
-@pytest.mark.parametrize(
-    ("fault", "answer"),
-    [
-        pytest.param(_the_marks_refused, (500, 18), id="the-heads-mark-refused"),
-    ],
-)
-def test_a_registration_whose_guard_fails_registers_nothing_and_answers_by_the_failure(
-    estate: _Estate, monkeypatch: pytest.MonkeyPatch, fault: _Fault, answer: tuple[int, int]
-) -> None:
-    """A registration marks its dataset's heads in the transaction of the row that makes the table one. A database that
-    refuses the mark is a fault no retry clears (500, code 18), and the name holds no table."""
-    raw, _ = _unregistered_clone(estate)
-    fault(estate, monkeypatch, raw)
-
     refused = estate.client.post("/v1/table/lance_catalog$db$cleaned/register", json={"location": "cleaned"})
 
-    monkeypatch.undo()
     described = estate.client.post("/v1/table/lance_catalog$db$cleaned/describe", json={}).status_code
-    assert (refused.status_code, refused.json()["code"], described) == (*answer, 404), refused.text
+    assert (refused.status_code, refused.json()["code"], described) == (500, 18, 404), refused.text
 
 
 def test_a_database_that_does_not_answer_leaves_the_tables_unnamed_and_the_rest_of_the_answer_named(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A name is a label beside the uuid a grant holds, never what a decision reads: where the catalog's database does
-    not answer the read of the tables' rows, the tables are left out of the answer, said at WARNING, and the answer still
-    names the namespaces ``__manifest`` holds."""
+    """A name is only shown beside the uuid of a grant and decides nothing, so an answer with some names missing is
+    better than none. The names of namespaces are not read from the database."""
     table = fga_ids.table_object(estate.table_uuid("lance_catalog$db$victim"))
     namespace = fga_ids.namespace_object(estate.namespace_uuid("lance_catalog$db"))
     database = app_of(estate.client).state.database
@@ -787,7 +721,6 @@ def test_a_database_that_does_not_answer_leaves_the_tables_unnamed_and_the_rest_
     monkeypatch.setattr(database, "read_blocking", _unanswered)
 
     with caplog.at_level(logging.WARNING, logger=object_names.__name__):
-        # The estate's own root is the one index this estate holds, as `object_names.index_roots` reads them.
         named = object_names.current_names(get_settings(), database, [table, namespace], roots=[get_settings().root])
 
     assert named == {namespace: "lance_catalog$db"}
@@ -795,10 +728,11 @@ def test_a_database_that_does_not_answer_leaves_the_tables_unnamed_and_the_rest_
 
 
 def test_a_registration_while_the_clones_deregister_is_owed_takes_nothing(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A deregister whose ``__manifest`` call removed the row and then failed leaves its step owed on the clone's row,
-    which keeps holding the location until the catalog settles it: a registration there meanwhile is refused and takes
-    nothing, so the row still records the clone's uuid and its owed step after it and after a second registration of
-    the same name refused the same way."""
+    """The deregister failed after it had removed the name, so the catalog still has to complete it.
+
+    Until then the clone holds its location. Registering there is refused, the second time too, and leaves the clone's
+    row as it was.
+    """
     _, clone = _registered_clone(estate)
     owned = seeding.table_at(estate.database_url, clone)
     assert owned is not None
@@ -811,23 +745,22 @@ def test_a_registration_while_the_clones_deregister_is_owed_takes_nothing(estate
     answers = [estate.client.post("/v1/table/lance_catalog$db$cleaned/register", json={"location": "cleaned"}) for _ in range(2)]
 
     held = seeding.table_at(estate.database_url, clone)
-    assert [(answer.status_code, answer.json().get("code")) for answer in answers] == [(400, _INVALID_INPUT), (400, _INVALID_INPUT)], [
-        answer.text for answer in answers
-    ]
+    assert [(answer.status_code, answer.json().get("code")) for answer in answers] == [(409, 14), (409, 14)], [answer.text for answer in answers]
     assert held is not None and (held.uuid, held.owed_step) == (owned.uuid, "deregister"), held
     assert estate.client.post("/v1/table/lance_catalog$db$cleaned/describe", json={}).status_code == 404
 
 
 def test_a_finish_leaves_the_ending_of_a_clone_its_door_is_still_ending(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A finish landing while a destructive drop of the clone is still at work (its ending filed a moment ago) is refused
-    on the ending's age, since the door that filed it may still be acting, and leaves the ending; so when the drop then
-    fails to delete the tag, a later finish, once the lease is out, releases it."""
+    """The test runs a finish in the middle of a drop, right after the drop has filed the ending.
+
+    The ending must stay: this drop then fails to delete the tag, and only the ending lets a later finish delete it.
+    """
     raw, clone = _registered_clone(estate)
     settings = get_settings()
     real_destroy, real_delete = destroy.destroy_table, clone_sources.delete_tag
     during: list[str] = []
 
-    def _destroy_with_a_finish_inside(ns: LanceNamespace, *args: Any, **kwargs: Any) -> object:  # noqa: ANN401 — destroy_table's own arguments, passed on
+    def _destroy_with_a_finish_inside(ns: LanceNamespace, *args: Any, **kwargs: Any) -> object:  # noqa: ANN401
         file_the_ending = kwargs["before_removal"]
 
         def _file_then_finish(holds_a_dataset: bool) -> None:
@@ -855,8 +788,7 @@ def test_a_finish_leaves_the_ending_of_a_clone_its_door_is_still_ending(estate: 
 
 
 def _a_backend_that_removes_the_row_and_answers_not_found(real_call: Callable[..., object]) -> Callable[..., object]:
-    """A backend whose first deregister removes the row and then answers TableNotFound, as when another request removed
-    the row between the door's describe and its own deregister."""
+    """Fails the first deregister as if another request had removed the row just before it."""
     removed: list[bool] = []
 
     def _call(ns: LanceNamespace, operation: str, *args: object) -> object:
@@ -869,9 +801,9 @@ def _a_backend_that_removes_the_row_and_answers_not_found(real_call: Callable[..
     return _call
 
 
-#: What a finish of an ending whose clone still stands answers: refused inside STANDING_BOUND, kept past it.
+#: The first and the last answer of a finish while the clone is still there: refused until `STANDING_BOUND` has passed.
 _KEPT = ((409, 19), {"tags_released": 0, "kept": True})
-#: What a finish of an ending whose clone's row is gone, or dropped by a destroying door, answers: the tag released, at once.
+#: The same when the clone is gone, or a destroying door has marked it dropped: the first finish deletes the tag.
 _RELEASED = ((200, None), {"tags_released": 1, "kept": False})
 
 
@@ -919,12 +851,11 @@ def test_a_door_whose_native_call_was_attempted_leaves_its_ending_for_the_finish
     answered: int,
     finished: tuple[tuple[int, int | None], dict[str, object]],
 ) -> None:
-    """A door whose native call failed leaves its ending, whatever the failure, since no read tells it whether the row it
-    then finds is the clone's: a call that failed with the row in place, and one answered TableNotFound once the row was
-    gone (another request removed it). Where the clone still stands, the finish refuses the ending while the door may
-    still be at work, until STANDING_BOUND has passed since the filing, and then removes it with nothing released, so it
-    is not asked about for ever; where the row is gone, the finish releases the tag. The warehouse cascade's cases are
-    `test_a_warehouse_cascade_revokes_a_grant_only_once_its_object_is_gone.py`'s."""
+    """After a failed call the request cannot tell whether the clone was removed, so it leaves the ending in place.
+
+    The finish decides later. It deletes the tag of a clone that is gone. For a clone that is still there it waits, and in
+    the end removes only the ending, so that nobody asks about it for ever.
+    """
     assert estate.client.post("/v1/namespace/lance_catalog$clones/create", json={}).status_code == 200
     raw, clone = _registered_clone(estate, table)
     real_call = native.call
@@ -945,11 +876,12 @@ def test_a_door_whose_native_call_was_attempted_leaves_its_ending_for_the_finish
 
 
 def test_a_finish_keeps_the_base_record_of_bytes_a_stopped_drop_left_for_the_purge(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A destructive drop that stopped after its mark leaves its ending, meaning to forget the base record with the bytes,
-    and the catalog completes the drop by detaching the clone, its bytes left for the purge. The finish then releases the
-    clone's tags, since nothing reads it again, and keeps the base record and the table's row for the bytes that
-    stand."""
-    raw, clone = _registered_clone(estate)
+    """The catalog completes the stopped drop by removing the name, and the purge deletes the bytes later.
+
+    Until then the clone's tags can go, since nobody can read it, but its base record and row are still needed. The clone's
+    key holds a `%`, which its location spells encoded.
+    """
+    raw, clone = _registered_clone(estate, at="cleaned 100%")
     real_call = native.call
     monkeypatch.setattr(native, "call", _a_backend_that_will_not_deregister(real_call))
     assert _ended_by(estate, "/v1/table/lance_catalog$db$cleaned/drop", {"purge": "true"}) == 500
@@ -975,7 +907,7 @@ def test_a_finish_keeps_the_base_record_of_bytes_a_stopped_drop_left_for_the_pur
 
 
 def _taken_over_first(_estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Another finish takes the ending over between this finish's read and its own takeover."""
+    """Lets another finish take the ending between this finish's read of it and its own attempt to take it."""
     monkeypatch.setattr(request_lease, "LEASE", timedelta(0))
     real_take_over = clone_ending_records.take_over
 
@@ -996,8 +928,7 @@ def _taken_over_first(_estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None
 def test_a_finish_that_may_not_act_releases_nothing_and_leaves_the_ending(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, arrange: Callable[[_Estate, pytest.MonkeyPatch], None], code: int
 ) -> None:
-    """The finish acts on an ending only once a claim's lease has passed since its filing (the door's own fence holds that
-    long), and only the finish whose takeover lands acts; each refusal is recorded on the audit trail."""
+    """The request that filed the ending may still be running, or another finish has it. The refusal is audited."""
     raw, clone, finish = _ending_left_by_a_deregister(estate, monkeypatch)
     arrange(estate, monkeypatch)
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
@@ -1010,9 +941,8 @@ def test_a_finish_that_may_not_act_releases_nothing_and_leaves_the_ending(
 
 
 def test_a_finish_cut_part_way_is_completed_by_the_next_once_its_lease_has_passed(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A finish takes the ending over before it releases anything: one the store stops part-way (a tag it will not delete)
-    leaves the ending held by it, which another finish leaves alone while that hold is younger than a request's lease,
-    and which the next finish after it takes over and completes, releasing the tag and removing the ending."""
+    """A finish takes hold of the ending before it deletes a tag. The first one here fails on the tag and keeps its hold,
+    so the second is refused, and the third comes after the hold has run out."""
     raw, clone = _registered_clone(estate)
     real_delete = clone_sources.delete_tag
     monkeypatch.setattr(clone_sources, "delete_tag", _a_store_that_will_not_delete_a_tag)
@@ -1060,16 +990,12 @@ def _a_backend_that_removed_the_row_and_failed(estate: _Estate, monkeypatch: pyt
 def test_a_registration_while_a_clones_ending_stands_is_refused_until_it_is_finished(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, ended_by: Callable[[_Estate, pytest.MonkeyPatch], None]
 ) -> None:
-    """A registration at a location whose clone's ending stands is refused 409 (code 14) rather than adopting the ending:
-    the clone registered there would hold tags of the same names, which the finish would release. The refused
-    registration leaves no row. The deregister's step, owed on the clone's row, is settled by the catalog's timer
-    first, and releases the tags itself; the ending stands until a finish. A door whose native call removed the row and failed
-    leaves its ending too, never judging whether the row it then describes is the clone's. Once the finish has released
-    the old clone's tags, the registration is admitted, and its own tag stands."""
+    """A tag is named after the clone's location, so a clone registered there now would have the same tag as the old one,
+    and finishing the old one's ending would delete it."""
     raw, clone = _registered_clone(estate)
     clone_uuid = estate.table_uuid("lance_catalog$db$cleaned")
     ended_by(estate, monkeypatch)
-    # The deregister's step is owed on the clone's row, which holds the location until the catalog's timer settles it.
+    # The clone's row holds the location too, until the catalog's timer has completed the deregister.
     seeding.age_table_step(estate.database_url, clone_uuid, by=2 * request_lease.LEASE)
     assert estate.client.portal is not None
     assert estate.client.portal.call(owed_steps.tick, Tick(app_of(estate.client), get_settings())).settled == 1
@@ -1086,8 +1012,7 @@ def test_a_registration_while_a_clones_ending_stands_is_refused_until_it_is_fini
 
 
 def test_a_trashed_clone_whose_end_cannot_delete_its_tag_keeps_its_location(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The end of a clone in the trash forgets its base record, and with it its tag on the source, before it frees the
-    clone's location: a tag the store will not delete leaves the location held, as at the deregister door."""
+    """A new clone at that location would share the tag that is still there."""
     _, clone = _registered_clone(estate)
     assert estate.client.post("/v1/table/lance_catalog$db$cleaned/drop", json={}).status_code == 200
     (dropped,) = estate.trashed("lance_catalog$db$cleaned")
@@ -1112,8 +1037,7 @@ _A_FORMER_HOLDERS_UUID = "5f0c4a3e-2b7d-4c1e-9a6f-0d8b7e2c1a90"
 
 
 def test_a_late_end_of_a_former_clone_keeps_the_tag_of_the_clone_there_now(estate: _Estate) -> None:
-    """A clone's tag is named for its location, so a clone registered there since holds a tag of the same name: an end of
-    the table that held the location before, landing late, leaves that tag while the location's claim names the clone."""
+    """Both clones have the same location and so the same tag. The late request names the former one by its uuid."""
     raw, clone = _registered_clone(estate)
 
     released = base_registry.release_clone_sources(app_of(estate.client).state.database, clone, uuid=_A_FORMER_HOLDERS_UUID, storage_options=estate.key)
@@ -1122,9 +1046,8 @@ def test_a_late_end_of_a_former_clone_keeps_the_tag_of_the_clone_there_now(estat
 
 
 def test_a_late_end_of_a_former_clone_keeps_the_record_of_the_clone_there_now(estate: _Estate) -> None:
-    """The base record is keyed by the location as the tag is named for it: a late end of the table that held the
-    location before leaves the record of the clone the claim names now, which is what sanctions that clone's source and
-    names the tags its own end deletes."""
+    """A base record is kept by location, so the record found there belongs to the clone that is there now. Without it that
+    clone could not be read."""
     _, clone = _registered_clone(estate)
 
     forgotten = base_registry.forget_base_record(app_of(estate.client).state.database, clone, uuid=_A_FORMER_HOLDERS_UUID, storage_options=estate.key)
@@ -1134,10 +1057,8 @@ def test_a_late_end_of_a_former_clone_keeps_the_record_of_the_clone_there_now(es
 
 @pytest.mark.parametrize("tag_kept", [pytest.param(False, id="the-tag-released"), pytest.param(True, id="a-tag-the-store-keeps")])
 def test_a_register_whose_admission_cannot_be_recorded_is_undone_tags_first(estate: _Estate, monkeypatch: pytest.MonkeyPatch, tag_kept: bool) -> None:
-    """A registration stopped once its dataset is admitted, before its row records so, is undone tags first, as every other
-    end of a clone is: with its tag released the name is detached and the row ended; a tag the store will not delete
-    leaves the location held, the step left to the catalog, so no clone registered there next takes it while that tag
-    stands."""
+    """The database fails after the source was tagged. If the tag cannot be deleted again, the location stays taken, so
+    that no new clone there shares the tag."""
     from catalog.services import table_claims
 
     raw = estate.create("lance_catalog$db$raw", fragments=3)
@@ -1162,9 +1083,7 @@ def test_a_register_whose_admission_cannot_be_recorded_is_undone_tags_first(esta
 
 
 def test_a_registration_whose_announcements_cannot_be_filed_is_undone_with_its_tags(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A registration admitted and then refused its announcements' filing by the catalog's database is undone before the
-    refusal is answered: its name detached, its tag on what it clones released and its row ended, so nothing stands
-    that no event will ever announce."""
+    """Otherwise there would be a table that no event ever announced."""
     from catalog.api import announcing
 
     raw = estate.create("lance_catalog$db$raw", fragments=3)
@@ -1185,7 +1104,7 @@ def test_a_registration_whose_announcements_cannot_be_filed_is_undone_with_its_t
 
 
 class _ProcessDied(BaseException):
-    """The catalog's process ending inside a request: no ``except Exception`` of the door runs after it."""
+    """The catalog's process ending in the middle of a request. No `except Exception` in the catalog catches this."""
 
 
 def _dies_after_the_tags(*_args: object, **_kwargs: object) -> list[str]:
@@ -1219,10 +1138,8 @@ def _a_store_that_will_not_delete_the_first_tag() -> Callable[..., bool]:
 def test_a_registration_that_does_not_finish_leaves_its_clone_tags_to_the_finish(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, admission: Callable[..., list[str]], store_fails_a_tag: bool
 ) -> None:
-    """A registration files its clone's ending before its first tag on a source (ADR 0198 §1), so tags a registration
-    took and never recorded are released by the finish maintenance's audit asks for, whether its process died after the
-    tags or its undo could not delete one; an undo answers the refusal that stopped the registration, having tried every
-    tag."""
+    """A registration files an ending before it puts its first tag on a source, so tags it leaves behind are found and
+    deleted. A clone of a clone is registered here, which puts a tag on two sources."""
     raw, cleaned = _registered_clone(estate)
     served = f"{estate.root}/served"
     between = estate.open(cleaned)
@@ -1249,16 +1166,19 @@ def test_a_registration_that_does_not_finish_leaves_its_clone_tags_to_the_finish
         [False, False],
     ), finished
     if not store_fails_a_tag:
-        # The row the dead registration attached stands without the tags the finish released: a register asked again
-        # writes no record naming a source whose version nothing keeps ([[LH-576]]).
+        # The dead registration left the name in place, now without tags. Registering again must not record a source
+        # version that no tag keeps.
         retried = estate.client.post("/v1/table/lance_catalog$db$served/register", json={"location": "served"})
-        assert ((retried.status_code, retried.json().get("code")), base_registry.read_base_record(estate.maintenance_database, served)) == ((409, 5), None), (
+        assert ((retried.status_code, retried.json().get("code")), base_registry.read_base_record(estate.maintenance_database, served)) == ((409, 14), None), (
             retried.text
         )
 
 
 def _registered(estate: _Estate, table: str, location: str) -> str:
-    """A dataset written at ``location`` with its own directory beneath the approved data base, registered as ``table``, and the record that earned."""
+    """Writes a dataset with a second data directory on the estate's data base, registers it, and returns its address.
+
+    Registering it writes a base record.
+    """
     uri = f"{estate.root}/{location}"
     lance.write_dataset(
         _MINE,
@@ -1275,12 +1195,12 @@ def _registered(estate: _Estate, table: str, location: str) -> str:
 
 
 def _purge_expired(estate: _Estate, table: str, location: str, *, database: Database) -> None:
-    """The maintenance purge of ``table``'s recoverable drop, held as long expired, under a clean drift report."""
+    """Makes the dropped `table` long expired in the trash and runs maintenance's purge."""
     from maintenance.services.reconcile import CATEGORIES, ReconcileReport
 
     (filed,) = estate.trashed(table)
     dropped_at = datetime.now(UTC) - timedelta(days=30)
-    # Released, as the catalog's release door leaves a drop the purge may act on.
+    # The purge acts only on a drop that the catalog has released.
     released_at = datetime.now(UTC) - timedelta(days=1)
     seeding.put_trash(estate.database_url, filed, name=table, location=location, dropped_at=dropped_at, deadline=released_at, released_at=released_at)
     report = ReconcileReport(
@@ -1295,42 +1215,13 @@ def _purge_expired(estate: _Estate, table: str, location: str, *, database: Data
 
 
 def test_a_table_location_is_exclusive(estate: _Estate, maintenance_database: Database) -> None:
-    """The register door's location-exclusivity: the only thing keeping ``_bases/`` out of every vend.
+    """A credential for a table covers everything under its location, and dropping the table deletes it.
 
-    The ``dir`` backend accepts a register at the namespace root, at a control prefix and at another table's
-    directory (lh279 m4), and a write vend covers the registered prefix (lh279 s1). It also accepts a spelling
-    that opens another table's directory: pylance 12.0.0 drops the tab from ``x/.\\t./<victim>`` (and a line
-    feed or carriage return likewise) and resolves the ``..`` left behind (lh279 r4 register_probe). Each
-    segment is judged as it reads after one percent-decode, so ``%2e%2e`` is refused as ``..`` and ``%5Fbases``
-    as ``_bases``.
-
-    A ``?``, or its encoded ``%3F``, names no location either, by the spelling rule every judge asks: the store keeps it
-    under a re-encoded name that holds no table, so an id registered there is not found by query or count (measured on
-    pylance 13.0.0, dir backend). A ``*`` or a ``${``, raw or encoded (``%2A``, ``%24%7B``), is refused because a location
-    is the prefix every credential for its table is scoped by, where IAM reads ``*`` as a wildcard ([[LH-437]]) and ``${``
-    as the start of a policy variable ([[LH-526]]).
-
-    Nor may a location equal, contain or sit under another registered table's ([[LH-504]]): a destructive drop
-    of the outer table would delete the inner one's bytes. Only the namespace's object index answers it, so the
-    door asks once the backend has recorded the registration and detaches the later of the two. ``outer/inner``
-    is held by ``db$inner``'s claim, which refuses in the same words: the answer says the location is taken and
-    never which table holds it, since the caller may hold no grant on that table ([[LH-436]]).
-
-    Nor may a location be a uuid directly under the namespace root ([[LH-520]]): that is where the catalog lays out the
-    tables it makes, named after each table's uuid (ADR 0173 §5), so a registrar may not take one, even one no table
-    holds.
-
-    A table registered at a location the catalog answers percent-encoded (``räksmörgås`` ->
-    ``r%C3%A4ksm%C3%B6rg%C3%A5s``, ``growth%`` -> ``growth%25``) is still its own: it is registered with a
-    readable record, and a branch of it, whose manifest declares the root spelled so, is vended.
-
-    And a location belongs to the table registered there only while that table exists: a table DESTROYED
-    — by the catalog's destructive drop, its namespace's destructive cascade or the maintenance purge of
-    its trash record — takes its base record with its bytes, or the next table registered at the location
-    would inherit bases nobody judged for it. A warehouse delete ends its trashed tables' base records too,
-    pinned at its door by `test_a_warehouse_cascade_revokes_a_grant_only_once_its_object_is_gone.py`.
+    So no two tables may share a location or lie one inside the other, and no spelling may open another table's directory.
+    Once a table is destroyed its base record goes too, or the next table there would inherit its bases.
     """
     victim = estate.victim.removeprefix(f"{estate.root}/")
+    # pylance drops the tab or line feed from `x/.\t./` and follows the `..` that is left, and it re-encodes a `?`.
     spellings = (".", "_bases", "%5Fbases", f"x/.\t./{victim}", f"x/.\n./{victim}", f"x/%2e%2e/{victim}", f"{victim}?x", f"{victim}%3Fx")
     for location in spellings:
         resp = estate.client.post("/v1/table/lance_catalog$db$squatter/register", json={"location": location})
@@ -1351,18 +1242,27 @@ def test_a_table_location_is_exclusive(estate: _Estate, maintenance_database: Da
         assert estate.client.post("/v1/table/lance_catalog$db$squatter/query", json=_QUERY).status_code == 404, (
             f"{location!r}: the victim reads through the refused id"
         )
+    resp = estate.client.post("/v1/table/lance_catalog$db$squatter/register", json={"location": "/".join("å" * 342)})
+    _refused(resp, _INVALID_INPUT)
+    assert resp.json()["detail"] == "register location is 1025 bytes of UTF-8, and an S3 key holds at most 1024"
     lance.write_dataset(_MINE, f"{estate.root}/outer/inner", storage_options=estate.key.in_clear(), data_storage_version="2.2", enable_stable_row_ids=True)
     assert estate.client.post("/v1/table/lance_catalog$db$inner/register", json={"location": "outer/inner"}).status_code == 200, (
         "the control: a location of its own registers"
     )
-    for location in ("outer", "outer/inner", "outer/inner/tree"):
-        resp = estate.client.post("/v1/table/lance_catalog$db$squatter/register", json={"location": location})
-        _refused(resp, _INVALID_INPUT)
-        assert resp.json()["detail"] == f"register location {location!r} equals, contains or sits under another table's location", resp.text
-        assert estate.client.post("/v1/table/lance_catalog$db$squatter/exists").status_code == 404, f"{location!r}: a refused registration must be detached"
-        assert estate.client.post("/v1/table/lance_catalog$db$squatter/query", json=_QUERY).status_code == 404, (
-            f"{location!r}: the victim reads through the refused id"
-        )
+    # The refusal does not say which table is there: the caller may have no right to know of it. A dropped table holds its
+    # location for as long as it can be restored.
+    for dropped in (False, True):
+        if dropped:
+            assert estate.client.post("/v1/table/lance_catalog$db$inner/drop", json={}).status_code == 200
+            assert len(estate.trashed("lance_catalog$db$inner")) == 1, "the drop kept nothing to restore"
+        for location in ("outer", "outer/inner", "outer/inner/tree"):
+            resp = estate.client.post("/v1/table/lance_catalog$db$squatter/register", json={"location": location})
+            _refused(resp, _INVALID_INPUT)
+            assert resp.json()["detail"] == f"register location {location!r} equals, contains or sits under another table's location", resp.text
+            assert estate.client.post("/v1/table/lance_catalog$db$squatter/exists").status_code == 404, f"{location!r}: a refused registration must be detached"
+            assert estate.client.post("/v1/table/lance_catalog$db$squatter/query", json=_QUERY).status_code == 404, (
+                f"{location!r}: the victim reads through the refused id"
+            )
     planted = str(uuid.uuid4())
     lance.write_dataset(_MINE, f"{estate.root}/{planted}", storage_options=estate.key.in_clear(), data_storage_version="2.2", enable_stable_row_ids=True)
     resp = estate.client.post("/v1/table/lance_catalog$db$squatter/register", json={"location": planted})
@@ -1371,6 +1271,7 @@ def test_a_table_location_is_exclusive(estate: _Estate, maintenance_database: Da
         f"register location {planted!r} is in a uuid directory directly under the namespace root, where the catalog lays out the tables it makes"
     )
     assert estate.client.post("/v1/table/lance_catalog$db$squatter/exists").status_code == 404, "a refused registration must attach nothing"
+    # The catalog answers these two locations percent-encoded, and the manifest of a branch names them so as its base.
     for name in ("räksmörgås", "growth%"):
         named = f"lance_catalog$db${name}"
         lance.write_dataset(

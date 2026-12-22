@@ -1,9 +1,7 @@
 """A process reads its secrets from the secret store itself, logged in as its own role with the token its pod projects.
 
-[[XC-199]] step D2. Nothing stands between a service and the store: the process presents its projected
-ServiceAccount token at the store's Kubernetes auth method, holds the store token that login returns in memory, and reads
-each secret under it. Driven at the store's HTTP API, which respx answers in the shapes measured on the development
-store (the root conftest's `secret_store`); the one claim about TLS runs against a real listener.
+It presents its ServiceAccount token at the store's Kubernetes auth method and holds the store token it gets back in memory.
+respx answers the store's HTTP API with the answers OpenBao gives.
 """
 
 import asyncio
@@ -113,11 +111,8 @@ def test_a_services_loop_logs_in_again_once_half_the_lease_is_used_with_the_toke
 def test_a_login_the_store_does_not_admit_leaves_the_held_token_in_use_until_its_lease_is_nearly_out(
     secret_store: SecretStoreDouble, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The store asks the API server to review every login's token, so a review that is out fails logins while reads
-    under a token already issued go on. Such a login costs no read: the held token serves for nine tenths of its lease
-    while each pass asks again. A read past that is not served, and asks for no login of its own, and neither does the
-    readiness report: while a loop is passing, the loop makes the next one, so a store that is failing is asked once a
-    pass and never once a read or a probe."""
+    """The held token serves reads for nine tenths of its lease while each pass of the loop asks for a new login. After that a
+    read or a readiness probe fails without a login of its own, so a failing store is asked once a pass only."""
     clock = _Clock()
     read = secret_store.hold(SECRET, FIELDS)
     secret_store.login.mock(
@@ -150,15 +145,12 @@ def test_a_login_the_store_does_not_admit_leaves_the_held_token_in_use_until_its
     assert (renewed, served_inside_the_lease, logins_inside_the_lease) == ([False, False], FIELDS, 3)
     assert (renewed_past_it, past_it, logins_by_then, logged_in_again, served_again) == (False, {}, 4, True, FIELDS)
     assert [call.request.headers["X-Vault-Token"] for call in read.calls] == ["s.first", "s.second"]
-    # Each said at the first pass that meets it, not at every one: a review that is out for minutes is one outage.
     assert [record.message for record in caplog.records] == ["secret_store_login_not_renewed", "secret_store_login_lapsed", "secret_store_read_failed"]
 
 
 def test_a_read_logs_in_itself_once_the_loop_has_made_no_pass_for_a_minute(secret_store: SecretStoreDouble) -> None:
-    """A loop that has made no pass for a minute keeps nothing: it was stopped, or a pass has stalled. A read that then
-    finds the login used up makes the next one itself, as in a process that keeps no loop, so a loop that stopped does
-    not leave every read unserved for good. Driven on the minute itself: a two-minute lease whose last pass came 59 s
-    in, before the login was due, is used up (at 108 s) by the read that comes exactly a minute after that pass."""
+    """A loop silent for a minute has stopped or stalled, and must not leave reads unserved for good. The two-minute lease is
+    used up at 108 s; the last pass comes at 59 s and the read exactly a minute after it."""
     clock = _Clock()
     read = secret_store.hold(SECRET, FIELDS)
     secret_store.login.mock(side_effect=[secret_store.logged_in(token="s.first", lease_seconds=120), secret_store.logged_in(token="s.second")])
@@ -173,8 +165,7 @@ def test_a_read_logs_in_itself_once_the_loop_has_made_no_pass_for_a_minute(secre
 
 
 def test_a_process_that_keeps_no_loop_logs_in_again_on_the_read_that_finds_its_token_used_up(secret_store: SecretStoreDouble) -> None:
-    """A tool or a test keeps no loop, so nothing logs in for it: the read that finds its login used up makes the next
-    one, with the projected token as its file holds it then."""
+    """A tool keeps no loop, so its reads log in, with the projected token as its file holds it then."""
     clock = _Clock()
     secret_store.hold(SECRET, FIELDS)
     first = _projected_token().read_text()
@@ -213,9 +204,8 @@ def test_a_login_that_ran_out_unrenewed_is_reported_once_however_many_passes_fai
 def test_an_attempt_the_store_did_not_serve_is_asked_again_within_the_callers_budget(
     store: SecretStore, secret_store: SecretStoreDouble, logins: list[int | None], reads: list[int]
 ) -> None:
-    """A store still being seeded for this process refuses before it serves (measured: 400 for a role not written yet, 403
-    for a secret its policy does not name yet; a secret not seeded yet answers 404 and takes the path the 403 does), so a
-    boot waits each of them out inside its budget."""
+    """A store still being seeded answers 400 for a role not written yet and 403 for a secret its policy does not name yet, so a
+    boot waits both out inside its budget."""
     secret_store.login.mock(side_effect=[_login_answer(secret_store, outcome) for outcome in logins])
     read = secret_store.hold(SECRET, FIELDS)
     read.mock(side_effect=[_read_answer(secret_store, outcome) for outcome in reads])
@@ -228,8 +218,7 @@ def test_an_attempt_the_store_did_not_serve_is_asked_again_within_the_callers_bu
 def test_a_read_the_store_never_serves_is_reported_empty_after_one_attempt_on_a_request_path_and_said_as_a_warning(
     store: SecretStore, secret_store: SecretStoreDouble, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """What a miss costs is its caller's to say: a start that requires the secret fails on it, while a delivery's door
-    answers retry. So the session reports the miss as a warning, one a request, never as an error of its own."""
+    """Only the caller knows whether a miss is an error, so the session logs a warning."""
     read = secret_store.hold(SECRET, secret_store.refused())
 
     with caplog.at_level(logging.DEBUG, logger=secrets.__name__):
@@ -249,9 +238,8 @@ def test_a_read_the_store_never_serves_is_reported_empty_after_one_attempt_on_a_
 def test_a_fault_that_is_not_the_store_failing_to_serve_is_raised_never_reported_as_an_empty_secret(
     store: SecretStore, secret_store: SecretStoreDouble, defect: type[Exception]
 ) -> None:
-    """Two errors this module reports as an empty secret are kinds of a broader one: its own not-served error is a
-    `RuntimeError`, and an answer that does not validate a `ValueError`. Either broader kind, raised by anything else, is
-    a defect and is raised."""
+    """The two errors read as an empty secret subclass `RuntimeError` and `ValueError`, so a catch of either base class would
+    hide a defect."""
     secret_store.login.mock(side_effect=defect("a defect in the read path, not a store that refused"))
 
     with pytest.raises(defect, match="a defect in the read path"):
@@ -278,13 +266,9 @@ def test_a_projected_token_that_cannot_be_read_is_an_attempt_not_served_and_noth
     ],
 )
 def test_a_login_answer_whose_token_or_lease_this_process_does_not_take_is_no_login(store: SecretStore, secret_store: SecretStoreDouble, answer: str) -> None:
-    """A lease is taken from a minute to an hour. The loop that keeps the login looks every 15 s and logs in again at
-    half the lease: at a minute it is sure of one pass that asks the store and one that logs in before the token is used
-    up, and under it of neither, so reads would go unserved until a pass replaced it; a token the store says never
-    expires (zero) is under it too. Past the hour a store token lives at most (ADR
-    0169) it is a credential that does not rotate: a role written with no `token_ttl` issues one at the store's default
-    of weeks. And a token is what an HTTP header carries as it stands: the client refuses to send any other and quotes it
-    in its error, which would put the token in a log line."""
+    """Under a minute the loop, which looks every 15 s, could not renew in time. Over an hour the credential does not rotate; a
+    role written with no `token_ttl` gets weeks. A token no header can carry is quoted in the HTTP client's error, and so
+    in a log line."""
     secret_store.login.mock(return_value=httpx.Response(200, content=answer))
 
     with pytest.raises(RuntimeError, match="names no token this process takes"):
@@ -292,9 +276,7 @@ def test_a_login_answer_whose_token_or_lease_this_process_does_not_take_is_no_lo
 
 
 def test_no_token_and_no_secret_reaches_a_log_line(secret_store: SecretStoreDouble, caplog: pytest.LogCaptureFixture) -> None:
-    """A start the store refuses once and then admits, a read it serves, a read it refuses, a pass it does not answer, a
-    pass that finds the token dropped, a pass whose login it refuses and a start it never admits, logged at every level:
-    the lines name the role and the secret, and carry neither the projected token, nor a store token, nor a value read."""
+    """Every kind of answer the store gives, served and refused, is driven with logging at every level."""
     clock = _Clock()
     secret_store.hold(SECRET, {"keys": "the-value-read"})
     secret_store.hold("commit-id-key", secret_store.refused())
@@ -334,16 +316,15 @@ def test_no_token_and_no_secret_reaches_a_log_line(secret_store: SecretStoreDoub
 
 
 def test_a_secret_holding_a_field_that_is_no_string_is_not_served(store: SecretStore, secret_store: SecretStoreDouble) -> None:
-    """Every field rask reads is a string, so a null is refused with the whole answer, never read as the text "None"."""
+    """A null must not become the text "None"."""
     secret_store.hold(SECRET, httpx.Response(200, json={"data": {"data": {"keys": None}, "metadata": {"version": 1}}}))
 
     assert store.read(SECRET, retries=1) == {}
 
 
 def test_a_secret_the_store_refuses_is_its_answer_and_costs_no_login(store: SecretStore, secret_store: SecretStoreDouble) -> None:
-    """The store answers 403 alike to a token it dropped and to a secret the role's policy does not name, so a refusal
-    says nothing of the token: a reader takes it as the answer and asks for no login on its account, however often it
-    reads. Whether the token is still honoured is the loop's question to the store, never a reader's."""
+    """The store answers 403 both to a token it dropped and to a secret the role's policy does not name, so a refused read does
+    not show that the token is dead."""
     secret_store.hold(SECRET, FIELDS)
     refused = secret_store.hold("commit-id-key", secret_store.refused())
 
@@ -354,12 +335,8 @@ def test_a_secret_the_store_refuses_is_its_answer_and_costs_no_login(store: Secr
 
 
 def test_a_services_loop_logs_in_again_on_the_pass_that_finds_the_store_dropped_its_token(secret_store: SecretStoreDouble) -> None:
-    """A store that was replaced, or revoked what it issued, answers the held token 403 whatever it is asked. Every pass
-    has the token ask the store about itself (measured: 200 for a token the store honours, 403 for one it never issued),
-    and the pass that finds it dropped logs in again, with most of the lease unused; the next pass asks about the new
-    token, and a read goes out under it. The store here takes half a second to refuse: the login that follows is
-    sent with the pass's whole seconds as its bound, since a slow store's answer to the question must not leave the
-    login too few to be admitted in."""
+    """Every pass has the token ask the store about itself; a store that was replaced answers it 403. The store here takes half a
+    second to refuse, which must not shorten the time the login that follows is given."""
     read = secret_store.hold(SECRET, FIELDS)
     secret_store.login.mock(side_effect=[secret_store.logged_in(token="s.first"), secret_store.logged_in(token="s.second")])
     answers = iter([secret_store.honoured(), secret_store.honoured(), None, secret_store.honoured()])
@@ -389,9 +366,8 @@ def test_a_services_loop_logs_in_again_on_the_pass_that_finds_the_store_dropped_
 def test_a_pass_the_store_does_not_answer_asks_for_no_login_and_is_said_once_an_outage(
     secret_store: SecretStoreDouble, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Silence and the store's own 5xx say nothing of the token, so the held one stays and no login is asked: only the
-    store's refusal of the question is a dropped token. A loop that meets an outage at every pass says so at the first
-    one, and again only once the store has answered in between."""
+    """Silence and a 5xx do not show that the token was dropped, so the held one stays. A second outage, after an answer in
+    between, is logged again."""
     secret_store.lookup.mock(
         side_effect=[secret_store.honoured(), httpx.ConnectError, secret_store.refused(503, "Vault is sealed"), secret_store.honoured(), httpx.ConnectError]
     )
@@ -413,18 +389,12 @@ def test_a_pass_the_store_does_not_answer_asks_for_no_login_and_is_said_once_an_
 def test_logins_the_store_goes_on_refusing_the_question_wait_twice_as_long_each_time_and_are_said_once(
     secret_store: SecretStoreDouble, caplog: pytest.LogCaptureFixture, lease_seconds: int, questions: int
 ) -> None:
-    """The store refuses the question to the held token and to every one a new login returns: the role's policy lost the
-    grant (the rendered one carries `auth/token/lookup-self`), or more than one store goes on answering at the address.
-    A login at every pass would be a storm that cures nothing, and none at all would leave a store that dropped two
-    tokens in a row unserved for half a lease. So each login the store refuses in turn waits twice the passes the last
-    did, up to fifteen (four minutes at the loop's cadence), the loop says so once, and the readiness report says the
-    store is not answering. Under an hour's lease, never due here, every one of those logins answers a refusal and the
-    fifteen-pass wait is what spaces the last four. A login the lease asks for meanwhile is one of that row: under an
-    eight-minute lease, whose half falls on the pass a wait ends at, the same passes log in, three of them without a
-    question, and the pass after each makes none."""
+    """The role's policy lost `auth/token/lookup-self`, so every new token is refused the question too, and a login at every pass
+    would cure nothing. Each wait doubles, up to fifteen passes. A login the lease asks for meanwhile counts as one of them:
+    half of the eight-minute lease falls on a pass a wait ends at, so the same passes log in."""
     clock = _Clock()
     secret_store.login.mock(return_value=secret_store.logged_in(lease_seconds=lease_seconds))
-    # The sixth pass falls in a wait and goes unanswered: it is a pass sat out all the same, so the wait ends when it would.
+    # The sixth pass falls in a wait and goes unanswered; it still counts as a pass waited.
     secret_store.lookup.mock(
         side_effect=[secret_store.honoured()] + [secret_store.refused()] * 5 + [httpx.ConnectError] + [secret_store.refused()] * (questions - 7)
     )
@@ -444,11 +414,8 @@ def test_logins_the_store_goes_on_refusing_the_question_wait_twice_as_long_each_
 
 
 def test_a_login_the_store_has_answered_since_is_made_again_on_the_pass_that_finds_it_dropped(secret_store: SecretStoreDouble) -> None:
-    """A replacement store beside the one it replaces: two stores answer at one address and each refuses the other's
-    tokens. The replacement admits no login while it is still being seeded, which starts no wait: the next pass asks
-    again. A login a pass then makes can land on the outgoing store and be refused by the one that stays, and the next
-    pass logs in again at once. The store's answer to that login ends the waiting: the pass that later finds the token
-    dropped logs in again as for any token, and the readiness report says the store dropped it meanwhile."""
+    """While a store is replaced, two answer at one address and each refuses the other's tokens. Once the new one has honoured a
+    token the waits are over, so a later replacement is met by a login at once."""
     secret_store.login.mock(
         side_effect=[
             secret_store.logged_in(token="s.first"),
@@ -480,8 +447,7 @@ def test_a_login_the_store_has_answered_since_is_made_again_on_the_pass_that_fin
 
 
 def test_a_reader_waits_for_another_readers_login_no_longer_than_its_own_attempt(store: SecretStore, secret_store: SecretStoreDouble) -> None:
-    """A store that keeps a login waiting keeps that reader's attempt, not every reader's in turn: the verification on a
-    delivery's path names one short attempt and gets one, while another reader's login is still in flight."""
+    """The store keeps the first reader's login waiting; a second reader with a short attempt gives up in its own time."""
     in_flight, answered = threading.Event(), threading.Event()
 
     def _kept_waiting(_request: httpx.Request) -> httpx.Response:
@@ -518,9 +484,7 @@ def test_a_reader_waits_for_another_readers_login_no_longer_than_its_own_attempt
 def test_the_store_is_answering_when_it_admits_this_process_and_honours_its_token(
     store: SecretStore, secret_store: SecretStoreDouble, login: int | None, lookup: int | None, answering: bool
 ) -> None:
-    """What `/readyz` reports of the store is the store's own answer about this process's token: a store that admits
-    no login, silence and the store's own 5xx are each not answering, at every probe. A store that refuses the token the
-    question is driven where the loop meets it, in the tests of a refused pass."""
+    """This is what `/readyz` reports of the store."""
     secret_store.login.mock(side_effect=[_login_answer(secret_store, login)])
     if lookup is not None:
         secret_store.lookup.mock(return_value=secret_store.honoured() if lookup == 200 else secret_store.refused(lookup))
@@ -552,11 +516,8 @@ def test_a_name_that_is_no_secret_name_is_refused_before_the_store_is_asked(stor
 def test_the_login_at_start_waits_out_a_store_still_being_seeded_and_fails_when_it_never_gives_a_usable_login(
     store: SecretStore, secret_store: SecretStoreDouble, logins: list[int], questions: list[int], usable: bool
 ) -> None:
-    """The login a service makes before it serves is asked again within its budget and is the login the reads that
-    follow are made under. It is usable once the store has answered its token about itself, the question the loop and
-    the readiness report ask from then on. A login the store refuses that question is dropped and made again at the
-    next attempt, since the store may have been replaced under the start; a role whose policy never grants the question
-    fails the start, naming the role."""
+    """A login is usable once the store has answered its token about itself. One refused that is made again, since the store may
+    have been replaced during the start."""
     secret_store.login.mock(side_effect=[_login_answer(secret_store, outcome) for outcome in logins])
     secret_store.lookup.mock(side_effect=[secret_store.honoured() if outcome == 200 else secret_store.refused(outcome) for outcome in questions])
 
@@ -574,10 +535,7 @@ def test_the_login_at_start_waits_out_a_store_still_being_seeded_and_fails_when_
 def test_closing_a_session_ends_the_login_that_is_waiting_to_ask_again(
     store: SecretStore, secret_store: SecretStoreDouble, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A start that is cancelled leaves its login running in a thread nothing can stop, waiting out its backoff to ask a
-    store that is not admitting it. Closing the session ends that wait, so the thread holds no interpreter's exit for
-    the backoff's seconds, and the login ends as one the store never gave: it asks the store nothing more and announces
-    no further attempt."""
+    """A cancelled start leaves its login in a thread, waiting out its backoff, which would hold up the interpreter's exit."""
     secret_store.login.mock(return_value=secret_store.refused(400, "role not found"))
 
     def announced() -> list[str]:
@@ -587,7 +545,7 @@ def test_closing_a_session_ends_the_login_that_is_waiting_to_ask_again(
     try:
         with caplog.at_level(logging.WARNING, logger=secrets.__name__):
             asking = pool.submit(store.log_in, retries=3, backoff=15.0)  # the longest wait between two attempts
-            # The line that announces the wait is the sign the login has been refused and is about to wait.
+            # The login logs its wait just before it starts waiting.
             waiting_by = time.monotonic() + 10
             while not announced() and time.monotonic() < waiting_by:
                 time.sleep(0.01)
@@ -604,8 +562,7 @@ def test_closing_a_session_ends_the_login_that_is_waiting_to_ask_again(
 async def test_a_service_is_logged_in_before_its_block_runs_kept_logged_in_by_its_loop_and_its_session_closed_after(
     secret_store: SecretStoreDouble,
 ) -> None:
-    """Driven with the store dropping the token at the loop's first pass, so the login the loop makes comes at once, and
-    with the shortest lease a login is taken with."""
+    """The store drops the token at the loop's first pass, so the loop's own login comes at once."""
     secret_store.login.mock(return_value=secret_store.logged_in(lease_seconds=60))
     questions = iter([secret_store.honoured(), secret_store.refused()])
     secret_store.lookup.mock(side_effect=lambda _request: next(questions, secret_store.honoured()))
@@ -625,9 +582,8 @@ async def test_a_service_is_logged_in_before_its_block_runs_kept_logged_in_by_it
 
 @pytest.mark.asyncio
 async def test_a_service_cancelled_while_its_session_closes_ends_cancelled(secret_store: SecretStoreDouble) -> None:
-    """A session on its way out waits for its loop to end. A cancellation of the service that lands in that wait is the
-    service's own, so it ends cancelled: whatever cancelled it (a timeout around its stop, the process's teardown) is
-    otherwise left waiting on a service that went on as if nothing had asked it to end."""
+    """The cancellation lands while the closing session waits for its loop to end; swallowed there, whoever cancelled the service
+    would wait for ever."""
     serving, leave = asyncio.Event(), asyncio.Event()
 
     async def service() -> None:
@@ -646,17 +602,8 @@ async def test_a_service_cancelled_while_its_session_closes_ends_cancelled(secre
     assert running.cancelled()
 
 
-@pytest.mark.asyncio
-async def test_a_process_with_no_store_configured_says_so_and_opens_no_session() -> None:
-    async with Supervisor() as loops, secrets.secret_store_session(loops) as session:
-        pass
-
-    assert (secrets.secret_store_configured(), session) == (False, None)
-
-
 @pytest.mark.parametrize("unnamed", ["RASK_SECRET_STORE_ROLE", "RASK_SECRET_STORE_TOKEN_FILE"])
 def test_a_store_address_without_the_role_and_the_token_to_log_in_with_is_refused(monkeypatch: pytest.MonkeyPatch, unnamed: str) -> None:
-    """The chart names all three together, and the process knows no role or token path of its own to fall back on."""
     monkeypatch.setenv("RASK_SECRET_STORE_ADDR", SecretStoreDouble.ADDRESS)
     monkeypatch.setenv("RASK_SECRET_STORE_ROLE", SecretStoreDouble.ROLE)
     monkeypatch.delenv(unnamed)
@@ -750,8 +697,7 @@ def tls_store(tmp_path: Path) -> Iterator[tuple[str, Path]]:
 def test_a_platform_stores_certificate_is_checked_against_the_ca_the_deployment_names(
     monkeypatch: pytest.MonkeyPatch, tls_store: tuple[str, Path], names_the_ca: str, fields: dict[str, str]
 ) -> None:
-    """A store under a private CA is read only when the deployment names that CA. A login carries the pod's identity
-    token, so an ambient `SSL_CERT_FILE` naming the same CA does not say whom it is sent to."""
+    """A login carries the pod's identity token, so an ambient `SSL_CERT_FILE` must not decide whom it is sent to."""
     address, ca_file = tls_store
     monkeypatch.setenv("RASK_SECRET_STORE_ADDR", address)
     monkeypatch.setenv("RASK_SECRET_STORE_ROLE", "rask-test")

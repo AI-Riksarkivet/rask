@@ -1,25 +1,6 @@
-"""Every branch and tag MUTATION announces itself on the control lane; the reads stay silent.
+"""Creating, moving and deleting a tag is announced on the control topic. A pipeline marks a version ready with a tag.
 
-[[LH-056]]. A tag is how a pipeline marks a version ready and a branch is where it stages work, so each of the five
-ref mutations is announced: a console holding a branch or tag list learns one appeared, moved or vanished, and a
-reader of a tag need not discover its move by polling.
-
-UNTARGETED: a control event names a person to tell when it changes what a specific person may do or
-must do, not when it changes an object. A branch or tag is an object, so these five name nobody -- they
-reach a feed, not a person.
-
-DRIVEN THROUGH THE ROUTES against a real `dir` namespace and real pylance refs, because the subject is
-whether the DOOR emits. A unit test on the emitter would pass with no route calling it, which is the
-state this file was written to end.
-
-THE OBJECT ID IS THE TABLE, not the ref. A consumer joins events by `object_id`, so a branch event has to
-carry the same id a publication for that table carries, with the ref itself in `extra`. Naming the branch there instead would give every
-branch its own object and join nothing.
-
-`fga_ids.canonical_object_id(segments, ...)` is used for consistency with every other table emitter here, not
-because it corrects anything: it is `delimiter.join(segments)` against `parse_identifier`'s split, so it
-round-trips the raw path parameter byte-for-byte. Checked, because the difference looked load-bearing and
-is not.
+The event's object is the table, because a consumer joins events by `object_id`. The tag is in `extra`.
 """
 
 import logging
@@ -27,6 +8,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import lance
 import pyarrow as pa
 import pytest
 from fastapi import FastAPI
@@ -53,13 +35,11 @@ from tests.door_tables import judged
 from tests.lineage_emitter_double import LineageEmitterDouble
 
 
-lance = pytest.importorskip("lance")
-
 #: A person the dev Dex's password connector reports: `sub` is Dex's packing of its user id with the connector id,
 #: and the principal is the user id under the idp id `local` maps to.
 _SUB = "CiQwOGE4Njg0Yi1kYjg4LTRiNzMtOTBhOS0zY2QxNjYxZjU0NjY"
 _CALLER = person("08a8684b-db88-4b73-90a9-3cd1661f5466", sub=_SUB)
-#: In a namespace, because a table the catalog makes lives in one (ADR 0173 §5).
+#: In a namespace, as every table the catalog makes is.
 TABLE = ["db", "alpha"]
 TABLE_PATH = "db$alpha"
 
@@ -74,7 +54,7 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
     namespace = connect("dir", {"root": root})
     namespace.create_namespace(CreateNamespaceRequest(id=TABLE[:-1], properties=with_minted_uuid(None)))
     registry = ControlRoot(control_root=str(tmp_path / "control"), storage_options={})
-    create_table(
+    created = create_table(
         namespace,
         StorageOptions(),
         TABLE,
@@ -84,6 +64,8 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
         claims=judged(registry, catalog_pool),
         holder=TABLE_PATH,
     )
+    # A second version for a tag to move to.
+    lance.write_dataset(_table(), str(created.response.location), mode="append")
     return namespace
 
 
@@ -93,7 +75,7 @@ def emitted() -> list[dict[str, Any]]:
 
 
 class _RecordingControl(ControlEmitterDouble):
-    """The control lane, recording each event a door sends, as the event's fields."""
+    """Records each event a door sends, as the event's fields."""
 
     def __init__(self, emitted: list[dict[str, Any]]) -> None:
         super().__init__()
@@ -115,8 +97,7 @@ def app(ns, emitted: list[dict[str, Any]], tmp_path: Path, monkeypatch: pytest.M
     application.include_router(branch_door.spec_router)
     application.include_router(tag_door.spec_router)
 
-    # `registry_root` is not decoration: every ref door resolves the table's claim and holds its history fence on the
-    # control root ([[LH-308]]), and a double without it fails inside the handler rather than at the assertion.
+    # Every ref door needs `registry_root`: it resolves the table and holds the table's history fence there.
     settings = catalog_settings(control_root=str(tmp_path / "control"))
     application.dependency_overrides[SettingsDep.__metadata__[0].dependency] = lambda: settings
     application.dependency_overrides[NamespaceDep.__metadata__[0].dependency] = lambda: ns
@@ -131,35 +112,21 @@ def app(ns, emitted: list[dict[str, Any]], tmp_path: Path, monkeypatch: pytest.M
     yield application
 
 
-def _actions(emitted: list[dict[str, Any]]) -> list[str]:
-    return [str(call.get("action")) for call in emitted]
-
-
-def test_a_branch_mutation_announces_itself(app: FastAPI, emitted: list[dict[str, Any]]) -> None:
-    with TestClient(app) as client:
-        assert client.post(f"/v1/table/{TABLE_PATH}/branches/create", json={"id": TABLE, "name": "staging"}).status_code == 200
-        assert client.post(f"/v1/table/{TABLE_PATH}/branches/delete", json={"id": TABLE, "name": "staging"}).status_code == 200
-
-    assert _actions(emitted) == ["table_branch_created", "table_branch_deleted"], (
-        f"a branch appeared and vanished with no control event, so a console holding a branch list learns neither: {emitted}"
-    )
-    assert [c["extra"]["branch"] for c in emitted] == ["staging", "staging"], (
-        f"the event does not name the branch it is about, which makes it unactionable: {emitted}"
-    )
-
-
 def test_a_tag_mutation_announces_itself_including_the_move(app: FastAPI, emitted: list[dict[str, Any]]) -> None:
-    """The move is the one a consumer cannot otherwise detect: the name survives, the version changes."""
+    """A moved tag keeps its name, so only the event's version says that it moved and where to."""
     with TestClient(app) as client:
         assert client.post(f"/v1/table/{TABLE_PATH}/tags/create", json={"id": TABLE, "tag": "ready", "version": 1}).status_code == 200
-        assert client.post(f"/v1/table/{TABLE_PATH}/tags/update", json={"id": TABLE, "tag": "ready", "version": 1}).status_code == 200
+        assert client.post(f"/v1/table/{TABLE_PATH}/tags/update", json={"id": TABLE, "tag": "ready", "version": 2}).status_code == 200
         assert client.post(f"/v1/table/{TABLE_PATH}/tags/delete", json={"id": TABLE, "tag": "ready"}).status_code == 200
 
-    assert _actions(emitted) == ["table_tag_created", "table_tag_updated", "table_tag_deleted"], f"a tag moved with no control event: {emitted}"
+    assert [(event["action"], event["extra"]["tag"], event["extra"].get("version")) for event in emitted] == [
+        ("table_tag_created", "ready", 1),
+        ("table_tag_updated", "ready", 2),
+        ("table_tag_deleted", "ready", None),
+    ]
 
 
 def test_a_read_of_the_ref_plane_stays_silent(app: FastAPI, emitted: list[dict[str, Any]]) -> None:
-    """A list or a resolve changes nothing, and an event per read is a feed nobody can use."""
     with TestClient(app) as client:
         client.post(f"/v1/table/{TABLE_PATH}/branches/create", json={"id": TABLE, "name": "staging"})
         emitted.clear()

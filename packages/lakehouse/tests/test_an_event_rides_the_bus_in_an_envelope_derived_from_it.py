@@ -1,9 +1,7 @@
-"""The CloudEvents envelope an event rides the bus in is derived from the event alone ([[XC-199]]).
+"""The CloudEvents envelope an event is published in is derived from the event alone, so a second publish carries the same id.
 
-A stream drops a message whose id it has seen inside its duplicate window, so two events sharing an id lose the later
-one, and a relay's copy of an event has to carry the id its first publish carried. Every attribute is therefore read
-off the event and nothing is minted at publish. The expected values are literals worked out from `docs/COMMIT-EVENTS.md`
-§ The envelope on the bus, never the builders' own derivation.
+The bus drops a message whose id it has seen lately. The expected values are worked out by hand from
+`docs/COMMIT-EVENTS.md` § The envelope on the bus.
 """
 
 from typing import Any
@@ -64,6 +62,7 @@ def _without(attributes: dict[str, str], *absent: str, **changed: str) -> dict[s
     ("event", "attributes"),
     [
         pytest.param(_run(), _A_WRITE, id="a-write-of-one-governed-table"),
+        pytest.param(_run("FAIL"), _A_WRITE | {"id": f"{RUN}@FAIL", "type": "rask.lineage.run.fail.v1"}, id="its-failure-is-another-event-of-the-run"),
         pytest.param(
             _run("RUNNING"),
             _A_WRITE | {"id": f"{RUN}@RUNNING@{INSTANT}", "type": "rask.lineage.run.running.v1"},
@@ -92,7 +91,7 @@ def test_a_lineage_event_is_enveloped_from_what_it_carries(event: dict[str, Any]
 
 
 def test_an_envelope_hands_its_event_on_as_it_was_given() -> None:
-    """Never re-serialized: the event is its producer's document, and a JSON-mode dump rewrites what JSON cannot say."""
+    """A JSON-mode dump of the event would rewrite the values JSON cannot hold."""
     event = _run(ratio=float("inf"))
 
     assert lineage_envelope(event).as_wire()["data"] == event
@@ -103,8 +102,7 @@ def test_an_envelope_hands_its_event_on_as_it_was_given() -> None:
     [pytest.param("2026-11-13T09:30:00Z", id="an-instant"), pytest.param("2026-11-13T09:30:00", id="a-time-with-no-offset-is-utc-as-the-event-says")],
 )
 def test_a_control_event_is_enveloped_from_what_it_carries(occurred_at: str) -> None:
-    """Its data is the event as signed: the members it holds as null and its signature ride unchanged, since a
-    verifying door canonicalises what arrives and a dropped member is another document."""
+    """The members it holds as null are sent too: the signature covers them, so an event without them would not verify."""
     event = {
         "event_id": "7d3c0a1e5b9f4c2d8e6a1b0c9d8e7f6a",
         "occurred_at": occurred_at,

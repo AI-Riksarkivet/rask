@@ -1,17 +1,8 @@
 # syntax=docker/dockerfile:1.11
-# Lance lakehouse image — ONE image, many entrypoints, built from the ROOT uv workspace
-# (src-layout services installed as wheels; no PYTHONPATH, no raw source COPY in the final stage).
-# The chart runs every lakehouse container from this image with a different command
-# (see chart/templates/{services,maintenance}.yaml → include "lance.catalogImage"):
-#   catalog.main:app (:2333) · python -m maintenance.worker (its probes on :8001)
-# — optionally wrapped in `opentelemetry-instrument`, whose configurator is the `opentelemetry-distro` the `lakehouse`
-# library declares.
-# It installs and import-gates the lakehouse's services and nothing else: the console is its own image
-# (.docker/frontend.dockerfile), and a client builds its own in its own repository, so no client changes what this image
-# builds or installs ([[XC-177]]).
-# Build context = repo root:  scripts/dagger-image.sh --name rest-catalog --tag lance-rest-catalog:dev --out build/k3s-images/lance-rest-catalog.tar
+# The lakehouse's services. The chart runs the catalog and maintenance from this one image, each with its own command. The
+# build context is the repository root.
 
-# ── builder: two-step uv sync against the ROOT uv.lock ───────────────────────
+# ── builder ──────────────────────────────────────────────────────────────────
 FROM ghcr.io/astral-sh/uv:python3.15-trixie-slim@sha256:3ee10471b12b57f6f86d03f68c44fbd4bb8d5540efa25ab3b89159e1216b1a70 AS builder
 
 ENV UV_LINK_MODE=copy \
@@ -23,11 +14,8 @@ ENV UV_LINK_MODE=copy \
 
 WORKDIR /app
 
-# Step 1: third-party deps only, from the lockfile (--frozen tolerates the absent workspace
-# source trees; --no-install-workspace skips the members themselves). The union of --package
-# flags covers every service the chart runs from this image — cached until pyproject/uv.lock change.
-# No toolchain precedes it: every package in this closure locks an arm64 and an x86_64 wheel (read from uv.lock
-# 2026-10-24).
+# Third-party packages first, in a layer of their own. This stage has no compiler, so every package needs a wheel for both
+# arm64 and x86_64.
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
@@ -36,8 +24,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-workspace --no-editable \
         --package catalog --package maintenance
 
-# Step 2: COPY real sources and install the workspace members as wheels (--no-editable →
-# they land in site-packages; the final stage needs only the venv).
+# --no-editable puts the workspace members inside the venv, which is all the final stage copies.
 COPY pyproject.toml uv.lock ./
 COPY packages packages
 COPY services services
@@ -45,10 +32,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable \
         --package catalog --package maintenance
 
-# Strip residual setuid/setgid bits before the venv leaves the builder.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + 2>/dev/null || true
 
-# ── final: minimum runtime surface ───────────────────────────────────────────
+# ── final ────────────────────────────────────────────────────────────────────
 FROM python:3.15-slim-trixie@sha256:63bb298d2b7b88f176f51b5189f54ce6535c997682ea70885d2132f5d473a8a5 AS final
 
 ARG BUILD_DATE
@@ -60,13 +46,7 @@ LABEL org.opencontainers.image.title="lance-rest-catalog" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.version="${VERSION}"
 
-# tini for correct PID 1 signal handling / zombie reaping. No `|| true` here — a failed apt/useradd
-# MUST fail the build (else the image ships without tini and every container fails to start).
-# DEBIAN'S SECURITY FIXES ARE TAKEN HERE, not left to the next base bump ([[XC-184]]): Debian publishes a fix on
-# trixie-security the day it ships, and the official Python image takes it only when it is rebuilt, so the pinned digest
-# is the starting point and `apt-get upgrade` brings it current. Measured 2026-11-07: the pinned base and the newest
-# python:3.13-slim-trixie both carried zlib1g 1:1.3.dfsg+really1.3.1-1+b1, two HIGH CVEs fixed in trixie-security's
-# +deb13u1, which was the base's only pending upgrade. The nightly scan (.dagger/scan.go) gates what this stage ships.
+# `apt-get upgrade` takes Debian's security fixes, which the Python image gets only when it is rebuilt.
 # hadolint ignore=DL3008  # Reason: tini has no stable version pin in apt on slim; pinning would break on next base image update.
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
@@ -74,10 +54,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -r -u 10001 --no-create-home --shell /usr/sbin/nologin app
 
-# The base image's own pip (with its vendored msgpack and urllib3) and ensurepip's bundled pip wheel are a package
-# manager nothing here runs: uv builds the venv in the builder without seeding pip, and the lakehouse's locked closure
-# holds no pip or setuptools. The trailing checks fail the build if a base bump leaves pip importable, or leaves a pip
-# wheel or dist-info anywhere under /usr/local, which is what an image scanner reads.
+# Nothing here runs pip, and the image scan reports the packages it bundles. The checks fail the build if a new base image
+# keeps a copy somewhere else.
 RUN rm -rf /usr/local/lib/python3*/site-packages/pip /usr/local/lib/python3*/site-packages/pip-*.dist-info \
            /usr/local/lib/python3*/ensurepip /usr/local/bin/pip /usr/local/bin/pip3* \
     && ! python3 -c "import pip" 2>/dev/null \
@@ -86,68 +64,44 @@ RUN rm -rf /usr/local/lib/python3*/site-packages/pip /usr/local/lib/python3*/sit
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
-# ONE THREAD FOR THE POOLS THAT SIZE THEMSELVES TO THE HOST, NOT TO THE QUOTA ([[LH-250]]): numpy's OpenBLAS and
-# pyarrow's CPU pool both read OMP_NUM_THREADS, so it alone bounds both (OpenBLAS reads its own OPENBLAS_NUM_THREADS
-# first, which nothing sets). Without it, each lakehouse process holds 19 idle threads that OpenBLAS starts at import,
-# under a 1-CPU quota with 20 visible CPUs: read from the host's /proc on helm rev 18, 2026-10-31. Lance sizes its own
-# pools to the quota and needs no variable (lance_docs/PROVENANCE.md § The thread pools). The pool gate below measures
-# both pools.
+# OpenBLAS (numpy) and pyarrow size their thread pools to the CPUs of the node, whatever the pod's quota. Both read this
+# variable. The pool gate below checks them.
 ENV OMP_NUM_THREADS=1
-# THE IMAGE'S TRUST STORE IS WHAT `sslrootcert=system` READS. A pool dials the platform's Postgres `verify-full` with
-# root `system` unless the chart names a CA (`lakehouse.database`), and libpq resolves `system` through the OpenSSL it
-# links, which psycopg-binary bundles built with `OPENSSLDIR: "/usr/lib/psycopg-openssl"`, a directory no image holds.
-# Measured 2026-11-29 on psycopg-binary 3.3.9 (libpq 18.0.6): `system` with no variable refused a server signed by a
-# root in reach ("certificate verify failed"), and with SSL_CERT_FILE naming that root it verified it. The bundle is the
-# base image's ca-certificates.
+# libpq reads the trust store of `sslrootcert=system` through the OpenSSL psycopg-binary bundles (3.3.9), whose built-in
+# directory does not exist here. Without this variable, Postgres's certificate is refused.
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+# At Lance's default level, a `lance::error` line quotes the value of a row whose cast failed (pylance 15.0.0). Lance reads
+# this variable when it is imported. The chart's `observability.lanceLog` replaces it.
+ENV LANCE_LOG=warn,lance::error=off
 
 WORKDIR /srv
-# The venv is root-owned and the app runs as 10001, so it is immutable to the account running it.
+# Root owns the venv, so the app's user cannot change its own code.
 COPY --from=builder --link /opt/venv /opt/venv
-# ONE FILE OUT OF `scripts/`, NAMED: the provisioning hook (`object-store-provisioning`), which speaks RustFS's
-# native admin API, SigV4-signed with the root pair read from a mounted file. Copying the whole directory would put
-# every dev and ops script into a request-serving image for the sake of one. It imports stdlib plus what the venv above
-# already carries, so it adds no dependency, and no chart Job needs a third-party image that a registry could withdraw.
-#
-# INTO THE FINAL STAGE, not the builder: the builder hands over `/opt/venv` and nothing else, so a
-# file staged there ships nowhere.
+# The chart's object-store provisioning hook runs this.
 COPY --link scripts/rustfs_admin.py /srv/rustfs_admin.py
 
 # ── the import gate ──────────────────────────────────────────────────────────
-# Import every module this image serves, against the venv the runtime stage ships. A missing
-# DECLARED dependency is invisible to the workspace venv (a sibling member resolves it) and can
-# only be seen here, where the deployable's own closure is the only one present. See the script.
-# `lakehouse` is gated beside the two services because the chart runs modules of it directly (the issuer mirror,
-# the authorization model's writer), so a module no service imports still has to import here.
-# `--absent`: lancedb (a client's dataset reader) never ships in the lakehouse image ([[XC-178]]), nor does the
-# official OpenLineage client: the services hand-build their events, and the client is the dev-only authority
-# `tests/unit/test_openlineage_spec_conformance.py` checks them against ([[XC-219]]).
+# Fails the build when a module imports a package this image does not install (.docker/import-gate.py). `lakehouse` is named
+# because the chart runs modules of it directly. `--absent` names packages that must not ship.
 COPY .docker/import-gate.py /tmp/import-gate.py
 RUN --network=none /opt/venv/bin/python /tmp/import-gate.py catalog maintenance lakehouse --absent lancedb openlineage && rm /tmp/import-gate.py
 
 # ── the pool gate ────────────────────────────────────────────────────────────
-# Measure the pools OMP_NUM_THREADS bounds, under the environment this stage ships: a pool wider than it fails the build.
-# Bind-mounted rather than copied, so the script ships in no layer. See the script.
 RUN --network=none --mount=type=bind,source=.docker/pool-gate.py,target=/tmp/pool-gate.py \
     /opt/venv/bin/python /tmp/pool-gate.py
 
-# Strip setuid/setgid bits from the whole shipped filesystem (base account tools passwd/chsh/... +
-# anything in the venv) — no use in a container, residual privesc surface. Own RUN so its `|| true`
-# (which only tolerates find matching nothing) cannot mask a real build failure above.
+# No file needs setuid or setgid here, and either would let a process gain privileges. A RUN of its own, so `|| true` hides
+# no other failure.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + || true
 
-# NUMERIC USER (the `app` account is uid 10001) — k8s `runAsNonRoot: true` can only VERIFY non-root at
-# admission when the image user is numeric; a name ("app") makes the kubelet reject the pod
-# (CreateContainerConfigError). The chart's lance.securityContext relies on this.
+# A number, because the kubelet refuses a pod with `runAsNonRoot` whose image names its user (CreateContainerConfigError).
 USER 10001
-# 2333 catalog.
 EXPOSE 2333
 
-# Cheap socket-connect probe against the default CMD's port (avoids urllib's ssl/http.client
-# cold-import cost). k8s owns real readiness via /readyz; this HEALTHCHECK is what a Dagger lane waits on
-# before it calls a catalog service started from the image.
+# Kubernetes uses /readyz. This is what a Dagger lane waits for before it calls the catalog.
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=5 \
     CMD ["python", "-c", "import socket,sys; s=socket.socket(); s.settimeout(2); s.connect(('127.0.0.1',2333)); s.close()"]
 
 ENTRYPOINT ["tini", "--"]
-CMD ["uvicorn", "catalog.main:app", "--host", "0.0.0.0", "--port", "2333"]
+# The same parser and header limit the chart starts it with (`rask.headerLimitArgs`).
+CMD ["uvicorn", "catalog.main:app", "--host", "0.0.0.0", "--port", "2333", "--http", "h11", "--h11-max-incomplete-event-size", "65536"]

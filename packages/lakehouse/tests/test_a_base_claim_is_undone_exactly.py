@@ -1,8 +1,6 @@
-"""A table's base record is rows of the catalog's database, and a write's claim on it is undone exactly (ADR 0230 §1).
+"""A create or register claims its table's bases before its write lands, and a write that never lands releases its claim.
 
-A create or register claims its bases before its write lands, and a write that never lands releases its claim: the record
-it created goes whole, or, where the record stood already (a register at a location a declaration left, a clone
-registered again), only the entries the claim added or re-pinned go, and the entries the record held before stay.
+A record that the claim created is deleted. In an older record, only what the claim added or re-pinned is undone.
 """
 
 from lakehouse.database import Database

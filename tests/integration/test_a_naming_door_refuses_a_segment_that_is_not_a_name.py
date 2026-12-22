@@ -1,39 +1,35 @@
-"""[[LH-526]] Every door that names a table or namespace refuses a segment that is not a name, 400 (ADR 0173 §4).
+"""Every door that names a new table or namespace refuses a segment that is not a name.
 
-A name is Unicode NFC text of 1 to 255 characters holding no `$`, `+`, `/` or control character and neither beginning
-nor ending with whitespace, and a whole identifier, its names joined, holds at most 2,048 bytes of UTF-8, the name a row
-keeps under two btree indexes; it is refused, never rewritten. The rule is judged once, by the router's shape rung, on what
-each door is asked to name: a making door's path id (create, declare, register, namespace and view create), a rename's
-destination and a batch's ids. Each case below pairs one door with one shape, so every shape and every door is driven,
-and a refused request makes and moves nothing.
-
-`*` and `?` are names, since no name reaches a credential's policy: a table the catalog makes lives under its uuid.
-
-A path can spell two shapes a body cannot. `%2B` is a literal `+`, refused, where a bare `+` is the space pylance's
-Rust client sends; and `%2F` is a `/` that no route can carry, refused before routing rather than answered as a
-missing route.
+A name is 1 to 255 characters of NFC text without `$`, `+`, `/`, control or invisible characters, and without whitespace
+at its ends. A whole identifier is at most 2,048 bytes, which its database index can hold. Each case pairs one door with
+one shape.
 """
 
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote
+from uuid import uuid4
 
+import lance_namespace
 import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
+from lance_namespace import CreateNamespaceRequest
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.naming import UUID_PROPERTY
 
 
-#: The spec's code for a malformed request (`lance_docs/ns_catalog/spec.yaml`), which a stock client reads.
 INVALID_INPUT = 13
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
 ROWS = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
-#: A name of 255 characters of three bytes each: four make an identifier of 3,066 bytes, past the bound of 2,048.
+#: A name of the longest length, three bytes a character. Four of them pass the 2,048 bytes of an identifier.
 CJK = "\u6f22" * 255
 
 
 @pytest.fixture
 def wc(real_ns_client: TestClient) -> TestClient:
-    """The namespace `wc` holding the one table `wc$src`, which a rename moves."""
+    """The catalog with namespace `wc`, which holds the one table `wc$src`."""
     assert real_ns_client.post("/v1/namespace/lance_catalog$wc/create", json={}).status_code == 200
     created = real_ns_client.post("/v1/table/lance_catalog$wc$src/create", content=ROWS, headers=ARROW)
     assert created.status_code == 200, created.text
@@ -41,7 +37,7 @@ def wc(real_ns_client: TestClient) -> TestClient:
 
 
 def _send(client: TestClient, door: str, body: dict[str, Any] | None) -> Any:  # noqa: ANN401 — an httpx Response
-    """POST ``door``: an Arrow stream to a create door, else ``body`` as JSON."""
+    """POST rows to a table's create door, and `body` as JSON to any other."""
     if door.startswith("/v1/table/") and door.endswith("/create"):
         return client.post(door, content=ROWS, headers=ARROW)
     return client.post(door, json=body or {})
@@ -52,6 +48,9 @@ def _send(client: TestClient, door: str, body: dict[str, Any] | None) -> Any:  #
     [
         pytest.param("/v1/table/lance_catalog$wc$e%CC%81/create", None, "Unicode NFC", id="create-a-name-not-in-nfc"),
         pytest.param("/v1/table/lance_catalog$wc$t%01/declare", None, "control character", id="declare-a-control-character"),
+        pytest.param("/v1/table/lance_catalog$wc$t%E2%80%AEx/create", None, "bidirectional", id="create-a-name-that-reorders-its-line"),
+        pytest.param("/v1/namespace/lance_catalog$wc$t%E2%80%8Bx/create", None, "invisible", id="namespace-create-a-zero-width-space"),
+        pytest.param("/v1/table/lance_catalog$wc$src/rename", {"new_table_name": "t\u2060x"}, "invisible", id="rename-to-a-word-joiner"),
         pytest.param("/v1/table/lance_catalog$wc$$t/register", {"location": "elsewhere"}, "at least one character", id="register-an-empty-segment"),
         pytest.param(f"/v1/namespace/lance_catalog$wc${'n' * 256}/create", None, "at most 255 characters", id="namespace-create-256-characters"),
         pytest.param("/v1/namespace/lance_catalog$wc$a%2Bb/create", None, "'+'", id="namespace-create-a-literal-plus"),
@@ -93,9 +92,28 @@ def test_a_naming_door_refuses_a_segment_that_is_not_a_name(wc: TestClient, door
     assert wc.get("/v1/namespace/lance_catalog$wc/list").json()["namespaces"] == [], "a refused request made a namespace"
 
 
+def test_a_name_that_stands_is_reached_whatever_it_holds(wc: TestClient, tmp_path: Path) -> None:
+    """Only a new name is refused. A namespace that already has a zero-width space in its name can be described, filled
+    and dropped."""
+    held = "t\u200bx"
+    lance_namespace.connect("dir", {"root": str(tmp_path)}).create_namespace(
+        CreateNamespaceRequest(id=["lance_catalog", "wc", held], properties={UUID_PROPERTY: str(uuid4())})
+    )
+    namespace = f"lance_catalog$wc${quote(held)}"
+
+    answers = [
+        wc.post(f"/v1/namespace/{namespace}/describe", json={}),
+        wc.post(f"/v1/table/{namespace}$t/create", content=ROWS, headers=ARROW),
+        wc.post(f"/v1/table/{namespace}$t/describe", json={}),
+        wc.post(f"/v1/table/{namespace}$t/drop", json={}),
+        wc.post(f"/v1/namespace/{namespace}/drop", json={}),
+    ]
+
+    assert [answer.status_code for answer in answers] == [200] * 5, [answer.text for answer in answers]
+
+
 def test_an_identifier_at_the_byte_bound_is_kept(wc: TestClient) -> None:
-    """The other side of the byte bound: a table whose whole name is 2,048 bytes is made, its row and its index entries
-    written, and listed under its namespace."""
+    """A table whose whole identifier is exactly 2,048 bytes is made and listed."""
     outer, inner = f"lance_catalog${CJK}", f"lance_catalog${CJK}${CJK}"
     table = f"{inner}${CJK[:166]}xxxx"
     assert len(table.encode()) == 2048
@@ -114,10 +132,11 @@ def test_an_identifier_at_the_byte_bound_is_kept(wc: TestClient) -> None:
         pytest.param("a*b?c", id="iam-wildcards"),
         pytest.param("sp ace", id="a-space-between-characters"),
         pytest.param("x" * 255, id="255-characters"),
+        pytest.param("نامه\u200cها", id="the-joiner-persian-spells-with"),
     ],
 )
 def test_a_name_holds_any_other_character(wc: TestClient, name: str) -> None:
-    """The other side of the rule: what no name reaches makes any name, up to the length bound."""
+    """`*` and `?` are safe: they would widen a storage policy, but a table's files lie under its uuid."""
     path = f"/v1/table/lance_catalog$wc${name.replace(' ', '%20').replace('?', '%3F')}"
 
     declared = wc.post(f"{path}/declare", json={})

@@ -26,6 +26,7 @@ metadata:
   labels: {{- include "lance.labels" $ | nindent 4 }}
 automountServiceAccountToken: false
 {{- end }}
+{{- if not .Values.auth.serviceAccountIssuerPublic }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -43,3 +44,4 @@ subjects:
     name: {{ include "lance.fullname" $ }}-sa-{{ . }}
     namespace: {{ $.Release.Namespace }}
   {{- end }}
+{{- end }}

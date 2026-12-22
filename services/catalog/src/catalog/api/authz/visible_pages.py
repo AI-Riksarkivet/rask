@@ -1,124 +1,125 @@
-"""A listing's page filtered by what the caller may see, judged batch by batch on the objects its candidates name."""
+"""Pages of a listing, holding only what the caller may see.
+
+A listing checks its own candidates batch by batch, and at most `MOST_JUDGED` of them in one request. A listing whose
+candidates may mostly be hidden first narrows them to OpenFGA's own list of what the caller sees (`seen_by`). That list
+stops at 1,000 objects, so it only ever narrows: each item answered is still checked, and a list that may be cut is not used.
+"""
 
 import asyncio
 from bisect import bisect_right
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Hashable, Sequence
 from typing import Final, Literal
 
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import ServiceUnavailableError
 
+from catalog.api.authz.context import AuthzContext
 from catalog.api.authz.decisions import Authorization
-from catalog.api.authz.objects import listed_object
 from catalog.api.authz.rungs import LISTING_BATCH
-from catalog.api.dependencies import Resolver
-from catalog.core.pagination import paginate
 from catalog.services import table_claims
 from lakehouse.database import Database
-from lakehouse.governed import fga_ids
+from lakehouse.governed import fga_ids, fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 
 
 __all__ = [
     "LISTING_RELATION",
-    "authorized_page",
-    "authorized_rows",
-    "judged_page",
+    "MOST_JUDGED",
+    "Kept",
+    "authorized_names",
+    "in_hand",
     "judged_rows",
     "named_record_page",
+    "seen_by",
 ]
 
 
-#: What a listing asks of each name it would answer: the describer's rung ([[LH-570]]).
+#: The relation a caller needs on an object to see it listed.
 LISTING_RELATION: Final = "can_get_metadata"
 
+#: The most candidates one request judges. It equals the largest page, so a caller who sees everything still gets full pages
+#: and one who sees little costs OpenFGA no more than that.
+MOST_JUDGED: Final = 1000
 
-async def authorized_page(
-    authz: Authorization | None,
-    resolver: Resolver,
-    *,
-    kind: Literal["table", "namespace"],
-    candidates: Sequence[tuple[str, Sequence[str]]],
-    page_token: str | None,
-    limit: int | None,
-) -> tuple[list[str], str | None]:
-    """The page of ``candidates`` a listing answers its caller, and the page token after it ([[LH-223]]): with
-    authorization on, those the caller holds :data:`LISTING_RELATION` on, each judged on the object its name resolves to
-    ([[LH-524]]); with it off (``authz`` ``None``), every one.
+#: Whether a listing's own filter keeps an item. It may read the store, so it is asked only about an item the caller may see:
+#: a warehouse whose store fails then costs nobody else their listing.
+type Kept[T] = Callable[[T], Awaitable[bool]]
 
-    Each candidate is the name the listing answers (sorted) and the segments of the object it names.
 
-    A listing authorizes its own candidates, batch by batch, on the objects their names resolve to, and fills its page
-    from them. It never asks OpenFGA which objects the caller reaches across the estate: that answer stops at the
-    server's ceiling (1,000 objects), so a caller reaching more than that elsewhere would see a small namespace listed
-    short. The cursor is the last name served, as :func:`catalog.core.pagination.paginate` keeps it; a ``None`` token
-    means every candidate was judged.
+async def seen_by(
+    authz: Authorization | None, context: AuthzContext, object_type: Literal["project", "warehouse", "table"], *, relation: str = LISTING_RELATION
+) -> list[str] | None:
+    """The objects of a type the caller holds `relation` on, to narrow a listing's candidates to.
 
-    A candidate that records no uuid holds no grant, so it is answered to no caller, and is left out rather than fail the
-    listing for every caller ([[LH-534]]).
+    `None` does not narrow: authorization is off, or OpenFGA's list may be cut. A wrong list can hide an item and never
+    show one, because each item is still checked.
     """
-
     if authz is None:
-        return paginate([name for name, _ in candidates], page_token, limit)
-
-    async def resolved(batch: Sequence[tuple[str, Sequence[str]]]) -> list[str | None]:
-        return list(await asyncio.gather(*(listed_object(resolver, kind, name, segments=list(segments)) for name, segments in batch)))
-
-    page, token = await judged_page(
-        authz,
-        relation=LISTING_RELATION,
-        candidates=[(name, (name, segments)) for name, segments in candidates],
-        objects_of=resolved,
-        page_token=page_token,
-        limit=limit,
+        return None
+    return await fga_reads.whole_object_list(
+        authz.client, user=authz.subject, relation=relation, object_type=object_type, deadline_seconds=context.settings.fga_list_deadline_seconds
     )
-    return [name for name, _ in page], token
 
 
-async def authorized_rows(
-    authz: Authorization | None,
-    resolver: Resolver,
-    *,
-    kind: Literal["table", "namespace"],
-    fetch: Callable[[str | None, int], Awaitable[Sequence[tuple[str, Sequence[str]]]]],
-    page_token: str | None,
-    limit: int,
-) -> tuple[list[str], str | None]:
-    """:func:`authorized_page` over candidates read by key: ``fetch`` answers up to the number asked for after a name, in
-    order, each the name the listing answers and the segments of the object it names, so a page reads only what it
-    judges and little beyond."""
-
-    async def keyed(after: str | None, size: int) -> list[tuple[str, tuple[str, Sequence[str]]]]:
-        return [(name, (name, segments)) for name, segments in await fetch(after, size)]
-
-    async def resolved(batch: Sequence[tuple[str, Sequence[str]]]) -> list[str | None]:
-        if authz is None:
-            # Every decision allows with FGA off, so no name is resolved to an object only to be allowed.
-            return [name for name, _ in batch]
-        return list(await asyncio.gather(*(listed_object(resolver, kind, name, segments=list(segments)) for name, segments in batch)))
-
-    page, token = await judged_rows(authz, relation=LISTING_RELATION, fetch=keyed, objects_of=resolved, after=page_token or None, limit=limit)
-    return [name for name, _ in page], token
-
-
-async def judged_page[T](
-    authz: Authorization | None,
-    *,
-    relation: str,
-    candidates: Sequence[tuple[str, T]],
-    objects_of: Callable[[Sequence[T]], Awaitable[Sequence[str | None]]],
-    page_token: str | None,
-    limit: int | None,
-) -> tuple[list[T], str | None]:
-    """The page of ``candidates`` the caller holds ``relation`` on, and the page token after it: :func:`judged_rows` over
-    candidates in hand, each its listing key (sorted, unique) and its item, the token the last key served."""
+def in_hand[T](candidates: Sequence[tuple[str, T]]) -> Callable[[str | None, int], Awaitable[Sequence[tuple[str, T]]]]:
+    """The `fetch` of candidates already read, each a sorted, unique key and its item."""
     keys = [key for key, _ in candidates]
 
     async def fetch(after: str | None, size: int) -> Sequence[tuple[str, T]]:
         start = 0 if after is None else bisect_right(keys, after)
         return candidates[start : start + size]
 
-    return await judged_rows(authz, relation=relation, fetch=fetch, objects_of=objects_of, after=page_token or None, limit=limit)
+    return fetch
+
+
+async def authorized_names(
+    authz: Authorization | None,
+    *,
+    fetch: Callable[[str | None, int], Awaitable[Sequence[tuple[str, Sequence[str]]]]],
+    objects_of: Callable[[Sequence[tuple[str, Sequence[str]]]], Awaitable[Sequence[str | None]]],
+    after: str | None,
+    limit: int,
+    kept: Kept[Sequence[str]] | None = None,
+) -> tuple[list[str], str | None]:
+    """`judged_rows` over names, each with the segments of the object it names, on `LISTING_RELATION`.
+
+    A name with no recorded uuid can hold no grant, so it is left out for every caller. With authorization off every name
+    `kept` keeps, asked by its segments, is answered and none is resolved to its uuid.
+    """
+
+    async def keyed(cursor: str | None, size: int) -> list[tuple[str, tuple[str, Sequence[str]]]]:
+        return [(name, (name, segments)) for name, segments in await fetch(cursor, size)]
+
+    async def resolved(batch: Sequence[tuple[str, Sequence[str]]]) -> Sequence[str | None]:
+        return [name for name, _ in batch] if authz is None else await objects_of(batch)
+
+    page, last = await judged_rows(
+        authz,
+        relation=LISTING_RELATION,
+        fetch=keyed,
+        objects_of=resolved,
+        kept=None if kept is None else lambda named: kept(named[1]),
+        after=after,
+        limit=limit,
+    )
+    return [name for name, _ in page], last
+
+
+async def _seen_among(authz: Authorization | None, relation: str, objects: Sequence[str | None]) -> list[bool]:
+    """Whether the caller holds `relation` on each of `objects`, asked in one batch. Nobody holds it on a `None`.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer, which is audited.
+    """
+    present = sorted({obj for obj in objects if obj is not None})
+    if authz is None or not present:
+        return [obj is not None for obj in objects]
+    try:
+        allowed = await authz.batch_check(relation, present)
+    except ServiceUnavailableError:
+        audit(AuditAction.AUTHZ_LISTING, AuditOutcome.FAILURE, subject=authz.subject, relation=relation, reason="authz_unavailable")
+        raise
+    return [obj is not None and allowed.get(obj, False) for obj in objects]
 
 
 async def judged_rows[K, T](
@@ -127,85 +128,96 @@ async def judged_rows[K, T](
     relation: str,
     fetch: Callable[[K | None, int], Awaitable[Sequence[tuple[K, T]]]],
     objects_of: Callable[[Sequence[T]], Awaitable[Sequence[str | None]]],
+    kept: Kept[T] | None = None,
     after: K | None,
-    limit: int | None,
+    limit: int,
 ) -> tuple[list[T], K | None]:
-    """The page of candidates the caller holds ``relation`` on, after the key ``after``, and the key the next page resumes
-    after.
+    """The page of candidates the caller holds `relation` on.
 
-    ``fetch`` answers up to the number of candidates asked for after a key, in the listing's order, each its key and its
-    item: a keyset read, so a page reads what it judges and little beyond. ``objects_of`` answers the FGA object each item
-    of a batch is judged on, ``None`` for one that holds no grant and is left out. The page fills batch by batch, the
-    first batch as large as the page still needs and each after it twice the one before, up to ``LISTING_BATCH``
-    ([[LH-562]]), each fetched one candidate past its end to tell whether any remain. The key answered is the last one
-    served while candidates remain after it, ``None`` once every candidate was judged. ``authz`` is ``None`` only with FGA
-    off (:func:`authorization`), when every decision allows, so the listing still pages on one path. With FGA on each page
-    is audited once (``authz_listing``): the subject, the relation, the candidates judged and the items served.
+    The page fills batch by batch, each twice the one before up to `LISTING_BATCH`, and writes one audit record. It ends at
+    `limit` items or at `MOST_JUDGED` candidates, so it may be short, or empty, while more follow.
+
+    Args:
+        authz: The caller's authorization; `None`, with authorization off, allows every candidate.
+        relation: The relation asked on each object.
+        fetch: Reads up to the number of candidates asked for after a key, in the listing's order.
+        objects_of: The object each item of a batch is judged on; `None` leaves the item out.
+        kept: The listing's own filter on the items the caller may see. `None` keeps them all.
+        after: The key to resume after.
+        limit: The most items to answer.
+
+    Returns:
+        The items, and the key the next page resumes after, `None` once every candidate was judged. The key may be of an
+        item the caller may not see: unless it is only a uuid, it leaves the catalog sealed
+        (`catalog.api.pagination.ListingTokens`).
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer; nothing is listed.
     """
     page: list[T] = []
-    cursor, size, judged = after, min(LISTING_BATCH, limit or LISTING_BATCH), 0
+    cursor, size, judged = after, min(LISTING_BATCH, limit), 0
     while True:
         fetched = await fetch(cursor, size + 1)
         batch, more = fetched[:size], len(fetched) > size
-        objects = await objects_of([item for _, item in batch]) if batch else []
-        present = sorted({obj for obj in objects if obj is not None})
-        try:
-            allowed = dict.fromkeys(present, True) if authz is None else await authz.batch_check(relation, present) if present else {}
-        except ServiceUnavailableError:
-            # `authz` is set whenever a check was sent. The page answers nothing, and the trail says why.
-            audit(AuditAction.AUTHZ_LISTING, AuditOutcome.FAILURE, subject=authz.subject if authz else None, relation=relation, reason="authz_unavailable")
-            raise
-        for offset, ((key, item), obj) in enumerate(zip(batch, objects, strict=True)):
-            if obj is None or not allowed.get(obj, False):
+        items = [item for _, item in batch]
+        shown = await _seen_among(authz, relation, await objects_of(items) if items else [])
+        if kept is not None:
+            answers = iter(await asyncio.gather(*(kept(item) for item, seen in zip(items, shown, strict=True) if seen)))
+            shown = [seen and next(answers) for seen in shown]
+        judged += len(batch)
+        for offset, ((key, item), stays) in enumerate(zip(batch, shown, strict=True)):
+            if not stays:
                 continue
             page.append(item)
-            if limit is not None and len(page) == limit:
-                _audited(authz, relation=relation, judged=judged + len(batch), served=len(page))
+            if len(page) == limit:
+                _audited(authz, relation=relation, judged=judged, served=len(page))
                 return page, key if offset + 1 < len(batch) or more else None
-        judged += len(batch)
-        if not more:
+        if not more or judged >= MOST_JUDGED:
             _audited(authz, relation=relation, judged=judged, served=len(page))
-            return page, None
-        cursor, size = batch[-1][0], min(LISTING_BATCH, size * 2)
+            return page, batch[-1][0] if more else None
+        cursor, size = batch[-1][0], min(LISTING_BATCH, size * 2, MOST_JUDGED - judged)
 
 
 def _audited(authz: Authorization | None, *, relation: str, judged: int, served: int) -> None:
-    """One record a page, never one a candidate: what a listing left out is on the trail by its count, and the trail names
-    none of it, as the answer names none ([[LH-585]])."""
+    """Audit one page: what it left out is recorded by count, never by name."""
     if authz is not None:
         audit(AuditAction.AUTHZ_LISTING, AuditOutcome.SUCCESS, subject=authz.subject, relation=relation, judged=judged, served=served)
 
 
-async def named_record_page[R](
+async def named_record_page[K: Hashable, R](
     authz: Authorization | None,
     database: Database,
     *,
     relation: str,
-    fetch: Callable[[str | None, int], Awaitable[Sequence[tuple[str, R]]]],
+    fetch: Callable[[K | None, int], Awaitable[Sequence[tuple[K, R]]]],
     kept_by: Callable[[R], table_claims.TableRecord],
-    page_token: str | None,
-    limit: int | None,
-) -> tuple[list[tuple[str, R]], str | None]:
-    """The page of records kept for tables, each with the name its table holds now, that the caller holds ``relation`` on.
+    after: K | None,
+    limit: int,
+) -> tuple[list[tuple[str, R]], K | None]:
+    """The page of records kept for tables, each with its table's current name, that the caller holds `relation` on.
 
-    ``fetch`` answers up to the number of records asked for after a listing key (``None`` for the first), in the
-    listing's order, each its key and its record: a keyset read. The page resumes after ``page_token``, and ``kept_by`` reads the
-    location and uuid a record keeps. A record's table is named (:func:`table_claims.names_now`) and judged on its uuid
-    only as the page fills (:func:`judged_rows`), so a page costs a read of the rows and a check for about the records it
-    serves or passes over, never one for every record held. A record whose table is gone names no table and is listed
-    to nobody.
+    A record is judged on its table's uuid. One whose table is gone is listed to nobody.
+
+    Args:
+        authz: The caller's authorization; `None`, with authorization off, allows every record.
+        database: Where the tables' current names are read.
+        relation: The relation asked on each table.
+        fetch: Reads up to the number of records asked for after a key, in the listing's order.
+        kept_by: The location and uuid a record keeps.
+        after: The key to resume after.
+        limit: The most records to answer.
     """
 
-    async def named(after: str | None, size: int) -> list[tuple[str, tuple[str, R]]]:
-        return [(key, (key, record)) for key, record in await fetch(after, size)]
+    async def named(cursor: K | None, size: int) -> list[tuple[K, tuple[K, R]]]:
+        return [(key, (key, record)) for key, record in await fetch(cursor, size)]
 
-    names: dict[str, str] = {}
+    names: dict[K, str] = {}
 
-    async def judged_and_named(batch: Sequence[tuple[str, R]]) -> list[str | None]:
+    async def judged_and_named(batch: Sequence[tuple[K, R]]) -> list[str | None]:
         kept = [kept_by(record) for _, record in batch]
         now = await run_in_threadpool(table_claims.names_now, database, kept)
         names.update((key, name) for (key, _), name in zip(batch, now, strict=True) if name is not None)
         return [fga_ids.table_object(record.uuid) if name is not None else None for record, name in zip(kept, now, strict=True)]
 
-    page, token = await judged_rows(authz, relation=relation, fetch=named, objects_of=judged_and_named, after=page_token or None, limit=limit)
-    return [(names[key], record) for key, record in page], token
+    page, last = await judged_rows(authz, relation=relation, fetch=named, objects_of=judged_and_named, after=after, limit=limit)
+    return [(names[key], record) for key, record in page], last

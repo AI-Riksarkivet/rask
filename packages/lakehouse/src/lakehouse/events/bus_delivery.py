@@ -1,8 +1,6 @@
-"""One message a process took from the bus, and what its body is read as ([[XC-199]]).
+"""One message a process took from the bus, and the reading of its body as an envelope.
 
-A delivery is its publisher's bytes: :func:`envelope_of` is the one reading of them as an envelope, bounded in how deep
-it nests, for every reader of a followed subject, a stream page, and a publisher reading back what the stream kept under
-its event's id. This module names no broker: `lakehouse.events.bus` hands a :class:`Delivery` to its reader.
+A body is whatever its publisher sent, so every reader goes through `envelope_of`, which bounds how deep it nests.
 """
 
 import asyncio
@@ -12,14 +10,9 @@ from typing import Any, Final
 from pydantic import BaseModel, ConfigDict
 
 
-#: How deep a body nests and is still read as an envelope: the envelope is the first level, and each object or array
-#: inside another is one more. A delivery is its publisher's bytes, and everything that reads one walks it: a model, a
-#: serialiser, a log handler. Each walks by recursion within a
-#: bound of its own, and a value just inside one reader's bound is past the next reader's. Measured in a task on CPython
-#: 3.15.2, aarch64, 2026-11-25: `json.loads` reads an envelope whose id is 65,197 lists deep, and `str` of that id fails
-#: past 26,080. Measured 2026-11-14 on CPython 3.13.15 and the libraries then locked: opentelemetry-sdk's log handler
-#: renders a value 491 lists deep. 300 refuses nothing a door of the lakehouse accepts, and hands on nothing a reader of
-#: it cannot walk.
+#: How many levels a body may nest and still be read as an envelope; the envelope is the first. The parser accepts far
+#: deeper values than the code that handles them afterwards: OpenTelemetry's log handler renders 491 levels and fails past
+#: them.
 MAX_ENVELOPE_DEPTH: Final = 300
 
 
@@ -30,24 +23,18 @@ class Delivery(BaseModel):
 
     subject: str
     body: bytes
-    #: Where the stream keeps the message.
+    #: The message's place in its stream.
     sequence: int
     #: How many times the bus has delivered it, this one included.
     attempt: int
 
     def envelope(self) -> dict[str, Any] | None:
-        """The envelope the message carries, or None for a body that is none (:func:`envelope_of`)."""
+        """The envelope the message carries, or `None` for a body that is none."""
         return envelope_of(self.body)
 
 
 def envelope_of(body: bytes) -> dict[str, Any] | None:
-    """The envelope a message's ``body`` carries, or None for a body that is none: bytes that are no JSON, a JSON value
-    that is no object, or one nested deeper than `MAX_ENVELOPE_DEPTH` (past the parser's own bound that is a
-    `RecursionError`, which is no `ValueError`).
-
-    EVERY READER OF A MESSAGE'S BODY READS IT HERE: each lane's deliveries, and a publisher reading back what the stream
-    kept under its event's id, which another publisher may have put there.
-    """
+    """The envelope `body` carries, or `None` when it is not JSON, not an object, or nested past `MAX_ENVELOPE_DEPTH`."""
     try:
         parsed = json.loads(body)
     except ValueError, RecursionError:
@@ -56,8 +43,7 @@ def envelope_of(body: bytes) -> dict[str, Any] | None:
 
 
 def _nests_within(value: object, levels: int) -> bool:
-    """Whether ``value`` nests objects and arrays no deeper than ``levels``, walked a level at a time: a walk by
-    recursion would have the bound this one enforces."""
+    """Whether `value` nests at most `levels` deep, walked level by level so the check itself cannot recurse too far."""
     holders = [value] if isinstance(value, (dict, list)) else []
     for _ in range(levels):
         if not holders:
@@ -67,11 +53,10 @@ def _nests_within(value: object, levels: int) -> bool:
 
 
 def being_cancelled() -> bool:
-    """Whether the task running this was asked to stop.
+    """Whether the current task was asked to stop.
 
-    A `CancelledError` raised while it was not comes from what the task awaited (a future another task cancelled), so it
-    is that work's failure. Passed on, it would end the loop the task serves as a cancelled task, which a supervisor
-    reads as a stop it asked for: the follow would be gone with its process still Ready.
+    A `CancelledError` raised while it was not comes from the work it awaited, and is that work's failure. A loop that
+    let it through would end as if it had been stopped, and nothing would start it again.
     """
     task = asyncio.current_task()
     return task is not None and task.cancelling() > 0

@@ -1,19 +1,7 @@
-"""Emission must be REAL in a rendered production config — not merely configured somewhere.
+"""Every lineage publisher and the consumer that takes its events are rendered with the topic `pubsub.topic` names.
 
-A lineage plane fails silently by construction: every emitter in this repo logs and swallows on the
-error path, so a misrouted event produces a green deployment, a healthy pod, and an empty graph.
-Nothing about the running system distinguishes "no lineage was emitted" from "nothing has happened
-yet". That is why the wiring has to be asserted at render time rather than observed at runtime.
-
-The lakehouse's producers publish on the bus, each on a connection of its own: the catalog (each committed write) and
-maintenance (its run reports) on the topic their ``RASK_LINEAGE_TOPIC`` names. What takes them inside the release is a
-durable consumer the stream Job declares, filtered to one subject: maintenance's write-event lane; the catalog's commit
-feed reads the stream by sequence. A publisher's topic and the consumer's filter are each rendered from ``pubsub.topic``,
-and a template that stopped deriving one of them from it would publish where no consumer reads while every pod stays
-healthy.
-
-Asserted against the render rather than values.yaml, because the rendered manifest is what runs, and with the topic
-moved off its default, so two equal defaults cannot pass for one derivation.
+A template that hard-coded one of them would publish where nothing reads while every pod stayed healthy. The topic is
+moved off its default, so two equal defaults cannot pass.
 """
 
 from maintenance.services import queue_wire

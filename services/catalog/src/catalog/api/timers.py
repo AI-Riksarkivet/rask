@@ -1,10 +1,6 @@
-"""The catalog's fixed timers: each tick a loop of this process, each window claimed on the catalog's database.
+"""The catalog's fixed timers. Every replica runs every loop, and the one that claims a window on the database runs its tick.
 
-Every replica runs every loop, and `catalog.services.timer_windows` runs a window's tick on the replica that holds the
-timer's lock and claims the window, so each tick runs once a window, on one replica at a time, whatever the replica
-count. A timer runs when git gives it a period above zero. Through a read-only window
-every timer is held: a tick writes (a release deletes tags and branches, a reclaim deletes versions), so it claims
-nothing and runs nothing until the window ends, and the first window after it does the work.
+A timer with a period of zero is off. In read-only mode no timer claims a window, because every tick writes.
 """
 
 from collections.abc import Awaitable, Callable
@@ -31,13 +27,10 @@ from lakehouse.process.supervision import Supervisor
 
 type TickWork = Callable[[Tick], Awaitable[BaseModel]]
 
-#: Where the app keeps the timers it runs, by name.
+#: The attribute of `app.state` holding the running timers by name.
 TIMERS_STATE = "timers"
-#: The relay of the events the catalog owes the bus, which every catalog runs (its period is positive).
 EVENTS_RELAY_TIMER = "catalog-events-relay"
-#: The settling of each step a request claimed on a trashed object and never finished, which every catalog runs.
 OWED_STEPS_TIMER = "catalog-owed-steps"
-#: The deletion of the `Idempotency-Key` rows past their lifetime, which every catalog runs.
 IDEMPOTENCY_EXPIRY_TIMER = "catalog-idempotency-expiry"
 
 
@@ -46,23 +39,23 @@ def _nothing() -> None:
 
 
 class CatalogTimer(BaseModel):
-    """One catalog timer: the period git gives it, zero for one that is off, and the tick it runs."""
+    """One timer: its period in seconds, zero when it is off, and the tick it runs."""
 
     model_config = ConfigDict(frozen=True)
 
     period: float
     tick: TickWork
-    #: What a replica drops on a window another replica ran (`catalog.services.timer_windows.Timer`).
+    #: Called on a replica when another replica ran the window.
     elsewhere: Callable[[], None] = _nothing
 
 
 def catalog_timers(settings: Settings) -> dict[str, CatalogTimer]:
     """Each catalog timer by name."""
     return {
-        # The relay measures what the catalog owes on each tick, so a replica another ran the window of drops its own reading.
+        # The replica that ran the tick measured the backlog, so the others drop their older reading.
         EVENTS_RELAY_TIMER: CatalogTimer(period=settings.events_relay_period_seconds, tick=events_relay.tick, elsewhere=events_relay.forget_backlog),
-        OWED_STEPS_TIMER: CatalogTimer(period=settings.owed_steps_period_seconds, tick=owed_steps.tick),
-        IDEMPOTENCY_EXPIRY_TIMER: CatalogTimer(period=settings.idempotency_expiry_period_seconds, tick=idempotency_expiry.tick),
+        OWED_STEPS_TIMER: CatalogTimer(period=owed_steps.PERIOD_SECONDS, tick=owed_steps.tick),
+        IDEMPOTENCY_EXPIRY_TIMER: CatalogTimer(period=idempotency_expiry.PERIOD_SECONDS, tick=idempotency_expiry.tick),
         "catalog-erasure-release": CatalogTimer(period=settings.erasure_release_period_seconds, tick=erasure_release.tick),
         "catalog-commit-reconcile": CatalogTimer(period=settings.commit_reconcile_period_seconds, tick=commit_reconcile.tick),
         "catalog-commit-walk": CatalogTimer(period=settings.commit_walk_period_seconds, tick=commit_reconcile.walk),
@@ -73,13 +66,13 @@ def catalog_timers(settings: Settings) -> dict[str, CatalogTimer]:
 
 
 def start_timers(app: FastAPI, settings: Settings, loops: Supervisor) -> None:
-    """Keep a loop of ``loops`` for every timer git gives a period, and publish each on ``app.state``.
+    """Start a loop for every timer with a period, and publish the timers on `app.state`.
 
-    Called once everything a tick works with is on ``app.state``; the loops are stopped with the process's others,
-    before any of it is released.
+    Everything a tick works with must be on `app.state` already.
     """
     events_relay.create_series()
     commit_reconcile.create_series()
+    erasure_release.create_series()
     manifest_reclaim.create_series()
     timers: dict[str, Timer] = {}
     for name, timer in catalog_timers(settings).items():

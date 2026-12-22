@@ -1,18 +1,6 @@
-"""A bucket the estate DECLARES must never reach `orphan_buckets`.
+"""Maintenance is told every bucket the estate declares without a warehouse, so it never reports one as an orphan.
 
-That category's contract is that a clean drift report certifies the estate's storage state, and the
-trash purge gates on it. So a finding no operator can action holds the total above zero forever and
-blocks reclamation with it — the maintenance config's own comment records `rask-observability` doing
-exactly that until `objectStore.buckets` was wired into `MAINTENANCE_S3_PLATFORM_BUCKETS`.
-
-A MULTIBASE DATA BASE IS THE SAME KIND OF THING AND WAS MISSED. `catalog.multibase.dataBases` is an
-estate declaration that a bucket exists and may be addressed, and no warehouse record claims it, so
-the reconcile called it an orphan. Measured live 2026-09-24: `orphan_buckets: 'lh067-second-store'` —
-declared in this repo's own `values-local.yaml` — was one of the two findings behind
-`trash_purge_blocked reason="the drift report is NOT clean: 2 finding(s)"`.
-
-BOTH DEPLOYMENTS, because the planner and the worker each carry their own copy of the env and two
-copies of a bucket list is how the first one drifted.
+The trash purge waits for a clean report, so an orphan nobody can act on would block it for good.
 """
 
 from pathlib import Path
@@ -23,14 +11,11 @@ from tests.chart.chart_render import render
 
 
 _ROOT = Path(__file__).resolve().parents[2]
-#: The local-development render under the issuer this gate has always named.
 _BASE = ("--set", "image.localImages=true", "--set-string", "auth.oidc.issuer=http://dex.local:5556")
 _MAINTENANCE = ("rask-maintenance-worker",)
 
 
 def _render(*extra: str) -> list[dict]:
-    """The chart rendered with `extra`. A render the chart REFUSES fails the test: skipping it would pass
-    every assertion below on a render that never happened."""
     return list(render(*_BASE, *extra))
 
 
@@ -54,10 +39,7 @@ def _platform_buckets(docs: list[dict]) -> dict[str, list[str]]:
 
 
 def test_a_renamed_root_is_exempt_under_its_new_name_only() -> None:
-    """Maintenance exempts the bucket it sweeps, `MAINTENANCE_S3_BUCKET`, so a renamed root must reach that env, and the
-    platform set must not carry the default spelling a second time: that would be a stray exemption, a bucket nothing
-    makes, behind which a real orphan of that name would hide.
-    """
+    """The default root name left in the platform set would hide a real orphan of that name."""
     values = yaml.safe_load((_ROOT / "chart" / "values.yaml").read_text())
     docs = _render("--set", "objectStore.bucket=root-x", "--set", "objectStore.buckets={extra-platform}")
     found = _platform_buckets(docs)
@@ -70,8 +52,7 @@ def test_a_renamed_root_is_exempt_under_its_new_name_only() -> None:
 
 
 def test_an_empty_platform_set_adds_no_empty_bucket() -> None:
-    """With `objectStore.buckets` empty the platform set is the empty string, which splits to one empty name.
-    Only the declared base may remain."""
+    """An empty `objectStore.buckets` splits to one empty name; only the declared data base may remain."""
     docs = _render("--set", "objectStore.buckets=null", "--set", "catalog.multibase.dataBases[0]=s3://second-store/data")
     found = _maintenance_env(docs, "MAINTENANCE_S3_PLATFORM_BUCKETS")
 

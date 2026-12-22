@@ -1,11 +1,6 @@
-"""An erasure's verification asks the GC door's gates of every ref before reclaiming it.
+"""An erasure's verification asks the GC door's gates of every ref before it reclaims that ref.
 
-The GC door refuses a dataset whose manifest carries a flag its reclaim has not been checked against
-(``maintenance.require_reclaimable``, which asks the sweep's ``describe_gc_unsupported_flags``). The
-verification reclaims every clean ref through that ref's own handle, so it refuses the same way and says so
-per ref. Like every reclaim, it reclaims nothing while a write of the table's tags or branches holds its history
-([[LH-308]]). The job's compaction is ``version/create``'s to judge (``maintenance.require_compactable``, ADR
-0162), so nothing here compacts.
+It refuses a manifest flag its reclaim was not checked against, and any table whose tags or branches are being written.
 """
 
 import inspect
@@ -38,8 +33,7 @@ from tests.postgres_server import PostgresDatabase
 
 
 def test_a_table_mixing_file_versions_is_not_reclaimed_on_any_ref(tmp_path: Path, erasure_job: Any) -> None:  # noqa: ANN401 — conftest.ErasureJob
-    """pylance 12 stamps reader flag 256 on an append at another file version, and no operation removes it, so
-    every maintenance gate refuses the table: no reclaim here has been checked against that layout."""
+    """An append at another file version sets reader flag 256, which no operation removes and every reclaim refuses."""
     uri = str(tmp_path / "mixed")
     lance.write_dataset(rows("alice", "bob", "carol", "dan"), uri, data_storage_version="2.1", enable_stable_row_ids=True, max_rows_per_file=2)
     lance.write_dataset(rows("eve"), uri, mode="append", data_storage_version="2.2")
@@ -76,8 +70,7 @@ def test_no_ref_is_reclaimed_while_a_ref_write_holds_the_tables_history(
     catalog_pool: Database,
     postgres_database: PostgresDatabase,
 ) -> None:
-    """Lance reads the refs once per reclaim, so a tag or branch written meanwhile could pin a version it deletes; the
-    verification reclaims no ref, says so per ref, and leaves the obligation open for the next verification."""
+    """Lance reads the refs once per reclaim, so a tag or branch written meanwhile could pin a version it deletes."""
     uri = str(tmp_path / "subjects")
     lance.write_dataset(rows("alice", "bob"), uri, data_storage_version="2.2", enable_stable_row_ids=True)
     lance.dataset(uri).create_branch("work")
@@ -115,10 +108,10 @@ def test_a_reclaim_whose_hold_is_lost_part_way_reclaims_no_further_ref(  # noqa:
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A hold whose renewal finds it gone no longer keeps a ref write out, so the verification stops before the next ref's
-    cleanup: the ref reclaimed before stays reclaimed, the next says it was not, and the obligation stays open. The hold
-    lasts 3 s here, so its keeper renews every second and notices the deleted row within one, with two seconds to spare
-    for a renewal a loaded worker delays."""
+    """A lost hold keeps no ref write out, so the verification stops before the next ref's cleanup.
+
+    The hold lasts 3 s here: its keeper renews every second, which leaves two for a renewal a loaded worker delays.
+    """
     uri = str(tmp_path / "subjects")
     lance.write_dataset(rows("alice", "bob"), uri, data_storage_version="2.2", enable_stable_row_ids=True)
     lance.dataset(uri).create_branch("work")
@@ -158,8 +151,7 @@ def test_a_reclaim_whose_hold_is_lost_part_way_reclaims_no_further_ref(  # noqa:
 
 
 def test_the_door_reads_the_store_the_table_lives_in_with_the_requests_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_pool: Database) -> None:
-    """Every hop the verification door takes to the store carries the request's storage options: the verification
-    and its reopen. Without them an `s3://` table is read as a local path, and the reopen fails."""
+    """The verification and its reopen both need the options: without them neither reaches the store of an `s3://` table."""
     ns = lance_namespace.connect("dir", {"root": str(tmp_path / "data")})
     ns.create_namespace(lance_namespace.CreateNamespaceRequest(id=["db"], properties=with_minted_uuid(None)))
     create_table(
@@ -193,7 +185,7 @@ def test_the_door_reads_the_store_the_table_lives_in_with_the_requests_options(t
 
 
 def _options_the_reopen_passes(reopen: Callable[[], Any], monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """Call ``reopen`` and answer the ``storage_options`` each `lance.dataset` it made was handed."""
+    """The `storage_options` each `lance.dataset` call of `reopen` was handed."""
     opened: list[Any] = []
     real = lance.dataset
     signature = inspect.signature(real)

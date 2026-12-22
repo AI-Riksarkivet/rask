@@ -1,11 +1,7 @@
-"""A warehouse delete ends the trash that is its own and no other warehouse's ([[LH-495]], LH-102).
+"""A warehouse delete ends the trash that is its own and no other warehouse's.
 
-A recoverable drop keeps a row, the object's grants, its policy and its location's claim for an undrop. Deleting the
-warehouse ends them, so it must pick out exactly its own: the rows whose name begins with the warehouse's id
-([[LH-593]]). One project may back two warehouses with one bucket, so a row in the same bucket under the other
-warehouse's name, and one under a warehouse whose id merely begins with the same letters, is never ended by this delete.
-
-Driven over the rows the doors write in the catalog's database.
+Two warehouses may share a bucket, and one's id may begin with the other's, so neither the bucket nor a plain prefix picks
+out the right rows.
 """
 
 import asyncio

@@ -1,21 +1,12 @@
-"""#75 on-demand garbage collection — the operator's per-table analog of maintenance's version expiry.
+"""Removes a table's old versions on request, and refuses to compact or clean a layout that is unsafe to rewrite.
 
-``preview_gc`` is a DRY RUN: which old versions ``cleanup_old_versions`` would reclaim, honouring the
-current version, the pins on THIS ref (a version tagged on this branch, or one a child branch was cut
-from, is NEVER collected), the retain-last-N window, and the age cutoff — it never mutates. ``run_gc``
-performs the reclaim with the SAME tag exemption maintenance uses (``error_if_tagged_old_versions=False``),
-so a long-lived tag can't stall GC. ``delete_versions`` backs the spec's version-delete door
-with the same reclaim, for named versions, and refuses a pinned one instead of skipping it. Pure over a
-Lance dataset handle, so these are unit-testable with a fake ``ds``.
-
-The reclaims are gated by :func:`require_reclaimable`, maintenance's own root-scoped gate. :func:`require_compactable`
-is the layout gate a compaction a client stages is judged against at ``version/create``, the one maintenance asks before
-it lists a table as due for compaction.
+The current version, a tagged version and one a branch was cut from are never removed. `run_gc` skips a pinned version,
+and `delete_versions`, whose caller names the versions, refuses it.
 """
 
 import logging
 from collections.abc import Mapping, Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from lance_namespace import InvalidInputError, InvalidTableStateError, UnsupportedOperationError
@@ -25,6 +16,7 @@ from catalog.schemas import GcPreview, GcRunResult
 from lakehouse.compaction_gate import compaction_refusal
 from lakehouse.lancekit import branch_layout
 from lakehouse.lancekit.features import FragmentCarrier, ManifestCarrier, describe_gc_unsupported_flags, manifest_feature_flags
+from lakehouse.lancekit.versions import cleanup_candidates
 
 
 if TYPE_CHECKING:
@@ -33,33 +25,21 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# --------------------------------------------------------------------------- #
-# The dataset surface these doors need, stated (CAT-CORE-15). Structural, not nominal
-# `lance.LanceDataset`: the module docstring promises these are "pure over a Lance dataset handle, so
-# both are unit-testable with a fake ``ds``", and a nominal type would make that promise unkeepable.
-# Split per verb, mirroring `lakehouse.lancekit.features`' ManifestCarrier/FragmentCarrier: a door
-# that only previews must not claim it can reclaim.
-# --------------------------------------------------------------------------- #
-
 
 class TagIndex(Protocol):
-    """``ds.tags`` — the pinned-version index. Values are pylance ``Tag`` TypedDicts at runtime.
-
-    ROOT-SCOPED: it lists every branch's tags from any handle, each naming its own ``branch``.
-    """
+    """A dataset's tags. It lists the tags of every branch, whichever branch the handle is on."""
 
     def list(self) -> Mapping[str, Mapping[str, object]]: ...
 
 
 class BranchIndex(Protocol):
-    """``ds.branches`` — every branch and its fork point. Values are pylance ``Branch`` TypedDicts at runtime."""
+    """A dataset's branches, each with the version it was cut from."""
 
     def list(self) -> Mapping[str, Mapping[str, object]]: ...
 
 
 class VersionedDataset(Protocol):
-    """What the GC PREVIEW reads: the current version, the version list, and the two pins — tags and
-    child branches — that exempt a version from cleanup. Read-only."""
+    """A dataset's versions, and the tags and branches that pin them."""
 
     @property
     def version(self) -> int: ...
@@ -74,54 +54,45 @@ class VersionedDataset(Protocol):
 
 
 class PreviewedDataset(VersionedDataset, ExplainedDataset, Protocol):
-    """The preview surface PLUS Lance's explanation of the cleanup the run would make."""
+    """A dataset that can also say what a cleanup would remove."""
 
 
 class ReclaimableDataset(VersionedDataset, ManifestCarrier, Protocol):
-    """The preview surface PLUS the destructive reclaim — and the manifest the gate reads first."""
+    """A dataset whose old versions can be removed by age."""
 
-    def cleanup_old_versions(self, *, older_than: timedelta, retain_versions: int | None, error_if_tagged_old_versions: bool) -> Any: ...  # noqa: ANN401 — pylance returns an untyped stats object
+    def cleanup_old_versions(self, *, older_than: timedelta, retain_versions: int | None, versions: list[int], error_if_tagged_old_versions: bool) -> Any: ...  # noqa: ANN401 — pylance returns an untyped stats object
 
 
 class VersionDeletableDataset(VersionedDataset, ManifestCarrier, Protocol):
-    """The preview surface PLUS the reclaim of NAMED versions — and the manifest the gate reads first."""
+    """A dataset whose versions can be removed by number."""
 
     def cleanup_old_versions(self, *, versions: list[int], error_if_tagged_old_versions: bool) -> Any: ...  # noqa: ANN401 — pylance returns an untyped stats object
 
 
 def require_compactable(ds: FragmentCarrier, table_location: str, storage_options: StorageOptions) -> None:
-    """Refuse compacting a dataset whose layout makes a rewrite copy bytes it does not own (#121).
+    """Refuse to compact a dataset where that would copy data it shares with another table, as in a shallow clone.
 
-    The gate maintenance asks before it lists a table as due for compaction, one function
-    (:func:`~lakehouse.compaction_gate.compaction_refusal`), so a compaction is judged by the evidence that
-    listed it: :func:`~lakehouse.lancekit.features.describe_compaction_unsupported_flags` over three readings
-    (the manifest's ``BasePath.is_dataset_root``, an object-store probe of each base, and whether any ``DataFile``
-    resolves through one). It fails closed on every unknown and refuses a real shallow clone, whose compaction
-    materialises the shared data into its own root (measured: 1,072 -> 108,199 bytes against a 119,693-byte base).
-    ``table_location`` is the root of the table ``ds`` belongs to, for a branch's handle too: a branch's bases inside
-    the table are its own history. ``storage_options`` binds the probe to the table's store: a base stated as
-    ``/bucket/ns/t.lance`` and probed as a local path finds nothing, which would permit a real clone.
+    Args:
+        ds: The dataset, which may be on a branch.
+        table_location: The root of the table, for a branch too. A base inside it is the table's own.
+        storage_options: The options of the table's store. Without them a base on S3 is looked for on the local disk and
+            not found, and a real clone would pass.
 
     Raises:
-        UnsupportedOperationError: The layout is one a compaction must not rewrite, or the evidence is unreadable.
+        UnsupportedOperationError: The dataset must not be compacted, or its layout could not be read.
     """
     if (reason := compaction_refusal(ds, table_location, storage_options)) is not None:
         raise UnsupportedOperationError(f"compaction refused: {reason}. Compacting here could rewrite bytes this dataset does not own.")
 
 
 def require_reclaimable(ds: ManifestCarrier) -> None:
-    """#121 for the GC door: refuse a dataset whose versions this button must not reclaim.
+    """Refuse to remove versions of a dataset that sets a feature flag this code does not support.
 
-    **THE GATE IS MAINTENANCE'S, per verb** — :func:`~lakehouse.lancekit.features.describe_gc_unsupported_flags`,
-    which is what ``maintenance.services.expiry`` asks before its own ``cleanup_old_versions``.
-    Version reclamation and index maintenance are ROOT-SCOPED, so ``base_paths`` (16) does not
-    endanger them: measured on pylance 9.0.0 across six cleanup shapes and ten repeat cycles, one
-    ``cleanup_old_versions`` on a clone with dead fragments on both sides removed the 2 clone-owned
-    files, left all 4 base-owned ones, and the base still read in a fresh process. Everything else —
-    flag 64, anything unknown — refuses exactly as before.
+    A shallow clone is allowed, since a cleanup removes only files under the dataset's own root. So is a table that has
+    a registered clone: the clone's tag pins the version it reads.
 
-    A registered clone of this table needs no refusal here: its tag keeps the version it reads, and every cleanup
-    exempts a tagged version (ADR 0198 §1, :mod:`lakehouse.records.clone_sources`).
+    Raises:
+        UnsupportedOperationError: The dataset sets such a flag.
     """
     reader, writer = manifest_feature_flags(ds)
     if (reason := describe_gc_unsupported_flags(reader, writer)) is not None:
@@ -131,19 +102,25 @@ def require_reclaimable(ds: ManifestCarrier) -> None:
         )
 
 
-def preview_gc(ds: PreviewedDataset, *, branch: str | None, retention_days: int | None, retain_versions: int | None) -> GcPreview:
-    """Dry-run the old-version cleanup — the versions GC would reclaim, and the tags protecting others.
+def preview_gc(ds: PreviewedDataset, *, branch: str | None, retention_days: int | None, retain_versions: int | None, readable_for: timedelta) -> GcPreview:
+    """The versions `run_gc` would remove with the same arguments, and the tags that protect others.
 
-    ``branch`` names the ref ``ds`` is checked out on, and it is REQUIRED because the handle cannot say:
-    pylance exposes no current-branch accessor, and ``tags.list()`` / ``branches.list()`` answer the
-    same root-scoped maps from every ref. Which of their pins protect a version depends on it.
+    Args:
+        ds: The dataset, on the branch to clean.
+        branch: That branch, or `None` for main. pylance does not say which branch a handle is on.
+        retention_days: The age a version must exceed.
+        retain_versions: The number of latest versions to keep.
+        readable_for: The lifetime of a vended credential. A version replaced more recently is not offered, since such a
+            credential may still read it.
     """
     current = int(ds.version)
-    # The run's own arguments (:func:`run_gc`), so the versions offered are Lance's answer to the cleanup it makes.
-    eligible = reclaimable_versions(ds, older_than=_age_bound(retention_days), retain_versions=retain_versions)
+    held = ds.versions()
+    # The same arguments as in `run_gc`, or the preview would differ from the run.
+    candidates = cleanup_candidates(held, readable_for=readable_for, now=datetime.now(UTC))
+    eligible = reclaimable_versions(ds, older_than=_age_bound(retention_days), retain_versions=retain_versions, candidates=candidates)
     return GcPreview(
         current_version=current,
-        total_versions=len(ds.versions()),
+        total_versions=len(held),
         eligible_versions=eligible,
         protected_tags=tag_versions(ds, branch),
         retention_days=retention_days,
@@ -152,12 +129,13 @@ def preview_gc(ds: PreviewedDataset, *, branch: str | None, retention_days: int 
 
 
 def refuse_a_reclaim_over_nested_branches(ds: VersionedDataset, branch: str | None) -> None:
-    """Refuse reclaiming a branch that has another branch inside its directory (409, [[LH-203]]).
+    """Refuse to clean a branch that has another branch inside its directory.
 
-    A branch handle lists what lies under ``tree/<branch>/_versions/`` as its own history, so branch
-    ``a/_versions``'s manifests read as ``a``'s versions and a reclaim of ``a`` deletes them: measured on
-    pylance 12.0.0, a cold read of ``a/_versions`` then fails ``Not found``. The create door refuses such
-    names, so only a table that predates that refusal carries one. Main has no such directory.
+    Lance reads everything under `tree/<branch>/_versions/` as that branch's versions. A cleanup of `a` would delete the
+    manifests of a branch named `a/_versions`. The catalog refuses to create such a name, but another client can.
+
+    Raises:
+        InvalidTableStateError: There is such a branch.
     """
     ref = recorded_branch(branch)
     if ref is not None and (nested := branch_layout.branches_inside(ref, ds.branches.list())):
@@ -167,20 +145,26 @@ def refuse_a_reclaim_over_nested_branches(ds: VersionedDataset, branch: str | No
 
 
 def _age_bound(retention_days: int | None) -> timedelta:
-    """The age a reclaimed version must exceed: ``retention_days``, or any age when none is named."""
     return timedelta(days=retention_days) if retention_days else timedelta(0)
 
 
-def run_gc(ds: ReclaimableDataset, *, retention_days: int | None, retain_versions: int | None, branch: str | None = None) -> GcRunResult:
-    """Reclaim old versions (DESTRUCTIVE). Tagged versions are exempt, as in maintenance's own expiry.
+def run_gc(
+    ds: ReclaimableDataset, *, retention_days: int | None, retain_versions: int | None, readable_for: timedelta, branch: str | None = None
+) -> GcRunResult:
+    """Delete old versions and the data only they use. The arguments are those of `preview_gc`.
 
-    Tagged versions are what keeps a registered clone readable: its tag on this table pins the version it reads
-    (ADR 0198 §1). See :func:`require_reclaimable`, which gates this door on maintenance's own root-scoped gate.
-    ``branch`` is the ref ``ds`` opens, for :func:`refuse_a_reclaim_over_nested_branches`.
+    Raises:
+        UnsupportedOperationError: The dataset sets a feature flag this code does not support.
+        InvalidTableStateError: Another branch lies inside the branch's directory.
     """
     require_reclaimable(ds)
     refuse_a_reclaim_over_nested_branches(ds, branch)
-    stats: Any = ds.cleanup_old_versions(older_than=_age_bound(retention_days), retain_versions=retain_versions, error_if_tagged_old_versions=False)
+    stats: Any = ds.cleanup_old_versions(
+        older_than=_age_bound(retention_days),
+        retain_versions=retain_versions,
+        versions=cleanup_candidates(ds.versions(), readable_for=readable_for, now=datetime.now(UTC)),
+        error_if_tagged_old_versions=False,
+    )
     return GcRunResult(
         ok=True,
         old_versions_removed=int(getattr(stats, "old_versions", 0) or 0),
@@ -188,16 +172,16 @@ def run_gc(ds: ReclaimableDataset, *, retention_days: int | None, retain_version
     )
 
 
-#: ``VersionRange.end_version`` for "through the latest version" (``lance_docs/ns_catalog/spec.yaml``).
+#: The `end_version` that means "through the latest version" in the namespace spec.
 THROUGH_LATEST: Final = -1
 
 
 def versions_in_ranges(ranges: Sequence[tuple[int, int]], *, current: int) -> list[int]:
-    """The versions ``ranges`` name, each ``(start, end)`` start-inclusive and end-exclusive.
+    """The versions named by `ranges`, each a start (inclusive) and an end (exclusive).
 
-    A range that reaches ``current`` is refused, the spec's ``(0, -1)`` "all versions" included: Lance
-    commits a version by put-if-not-exists on its number, so deleting the latest manifest rolls the
-    table back and the next write mints that number again. Every range is judged before any is applied.
+    Raises:
+        InvalidInputError: There is no range, a range is empty, or a range reaches the current version. Deleting the
+            current version would roll the table back, and the next write would use its number again.
     """
     if not ranges:
         raise InvalidInputError("version/delete names no version range")
@@ -215,7 +199,7 @@ def versions_in_ranges(ranges: Sequence[tuple[int, int]], *, current: int) -> li
 
 
 def _refuse_pinned_versions(ds: VersionedDataset, branch: str | None, targets: Sequence[int]) -> None:
-    """Refuse when a tag on this ref, or a branch cut from it, pins one of ``targets`` — naming every pin."""
+    """Refuse, naming every pin, where a tag or a branch pins one of `targets`."""
     wanted = set(targets)
     pins = [f"tag {name!r} at version {version}" for name, version in tag_versions(ds, branch).items() if version in wanted]
     pins += [f"branch {name!r} cut at version {version}" for name, version in fork_versions(ds, branch).items() if version in wanted]
@@ -224,16 +208,16 @@ def _refuse_pinned_versions(ds: VersionedDataset, branch: str | None, targets: S
 
 
 def delete_versions(ds: VersionDeletableDataset, *, ranges: Sequence[tuple[int, int]], branch: str | None) -> int:
-    """Delete the versions ``ranges`` name on ``ds``'s ref (DESTRUCTIVE); return how many were removed.
+    """Delete the named versions and the data only they use, and return how many were removed.
 
-    ``cleanup_old_versions(versions=...)``, measured on pylance 12.0.0: the current version is never
-    removed, a tagged one raises under ``error_if_tagged_old_versions=True``, a version a branch was cut
-    from is kept, and data files only the removed versions referenced go with them. A pin is refused
-    before the call so the caller learns which one; a tag that lands between that check and the call is
-    refused by the call and named from a second read. A tag or branch created while the call runs is
-    not seen: Lance reads the refs once, and nothing serializes ref creation with a reclaim (measured
-    with 60 concurrent races: a tag named a deleted version in 31, and ``run_gc`` loses the same race). A version a
-    registered clone reads is pinned by the clone's tag, so it is refused like any tagged one (ADR 0198 §1).
+    Lance reads the tags and branches once, so the caller must hold the table's history
+    (`lakehouse.records.history_holds.HistoryWork.RECLAIM`) to keep one from being added meanwhile.
+
+    Raises:
+        InvalidInputError: A range is empty or reaches the current version.
+        InvalidTableStateError: A tag or a branch pins one of the versions, or another branch lies inside the branch's
+            directory.
+        UnsupportedOperationError: The dataset sets a feature flag this code does not support.
     """
     targets = versions_in_ranges(ranges, current=int(ds.version))
     require_reclaimable(ds)
@@ -242,6 +226,7 @@ def delete_versions(ds: VersionDeletableDataset, *, ranges: Sequence[tuple[int, 
     try:
         stats: Any = ds.cleanup_old_versions(versions=targets, error_if_tagged_old_versions=True)
     except OSError:
+        # A tag may have been added after the first check. This names it where Lance only refuses.
         _refuse_pinned_versions(ds, branch, targets)
         raise
     return int(getattr(stats, "old_versions", 0) or 0)

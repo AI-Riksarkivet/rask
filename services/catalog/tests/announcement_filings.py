@@ -1,5 +1,4 @@
-"""What a door filed before its change, as a test reaches it: rows of ``rask.events_owed`` written ``intended``, read and
-made older than the lease as the server's superuser, so the relay judges them."""
+"""Reads and ages the events a door filed before its change (`rask.events_owed` rows still `intended`), as the superuser."""
 
 from datetime import timedelta
 
@@ -9,15 +8,14 @@ from catalog.services import announcement_intents
 
 
 def age_filings(database_url: str, *, by: timedelta = announcement_intents.LEASE * 2) -> None:
-    """Make every event standing intended on the catalog's database ``by`` older (twice the lease unless given), as a door
-    that stopped that long ago would have left it; the database's own clock is what the relay reads a filing's age off."""
+    """Make every intended event `by` older, as a door that stopped that long ago left it; the relay reads the age off the database's clock."""
     aged = by
     with psycopg.connect(database_url, autocommit=True) as superuser:
         superuser.execute("UPDATE rask.events_owed SET owed_at = owed_at - %s WHERE state = 'intended'", (aged,))
 
 
 def filed_doors(database_url: str, target: str) -> list[str]:
-    """The door of each event standing intended on the object ``target``, oldest written first."""
+    """The door of each event still intended on `target`, oldest first."""
     with psycopg.connect(database_url, autocommit=True) as superuser:
         rows = superuser.execute(
             "SELECT evidence->>'door' FROM rask.events_owed WHERE state = 'intended' AND evidence->>'target' = %s ORDER BY seq", (target,)

@@ -1,18 +1,6 @@
-"""The drift METRIC and the drift REPORT must carry the same categories.
+"""The drift gauge must carry every category of the drift report, since alerts read the gauge.
 
-The gauge exists because the report gates the trash purge and answers whether the estate's storage
-state is understood — "a number only a reader of pod logs can see is one no alert can fire on", in the
-recorder's own words. It was emitted from inside `build_report`, which compares three STORES, while
-the storage walk runs afterwards and attaches the categories that read STORAGE: `unregistered_datasets`
-and `absent_datasets`.
-
-MEASURED LIVE 2026-09-24. The pod logged more categories than GreptimeDB held — confirmed by querying the
-missing ones by name (`NO SERIES`) over a two-hour range. One of them was NON-ZERO, `absent_datasets=9`,
-and the estate was refusing to reclaim bytes for a reason no dashboard or alert could show.
-
-THE FIX IS POSITION, NOT CONTENT, and this test pins the position by its consequence rather than by
-reading the source: drive the real `reconcile()` and require the recorded keys to equal the reported
-keys. A future pass that adds a category after the recorder reds this the same day.
+Some categories are known only after the storage walk, so the gauge must be recorded after it.
 """
 
 from collections.abc import Callable
@@ -30,8 +18,7 @@ from maintenance.services import reconcile as mod
 
 
 class _StrayBuckets:
-    """Two buckets no warehouse claims, so `orphan_buckets` is checked and counts 2, and a gauge that carried a category
-    without its count would differ from the report."""
+    """Two buckets no warehouse claims, so that one category has a count other than zero."""
 
     def list_buckets(self) -> dict[str, Any]:
         return {"Buckets": [{"Name": "stray-a"}, {"Name": "stray-b"}]}
@@ -39,7 +26,7 @@ class _StrayBuckets:
 
 @pytest.fixture
 def drift(monkeypatch: pytest.MonkeyPatch) -> Callable[[], dict[str, int | float]]:
-    """The gauge's exported series, each category its label names and the value it carries."""
+    """The gauge's exported value for each category."""
     exported = Exported()
     monkeypatch.setattr(metrics, "_drift_items", exported.meter.create_gauge("maintenance.drift.items"))
     return lambda: {str(labels["lance.maintenance.category"]): value for labels, value in exported.points("maintenance.drift.items")}
@@ -76,8 +63,7 @@ def test_the_gauge_receives_exactly_what_the_report_carries(
 def test_a_run_that_walks_no_storage_still_records_what_was_checked(
     tmp_path: Path, drift: Callable[[], dict[str, int | float]], opened_maintenance_pool: OpenedPool
 ) -> None:
-    """The recorder's own discipline: a category that was not checked is OMITTED, never zeroed. The hourly audit walks
-    no storage, and must not turn the walk's categories into a false zero on the series an alert fires from."""
+    """The hourly audit walks no storage. A zero for what it did not check would tell an alert that all is well."""
     report = _run(tmp_path, opened_maintenance_pool, walk=False)
 
     series = drift()

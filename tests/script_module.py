@@ -1,5 +1,4 @@
-"""A script of `scripts/`, imported the way `python scripts/<name>.py` runs it, for a test of the script's own functions:
-`scripts/` is no workspace member, so a test cannot import it as a package."""
+"""A script of `scripts/` as a module: the directory is no package, so a test cannot import from it."""
 
 import importlib.util
 import sys
@@ -10,16 +9,13 @@ from typing import Final
 import pytest
 
 
-#: The scripts' directory, which `python scripts/<name>.py` puts first on the path, so a script imports its siblings.
 SCRIPTS: Final = Path(__file__).resolve().parents[1] / "scripts"
 
 
 def script(name: str, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    """``scripts/<name>.py`` under its own name, for the length of the test.
+    """`scripts/<name>.py`, imported for the length of the test, able to import the scripts beside it.
 
-    The scripts' directory goes first on the path, so the script resolves a sibling as it does when run, and the module is
-    registered in ``sys.modules`` before it executes, as Python registers a script: a dataclass or a pydantic model
-    resolves its postponed annotations through ``sys.modules[cls.__module__]``. ``monkeypatch`` undoes both at teardown.
+    It is registered in `sys.modules` before it runs, because a model in it resolves its annotations there.
     """
     monkeypatch.syspath_prepend(str(SCRIPTS))
     spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")

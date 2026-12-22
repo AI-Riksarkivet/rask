@@ -1,27 +1,4 @@
-"""#78 format honesty — the create path rejects a client that tries to select a non-Lance file format
-instead of silently echoing the ignored property back.
-
-STANDING RULING (owner, 2026-08-15): **rask will only and always only support Lance tables — no other
-format, ever.** This is not a current-scope note or a "not yet"; it is permanent, and it makes this
-guard a PRODUCT INVARIANT rather than an implementation detail of the create door.
-
-What that settles, so nobody reopens it as a feature request:
-
-* The 400 here is the correct and final answer, not a temporary gap. A future PR adding
-  Parquet/Iceberg/Delta support is out of scope by ruling, not by effort.
-* The catalog is deliberately format-AWARE: rask imports pylance, serves the data plane in-process, and coordinates commits, and it can do all three
-  BECAUSE the format is closed. Every one of those becomes unsound the moment a second format
-  exists.
-* It is also what lets the estate skip a relational database: Iceberg puts the commit pointer in the
-  catalog (so every commit is a DB transaction), Lance puts the CAS in the object store. Supporting
-  both formats would reintroduce the very requirement the architecture is built to avoid.
-* Consequence for the opaque-asset rung (diff2 F9): an `asset` type may govern NON-TABULAR bytes —
-  model artefacts are the first and only known consumer — but it must NEVER become a second TABLE
-  lane carrying a format tag. A format-tagged table would be a second table lane; rask's asset
-  rung, if it lands, is a governed blob. Those are different things and this ruling is the line
-  between them. (Do not enumerate future consumers by workload: rask is a format-agnostic multimodal
-  platform, and no one workload's task is its identity.)
-"""
+"""The table properties the catalog refuses."""
 
 import pytest
 from lance_namespace import InvalidInputError
@@ -32,11 +9,11 @@ from catalog.core.formats import reject_unsupported_properties
 @pytest.mark.parametrize(
     "props",
     [
-        # [[LH-245]]: the key that arms Lance to delete versions inside any later commit, past every hold.
+        # Has Lance delete versions inside any later commit, whatever holds them.
         pytest.param({"lance.auto_cleanup.interval": "1"}, id="commit-path-auto-cleanup"),
-        # [[LH-538]]: Lance plans a compaction from these when the plan names no option, over the table's maintenance policy.
+        # Lance plans a compaction from these when the plan names no option, over the table's maintenance policy.
         pytest.param({"lance.compaction.max_source_fragments": "2"}, id="compaction-config"),
-        # A create stamps its properties on the schema metadata, where this key activates Managed Blobs for good.
+        # On the schema metadata, where a create puts its properties, this key turns on Managed Blobs for good.
         pytest.param({"lance.blob.managed": "true"}, id="a-feature-flag-no-commit-clears"),
     ],
 )

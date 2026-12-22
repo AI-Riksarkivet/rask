@@ -1,8 +1,7 @@
-"""A real meter a test reads back: an instrument made on it exports through the SDK, so a test asserts the points and
-attributes a Collector would receive.
+"""A real meter whose exported points a test reads back.
 
-A module's instruments are made at import on the process's meter, which no test owns, so a test rebinds the one it
-drives to an instrument made here, under the name the module gives it, and reads what the module's recorder exported.
+A module makes its instruments at import on the process's meter, so a test rebinds the module's instrument to one made
+here under the same name.
 """
 
 from opentelemetry.metrics import Meter
@@ -18,7 +17,7 @@ class Exported:
         self.meter: Meter = MeterProvider(metric_readers=[self._reader]).get_meter("test")
 
     def points(self, name: str) -> list[tuple[dict[str, object], int | float]]:
-        """Every point the instrument ``name`` exported, each its attributes and its value, ordered by attributes."""
+        """The attributes and value of every point the instrument `name` exported, ordered by attributes."""
         data = self._reader.get_metrics_data()
         found = [
             (dict(point.attributes or {}), point.value)

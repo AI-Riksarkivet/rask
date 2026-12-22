@@ -1,19 +1,10 @@
-"""The tick that converges the estate's own grants onto what git declares ([[XC-011]], ADR 0235 §3).
+"""Brings the grants on the estate's own objects in line with the declaration file rendered from git.
 
-The chart renders the estate declaration into a file the catalog mounts (``catalog.services.declaration``): the estate's
-administrators and the roles the release's services hold on its root. Each tick writes the tuples it asks for and
-revokes those git stopped declaring, and, while it names no declaring identity, hands back to their doors whatever an
-identity that held the role marked as git's. The declaring identity's own role, ``operator`` on the root, is git's
-alone, so each tick takes it from every holder git does not name. Every grant goes through the writes a door makes, so it is audited and
-announced as a door's is, authored by the declaration. The catalog is the reconciler because it is already the
-authorization store's only client: converging adds no workload and no identity, and the identity that declares the
-estate's tenants (the rask operator) cannot grant itself the role it does so under.
+The file names the estate's administrators and the roles the release's services hold. Each tick grants what it asks for
+and revokes what git stopped declaring. The catalog does this itself (ADR 0235), because the rask operator, which declares
+the tenants, must not be able to grant itself the role it does so with.
 
-It runs on the catalog's own timer (`catalog.api.timers`), once a window whatever the replica count; a tick that
-overlaps another all the same repeats idempotent writes (a grant recorded once, tuple writes that ignore duplicates).
-
-One grant's failure is logged and counted and leaves every other grant to this tick; the next tick tries again. A
-declaration that cannot be read converges nothing and releases nothing.
+A tick may be repeated, or overlap another. A grant that fails is left to the next one.
 """
 
 import logging
@@ -52,7 +43,7 @@ class ConvergeTick(BaseModel):
     """What one tick did."""
 
     skipped: bool = False
-    #: Each project, warehouse and role handed back to its doors because git names no declaring identity any more.
+    #: Each project, warehouse and role no longer marked as git's, because the file names no declaring identity.
     released: list[str] = Field(default_factory=list)
     grants_written: int = 0
     grants_revoked: int = 0
@@ -61,7 +52,7 @@ class ConvergeTick(BaseModel):
 
 
 class _Converger:
-    """One tick's work: the collaborators a door would be handed, and the tick it fills in."""
+    """One tick's work, and the `ConvergeTick` it fills in."""
 
     def __init__(self, settings: Settings, *, client: OpenFgaClient | None, database: Database, announcer: Announcer) -> None:
         self._settings = settings
@@ -71,16 +62,17 @@ class _Converger:
         self.tick = ConvergeTick()
 
     async def run(self, declared: Declaration) -> ConvergeTick:
-        """Converge the estate onto ``declared``: what git released first, then the grants."""
+        """Release what git no longer manages, then write and revoke grants."""
         await self._attempt("release", partial(self._release, declared))
         await self._attempt("grants", partial(self._grants, declared))
         return self.tick
 
     async def _attempt(self, what: str, step: Callable[[], Awaitable[None]]) -> bool:
-        """Run ``step``; whether it ran to its end."""
+        """Run `step`, and say whether it ran to its end."""
         try:
             await step()
-        except Exception:  # noqa: BLE001 — one object's failure leaves every other object to this tick
+        except Exception:
+            # One object's failure must not keep the others from this tick.
             log.warning("declaration_converge_failed", extra={"object": what}, exc_info=True)
             _failed.add(1, {"lance.catalog.object": what})
             self.tick.failed.append(what)
@@ -88,14 +80,10 @@ class _Converger:
         return True
 
     async def _release(self, declared: Declaration) -> None:
-        """Hand back to its own doors every project, warehouse and role marked git's while git names no declaring identity.
+        """Unmark every project, warehouse and role that is git's, while the file names no declaring identity.
 
-        Only the declaring identity marks an object git's (ADR 0235), and it releases each at its own release door when
-        its resource goes. With the role declared to no account any more, nothing would ever release what it marked, so
-        each goes back to its doors here, its data and grants kept, the roles in the transaction that releases the
-        projects: no declared role is left in a project its doors may delete, or with nobody who may fill it. Its record
-        of the rungs it granted goes with the marks, on every object, so each rung is the doors' to revoke and no
-        principal is held as git's by a record nobody would act on.
+        Only that identity could release what it marked. The data and the grants stay, and anybody with the right may then
+        change them through the API. All of it is one transaction, so no role stays git's in a project that is not.
         """
         if declared.names_declaring_identity:
             return
@@ -107,13 +95,11 @@ class _Converger:
         self.tick.released.extend([*map(fga_ids.project_object, projects), *map(fga_ids.warehouse_object, released), *map(roles.role_object, ended)])
 
     async def _grants(self, declared: Declaration) -> None:
-        """Write each declared tuple the store lacks, and revoke each one written from a declaration git no longer makes.
+        """Write each declared grant OpenFGA lacks, and revoke each one written here that git no longer declares.
 
-        A declared tuple the store already holds is left as it is and is not recorded: somebody made it at a door, and
-        it is theirs when git stops declaring it.
-
-        Nothing is revoked on an object whose grant failed this tick, so a principal git replaced keeps its rungs until
-        its successor holds them: moving the estate's administrator never leaves the estate with none between ticks.
+        A declared grant that already stands is not recorded: somebody made it through the API, and it stays when git
+        stops declaring it. Nothing is revoked on an object where a grant failed this tick, so that replacing the estate's
+        administrator never leaves it with none.
         """
         if self._client is None:
             return
@@ -143,10 +129,10 @@ class _Converger:
         return self._settings.fga_root_object, self._settings.fga_default_warehouse_object
 
     def _wanted(self, declared: Declaration) -> set[GrantTuple]:
-        """What the declaration asks for, and the maintainer rung on the estate's own warehouse.
+        """What the declaration asks for, and the maintenance rung on the estate's own warehouse.
 
-        Every registered warehouse's maintainers are written with it and converged at boot (``warehouse_grants.cascade_tuples``);
-        the estate's own warehouse has no record to be written with, so its maintainers converge here, from the same setting.
+        Other warehouses get that rung when they are created and at start-up. The estate's own is never created through
+        the API.
         """
         root, estate_warehouse = self._estate_objects
         maintainers = {
@@ -155,11 +141,9 @@ class _Converger:
         return declared.tuples(root=root, estate_warehouse=estate_warehouse) | maintainers
 
     async def _revoke_undeclared_own_roles(self, client: OpenFgaClient, obj: str, wanted: set[GrantTuple]) -> None:
-        """Take back from the release's own accounts each machine role on ``obj`` git does not declare.
+        """Take from the release's own accounts (`LANCE_OWN_ACCOUNTS`) each machine role on `obj` git does not declare.
 
-        The release's accounts are its own (``LANCE_OWN_ACCOUNTS``): no door grants one a machine role on the estate, so
-        a role git stopped declaring is revoked whether or not this ledger wrote it. A role naming any other principal
-        was granted at a door and stays ([[LH-563]]).
+        It goes whether or not a tick wrote it. A role held by any other principal was granted through the API and stays.
         """
         own = warehouse_grants.own_users(self._settings)
         if not own:
@@ -174,13 +158,9 @@ class _Converger:
             self.tick.grants_revoked += len(revoked)
 
     async def _revoke_undeclared_declaring_role(self, client: OpenFgaClient, wanted: set[GrantTuple]) -> None:
-        """Take ``operator`` on the estate root from every holder the declaration does not name, whatever its shape.
+        """Take the declaring role on the estate root from every holder git does not name, a user or a userset.
 
-        The declaration is the role's only writer: the raw tuple door refuses a write of it on the root
-        (``access_admin._refuse_the_role_git_names``) and no other door writes it, so a holder git does not name was
-        made by none of the doors, and none of them would take it back. Every such holder goes, a user or a userset
-        alike, as a revoke git made is announced. Nothing is taken while this tick could not grant the root, so moving
-        the role never leaves the estate with no declaring identity between ticks.
+        No endpoint grants this role, so whoever else holds it got it past the catalog.
         """
         root = self._settings.fga_root_object
         kept = {grant.user for grant in wanted if (grant.relation, grant.object) == (declaration.DECLARING_ROLE, root)}
@@ -189,9 +169,8 @@ class _Converger:
             await self._revoke(client, GrantTuple(user=stray, relation=declaration.DECLARING_ROLE, object=root))
 
     async def _grant(self, client: OpenFgaClient, grant: GrantTuple) -> None:
-        # Read again right before the record: a tuple somebody made at a door since the tick's first read is theirs,
-        # and recording it would have the declaration revoke it later. What remains is a door's grant landing between
-        # this read and the record below, one store write wide.
+        # Read again: a grant somebody made since the tick's first read is theirs, and recording it would have a later
+        # tick revoke it. One made between this read and the record below is still taken for git's.
         if (grant.user, grant.relation) in await _held(client, grant.object):
             return
         # Recorded before the tuple: a tuple written and never recorded would outlive its declaration.
@@ -217,7 +196,7 @@ class _Converger:
 
 
 async def _held(client: OpenFgaClient, obj: str) -> set[tuple[str, str]]:
-    """Each ``(user, relation)`` the store holds on ``obj``."""
+    """Each user and relation OpenFGA holds on `obj`."""
     return {(held.user, held.relation) for held in await fga_reads.read_object_tuples(client, obj)}
 
 
@@ -226,19 +205,18 @@ def _order(grant: GrantTuple) -> tuple[str, str, str]:
 
 
 async def tick(ctx: Tick) -> ConvergeTick:
-    """Converge the estate's own grants onto the mounted declaration; a deployment that mounts none converges nothing."""
+    """Converge the estate's own grants; with no declaration file, or one that cannot be read, nothing changes."""
     request, settings = ctx.request, ctx.settings
     if not settings.declaration_file:
         return ConvergeTick(skipped=True)
     try:
         declared = await run_in_threadpool(declaration.load, settings.declaration_file)
     except declaration.DeclarationUnreadableError:
-        log.error("declaration_unreadable", extra={"path": settings.declaration_file}, exc_info=True)
+        log.exception("declaration_unreadable", extra={"path": settings.declaration_file})
         _failed.add(1, {"lance.catalog.object": "declaration"})
         return ConvergeTick(failed=["declaration"])
     client = await get_fga_client(request)
     database = await get_database(request)
-    # A door's announcer, for a change no caller made: the tick's scope carries no originator and no bearer.
     resolver = Resolver(request, settings)
     announcer = await get_announcer(
         request,

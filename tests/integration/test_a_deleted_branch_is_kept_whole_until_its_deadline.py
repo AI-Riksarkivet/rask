@@ -1,11 +1,7 @@
-"""A deleted branch is kept whole for the grace period, and comes back with every commit made on it ([[LH-429]]).
+"""A deleted branch is kept whole for the grace period, and a restore brings back every commit made on it.
 
-Lance's own branch delete removes `tree/<branch>/`, and recreating the branch where it was cut restores none of its
-commits (measured on pylance 14.0.3). Where a warehouse keeps what is dropped for a while, the catalog hides the branch
-instead and holds the version it was cut from with a tag, so the parent's cleanup deletes nothing the branch reads.
-What it keeps of each is a row of `rask.hidden_branches` under its table's row ([[LH-619]]). Driven through the catalog's
-own doors on a real `dir` root and the catalog's own database; the branch's name holds a `/`, which its reference file
-spells `%2F`.
+The catalog hides the branch by taking its reference file away and keeping a row in `rask.hidden_branches`. A tag holds
+the version it was cut from, so a cleanup of the parent deletes nothing the branch reads.
 """
 
 import json
@@ -29,6 +25,7 @@ from lance._dataset.refs import Tags
 from catalog.services.hidden_branch_rows import HiddenBranch
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
+from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records.history_holds import HistoryEndedError, HistoryFencedError, HistoryWork, TableHistory
 from tests import seeding
@@ -53,8 +50,10 @@ def _rows(*ids: int) -> bytes:
 def _a_table_with_a_branch_holding_a_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, grace_days: str = "1", announcing: bool = False
 ) -> Generator[httpx.Client]:
-    """A catalog keeping drops for ``grace_days``, table ``t`` holding ids 1 and 2, and its branch ``team/work``, cut
-    there, holding 10 as well; ``announcing``, on a bus, owing each control event it announces."""
+    """A catalog that keeps drops for `grace_days`, with table `t` holding ids 1 and 2 and branch `team/work` holding 10 too.
+
+    With `announcing` the catalog has a bus, so each control event it announces is a row in the database.
+    """
     env = {"LANCE_TRASH_GRACE_DAYS": grace_days}
     if announcing:
         catalog_bus(monkeypatch)
@@ -72,7 +71,11 @@ def _root(catalog: httpx.Client) -> Path:
 
 
 def _branch_ids(catalog: httpx.Client) -> list[int]:
-    return sorted(lance.dataset(str(_root(catalog))).checkout_version((_BRANCH, None)).to_table()["id"].to_pylist())
+    return _branch_ids_at(_root(catalog))
+
+
+def _branch_ids_at(root: Path) -> list[int]:
+    return sorted(lance.dataset(str(root)).checkout_version((_BRANCH, None)).to_table()["id"].to_pylist())
 
 
 def _later() -> datetime:
@@ -122,7 +125,7 @@ def test_a_deleted_branch_is_a_missing_one_whose_directory_is_still_held(
 def test_a_deleted_branch_outlives_the_cleanup_of_the_parent_it_was_cut_from(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch) as catalog:
         assert catalog.post(_DELETE, json={"name": _BRANCH}).status_code == 200
-        # The parent stops reading the files the branch was cut on, and its history is reclaimed as maintenance reclaims it.
+        # The parent stops reading the files the branch was cut from, then its history is reclaimed.
         assert catalog.post(f"/v1/table/{_TABLE}/insert", params={"mode": "overwrite"}, content=_rows(7), headers=_ARROW).status_code == 200
         lance.dataset(str(_root(catalog))).cleanup_old_versions(older_than=timedelta(0), delete_unverified=True, error_if_tagged_old_versions=False)
 
@@ -186,7 +189,7 @@ def test_a_deleted_branch_inside_its_grace_period_is_left_by_the_tick(tmp_path: 
 
 
 def _branch_events(database_url: str, *, after: int) -> list[dict[str, Any]]:
-    """Each branch deleted or created the catalog owed the bus after the row ``after``, in the order it owed them."""
+    """The branch events the catalog recorded for the bus after row `after`, in order."""
     with psycopg.connect(database_url) as connection:
         bodies = connection.execute("SELECT body FROM rask.events_owed WHERE seq > %s ORDER BY seq", (after,)).fetchall()
     events = [json.loads(body)["data"] for (body,) in bodies]
@@ -194,7 +197,7 @@ def _branch_events(database_url: str, *, after: int) -> list[dict[str, Any]]:
 
 
 def _branch_news(database_url: str, *, after: int) -> list[tuple[str, str]]:
-    """:func:`_branch_events` as the action and the branch of each."""
+    """The action and the branch of each of `_branch_events`."""
     return [(event["action"], event["extra"]["branch"]) for event in _branch_events(database_url, after=after)]
 
 
@@ -205,13 +208,13 @@ def _last_owed(database_url: str) -> int:
 
 
 def _hidden(database_url: str) -> list[tuple[str, str | None]]:
-    """Each row the catalog's database keeps of a hidden branch: its name and the step a request owes it."""
+    """Each hidden branch's name, and the step a request has still to finish on it."""
     with psycopg.connect(database_url) as connection:
         return connection.execute("SELECT name, owed_step FROM rask.hidden_branches ORDER BY name").fetchall()
 
 
 def _owed_by_a_request_that_died(database_url: str, step: str) -> None:
-    """Leave every hidden-branch row owing ``step`` to a request that stopped longer ago than any request's lease."""
+    """Leave `step` unfinished on every hidden branch, by a request that died longer ago than any lease lasts."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute("UPDATE rask.hidden_branches SET owed_step = %s, owed_by = 'died', owed_since = clock_timestamp() - interval '1 hour'", (step,))
 
@@ -221,7 +224,7 @@ def _reference(catalog: httpx.Client) -> Path:
 
 
 def _cut_before_the_tag(catalog: httpx.Client, database_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """What a delete writes before its tag, the row owing the hide, and nothing after."""
+    """A delete that wrote its row and stopped before its tag."""
     uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
@@ -233,13 +236,13 @@ def _cut_before_the_tag(catalog: httpx.Client, database_url: str, monkeypatch: p
 
 
 def _cut_before_its_step_was_cleared(catalog: httpx.Client, database_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A delete that tagged the cut point and took the reference file away, and stopped before it cleared its step."""
+    """A delete that did all its work and stopped before it cleared its step."""
     assert catalog.post(_DELETE, json={"name": _BRANCH}).status_code == 200
     _owed_by_a_request_that_died(database_url, "hide")
 
 
 def _cut_then_destroyed(catalog: httpx.Client, database_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A delete cut before its tag, then the branch destroyed by a delete that keeps nothing."""
+    """A delete that stopped before its tag, then another that keeps nothing and destroys the branch."""
     _cut_before_the_tag(catalog, database_url, monkeypatch)
     assert catalog.post(_DELETE, params={"purge": "true"}, json={"name": _BRANCH}).status_code == 200
 
@@ -253,7 +256,7 @@ def _restore_cut_before_its_tag_went(catalog: httpx.Client, database_url: str, m
 
 
 def _restore_cut_past_its_deadline(catalog: httpx.Client, database_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """That restore, its branch's deadline passed since: the restore door would refuse it now."""
+    """The same restore, once the branch's deadline has passed and the restore door would refuse it."""
     _restore_cut_before_its_tag_went(catalog, database_url, monkeypatch)
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute(
@@ -262,8 +265,8 @@ def _restore_cut_past_its_deadline(catalog: httpx.Client, database_url: str, mon
 
 
 def _restore_cut_then_an_erasure_recorded(catalog: httpx.Client, database_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """That restore, then an erasure recorded while another branch step held the table's history, so its own delete of
-    the table's hidden branches did not run and the erasure is still in flight."""
+    """The same restore, then an erasure that could not delete the hidden branches yet, since another branch step held the
+    table's history."""
     _restore_cut_before_its_tag_went(catalog, database_url, monkeypatch)
     uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
     seeding.put_history_hold(database_url, uuid, work="branch")
@@ -321,13 +324,13 @@ def test_a_step_on_a_deleted_branch_cut_part_way_is_completed_or_undone(  # noqa
 
 
 def _held_by_another_branch_step(catalog: httpx.Client, database_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Another request's branch create, delete or restore holding the table's history, as a hide in flight does."""
+    """Another request's branch create, delete or restore holds the table's history."""
     uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
     seeding.put_history_hold(database_url, uuid, work="branch")
 
 
 def _held_by_the_timer(catalog: httpx.Client, database_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The branch-trash timer, or an erasure, deleting or bringing back a hidden branch of the table."""
+    """The branch-trash timer or an erasure holds the table's history, to delete or bring back a hidden branch."""
     uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
     seeding.put_history_hold(database_url, uuid, work="hidden")
 
@@ -338,6 +341,20 @@ def _destroying_delete(catalog: httpx.Client) -> httpx.Response:
 
 def _recoverable_delete(catalog: httpx.Client) -> httpx.Response:
     return catalog.post(_DELETE, json={"name": _BRANCH})
+
+
+def _table_removed_once_read(catalog: httpx.Client, database_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The table's row goes after the delete judged the table and before it writes the branch's own row."""
+    from catalog.services import hidden_branch_rows
+
+    named = hidden_branch_rows.new_request
+
+    def _once_the_table_went() -> str:
+        with psycopg.connect(database_url) as superuser:
+            superuser.execute("DELETE FROM rask.governed_objects WHERE kind = 'table'")
+        return named()
+
+    monkeypatch.setattr(hidden_branch_rows, "new_request", _once_the_table_went)
 
 
 def _deregister(catalog: httpx.Client) -> httpx.Response:
@@ -352,6 +369,7 @@ def _deregister(catalog: httpx.Client) -> httpx.Response:
         pytest.param(_held_by_another_branch_step, _deregister, id="a deregister while another branch step holds the history"),
         pytest.param(_held_by_the_timer, _deregister, id="a deregister while the timer works on a hidden branch"),
         pytest.param(_held_by_the_timer, _recoverable_delete, id="a recoverable delete while the timer works on a hidden branch"),
+        pytest.param(_table_removed_once_read, _recoverable_delete, id="a recoverable delete whose table another request removes"),
     ],
 )
 def test_a_door_ending_a_branch_another_request_is_still_working_on_is_refused(
@@ -362,22 +380,23 @@ def test_a_door_ending_a_branch_another_request_is_still_working_on_is_refused(
     catalog_database: PostgresDatabase,
 ) -> None:
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch) as catalog:
+        root = _root(catalog)
         in_flight(catalog, catalog_database.url, monkeypatch)
 
         refused = door(catalog)
 
-        assert (refused.status_code, refused.json()["code"], _branch_ids(catalog)) == (409, 14, [1, 2, 10])
+        assert (refused.status_code, refused.json()["code"], _branch_ids_at(root)) == (409, 14, [1, 2, 10]), refused.text
 
 
 def _settled_by_the_timer(catalog: httpx.Client, database_url: str) -> None:
-    """A delete cut before it cleared its step, read by a purge, then settled by the timer: the branch is hidden."""
+    """After the purge read the row of a delete that stopped, the timer finishes that delete: the branch is hidden."""
     from catalog.api import branch_trash
 
     catalog_tick(str(catalog.base_url), branch_trash.tick)
 
 
 def _restored_and_deleted_again(catalog: httpx.Client, database_url: str) -> None:
-    """A deleted branch read by the timer, then restored and deleted again: its deadline is later than the one read."""
+    """After the timer read the branch's row, the branch is restored and deleted again, with a later deadline."""
     assert catalog.post(_RESTORE, json={"name": _BRANCH}).status_code == 200
     assert catalog.post(_DELETE, json={"name": _BRANCH}).status_code == 200
 
@@ -437,7 +456,7 @@ def test_a_deleted_branch_whose_versions_are_gone_is_not_restored(tmp_path: Path
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch) as catalog:
         assert catalog.post(_DELETE, json={"name": _BRANCH}).status_code == 200
         root = _root(catalog)
-        # What a destroying delete that outlived its hold leaves of a hidden branch: its row and tag, and no versions.
+        # What a destroying delete can leave of a hidden branch: its row and tag, and no versions.
         for manifest in (root / "tree" / _BRANCH / "_versions").iterdir():
             manifest.unlink()
 
@@ -455,7 +474,7 @@ def test_a_branch_inside_a_deleted_one_whose_versions_are_gone_stays_kept_whatev
 
     inner = f"{_BRANCH}/x"
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch) as catalog:
-        # Cut from main by a client writing the table directly, since the doors refuse a branch inside another.
+        # Written straight to the table, since the doors refuse a branch inside another.
         dataset = lance.dataset(str(_root(catalog)))
         dataset.create_branch(inner, dataset.version)
         assert catalog.post(_DELETE, json={"name": inner}).status_code == 200
@@ -501,10 +520,11 @@ def test_a_tables_ending_deletes_its_deleted_branches_with_its_row(tmp_path: Pat
         assert catalog.post(f"/v1/table/{_TABLE}/drop", json={}).status_code == 200
         seeding.age_trash(catalog_database.url, uuid, by=timedelta(days=30))
         assert catalog.post(f"/management/v1/trash/table/{uuid}/release", json={}).status_code == 200
-        # What the trash task deletes before the end: the table's bytes.
+        # The trash task deletes the table's bytes before it ends the table.
         shutil.rmtree(root)
 
-        ended = catalog.delete(f"/management/v1/trash/table/{uuid}")
+        purged = CatalogControlEvent(action="table_purged", object_type="table", object_id=f"table:{uuid}").model_dump(mode="json")
+        ended = catalog.request("DELETE", f"/management/v1/trash/table/{uuid}", json={"event": purged})
 
         assert (ended.status_code, _hidden(catalog_database.url)) == (200, [])
 
@@ -576,7 +596,7 @@ def test_a_verification_the_catalog_refuses_deletes_no_deleted_branch(
 ) -> None:
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch) as catalog:
         obligation = catalog.post(_ERASURE, json={"predicate": "id = 10"}).json()["obligation_id"]
-        # A delete that decided before the erasure was recorded and hid its branch after: the row, and no reference file.
+        # A delete that began before the erasure was recorded and hid its branch after it: a row, and no reference file.
         root = _root(catalog)
         _cut_before_the_tag(catalog, catalog_database.url, monkeypatch)
         with psycopg.connect(catalog_database.url, autocommit=True) as connection:
@@ -652,7 +672,7 @@ def test_a_branch_step_arriving_while_a_deregister_ends_the_tables_rows_is_refus
         taken: list[str] = []
 
         async def a_branch_step_first(*args: Any, **kwargs: Any) -> None:
-            # A branch delete that resolved the table before its detach, taking the history as the ending reaches its rows.
+            # A branch delete that resolved the table before the deregister detached it, and asks for the history now.
             try:
                 await run_in_threadpool(history.take, HistoryWork.BRANCH)
                 taken.append("taken")
@@ -668,7 +688,7 @@ def test_a_branch_step_arriving_while_a_deregister_ends_the_tables_rows_is_refus
 
 
 async def _on_one_thread[R](tick: Callable[[Any], Awaitable[R]], ctx: Any) -> R:
-    """``tick`` with the loop's threadpool cut to one token."""
+    """Run `tick` with one thread in the loop's threadpool."""
     limiter = anyio.to_thread.current_default_thread_limiter()
     tokens = limiter.total_tokens
     limiter.total_tokens = 1
@@ -752,8 +772,7 @@ def test_a_branch_step_whose_last_row_write_is_not_answered_is_announced_once_as
         else:
             with psycopg.connect(catalog_database.url, autocommit=True) as connection:
                 connection.execute("UPDATE rask.hidden_branches SET owed_since = clock_timestamp() - interval '1 hour' WHERE owed_step IS NOT NULL")
-            # On a threadpool of one token: a step that waited, on its worker thread, for work the pool runs would wait
-            # for ever, and the tick would not answer in time.
+            # With one thread, a step that waits on that thread for more of the pool's work hangs, and the tick times out.
             catalog_tick(str(catalog.base_url), partial(_on_one_thread, branch_trash.tick), timeout=60)
         assert (answer.status_code, _branch_news(catalog_database.url, after=before), _hidden(catalog_database.url)) == (answered, *left)
 
@@ -761,8 +780,8 @@ def test_a_branch_step_whose_last_row_write_is_not_answered_is_announced_once_as
 def test_a_tables_ending_leaves_no_hold_on_its_history_and_refuses_a_later_take(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase, catalog_pool: Database
 ) -> None:
-    """A deregister ends the table holding its history for hidden-branch work; the hold goes with the table's row, and a
-    branch step that resolved the table before the ending is refused at its take, never holding a table that is gone."""
+    """A deregister holds the table's history while it deletes hidden branches, and the hold goes with the table's row. A
+    branch step that resolved the table before is refused when it asks for the history."""
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch) as catalog:
         uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
 
@@ -809,7 +828,7 @@ def test_a_restore_the_store_stops_part_way_is_finished_and_each_branch_back_is_
 
     inner = f"{_BRANCH}/x"
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch, announcing=True) as catalog:
-        # Cut from main by a client writing the table directly, since the doors refuse a branch inside another.
+        # Written straight to the table, since the doors refuse a branch inside another.
         dataset = lance.dataset(str(_root(catalog)))
         dataset.create_branch(inner, dataset.version)
         assert catalog.post(_DELETE, json={"name": inner}).status_code == 200

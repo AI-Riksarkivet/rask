@@ -1,14 +1,8 @@
-"""A door's commit racing another commit lands, planned again on the version that won; none answers a server fault.
+"""A door's commit that loses its version to another commit is planned again on the version that won.
 
-Every column op commits stamped ([[LH-497]], `tables.commits.commit_stamped`): Lance's own operation is planned on the
-latest version and finalized as exactly the next one through the backend's put-if-not-exists, and a writer that lost
-that version plans again on the new latest. So six concurrent `add_columns` on one table, each adding its own column,
-all land, in six consecutive versions. A writer losing every one of its attempts answers 14 `ConcurrentModification`
-(409), the spec's code for a retryable race. A commit that lost its race takes its ref's turn ([[LH-259]],
-`catalog.services.commit_turns`), so it lands even beside a writer appending in a tight loop.
-
-THE RACES ARE REAL, NOT SIMULATED. Threads commit against one dataset on a real `dir` root. Neither test is marked slow:
-measured at a few seconds, because nothing large is written.
+A commit is planned on the latest version and lands as exactly the next one, or not at all. One that loses every attempt
+answers 409 code 14, which the spec makes retryable. After its first lost race a commit takes its ref's turn, so it lands
+even beside a writer appending in a tight loop.
 """
 
 import threading
@@ -19,32 +13,41 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
+import lance
 import psycopg
 import pyarrow as pa
 import pytest
 from lance_namespace import (
+    AlterTableAddColumnsRequest,
+    AlterTableAlterColumnsRequest,
     AlterTableDropColumnsRequest,
     ConcurrentModificationError,
     CreateNamespaceRequest,
     CreateTableVersionRequest,
     DeleteFromTableRequest,
+    DeregisterTableRequest,
     InsertIntoTableRequest,
+    InvalidInputError,
     RestoreTableRequest,
     ServiceUnavailableError,
+    TableColumnNotFoundError,
     UpdateTableRequest,
     connect,
 )
+from lance_namespace_urllib3_client.models.add_columns_entry import AddColumnsEntry
+from lance_namespace_urllib3_client.models.alter_columns_entry import AlterColumnsEntry
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.config import COMMIT_TURN_THREAD_WAITERS
+from catalog.core.modes import InsertMode
 from catalog.services import commit_rows, table_claims
 from catalog.services.commit_turns import TableTurns
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables.commits import committed_manifest_digest
 from catalog.services.tables.creation import create_table
-from catalog.services.tables.schema import add_columns, drop_columns
-from catalog.services.tables.writes import delete_from_table, insert_into_table, restore, update_table
+from catalog.services.tables.schema import add_columns, alter_columns, drop_columns, update_field_metadata
+from catalog.services.tables.writes import coerce_insert_arrow, delete_from_table, insert_into_table, restore, update_table
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.database import SCHEMA as DATABASE_SCHEMA
 from lakehouse.database import Database
@@ -58,19 +61,13 @@ from tests.postgres_fixtures import opened_pool
 from tests.postgres_server import ROLES, PostgresDatabase, PostgresServer
 
 
-lance = pytest.importorskip("lance")
-
-from lance_namespace import AlterTableAddColumnsRequest  # noqa: E402
-from lance_namespace_urllib3_client.models.add_columns_entry import AddColumnsEntry  # noqa: E402
-
-
 TABLE_ID = ["db", "rows"]
 SCHEMA = pa.schema([pa.field("id", pa.int64())])
 
 #: Writers racing for the same next version: one wins each version, the rest plan again.
 WRITERS = 6
 
-#: The stamp a door commits with ([[LH-497]]).
+#: The stamp a door commits with.
 STAMP = {"rask.author": "alice", "rask.operation": "add_columns"}
 
 
@@ -93,14 +90,12 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
 
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
-    """The table as a door acts on it, resolved on ``ns``."""
+    """The table as a door acts on it, resolved on `ns`."""
     return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
 
 def test_concurrent_add_columns_each_land_once_and_a_lost_attempt_leaves_nothing(table: DoorTable, tmp_path: Path) -> None:
-    """Each landed version keeps the author record its commit made before its finalize, and an attempt that lost its race
-    deletes its own (ADR 0187), with every file it wrote and their committed-files record ([[LH-564]]): the table holds
-    only the transaction and data files its versions name."""
+    """Each landed version keeps its author record. A lost attempt deletes its own, with every file it wrote."""
 
     def add(i: int) -> int | BaseException:
         request = AlterTableAddColumnsRequest(id=TABLE_ID, new_columns=[AddColumnsEntry(name=f"c{i}", expression="id + 1")])
@@ -135,8 +130,8 @@ def test_concurrent_add_columns_each_land_once_and_a_lost_attempt_leaves_nothing
 
 
 def _left_unnamed(table: DoorTable) -> tuple[set[str], set[str], set[str]]:
-    """The transaction files, data files and committed-files records of ``table`` that no committed version names."""
-    latest = table.open(StorageOptions())
+    """The transaction files, data files and committed-files records of `table` that no committed version names."""
+    latest = lance.dataset(table.location)
     root = Path(table.location.removeprefix("file://"))
     committed = {t.uuid for t in (latest.read_transaction(v["version"]) for v in latest.versions()) if t is not None}
     transactions = {path.name.split("-", 1)[1].removesuffix(".txn") for path in (root / "_transactions").iterdir()}
@@ -153,10 +148,11 @@ def test_an_attempt_refused_its_turns_wait_leaves_nothing_it_wrote(
     postgres_database: PostgresDatabase,
     catalog_credential: IssuedCredential,
 ) -> None:
-    """An attempt waits for its ref's turn before its finalize, so a wait that is refused (another commit holds the turn
-    and every seat a thread waits in is taken) lands nothing, and the attempt deletes the files it wrote and their
-    committed-files records as any attempt refused before its finalize does ([[LH-564]]). Staged on the database: the
-    seated threads' watch and the door's own read of the row both wait on the test's lock, two sessions of a pool of two."""
+    """Another commit holds the turn and every seat a thread may wait in is taken, so the wait is refused.
+
+    Staged on the database: the seated threads' watch and the door's own read of the row both wait on the test's lock, which
+    takes a pool of two.
+    """
     application = "rask-catalog-turn-seats"
     with opened_pool(postgres, postgres_database, tmp_path / "pool", catalog_credential, role=ROLES.catalog, application_name=application, pool_size=2) as pool:
         table = door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=pool.database)
@@ -196,9 +192,8 @@ def test_an_attempt_refused_its_turns_wait_leaves_nothing_it_wrote(
 
 
 def test_a_restore_whose_attempt_loses_deletes_only_its_transaction_file(table: DoorTable, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A lost attempt deletes what it wrote ([[LH-564]]), and a Restore writes no data: the files it names as new over the
-    version it follows are the restored version's, which that version still holds. So its lost attempt deletes only its
-    own transaction file, and the attempt after it restores the rows."""
+    """A Restore writes no data: the files it names belong to the version it restores. Deleting them with the lost attempt
+    would destroy that version."""
     update_table(table, StorageOptions(), UpdateTableRequest(id=TABLE_ID, predicate="id >= 0", updates=[["id", "id + 10"]]), transaction_properties=STAMP)
     finalize = table_claims.DoorTable.finalize_version
     lost: list[str] = []
@@ -221,8 +216,8 @@ def test_a_restore_whose_attempt_loses_deletes_only_its_transaction_file(table: 
 
 
 def test_a_lost_finalize_whose_version_is_ambiguous_keeps_what_it_wrote(table: DoorTable, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A version found under both naming schemes proves no commit's manifest there ([[LH-564]]): the attempt that lost to it
-    cannot tell it never landed, so it keeps its files for Lance's own rule rather than delete what a version may name."""
+    """The version exists under both manifest naming schemes, so the attempt cannot tell whether it landed. It keeps its files,
+    since a version may name them; Lance's own cleanup judges them later."""
     finalize = table_claims.DoorTable.finalize_version
     lost: list[int] = []
 
@@ -268,11 +263,9 @@ def test_a_lost_finalize_whose_version_is_ambiguous_keeps_what_it_wrote(table: D
 def test_a_finalize_refused_after_its_version_landed_keeps_that_commits_record(
     table: DoorTable, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: Exception, unread: bool, answer: type[Exception] | None
 ) -> None:
-    """ADR 0187: a finalize can be refused after its conditional put landed: the store answers it as a conflict, or the
-    door finds the name left the location once it wrote. The version holds the very manifest the detached commit judged,
-    so its author record is kept, and the change is applied once: a conflict is answered as that version, never planned
-    again on the version it made; one whose landing the store does not answer is refused 503, its outcome unknown; and a
-    changed table is refused 409 as it was."""
+    """A finalize can be refused after its conditional put landed: the store answers a conflict, or the name has left the
+    location. The author record is kept, and the change must not be applied a second time on top of its own version. Where the
+    store does not say whether it landed, the door answers 503."""
     finalize = table_claims.DoorTable.finalize_version
     refused_after: list[int] = []
 
@@ -303,7 +296,7 @@ def test_a_finalize_refused_after_its_version_landed_keeps_that_commits_record(
 
 
 def _signed(table: DoorTable, table_uuid: str, version: int) -> tuple[str, bool]:
-    """The author recorded for ``version``, and whether the record names the manifest that landed there."""
+    """The author recorded for `version`, and whether the record names the manifest that landed there."""
     transaction = table.open(StorageOptions(), version=version).read_transaction(version)
     assert transaction is not None
     record = table.database.read_blocking(partial(commit_rows.recorded, table_uuid=table_uuid, transaction_uuid=transaction.uuid, version=version, ref=""))
@@ -311,22 +304,167 @@ def _signed(table: DoorTable, table_uuid: str, version: int) -> tuple[str, bool]
     return record.author, record.manifest == committed_manifest_digest(table.location, StorageOptions(), version)
 
 
+def test_an_attempt_whose_table_changes_at_its_finalize_leaves_nothing_it_wrote(
+    ns,  # noqa: ANN001
+    table: DoorTable,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The table is deregistered between the plan and the finalize, which resolves the name again before it writes."""
+    finalize = table_claims.DoorTable.finalize_version
+
+    def deregistered_first(door: DoorTable, request: CreateTableVersionRequest) -> object:
+        ns.deregister_table(DeregisterTableRequest(id=TABLE_ID))
+        return finalize(door, request)
+
+    monkeypatch.setattr(table_claims.DoorTable, "finalize_version", deregistered_first)
+    with pytest.raises(table_claims.TableChangedError):
+        update_table(table, StorageOptions(), UpdateTableRequest(id=TABLE_ID, predicate="id >= 0", updates=[["id", "id + 10"]]), transaction_properties=STAMP)
+
+    assert _left_unnamed(table) == (set(), set(), set())
+
+
+def _insert(table: DoorTable, rows: pa.Table, mode: InsertMode) -> int | None:
+    """Insert `rows` as the door does: aligned to the table's schema, then committed."""
+    body = coerce_insert_arrow(table, StorageOptions(), encode_arrow_stream(rows), max_bytes=1 << 20, mode=mode)
+    request = InsertIntoTableRequest(id=TABLE_ID, mode=mode.value)
+    return insert_into_table(table, StorageOptions(), request, data=body, max_bytes=1 << 20, transaction_properties=STAMP).version
+
+
+def _overwrite(table: DoorTable) -> object:
+    return _insert(table, pa.table({"id": pa.array([9], pa.int64())}), InsertMode.OVERWRITE)
+
+
+def _require_ids(table: DoorTable) -> object:
+    request = AlterTableAlterColumnsRequest(id=TABLE_ID, alterations=[AlterColumnsEntry(path="id", nullable=False)])
+    return alter_columns(table, StorageOptions(), request, transaction_properties=STAMP)
+
+
+def _describe_ids(table: DoorTable) -> object:
+    return update_field_metadata(table, StorageOptions(), [{"path": "id", "metadata": {"unit": "m"}}], transaction_properties=STAMP)
+
+
+def _add_a_column(table: DoorTable) -> object:
+    request = AlterTableAddColumnsRequest(id=TABLE_ID, new_columns=[AddColumnsEntry(name="n", expression="id + 1")])
+    return add_columns(table, StorageOptions(), request, transaction_properties=STAMP)
+
+
+@pytest.fixture
+def rival(monkeypatch: pytest.MonkeyPatch) -> Callable[[Callable[[DoorTable], object]], None]:
+    """Run a rival commit once, as the next write is about to land: planned, and not yet committed."""
+
+    def staged(commit: Callable[[DoorTable], object]) -> None:
+        file_pending_commit = DoorTable.file_pending_commit
+
+        def after_the_rival(door: DoorTable) -> None:
+            monkeypatch.setattr(DoorTable, "file_pending_commit", file_pending_commit)
+            commit(door)
+            file_pending_commit(door)
+
+        monkeypatch.setattr(DoorTable, "file_pending_commit", after_the_rival)
+
+    return staged
+
+
+@pytest.mark.parametrize(
+    ("commit", "ids"),
+    [
+        pytest.param(_overwrite, [9], id="the-rows-replaced"),
+        pytest.param(_require_ids, [1, 2, 3], id="a-column-made-required"),
+    ],
+)
+def test_an_append_lance_cannot_rebase_over_a_rival_is_answered_as_a_conflict(
+    table: DoorTable, rival: Callable[[Callable[[DoorTable], object]], None], commit: Callable[[DoorTable], object], ids: list[int]
+) -> None:
+    """pylance 15 refuses an append racing an `Overwrite` or a `Project` and writes nothing, so sending it again is safe."""
+    rival(commit)
+
+    with pytest.raises(ConcurrentModificationError) as lost:
+        _insert(table, pa.table({"id": pa.array([4], pa.int64())}), InsertMode.APPEND)
+
+    assert (lost.value.code, table.open(StorageOptions()).to_table().column("id").to_pylist()) == (14, ids)
+
+
+def test_an_overwrite_keeps_the_schema_a_rival_committed_since_it_was_planned(table: DoorTable, rival: Callable[[Callable[[DoorTable], object]], None]) -> None:
+    """pylance 15 takes an overwrite's schema from its rows and commits it over any schema change, so the door must align the
+    rows to the version being replaced. Rows lacking a column added meanwhile are refused."""
+    rival(_describe_ids)
+    _overwrite(table)
+    described = table.open(StorageOptions())
+    rival(_add_a_column)
+    with pytest.raises(InvalidInputError, match=r"missing column\(s\): n"):
+        _overwrite(table)
+
+    latest = table.open(StorageOptions())
+    assert (described.to_table().to_pydict(), described.schema.field("id").metadata, latest.schema.names) == ({"id": [9]}, {b"unit": b"m"}, ["id", "n"])
+
+
+def _replace(table: DoorTable, rows: pa.Table, *, before_commit: Callable[[str, str], None] | None = None) -> int | None:
+    """Overwrite `table` with `rows` as the create door does, running `before_commit` once the table is read."""
+    created = create_table(
+        table.namespace,
+        StorageOptions(),
+        TABLE_ID,
+        table=rows,
+        root=str(Path(table.location).parent),
+        mode="overwrite",
+        holder="$".join(TABLE_ID),
+        claims=table_claims.TableClaims(control_root="", storage_options={}, database=table.database),
+        overwriting=table,
+        before_commit=before_commit,
+        transaction_properties={"rask.author": "alice", "rask.operation": "overwrite_table"},
+    )
+    return created.response.version
+
+
+def test_a_create_overwrite_never_erases_a_schema_change_that_landed_while_it_wrote(table: DoorTable) -> None:
+    """A create's Overwrite takes its schema from the rows it is sent, and Lance commits it whatever landed since the plan
+    (`transaction.md`, Overwrite Compatibility). A column added meanwhile would vanish unseen, so the door
+    answers a lost race, and the overwrite lands when it is sent again."""
+    rows = pa.table({"id": pa.array([9], pa.int64())})
+
+    def add_a_column(_uuid: str, _location: str) -> None:
+        _add_a_column(table)
+
+    with pytest.raises(ConcurrentModificationError) as lost:
+        _replace(table, rows, before_commit=add_a_column)
+    kept = table.open(StorageOptions()).schema.names
+    left = _left_unnamed(table)
+    _replace(table, rows)
+
+    latest = table.open(StorageOptions())
+    assert (lost.value.code, kept, left, latest.to_table().to_pydict()) == (14, ["id", "n"], (set(), set(), set()), {"id": [9]})
+
+
+def test_a_create_overwrite_lands_after_another_overwrite_that_won_its_version(
+    table: DoorTable, rival: Callable[[Callable[[DoorTable], object]], None]
+) -> None:
+    """The first overwrite left the schema as it was, so this one erases only the rows it was sent to replace."""
+    rival(_overwrite)
+    version = _replace(table, pa.table({"id": pa.array([7], pa.int64()), "n": ["x"]}))
+
+    latest = table.open(StorageOptions())
+    assert (version, latest.version, latest.to_table().to_pydict()) == (3, 3, {"id": [7], "n": ["x"]})
+    # Three versions of one data file each, so the attempt that lost left none; the latest version names only its own.
+    transactions, replaced, records = _left_unnamed(table)
+    assert (transactions, len(replaced), records) == (set(), 2, set())
+
+
 async def _authors_kept(session: AsyncSession, *, table_uuid: str) -> int:
     """How many author rows the table holds."""
     return len((await session.exec(select(commit_rows.CommitAuthorRow).where(col(commit_rows.CommitAuthorRow.table_uuid) == uuid.UUID(table_uuid)))).all())
 
 
-#: An unkeyed table, so ``/insert`` appends through Lance's own commit rather than a stamped one of its own.
+#: An unkeyed table, so `/insert` appends through Lance's own commit.
 APPENDED_TO = ["db", "appended"]
 
 
 def _resolved(ns, tmp_path: Path, database: Database) -> DoorTable:  # noqa: ANN001
-    """``APPENDED_TO`` as a door acts on it, resolved now."""
+    """`APPENDED_TO` as a door acts on it, resolved now."""
     return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), APPENDED_TO, database=database)
 
 
 def _row(row: int) -> pa.Table:
-    """One appended row, lacking the nullable columns a change adds or drops: Lance fills them null (pylance 13.0.0)."""
+    """One appended row, lacking the nullable columns a change adds or drops, which Lance fills with null."""
     return pa.table({"id": pa.array([row], pa.int64()), "v": pa.array([row], pa.int64())})
 
 
@@ -367,16 +505,11 @@ def test_a_commit_lands_while_insert_appends_in_a_tight_loop_and_every_append_la
     kept_first_row: bool,
     catalog_pool: Database,
 ) -> None:
-    """[[LH-259]] A writer the catalog's ``/insert`` commits in-process in a tight loop takes a version every few
-    milliseconds, so a door's commit, finalized as exactly the version after the one it planned on, would lose every race:
-    measured on pylance 13.0.0 without the turn, a ``cast(NULL)`` add answered 409 after all ten of its plans in 6 of 6
-    rounds, and a drop, an update and a delete held their request 214-302 s first. Lance cannot rebase the add's ``Merge``
-    over an Append at all (``lance_docs/lance/format/table/transaction.md`` § Merge Compatibility), and the drop, the update
-    and the delete each lose another way: at the finalize, and inside Lance's own retries. Each takes its ref's turn after
-    its first lost race, the appends wait it out, and every append still lands. The change lands within 10 s: shown the
-    versions committed since its plan, Lance spends its own retries on them even with the turn (measured on pylance 13.0.0,
-    a drop and a delete each took 30.4-30.5 s), so the namespace a change is planned through (``tables.commits.captured``)
-    answers none after the one planned on."""
+    """The appends take a version every few milliseconds, so without its ref's turn a change would lose every race.
+
+    The 10 s bound catches a second fault: a change shown the versions committed since its plan spends Lance's own retries on
+    them, about 30 s, even while it holds the turn. The namespace a change is planned through must therefore hide them.
+    """
     seeded = pa.table({"id": pa.array([0], pa.int64()), "v": pa.array([0], pa.int64()), "w": pa.array([0], pa.int64())})
     registry = ControlRoot(control_root=str(tmp_path / "control"), storage_options={})
     create_table(
@@ -434,17 +567,8 @@ def test_a_commit_lands_while_insert_appends_in_a_tight_loop_and_every_append_la
 
 
 def test_a_column_named_concurrent_is_still_a_missing_column(table: DoorTable) -> None:
-    """The ordering guard, and it is not hypothetical.
-
-    `_COMMIT_CONFLICT_MARKERS` carries the bare word `concurrent`, so testing it before the
-    missing-column check would report a lost race (14) for a caller who simply named a column
-    `concurrent` — turning their typo into "the table changed underneath you, retry", which is advice
-    that can never succeed.
-    """
-    from lance_namespace import AlterTableDropColumnsRequest, TableColumnNotFoundError
-
-    from catalog.services.tables.schema import drop_columns
-
+    """A conflict is recognised by the word `concurrent` in Lance's message, so the missing-column check has to run first, or
+    this caller would be told to retry a request that can never succeed."""
     with pytest.raises(TableColumnNotFoundError) as caught:
         drop_columns(table, StorageOptions(), AlterTableDropColumnsRequest(id=TABLE_ID, columns=["concurrent"]), transaction_properties=STAMP)
     assert caught.value.code == 12, f"a column named 'concurrent' minted code {caught.value.code}, not 12"

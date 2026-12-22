@@ -1,10 +1,7 @@
-"""A policy cadence paces a dataset's pass, and the pace is set by passes that ran, never by skips.
+"""A policy says how often a table is maintained, and each pass that ran leaves a stamp from which the next is counted.
 
-A `policy_interval` skip carries the very policy record whose cadence produced it, so a stamp written on a skip would
-push the next pass out by another full interval on every tick, freezing the dataset forever behind the mechanism that
-exists to pace it. A pass that ran must still stamp, or the cadence never advances. A refusal is not a pass that ran:
-it carries no error, and a dataset no pass can maintain, stamped as maintained, would read as a transient skip for the
-whole interval rather than the standing refusal it is.
+A stamp for a skipped pass would put the next one off again and again. A stamp for a refused one would hide the refusal
+for a whole interval.
 """
 
 from collections.abc import Callable
@@ -32,7 +29,7 @@ _POLICY = seeding.policy({"kind": "project", "id": "p1", "buckets": ["b"], "comp
 
 
 def _stamps(database_url: str, table_uuid: str) -> list[datetime]:
-    """Every cadence stamp the catalog's database keeps for the table ``table_uuid``."""
+    """The time of every stamp the table `table_uuid` has."""
     with psycopg.connect(database_url) as connection:
         rows = connection.execute(f"SELECT maintained_at FROM {SCHEMA}.cadence_stamps WHERE object_uuid = %s", (table_uuid,)).fetchall()  # noqa: S608 — the schema is a constant
     return [row[0] for row in rows]

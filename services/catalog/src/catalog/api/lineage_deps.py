@@ -1,20 +1,4 @@
-"""The shared read-back-and-emit trailer for catalog mutations that record versioned lineage.
-
-Every endpoint whose native op commits a table change ends the same way: read the produced version +
-per-version schema off the dataset, then publish a best-effort write event. One helper (instead of a
-copy per endpoint module) so the two correctness properties live in exactly one place:
-
-* **the commit, never a re-read** — the version is the one the write itself reported (a handle's
-  version after the commit, a response's ``version``, or the version its ``transaction_id`` committed),
-  and the schema comes from ONE open pinned to it, at the location the write committed at, so neither a
-  concurrent writer nor a table created under the name since can lend its version or its schema to this
-  event's output;
-* **best-effort throughout** — the mutation is already committed when this runs, so a read-back failure
-  degrades the lineage enrichment (versionless / schemaless emit) but never fails the request.
-
-Ops that emit a versionless marker with no read-back (drop/deregister/declare/register) call
-``emit_write_event`` directly.
-"""
+"""What an endpoint that commits to a table stamps on the commit, records of its inputs, and announces after it."""
 
 from collections.abc import Mapping
 from uuid import UUID
@@ -36,14 +20,12 @@ from lakehouse.storage.options import StorageOptions
 
 
 def door_stamp(token: Caller | None, operation: str, run: RunContext | None = None) -> dict[str, str]:
-    """The transaction properties a door stamps on the commit it makes ([[LH-497]]): the verified caller, the lineage
-    ``operation`` it is announced as, and the run when the request names one (:func:`run_context.commit_properties`)."""
+    """The transaction properties to put on a commit: the caller, the operation it is announced as, and the run if any."""
     return run_context.commit_properties(run, author=token.subject if token is not None else None, operation=operation)
 
 
 async def seen_inputs(resolver: Resolver, declared: Mapping[str, RunInput]) -> list[provenance.SeenTable]:
-    """The inputs ``declared`` (uuid to input, :func:`write_doors.declared_inputs`) as provenance names them: the uuid the
-    write judge authorized each as, the name it was declared by, and where it lives, from the request's one resolution."""
+    """The inputs `write_doors.declared_inputs` answered, each with its uuid, its name and its location."""
     seen: list[provenance.SeenTable] = []
     for input_uuid, entry in declared.items():
         resolved = await resolver.table(list(entry.table))
@@ -52,9 +34,10 @@ async def seen_inputs(resolver: Resolver, declared: Mapping[str, RunInput]) -> l
 
 
 async def declare_inputs(*, database: Database, resolver: Resolver, run: RunContext | None, table: DoorTable) -> dict[str, RunInput]:
-    """Have the door's pending entry declare, as provenance, each input ``run`` names, by the uuid the write judge
-    authorized it as, just before the entry is filed (:meth:`DoorTable.declares`, ADR 0231); nothing for a run declaring
-    none. Answers the inputs by those uuids, which the door hands its announcement (:func:`emit_measured_write`).
+    """Have `table` record the inputs `run` names as the provenance of its next commit.
+
+    Returns:
+        The inputs, each keyed by its table's uuid, to pass to `emit_measured_write`; empty for a run that names none.
 
     Raises:
         InvalidInputError: A declared input names no table.
@@ -80,35 +63,29 @@ async def emit_measured_write(
     declared: Mapping[str, RunInput] | None = None,
     commits_rows: bool = False,
 ) -> None:
-    """Read back ``(version, schema)`` in one pinned open at ``table``'s location, whose bases its judge judges, then emit the
-    best-effort write event.
+    """Read back the version and schema a write committed, and announce the write.
 
-    ``pin_version`` is the version the write COMMITTED. REQUIRED, with no default, so every door states
-    which commit it made: a reopen cannot answer that, because under concurrent writes the latest snapshot
-    is another writer's commit. A door whose response names no version resolves one with
-    ``tables.versions.committed_version`` from its ``transaction_id``; ``None`` means the commit could not be
-    identified, and the event is versionless.
+    The write is committed already, so a read-back that fails leaves the version or the schema out of the event and does
+    not fail the request.
 
-    ``branch`` is the ref the write COMMITTED TO (``None`` = main), required for the same reason: a branch
-    has its own version sequence and its own schema, so a door that leaves it out records a branch write
-    as a write to main. A branch write also carries that branch's ``branch_identifier``, because a recreated
-    branch restarts its numbering and ``(ref, version)`` alone then names two commits.
-
-    ``run`` is the run the writer named (:mod:`catalog.core.run_context`): its inputs become the event's
-    version-pinned inputs, the derivation edge the catalog records for the write, and its id and job ride the
-    event. ``declared`` is each of its inputs by the uuid the door's write judge authorized it as
-    (:func:`write_doors.declared_inputs`): the commit's link names that table, so an input renamed or dropped between the
-    judgement and this announcement is still the table the commit read.
-
-    ``commits_rows`` says the commit added rows, which makes a table's first version a write rather than a
-    dataset change ([[LH-492]]).
-
-    ``table`` is the door's: the write committed at the location it resolved ([[LH-530]]), and the event names the uuid its
-    row held when the door last proved, right before the commit, that the location still held the table authorized. A
-    read of the location after the commit would name another table, or none, once a deregister or a register landed there
-    since. ``uuids`` reads the uuid of the table's namespace.
+    Args:
+        emitter: The lineage emitter.
+        segments: The table's name.
+        table: The table the endpoint resolved. The event names its uuid and location: the name may lead to another
+            table by now.
+        so: The storage options.
+        token: The caller, named as the author.
+        operation: The operation the event names.
+        pin_version: The version the write committed, or `None` where it could not be told. The latest version is no
+            answer, since it may be another writer's commit.
+        branch: The branch the write committed to, or `None` for main. A branch counts its own versions.
+        uuids: Reads the uuid of the table's namespace.
+        run: The run the writer named.
+        declared: The run's inputs, as `declare_inputs` answered them, so that one renamed or dropped since is still
+            named by its uuid.
+        commits_rows: Whether the commit added rows. A first version that does is announced as a write.
     """
-    # A request may spell main by name; the event records main as no ref at all, as Lance does.
+    # A request may name main; the event records main as no branch.
     ref = version_retention.recorded_branch(branch)
     readback = await run_in_threadpool(versions.read_version_and_schema, table.location, so, segments, judge=table.judge, pin_version=pin_version, branch=ref)
     identifier = await run_in_threadpool(versions.branch_identifier, table.location, so, segments, branch=ref) if ref is not None else None
@@ -121,21 +98,14 @@ async def emit_measured_write(
         uuids=uuids,
         known=await uuids.table(segments, location=table.location, uuid=table.resolved.uuid),
         schema_fields=readback.schema_fields,
-        # The standard `dataSource` facet. Every write door reaches lineage through this trailer, so
-        # omitting it here withheld the URI from ALL of them — the facet was plumbed end to end and
-        # reachable from nothing, the same shape `test_originator_reaches_the_event.py` pins.
         source_uri=readback.uri,
-        # THE REF FOLLOWS THE WRITE, not just the READ. The version was already read off the right ref
-        # above — for the reason this function's own docstring gives — and then the ref was dropped, so
-        # the event recorded a number that names two different snapshots (a branch and main keep
-        # independent version sequences). Measured on the installed pylance: main v2, a branch write
-        # gives branch v3, a later main write gives main v3, different contents.
         branch=ref,
+        # A branch deleted and made again counts from the start, so its name and a version could mean two commits.
         branch_identifier=identifier,
         inputs=run_inputs(run, judged=declared),
         run=run,
         commits_rows=commits_rows,
-        # The commit's own time and transaction, so a re-announcement of this commit is the same event ([[LH-497]]).
+        # The commit's own time and transaction, so that announcing it again makes the same event.
         event_time=readback.committed_at,
         transaction_uuid=readback.transaction_uuid,
     )

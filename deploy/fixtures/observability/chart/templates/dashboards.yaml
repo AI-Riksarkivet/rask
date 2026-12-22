@@ -16,7 +16,7 @@ data:
       "kind": "Dashboard",
       "metadata": { "name": "fleet-red", "project": "rask" },
       "spec": {
-        "display": { "name": "rask Fleet — RED", "description": "Request rate, error rate, and duration per fleet service (OTLP http.server metrics)." },
+        "display": { "name": "rask fleet: rate, errors, duration", "description": "Request rate, error rate, and duration per fleet service (OTLP http.server metrics)." },
         "duration": "1h",
         "panels": {
           "requestRate": {
@@ -81,13 +81,13 @@ data:
       "kind": "Dashboard",
       "metadata": { "name": "service-flow", "project": "rask" },
       "spec": {
-        "display": { "name": "Service Flow", "description": "How the event-driven services connect + move data — per-service activity, from GreptimeDB. (A node-topology graph would need the OTel Collector's servicegraph connector; this is the metrics view over the OTLP signals the Collector exports.)" },
+        "display": { "name": "Service Flow", "description": "How the event-driven services connect + move data: per-service activity, from GreptimeDB. (A node-topology graph would need the OTel Collector's servicegraph connector; this is the metrics view over the OTLP signals the Collector exports.)" },
         "duration": "30m",
         "panels": {
           "activeServices": {
             "kind": "Panel",
             "spec": {
-              "display": { "name": "Active services — request rate (req/s)" },
+              "display": { "name": "Active services: request rate (req/s)" },
               "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
               "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
                 "query": "sum by (service_name) (rate(http_server_request_duration_seconds_count[5m]))",
@@ -106,7 +106,7 @@ data:
           "errorRate": {
             "kind": "Panel",
             "spec": {
-              "display": { "name": "Error rate — 5xx share of requests, by service (the missing E in RED)" },
+              "display": { "name": "Error rate: 5xx share of requests, by service (the missing E in RED)" },
               "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
               "queries": [ { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
                 "query": "sum by (service_name) (rate(http_server_request_duration_seconds_count{http_response_status_code=~\"5..\"}[5m])) / sum by (service_name) (rate(http_server_request_duration_seconds_count[5m]))",
@@ -116,7 +116,7 @@ data:
           "eventsOwed": {
             "kind": "Panel",
             "spec": {
-              "display": { "name": "Events the catalog owes the bus — how many + the oldest's age (sustained > 0 = the relay is not sending)" },
+              "display": { "name": "Events the catalog owes the bus: how many + the oldest's age (sustained > 0 = the relay is not sending)" },
               "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
               "queries": [
                 { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
@@ -129,7 +129,7 @@ data:
           "emitFailures": {
             "kind": "Panel",
             "spec": {
-              "display": { "name": "Events not reaching the bus when announced — catalog announcements + maintenance run reports" },
+              "display": { "name": "Events not reaching the bus when announced: catalog announcements + maintenance run reports" },
               "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
               "queries": [
                 { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {
@@ -143,7 +143,7 @@ data:
             "kind": "Panel",
             "spec": {
               "display": {
-                "name": "Authz store — OpenFGA Check latency and datastore reads ([[XC-047]])",
+                "name": "Authz store: OpenFGA Check latency and datastore reads",
                 "description": "Every governed read and write in this estate blocks on an OpenFGA Check, so this is the latency the catalog's doors actually pay. Scraped from OpenFGA's own :2112 by the Collector's `openfga` job. `iter_query_duration` is the datastore side: a Check that is slow because Postgres is slow looks identical to one that is slow because the model is deep, until these two are plotted together."
               },
               "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
@@ -181,7 +181,7 @@ data:
       "kind": "Dashboard",
       "metadata": { "name": "maintenance", "project": "rask" },
       "spec": {
-        "display": { "name": "Table maintenance — the passes", "description": "What the worker's tasks did: the tasks it completed and ended, the datasets its passes covered and refused, and the versions and bytes they RECLAIMED." },
+        "display": { "name": "Table maintenance: the passes", "description": "What the worker's tasks did: the tasks it completed and ended, the datasets its passes covered and refused, and the versions and bytes they RECLAIMED." },
         "duration": "6h",
         "panels": {
           "runs": {
@@ -200,7 +200,7 @@ data:
           "coverage": {
             "kind": "Panel",
             "spec": {
-              "display": { "name": "Datasets per 10 minutes — passed vs refused" },
+              "display": { "name": "Datasets per 10 minutes: passed vs refused" },
               "plugin": { "kind": "TimeSeriesChart", "spec": { "legend": { "position": "bottom" } } },
               "queries": [
                 { "kind": "TimeSeriesQuery", "spec": { "plugin": { "kind": "PrometheusTimeSeriesQuery", "spec": {

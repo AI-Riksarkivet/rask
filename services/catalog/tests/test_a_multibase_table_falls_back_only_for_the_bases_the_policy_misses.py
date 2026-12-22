@@ -1,26 +1,7 @@
 """A multi-base table is refused a direct credential only for bases the session policy cannot cover.
 
-[[LH-057]]. The union vend landed — `build_session_policy` emits a `ListBase<n>`/`BaseObjects<n>` pair
-per SANCTIONED base — but the door in front of it still short-circuits on the old premise: if the
-multi-base feature is on and ANY fragment carries a `base_id`, vend `server_mediated` and stop. That
-premise was true when the policy was scoped to the primary bucket alone; it is not true now, and the
-result is that the estate's own multi-base tables are proxied through the catalog's ROOT credential
-rather than direct-vended with a policy that reaches exactly their bases.
-
-THE GUARD IS KEPT, NARROWED, NOT DROPPED. `_base_is_sanctioned` is what decides whether the policy may
-grant a base at all — inside the table's own vended scope, or on the operator's allowlist — so a base
-that fails it genuinely cannot be reached by a direct client, and falling back is right for that table.
-What was wrong was answering the question for every base at once.
-
-THE DECLARED LIST, NOT THE FRAGMENT SCAN, and it is the safe direction: the manifest's `base_paths` are
-a SUPERSET of the bases fragments actually resolve through, so "every declared base is sanctioned"
-implies every fragment is covered. The old check walked every fragment's data files to find one
-`base_id`; this reads the manifest the vend door already opens for the version.
-
-BOTH DOORS OR NEITHER. `has_external_bases`'s own docstring says the vend door and describe-with-vending
-"must answer it identically" — and measured 2026-09-16 they did not even ask the same question:
-`tables.py:418` vends with no `bases=` at all, so a describe-vended credential is scoped to less than
-the table is on every multi-base table that passes the guard.
+A base is covered inside the table's own location or on the operator's allowlist. Otherwise a direct client could not reach
+it, and the vend door answers `server_mediated`.
 """
 
 from catalog.core.vending import unsanctioned_bases
@@ -39,8 +20,7 @@ def test_a_foreign_base_nobody_sanctioned_is_what_forces_the_fallback() -> None:
 
 
 def test_a_base_spelled_through_a_parent_segment_forces_the_fallback() -> None:
-    """``<table>/../victim`` starts with the table's prefix and names a sibling. The policy refuses to write a
-    statement for it, so the door must not answer that the credential covers it."""
+    """`<table>/../victim` starts with the table's prefix and names a sibling."""
     climbing = f"{TABLE}/../victim"
 
     assert unsanctioned_bases(TABLE, [climbing], sanctioned_bases=["s3://acme-wh/"]) == (climbing,)

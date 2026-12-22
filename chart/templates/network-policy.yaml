@@ -5,29 +5,9 @@
 {{- if $unstated }}
 {{- fail (printf "networkPolicy.enabled denies every egress the chart does not state, and these platform endpoints have none, so the pods that dial them reach nothing. State each as NetworkPolicy egress rules ({to, ports}) naming its addresses:\n  - %s" (join "\n  - " $unstated)) }}
 {{- end }}
-# ============================================================================================
-# Network-isolation layer (Batch 9, 2026-07-11 — the security audit's "biggest gap": L3 was
-# effectively open; openbao was reachable by ANY pod). Implements the audit's fix order exactly:
-#   (1) default-deny Ingress+Egress for every pod in the namespace;
-#   (2) the kube-dns egress allow ships IN THIS SAME FILE (default-deny egress without it bricks
-#       name resolution — the audit's named footgun);
-#   (3) targeted allows for the guarded stores (the secret store ← the pods that log in to it,
-#       as ingress on the dev store and egress to the platform's; the development Postgres:5432 ← the catalog, its migration Job, the fixture's provisioning Job, OpenFGA and its migrate Job; the object store:9000 ← the data plane; nats ← 4222 intra-namespace
-#       only, other ports closed) — every OTHER pod gets plain intra-namespace ingress,
-#       EXCLUDING the guarded stores so the targeted lists stay exclusive (NetworkPolicies are
-#       additive: the general allow must NOT cover the stores);
-#   (4) values-prod flips `networkPolicy.enabled` — the LIVE verification runbook is todo_fable
-#       §7a (all pods Ready, e2e suites green, and a negative probe: a request to the secret store
-#       from a pod outside its client list must time out).
-# Egress posture (tier 1): intra-namespace open + DNS; the INGRESS rules do
-# the guarding — a connection needs BOTH the source's egress and the destination's ingress to allow.
-# Every egress rule names its peers: each endpoint the platform serves outside the namespace (`lance.platformEgress`:
-# the API server, OpenFGA, the secret store, the telemetry backend, the Postgres, and on a real deployment the S3, the
-# bus and the IdP) takes rules the platform states, for exactly the pods that dial it, and a render that leaves one unstated is
-# refused above, in one message naming every one. NOTE: requires a policy-enforcing CNI (Calico/Cilium);
-# kind's default CNI ignores NetworkPolicy entirely. kubectl port-forward traffic enters via the
-# kubelet (not the CNI data path) and keeps working under default-deny on mainstream CNIs.
-# ============================================================================================
+# Every pod is denied both ways, then allowed what it needs. Policies add up, so the general ingress allow leaves out the
+# guarded stores: covering one would void its client list. A CNI that enforces no NetworkPolicy ignores all of this
+# silently; docs/runbooks/RUNBOOK-prod-install.md § 7 has the probe.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -37,9 +17,7 @@ spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
 ---
-# (2) DNS — in the SAME change as default-deny egress, per the audit. Both protocols: plain lookups
-# are UDP; large responses retry over TCP. Every egress allow leaves out the console's pod: its static
-# server dials nothing, so it keeps the default-deny's empty egress.
+# DNS retries a large answer over TCP. Every egress allow leaves out the console, whose static server dials nothing.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -60,8 +38,7 @@ spec:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
 ---
-# Egress within the namespace (every pod but the console's): app→store and bus, jobs→stores.
-# The guarded stores' INGRESS policies below are what actually gates who reaches them.
+# Egress inside the namespace is open: the guarded stores' ingress policies decide who reaches them.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -77,7 +54,7 @@ spec:
         - podSelector: {}
 {{- range $platform }}
 ---
-# {{ .reaches }}: only the pods that dial it, to the peers the platform states ({{ .value }}).
+# {{ .reaches }} ({{ .value }})
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -94,7 +71,6 @@ spec:
 {{- end }}
 {{- with .Values.networkPolicy.extraEgress }}
 ---
-# Deployment-specific egress to an endpoint no platform row names — values-supplied, verbatim.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -108,8 +84,7 @@ spec:
   egress: {{- include "lance.egressRules" (list "networkPolicy.extraEgress" . "the external backend the rule is for") | nindent 4 }}
 {{- end }}
 ---
-# (3a) General intra-namespace INGRESS — every pod EXCEPT the guarded stores (additive-allow
-# semantics: including them here would void their exclusive client lists below).
+# A new guarded store must be left out here too.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -125,11 +100,8 @@ spec:
         - podSelector: {}
 {{- if .Values.openbao.enabled }}
 ---
-# (3b) openbao:8200, the development store (the openbao fixture's pod): only the pods that log in to it, by their
-# component labels (`lance.secretReaderComponents`: each app of the store-reads table, maintenance by its worker
-# pods' label, and the migration Job, which logs in to be issued its database credential), and the store's own pods, whose seed
-# reads the outgoing pod through the Service. External-secrets
-# (off-namespace) needs an entry in networkPolicy.openbaoExtraFrom.
+# The development secret store. Its own pods are admitted because the seed of a new pod reads the outgoing one through the
+# Service. The External Secrets Operator, in its own namespace, needs an entry in networkPolicy.openbaoExtraFrom.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -157,9 +129,8 @@ spec:
 {{- end }}
 {{- if .Values.openfga.enabled }}
 ---
-# (3b') openfga:8080/8081 — the authorization store, which authorizes none of its callers ([[LH-442]]): any token it
-# admits may write any tuple. Only the tuple writers reach its API (the catalog, `lance.fgaWriters`, and the hook that
-# publishes the model); every other service asks the catalog's doors.
+# OpenFGA authorizes none of its callers: any token it admits may write any tuple. So only the catalog and the hook that
+# publishes the model reach it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -190,8 +161,6 @@ spec:
 {{- end }}
 {{- if .Values.postgres.enabled }}
 ---
-# (3c) the development Postgres:5432 (deploy/fixtures/postgres): the catalog's database, and OpenFGA's datastore while
-# the chart runs OpenFGA.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -216,14 +185,8 @@ spec:
         - { protocol: TCP, port: {{ .Values.postgres.port }} }
 {{- end }}
 ---
-# (3d) the object store:9000 — the lakehouse bytes. Clients: every pod holding a store session (`lance.objectStoreClients`,
-# the same pods the platform's S3 is reached from), and the two that configure the development store with its root: the
-# provisioning hook and the store fixture's bucket-events Job. A client outside the release's labels is added via
-# networkPolicy.objectStoreExtraFrom.
-# The development store (the rustfs fixture) stamps this component label on its pods; a managed S3 runs outside the
-# namespace and needs no rule. RustFS serves S3, its admin API and internode RPC on this one port, so the rule
-# cannot split them: the admin plane is guarded by IAM (no `admin:*` on any rask identity, root held only by the
-# provisioning hook and the fixture's own Job), not by the port.
+# The development object store. RustFS serves S3, its admin API and internode RPC on this one port, so only IAM guards the
+# admin API: grant no rask identity `admin:*`.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -240,19 +203,14 @@ spec:
               - key: app.kubernetes.io/component
                 operator: In
                 values: {{- toYaml (concat (include "lance.objectStoreClients" . | fromJsonArray) (list "object-store-provisioning" "bucket-events")) | nindent 18 }}
-                  # A client reading a governed table on the credential the catalog vends it (a client's release, an
-                  # engine's workers, a user's pipeline) is admitted by
-                  # `networkPolicy.objectStoreExtraFrom`, by a selector its deployment states.
         {{- with .Values.networkPolicy.objectStoreExtraFrom }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
       ports:
         - { protocol: TCP, port: {{ .Values.objectStore.port }} }
 ---
-# The services the cluster route publishes (`rask.apiRoutes`) accept the Gateway's traffic on their app
-# port and nothing else, from anywhere: the Gateway's data plane lives in the platform's
-# namespace, and every one of these services authenticates each request itself. The port is the bound.
-# The console's static server is admitted the same way, on its one port.
+# A published port accepts any source, because the Gateway's pods run in a namespace the chart does not know. The catalog
+# authenticates each request itself.
 {{- range $row := include "rask.apiRoutes" . | fromJsonArray }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -285,13 +243,8 @@ spec:
 {{- end }}
 {{- $busPeers := concat (include "lance.busClients" . | fromJsonArray) (list "nats-box" "bus-signer") }}
 {{- if .Values.objectStore.enabled }}{{- $busPeers = append $busPeers "rustfs" }}{{- end }}
-# (3f) the development bus (the nats fixture's servers, when the bus runs in this namespace): its ONLY ingress, since NATS
-# is on the (3a) exclusion list. 4222 admits the bus's clients (`lance.busClients`, the same pods the platform's bus is
-# reached from: every service pod, which dials it itself, and the stream Job's two phases), the fixture's own nats-box and
-# its stand-in signer (`bus-signer`, which answers the server's auth callout over its own connection), and with
-# the development object store its server, which publishes each change on `store.events`; 6222 admits the servers to each
-# other, whose cluster routes the three-node JetStream cluster runs on. 7422 (leafnodes) and the 8222 monitor stay closed:
-# no pod the release renders reads them. component=nats (not just name) so nats-box is not a target.
+# The development bus. 6222 carries the routes between its servers, without which the JetStream cluster partitions. The
+# component label is matched beside the name so that nats-box is not a target.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

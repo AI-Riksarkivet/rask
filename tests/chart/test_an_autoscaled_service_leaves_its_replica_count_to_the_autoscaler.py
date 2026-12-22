@@ -1,8 +1,6 @@
-"""An autoscaled service's Deployment declares no replica count, so a reconciler never undoes the autoscaler ([[XC-164]]).
+"""An autoscaled service's Deployment declares no replica count.
 
-A rendered `replicas` is desired state: Argo CD's self-heal sets it back every time the
-HorizontalPodAutoscaler moves it, and the two flap. Without the field the Deployment keeps whatever count the autoscaler
-set, and the autoscaler's `minReplicas` is the floor its PodDisruptionBudget has to protect.
+A rendered `replicas` is desired state, so Argo CD would set it back every time the autoscaler moved it.
 """
 
 from tests.chart.chart_render import DEFAULT_ARGS, render

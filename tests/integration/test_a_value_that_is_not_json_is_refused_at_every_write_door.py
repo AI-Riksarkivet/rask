@@ -1,9 +1,7 @@
-"""A JSON value that does not parse is the caller's input, refused 400 code 13 at every door that writes rows.
+"""A JSON column value that Lance cannot store as written is refused before Lance reads it.
 
-Lance parses a JSON value only when it encodes it, deep in the write, and reports one that does not parse as an untyped
-``OSError`` ("Failed to encode JSON", measured on pylance 13.0.0), which the create and insert doors answered 500. It
-encodes a JSON value nested in a list or a map, and one beneath a null list, so the refusal reads those too. Driven over
-HTTP against a real ``dir`` backend.
+Lance parses the value deep in the write, also inside a list or a map. Broken JSON or a repeated name fails there with a
+plain `OSError`, `NaN` is stored as null, and thousands of nested levels kill the process (pylance 15).
 """
 
 from typing import TYPE_CHECKING
@@ -13,6 +11,7 @@ import lance
 import pyarrow as pa
 import pytest
 
+from catalog.services.tables.writes import MAX_JSON_NESTING
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
 
@@ -58,11 +57,30 @@ def _version(client: TestClient) -> int:
             "column 'doc[].value' holds a value that is not JSON at position 0",
             id="a-maps-value",
         ),
+        pytest.param(
+            "lance_catalog$db$t/insert",
+            _rows(2, _json("[" * (MAX_JSON_NESTING + 1) + "]" * (MAX_JSON_NESTING + 1))),
+            "column 'doc' holds a value that is not JSON at position 0: it nests 129 deep, over the 128 levels a value may",
+            id="nested-a-level-past-the-bound",
+        ),
+        pytest.param(
+            "lance_catalog$db$t/insert",
+            _rows(2, _json('{"a": NaN}')),
+            "column 'doc' holds a value that is not JSON at position 0: NaN",
+            id="a-constant-json-lacks",
+        ),
+        pytest.param(
+            "lance_catalog$db$t/insert",
+            _rows(2, _json('[{"a": 1, "\\u0061": 2}]')),
+            "column 'doc' holds a value that is not JSON at position 0: an object names 'a' twice",
+            id="one-name-twice-in-an-object",
+        ),
     ],
 )
 def test_a_value_that_is_not_json_is_refused_and_nothing_is_written(real_ns_client: TestClient, door: str, body: bytes, refusal: str) -> None:
     assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
-    assert _write(real_ns_client, "lance_catalog$db$t/create", _rows(1, _json('{"a": 1}'))).status_code == 200
+    deepest = "[" * MAX_JSON_NESTING + '"[{"' + "]" * MAX_JSON_NESTING
+    assert _write(real_ns_client, "lance_catalog$db$t/create", _rows(1, _json(deepest))).status_code == 200
     before = _version(real_ns_client)
 
     refused = _write(real_ns_client, door, body)

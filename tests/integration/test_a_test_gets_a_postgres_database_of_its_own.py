@@ -1,4 +1,4 @@
-"""The suite's Postgres fixture: a real server per worker, and a database per test that no other test sees."""
+"""Each test worker runs one Postgres server, and each test gets a database of its own on it."""
 
 import pathlib
 import subprocess
@@ -11,8 +11,7 @@ from tests.postgres_server import PostgresDatabase, PostgresInstallMissingError,
 
 
 def test_a_test_reads_back_only_what_it_wrote_to_its_database(postgres: PostgresServer, postgres_database: PostgresDatabase) -> None:
-    # The next test's database comes from the same server and the same call the fixture makes, so a database shared
-    # between tests shows here whatever worker or distribution mode runs this test.
+    # The next test's database is made here as the fixture makes it, so the order the tests run in does not matter.
     with psycopg.connect(postgres_database.url, autocommit=True) as connection:
         connection.execute("CREATE TABLE marks (writer text NOT NULL)")
         connection.execute("INSERT INTO marks (writer) VALUES ('this test')")
@@ -76,10 +75,9 @@ def test_a_temporary_directory(tmp_path):
 def test_the_workers_server_keeps_serving_after_another_pytest_session_makes_its_temporary_directory(
     postgres_database: PostgresDatabase, tmp_path: pathlib.Path
 ) -> None:
-    # A pytest process given no --basetemp sets `pytest-of-<user>` back to 0700 as it makes its temporary directory, as a
-    # test that runs pytest in a subprocess does. A checkpoint opens the server's control file by its absolute path, the
-    # first thing a server that can no longer reach its data directory fails at. The case this pins is the suite run as
-    # root (the CI lane), where the server runs as `nobody`.
+    # When the suite runs as root, as in CI, the server runs as `nobody`. A second pytest without --basetemp sets
+    # `pytest-of-<user>` back to 0700, which would cut the server off from its files. A checkpoint opens one by its full
+    # path, so it is the first thing to fail.
     probe = tmp_path / "test_another_session.py"
     probe.write_text(_ANOTHER_SESSION, encoding="utf-8")
     session = subprocess.run(

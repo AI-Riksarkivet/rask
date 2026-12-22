@@ -1,14 +1,6 @@
-"""Version expiry reaches the compliance trail, naming its table as the rest of the trail names it.
+"""A pass that deletes old versions of a table leaves an `expire_versions` record in the audit trail.
 
-Expiry deletes superseded manifests and the files only they reference, so a pass that reclaims anything leaves an
-`expire_versions` record on the `lance.audit` stream (`governed/audit.py`), keyed on the object the table's grants are
-held by (`table:<uuid>`, the one spelling a compliance query joins on) with the table's name beside it. A pass that
-reclaimed nothing leaves none: the sweep walks every dataset each tick and most are converged, so a record each would
-drown the stream; `_did_material_work` is the rule the lineage emit is gated on too, so the trail and the graph agree
-about what counted as work.
-
-The record is operator-global and lives on the trail's retention: it answers "did the estate reclaim anything, when, and
-from what", not a tenant's question about its own table's failures, which needs a durable record kind.
+It names the table as `table:<uuid>`, as the rest of the trail and the table's grants do.
 """
 
 import logging
@@ -22,7 +14,7 @@ from maintenance.services.table_pass import _record_dataset_outcome
 
 
 _TABLE_UUID = "5f0c3b1e-9d2a-4c6b-8e7f-1a2b3c4d5e6f"
-#: A pass that reclaimed five versions of one table, as the sweep's outcome funnel receives it.
+#: A pass that reclaimed five versions of one table.
 _RECLAIMED = DatasetResult(
     uri="s3://lance-catalog/medallion/bronze",
     table_id="bronze$events",
@@ -34,9 +26,10 @@ _RECLAIMED = DatasetResult(
 
 
 def _arm(caplog: pytest.LogCaptureFixture) -> None:
-    """Arm the trail as a service does. `caplog.set_level` raises the root handler's level and leaves the audit logger's
-    own to `configure_audit`, which decides whether a record is made: `caplog.at_level(..., logger=AUDIT_LOGGER)` would
-    set that logger to INFO itself and hide a disarmed trail (measured: disabled leaves it at level 51)."""
+    """Turns the trail on as a service does.
+
+    `caplog.at_level(..., logger=AUDIT_LOGGER)` would set the audit logger's level itself, and hide a trail that is off.
+    """
     caplog.set_level(logging.INFO)
     configure_audit(enabled=True)
 
@@ -51,7 +44,7 @@ def _arm(caplog: pytest.LogCaptureFixture) -> None:
 def test_a_pass_reaches_the_trail_by_its_tables_object_only_when_it_reclaimed_something(
     caplog: pytest.LogCaptureFixture, result: DatasetResult, recorded: list[tuple[str, str, str]]
 ) -> None:
-    """Driven through the outcome funnel both of the sweep's callers go through, so the record is the sweep's own."""
+    """Most passes find nothing to do, and a record of each would bury the others."""
     _arm(caplog)
 
     _record_dataset_outcome(result, subject="service-maintenance")

@@ -1,27 +1,11 @@
-"""A door acts on the table its name resolved to, so a drop and a re-create racing it reach no other table ([[LH-530]]).
+"""A door acts on the object its name resolved to, so a drop and a re-create racing it reach no other object.
 
-The router authorizes a door on the uuid its name resolves to (ADR 0173 §8, [[LH-524]]) and the door acts on the location
-that resolution read (ADR 0173 §7). A door that called the backend by name again would act on whatever table the name
-names by then: bob, granted `owner` on alice's `lance_catalog$db$t`, would read or change the table alice created under that name
-after dropping his, which grants him nothing.
+The router authorizes on the uuid a name resolves to. A door that then called the backend by name could act on another
+object under that name. So alice drops and re-creates hers after the router has authorized bob, its owner by grant, and
+before the door acts; the door must answer 409 code 14 and leave the new object as alice made it.
 
-So the rival lands exactly there, on every door that reads or writes a table's data or metadata: alice drops `lance_catalog$db$t` and
-creates it again once the router has authorized bob's request, and before the door acts. The door answers 409 code 14,
-and the table alice created is left as she made it. Two rivals leave a table at the location the door resolved, and each
-is driven on a door acting through a handle and on a native read. A recoverable drop keeps the dropped table's bytes and
-its claim, unchanged, there, so a door that opened that location and judged its claim alone would act on a table in the
-trash. A deregister and a register at the same location leave the name resolving there, to a table of another uuid, so
-a door that judged the location alone would act on it. A write Lance serves only through the namespace names the table
-again as it is made, so a drop and a create also land as the door makes one, after every open it made. A route mounted
-for both POST and GET is one handler, so it is driven once.
-
-A namespace door is held to the same rule: the router authorizes it on the uuid the request's resolution read, and the
-door keeps every record under that uuid and acts by name only while the name still holds it. Bob, granted `owner` on
-alice's `lance_catalog$db`, drops it, protects it or sets its policy once the router has authorized him, and alice drops
-and re-creates `lance_catalog$db` in that gap: the door answers 409 code 14 and the namespace alice created is left as
-she made it. Unraced, the same door acts.
-
-Every decision is the real model's, on a store of this test's own ([[LH-235]]); every tuple is the one the door writes.
+Two rivals leave a table at the very location the door resolved: a recoverable drop keeps the bytes there, and a deregister
+followed by a register puts a table of another uuid there.
 """
 
 from pathlib import Path
@@ -38,8 +22,10 @@ from catalog.api.authz import door_gates, hierarchy, route_guard
 from catalog.api.authz.context import AuthzContext
 from catalog.api.dependencies import FgaClientDep, ResolverDep, SettingsDep
 from catalog.api.security import CurrentToken
-from catalog.services import table_claims
+from catalog.services import namespace_fences, table_claims
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from tests import seeding
+from tests.postgres_server import PostgresDatabase
 
 
 _ARROW = {"Content-Type": ARROW_STREAM_MEDIA_TYPE}
@@ -111,9 +97,9 @@ _DOORS = [
 
 #: The rivals beside a destroying drop and a create landing after authorization, which every door is driven against: two
 #: that leave a table at the location the door resolved, each on a door acting through a handle there and on a native
-#: read, and a drop and a create landing as the door makes its native write, on one door making one.
+#: read, and a drop and a create landing as the door finalizes the version it staged, on one door finalizing one.
 _RIVALS: Final = frozendict(
-    {"recoverable-drop": {"insert", "query", "describe"}, "re-register": {"insert", "list-versions"}, "drop-at-the-native-write": {"drop-index"}}
+    {"recoverable-drop": {"insert", "query", "describe"}, "re-register": {"insert", "list-versions"}, "recoverable-drop-at-the-finalize": {"drop-index"}}
 )
 
 #: Where the estate registers `lance_catalog$db$t` for the re-register rival, beneath the namespace root.
@@ -145,9 +131,8 @@ def _as_alice_made_it(catalog: Any) -> dict[str, Any]:  # noqa: ANN401 — the c
 def estate(governed_catalog: Any, tmp_path: Path, rival: str) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog
     """alice's `lance_catalog$db$t`, holding the tag `t`, the branch `b` and the index `v_idx`, which bob holds `owner` on.
 
-    The table is registered at `held` for the re-register rival, as a register cannot name the uuid directory a create
-    lays its table out in, and created otherwise. The index is a bring-your-own build, committed with the table's own
-    pylance, as the catalog builds none (ADR 0162).
+    For the re-register rival the table is registered at `held`, since a register cannot name the uuid directory a create
+    makes. The index is built with pylance, as the catalog builds none.
     """
     assert governed_catalog.create_in_the_estate("alice", "db").status_code == 200
     if rival == "re-register":
@@ -181,7 +166,8 @@ def test_a_door_raced_by_a_drop_and_a_re_create_acts_on_no_other_table(
     from catalog.core.config import get_settings
     from catalog.main import app
 
-    monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7" if rival == "recoverable-drop" else "0")
+    # A recoverable drop at the finalize keeps the manifest the door staged, so the backend still finds it.
+    monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7" if rival in {"recoverable-drop", "recoverable-drop-at-the-finalize"} else "0")
     get_settings.cache_clear()
     obligation = _ok(estate, f"{_MANAGED}/erasure", caller="bob", status=202, json={"predicate": "id = 1"})["obligation_id"]
     pending = [True]
@@ -198,16 +184,19 @@ def test_a_door_raced_by_a_drop_and_a_re_create_acts_on_no_other_table(
         else:
             _ok(estate, f"{_TABLE}/drop", json={})
             _ok(estate, f"{_TABLE}/create", content=_RIVAL_ROWS, headers=_ARROW)
+        if rival == "recoverable-drop-at-the-finalize":
+            # The table created stands one version short of the door's, so the backend would take the door's as its next.
+            _ok(estate, f"{_TABLE}/insert", content=_RIVAL_ROWS, headers=_ARROW)
         made.append(_as_alice_made_it(estate))
 
-    if rival == "drop-at-the-native-write":
-        written = table_claims.DoorTable.write_natively
+    if rival == "recoverable-drop-at-the-finalize":
+        finalized = table_claims.DoorTable.finalize_version
 
-        def _race_then_write(self: table_claims.DoorTable, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — forwards the native write's own arguments and answer
+        def _race_then_finalize(self: table_claims.DoorTable, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — forwards the finalize's own arguments and answer
             _drop_and_create_again()
-            return written(self, *args, **kwargs)
+            return finalized(self, *args, **kwargs)
 
-        monkeypatch.setattr(table_claims.DoorTable, "write_natively", _race_then_write)
+        monkeypatch.setattr(table_claims.DoorTable, "finalize_version", _race_then_finalize)
     elif door in _GATED_INSIDE_THE_DOOR:
         asked = door_gates.require_can_drop_table
 
@@ -263,19 +252,21 @@ def _namespace_as_alice_made_it(catalog: Any) -> dict[str, Any]:  # noqa: ANN401
     ("path", "sent", "race"),
     [pytest.param(*door.values, "router", id=str(door.id)) for door in _NAMESPACE_DOORS]
     + [
-        pytest.param(f"{_NAMESPACE}/drop", {"behavior": "Cascade"}, "door", id="cascade-drop-raced-at-its-root"),
+        pytest.param(f"{_NAMESPACE}/drop", {"behavior": "Cascade"}, "fence", id="cascade-drop-raced-at-its-root"),
+        pytest.param(f"{_MANAGED_NAMESPACE}/protection", {"protected": True}, "door", id="protect-raced-at-its-write"),
         pytest.param(f"{_NAMESPACE}/drop", {}, None, id="drop-unraced"),
     ],
 )
-def test_a_namespace_door_raced_by_a_drop_and_a_re_create_acts_on_no_other_namespace(
+def test_a_namespace_door_raced_by_a_drop_and_a_re_create_acts_on_no_other_namespace(  # noqa: PLR0913 — the case and its fixtures
     governed_catalog: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
+    catalog_database: PostgresDatabase,
     monkeypatch: pytest.MonkeyPatch,
     path: str,
     sent: dict[str, Any],
     race: str | None,
 ) -> None:
-    """``race`` is where alice's drop and re-create land: after the router (``router``), or after the door's own check
-    of the name and before the cascade's walk reaches its root (``door``), so the walk's last read is what refuses it."""
+    """`race` is where alice's drop and re-create land: after the router (`router`), after the door's own check of the name
+    (`door`), or before a drop raises its fence (`fence`), which refuses hers from then on."""
     from catalog.main import app
 
     catalog = governed_catalog
@@ -308,6 +299,14 @@ def test_a_namespace_door_raced_by_a_drop_and_a_re_create_acts_on_no_other_names
             await run_in_threadpool(_drop_and_create_again)
 
         monkeypatch.setattr(hierarchy, "require_namespace_as_identified", _checked_then_race)
+    elif race == "fence":
+        raised = namespace_fences.raise_fence
+
+        async def _race_then_raised(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — forwards the fence's own arguments
+            await run_in_threadpool(_drop_and_create_again)
+            await raised(*args, **kwargs)
+
+        monkeypatch.setattr(namespace_fences, "raise_fence", _race_then_raised)
     else:
         app.dependency_overrides[route_guard.authorize] = _authorize_then_race
 
@@ -315,7 +314,7 @@ def test_a_namespace_door_raced_by_a_drop_and_a_re_create_acts_on_no_other_names
 
     if race is None:
         assert answered.status_code == 200, f"the door refused the namespace it was authorized on: {answered.status_code} {answered.text}"
-        # Alice holds nothing above the name, so its absence is answered her as a refusal ([[LH-236]]).
+        # Alice holds nothing above the name, so its absence is answered her as a refusal.
         assert _namespace_as_alice_made_it(catalog)["described"][0] == 403, "the drop left the namespace standing"
         return
     assert made, f"the rival never landed between bob's authorization and the door: {answered.status_code} {answered.text}"
@@ -325,3 +324,6 @@ def test_a_namespace_door_raced_by_a_drop_and_a_re_create_acts_on_no_other_names
     )
     assert answered.json().get("code") == ConcurrentModificationError.code, answered.json()
     assert _namespace_as_alice_made_it(catalog) == made[0], "the door changed the namespace alice created under the name"
+    if path.endswith(("/policy/set", "/protection")):
+        ended = before["described"][1]["properties"]["rask.uuid"]
+        assert seeding.object_row(catalog_database.url, ended) is None, "the door left the row it wrote for the namespace the drop ended"

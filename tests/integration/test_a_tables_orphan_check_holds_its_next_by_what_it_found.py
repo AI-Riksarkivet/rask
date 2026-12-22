@@ -1,18 +1,8 @@
-"""Each table's orphan check is a task of its own, and holds its next check by what it found (owner, 2026-11-09/10).
+"""Maintenance looks for files under a table that no version uses, and what it finds decides when it looks again.
 
-Driven through the worker's own `run_task` for an `orphans` task, over a moto store, for a table registered in a real
-`dir` namespace's `__manifest`, its location held by the table's row under its uuid as a catalog door holds it. What the bus does with
-a schedule is the bus lane's claim; here the queue records what the check asks of it, with `TaskQueue`'s signatures.
-
-The interval rule: the floor F is a day and the ceiling C `MAINTENANCE_ORPHAN_CHECK_CEILING_DAYS`. Undecided files, and
-stranded ones the check leaves (younger than their grace, on a table kept whole, or under a vend the catalog refuses),
-hold the next check at F; a check that deletes every stranded file ([[LH-642]]), a clean check, or one finding only
-files Lance reclaims itself, doubles the interval it ran at up to C; an excluded table (a branch, too many files) waits
-C, and so does a table in a bucket maintenance does not govern; a table whose policy record is no policy waits F; a
-table gone or in the trash is checked no more; a read that fails raises, so the worker tries again.
-
-A file the store lists to the whole second is placed anywhere in that second, so a planted file is a finding only once
-the check starts in a later second (`_a_second_after`): a polled clock, not a sleep.
+It waits a day while files are left to decide on. Each check that leaves none doubles the wait, up to
+`MAINTENANCE_ORPHAN_CHECK_CEILING_DAYS`. A table it cannot or may not check waits that long at once, one that is gone is
+checked no more, and a read that fails raises, so that the worker tries again.
 """
 
 import logging
@@ -21,6 +11,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from urllib.parse import quote
 
 import boto3
 import httpx
@@ -55,7 +46,8 @@ from tests.postgres_server import ROLES, PostgresDatabase
 
 
 TABLE = "lance_catalog$db$events"
-LOCATION = "c0ffee00_db$events"
+#: The table's key. Its `%` is escaped in the table's location and not in the store's listing.
+LOCATION = "c0ffee00_db$events 100%"
 DAY = timedelta(days=1)
 #: The retention every table here is kept under (`MAINTENANCE_OLDER_THAN_DAYS`).
 RETENTION = timedelta(days=3)
@@ -67,7 +59,7 @@ def _s3(moto_url: str) -> Any:  # noqa: ANN401 — boto3's client is untyped
 
 @pytest.fixture
 def bucket(moto_url: str) -> str:
-    """A bucket of this test's own: moto's in-process backend is shared by every server in the process."""
+    """A bucket of this test's own, since every moto server in the process shares one store."""
     name = f"lake-{uuid.uuid4().hex[:8]}"
     _s3(moto_url).create_bucket(Bucket=name)
     return name
@@ -80,7 +72,7 @@ def store(moto_url: str) -> StorageOptions:
 
 @pytest.fixture
 def settings(moto_url: str, bucket: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., MaintenanceSettings]]:
-    """``settings(**env)``: the service's settings as the environment gives them, with ``env`` set on top."""
+    """Call it with environment variables to get the service's settings read with them set."""
     base = {
         "MAINTENANCE_S3_ENDPOINT": moto_url,
         "MAINTENANCE_S3_ACCESS_KEY_ID": "test",
@@ -103,14 +95,14 @@ def settings(moto_url: str, bucket: str, monkeypatch: pytest.MonkeyPatch) -> Ite
 
 
 class _Held(BaseModel):
-    """What a check asked the queue for: a task held until ``at``."""
+    """A task the queue was asked to hold until `at`."""
 
     task: Task
     at: datetime
 
 
 class _Queue:
-    """The queue as the check uses it, with `TaskQueue`'s signatures: what it is asked to hold, kept in order."""
+    """Stands in for `TaskQueue` and keeps, in order, what it is asked to hold."""
 
     def __init__(self) -> None:
         self.held: list[_Held] = []
@@ -134,16 +126,14 @@ def _rows(n: int) -> pa.Table:
 def _table(  # noqa: PLR0913 — the table's place and what holds it
     *, database_url: str, bucket: str, options: StorageOptions, registered: bool = True, uuid_: str | None = None, warehouse: str = "lance_catalog"
 ) -> Task:
-    """A table of one version in ``bucket``, registered (or not) in its ``__manifest`` as ``<warehouse>$db$events`` under
-    the warehouse's own row (a catalog on the bucket made it already, or this does), its location held by a table row
-    under a fresh uuid; the check's task for it."""
+    """Write a table of one version in `bucket` and its row, register it if asked, and return the check's task for it."""
     root = f"s3://{bucket}"
     segments = [warehouse, "db", "events"]
-    lance.write_dataset(_rows(3), f"{root}/{LOCATION}", storage_options=options.in_clear(), data_storage_version="2.2", enable_stable_row_ids=True)
+    described = f"{root}/{quote(LOCATION)}"
+    lance.write_dataset(_rows(3), described, storage_options=options.in_clear(), data_storage_version="2.2", enable_stable_row_ids=True)
     namespace = connect("dir", {"root": root, **{f"storage.{key}": value for key, value in options.in_clear().items()}})
     ensure_catalog_row(namespace, warehouse)
     namespace.create_namespace(CreateNamespaceRequest(id=segments[:2], properties={UUID_PROPERTY: str(uuid.uuid4())}))
-    described = f"{root}/{LOCATION}"
     if registered:
         namespace.register_table(RegisterTableRequest(id=segments, location=LOCATION))
         described = str(namespace.describe_table(DescribeTableRequest(id=segments)).location)
@@ -153,21 +143,23 @@ def _table(  # noqa: PLR0913 — the table's place and what holds it
 
 
 def _plant(moto_url: str, bucket: str, rel: str) -> float:
-    """An unreferenced file under the table, as an aborted commit leaves one; the second the store lists it at."""
+    """Put a file no version uses under the table, as a failed commit does. Returns the second the store lists it at."""
     _s3(moto_url).put_object(Bucket=bucket, Key=f"{LOCATION}/{rel}", Body=b"x" * 64)
     return float(int(time.time()))
 
 
 def _a_second_after(listed: float) -> None:
-    """Wait, against a deadline, until the clock has left the second ``listed`` names, so the check's cut lies past it."""
+    """Wait until the second `listed` is over.
+
+    The store lists times in whole seconds, and the check skips a file that may be newer than its own start.
+    """
     deadline = time.monotonic() + 3
     while time.time() < listed + 1.05:
         assert time.monotonic() < deadline, "the clock did not move"
 
 
 def _check(task: Task, settings: MaintenanceSettings, *, database: Database, vend_refused: bool = False) -> _Queue:
-    """Run ``task`` reading its policy through ``database``, its vends answered over the table's location, or refused
-    as the catalog refuses a table it does not let maintenance write."""
+    """Run `task`. With `vend_refused` the catalog gives maintenance no credential for the table."""
     import asyncio
 
     queue = _Queue()
@@ -179,7 +171,7 @@ def _check(task: Task, settings: MaintenanceSettings, *, database: Database, ven
 
 
 def _next(queue: _Queue, task: Task, started: datetime) -> tuple[int, timedelta] | None:
-    """The interval the next check of ``task`` is held at, and how far out, rounded to the minute; None when none is."""
+    """The interval of the next check of `task` and how far out it is, to the minute, or `None` when none is held."""
     held = [entry for entry in queue.held if entry.task.kind == "orphans" and entry.task.uuid == task.uuid]
     if not held:
         return None
@@ -204,8 +196,7 @@ def _too_many_files(*, monkeypatch: pytest.MonkeyPatch, **_: Any) -> None:
 
 
 def _too_many_listed(*, moto_url: str, bucket: str, monkeypatch: pytest.MonkeyPatch, **_: Any) -> None:
-    """More files under the table than one check lists, none of them referenced: what a writer leaves that keeps
-    failing before its commit."""
+    """More unused files under the table than one check lists, as a writer that keeps failing leaves."""
     monkeypatch.setattr(orphans, "_MAX_LISTED_FILES", len(_s3(moto_url).list_objects_v2(Bucket=bucket, Prefix=f"{LOCATION}/")["Contents"]))
     _a_data_file(moto_url=moto_url, bucket=bucket)
 
@@ -260,15 +251,13 @@ def _in_a_bucket_nothing_configures(*, database_url: str, moto_url: str, bucket:
 
 
 def _in_a_deactivated_warehouse_in_a_configured_bucket(*, database_url: str, bucket: str, store: StorageOptions, **_: Any) -> Task:
-    """The table is in a warehouse offboarding has deactivated, whose bucket is also the one this deployment configures
-    (`MAINTENANCE_S3_BUCKET`): the warehouse's status is what decides, not the configured list."""
+    """A table in a deactivated warehouse, whose bucket is also the one `MAINTENANCE_S3_BUCKET` names."""
     seeding.put_warehouse(database_url, {"id": "wh-gone", "bucket": bucket, "root_uri": f"s3://{bucket}", "project": "acme", "status": "deactivated"})
     return _table(database_url=database_url, bucket=bucket, options=store, warehouse="wh-gone")
 
 
 def _under_a_first_segment_naming_no_warehouse(*, database_url: str, bucket: str, store: StorageOptions, **_: Any) -> Task:
-    """The table's name begins with an id no warehouse record holds and that is not the estate's own: no warehouse the
-    catalog serves, whatever bucket it is in."""
+    """A table whose name begins with an id that no warehouse has."""
     return _table(database_url=database_url, bucket=bucket, options=store, warehouse="wh-nowhere")
 
 
@@ -290,10 +279,8 @@ def test_a_table_in_a_bucket_maintenance_does_not_govern_is_checked_at_the_ceili
     maintenance_database: Database,
     catalog_database: PostgresDatabase,
 ) -> None:
-    """A deactivated warehouse's table, one outside every bucket this deployment configures, or one whose name begins
-    with no warehouse's id is no table maintenance writes to, so its check waits the ceiling. A table in a registered
-    warehouse is judged by that warehouse's status; only one in the estate's own warehouse falls to the buckets this
-    deployment configures."""
+    """A registered warehouse's own status decides whether its tables are maintained. The configured buckets decide only
+    for the deployment's own warehouse."""
     task = placed(moto_url=moto_url, bucket=bucket, store=store, database_url=catalog_database.url)
     started = datetime.now(UTC)
 
@@ -309,7 +296,7 @@ def _its_manifests_unreadable(*, moto_url: str, bucket: str, store: StorageOptio
 
 
 def _its_warehouses_row_unreadable(*, moto_url: str, bucket: str, store: StorageOptions, database_url: str) -> Task:
-    """A table in a warehouse whose row the catalog's database refuses maintenance, as an operator's revoked grant leaves it."""
+    """A table in a warehouse whose row the database no longer lets maintenance read."""
     del moto_url
     seeding.put_warehouse(database_url, {"id": "wh-refused", "bucket": bucket, "project": "acme"})
     with psycopg.connect(database_url, autocommit=True) as owner:
@@ -318,7 +305,7 @@ def _its_warehouses_row_unreadable(*, moto_url: str, bucket: str, store: Storage
 
 
 def _its_row_unreadable(*, moto_url: str, bucket: str, store: StorageOptions, database_url: str) -> Task:
-    """A table whose row the catalog's database refuses maintenance, as an operator's revoked grant leaves it."""
+    """A table whose row the database no longer lets maintenance read."""
     del moto_url
     task = _table(database_url=database_url, bucket=bucket, options=store)
     with psycopg.connect(database_url, autocommit=True) as owner:
@@ -346,9 +333,7 @@ def test_a_check_whose_table_cannot_be_read_is_tried_again(  # noqa: PLR0913 —
     postgres_database: PostgresDatabase,
     maintenance_database: Database,
 ) -> None:
-    """A read that fails decides nothing: the check raises, so the worker delivers it again, and holds nothing, and it
-    says so as an incomplete check, which is what its alert counts. A warehouse row that cannot be read is no answer
-    about the warehouse's status either way."""
+    """The check raises and holds no next one, so the worker gets the task again. An alert counts incomplete checks."""
     task = placed(moto_url=moto_url, bucket=bucket, store=store, database_url=postgres_database.url)
 
     with caplog.at_level(logging.WARNING, logger="maintenance.services.orphan_check"), pytest.raises(OrphanCheckIncompleteError, match=unread):
@@ -363,8 +348,7 @@ def _outcomes(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 def _refused(status: int) -> StorageError:
-    """What a read of the table's objects raises for the store's ``status``: its client's failure mapped by the store
-    seam."""
+    """What reading the table's files raises when the store answers `status`."""
     answer: Any = {"Error": {"Code": "ServiceUnavailable"}, "ResponseMetadata": {"HTTPStatusCode": status}}
     try:
         with store_call("opening the table's objects"):
@@ -383,7 +367,6 @@ def _refused(status: int) -> StorageError:
 )
 def test_a_check_the_store_does_not_answer_is_an_incomplete_check(  # noqa: PLR0913 — one case's store and what the check must say
     *,
-    moto_url: str,
     bucket: str,
     store: StorageOptions,
     settings: Callable[..., MaintenanceSettings],
@@ -393,9 +376,7 @@ def test_a_check_the_store_does_not_answer_is_an_incomplete_check(  # noqa: PLR0
     maintenance_database: Database,
     catalog_database: PostgresDatabase,
 ) -> None:
-    """The table's objects are read through the store client, whose failures the store seam maps, and the pod's store
-    session can lapse before any read: neither is an answer about the table, so each is counted and said as an
-    incomplete check."""
+    """A store that refuses the read, or a store session that has expired, says nothing about the table."""
     task = _table(database_url=catalog_database.url, bucket=bucket, options=store)
 
     def unanswered(*_args: object, **_kwargs: object) -> None:
@@ -409,14 +390,13 @@ def test_a_check_the_store_does_not_answer_is_an_incomplete_check(  # noqa: PLR0
     assert _outcomes(caplog) == ["incomplete"]
 
 
-#: The grace a stranded file is kept for in these cases (`MAINTENANCE_UNREFERENCED_GRACE_SECONDS`): the store stamps and
-#: lists to the whole second, so an aged file is planted past it by two seconds and a young one checked within it, about
-#: a second after its put, which leaves the check six seconds to reach its listing on a loaded host.
+#: How long an unused file is kept here. The old file is two seconds past it, since the store lists whole seconds. The
+#: young one is checked about a second after it is written, which leaves a slow host six seconds to list it.
 GRACE_SECONDS = 8
 
 
 def _until(at: float) -> None:
-    """Poll the clock, against a deadline, until it reaches ``at``."""
+    """Wait until the clock reaches `at`."""
     deadline = time.monotonic() + max(at - time.time(), 0) + 3
     while time.time() < at:
         assert time.monotonic() < deadline, "the clock did not move"
@@ -449,11 +429,9 @@ def test_a_stranded_file_past_its_grace_is_deleted(  # noqa: PLR0913 — one cas
     maintenance_database: Database,
     catalog_database: PostgresDatabase,
 ) -> None:
-    """A losing commit's transaction file and deletion file lie above the listing floor, where Lance's cleanup never
-    lists ([[LH-642]], `lance_docs/lance/guide/read_and_write.md`): the check deletes each once the store's clock puts it
-    past its grace, under the table's maintain-tier vend, and keeps one within it. A table whose policy keeps its whole
-    history is deleted nothing, and so is one whose vend the catalog refuses; what the check leaves holds the next at
-    the floor."""
+    """A commit that lost a race leaves its transaction and deletion files where Lance's cleanup never lists them, so the
+    check must delete them. It deletes nothing when the table's policy keeps all history or the catalog gives it no
+    credential."""
     task = _table(database_url=catalog_database.url, bucket=bucket, options=store).model_copy(update={"interval_hours": 24})
     if policy is not None:
         seeding.put_policy(postgres_database.url, {"kind": "table", "id": TABLE, "uuid": task.uuid, **policy})
@@ -489,9 +467,8 @@ def test_a_file_written_while_the_check_reads_is_no_finding(
     maintenance_database: Database,
     catalog_database: PostgresDatabase,
 ) -> None:
-    """A commit landing during the check writes its transaction file after the referenced set was read, so the file looks
-    stranded; age is the only evidence an unverified file has (`lance_docs/lance/guide/read_and_write.md:1633-1640`), and a
-    file the check cannot place before it began reading is not a finding."""
+    """A commit that lands during the check writes files the check did not see any version use. Only their age tells them
+    from unused ones."""
     task = _table(database_url=catalog_database.url, bucket=bucket, options=store)
     read = orphans.referenced_paths_of
 
@@ -509,8 +486,7 @@ def test_a_file_written_while_the_check_reads_is_no_finding(
 def test_a_tables_pass_holds_its_first_check_a_day_out(
     *, bucket: str, store: StorageOptions, settings: Callable[..., MaintenanceSettings], maintenance_database: Database, catalog_database: PostgresDatabase
 ) -> None:
-    """A table's pass holds a check unless one is held already (`TaskQueue.schedule_first` expects the check's schedule to
-    hold nothing), so a table's first pass starts its checks and a later one replaces none."""
+    """The first maintenance pass of a table starts its checks. A later one replaces no check that is already held."""
     check = _table(database_url=catalog_database.url, bucket=bucket, options=store)
     started = datetime.now(UTC)
 

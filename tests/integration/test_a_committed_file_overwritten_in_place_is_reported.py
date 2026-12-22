@@ -1,23 +1,7 @@
-"""[[LH-419]] A file a commit added that is no longer as committed is named by its table's pass (ADR 0184), and the
-store's event of the write holds that pass ([[LH-494]] closes-when (d), ADR 0198).
+"""Maintenance's pass of a table names every file a commit added that has since been overwritten or deleted.
 
-A writer's vended credential may put any object under the paths a commit needs (``vending.build_session_policy``), a
-maintain vend may also delete one, and a session policy cannot refuse a put over an existing key. Measured on pylance
-13.0.0: a larger or smaller overwrite of a data file breaks every read, and a same-size one is served silently. Lance
-requires a published payload to stay immutable while a protected snapshot references it and checks none
-(``lance_docs/lance/format/table/blob.md:282-285``), so the catalog records each file a commit adds as the store holds
-it, and the table's pass names every recorded file the store holds otherwise, or no longer holds while a retained
-version names it.
-
-ONE ESTATE, ON MOTO: the real catalog served by uvicorn over a fresh bucket, and maintenance's own pass over the table.
-Each case commits through one of the catalog's commit paths and adds one kind of file the version names (a data file, a
-blob sidecar, a deletion file, an index file, a transaction file, a branch's data file), which is then replaced by bytes
-of its size, or deleted and put back, as a holder of the table's vend can. The pass names that file and no other. The
-store's events of an overwrite and of two keys no table holds, handled as a replica handles them
-(``maintenance.services.store_events``), hold the pass of that table alone, a table under a namespace named like a Lance
-directory too, and that pass names the file even when its policy's cadence skips the rest of it. The records are rows of
-the catalog's database the pass reads in one query, and a commit's are forgotten on maintenance's own role once no
-retained version names its files.
+A vended credential can overwrite a committed file, no session policy can refuse that, and Lance serves a same-size
+overwrite without an error. So the catalog records each file a commit adds, and the pass compares the store with it.
 """
 
 import json
@@ -27,7 +11,7 @@ from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import cast
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import boto3
 import httpx
@@ -70,8 +54,7 @@ def _rows(name: str, first: int = 1) -> pa.Table:
 
 
 class _HoldingQueue:
-    """The follow-ups store events hold, one per table as the queue's guard keeps them, with `TaskQueue.follow_up`'s
-    signature."""
+    """A queue that keeps one follow-up per table, as the real one does."""
 
     def __init__(self) -> None:
         self.held: list[Task] = []
@@ -84,7 +67,7 @@ class _HoldingQueue:
 
 
 class _Estate:
-    """The catalog on a fresh bucket, the estate key a vend stands in for, and maintenance on the same store and database."""
+    """The catalog on a fresh bucket, and maintenance on the same store and database."""
 
     def __init__(self, url: str, client: httpx.Client, bucket: str, *, database: PostgresDatabase, maintenance: OpenedPool) -> None:
         self.url = url
@@ -92,7 +75,7 @@ class _Estate:
         self.bucket = bucket
         self.database = database
         self.maintenance = maintenance.database
-        #: Maintenance's pool and the loop it was opened on, which a replica's coroutine awaiting it runs on.
+        #: Maintenance's pool and the loop it was opened on. A coroutine that awaits the pool must run on that loop.
         self.maintenance_pool = maintenance
         self.stock = lance_namespace.connect("rest", {"uri": str(client.base_url)})
         self.key = lance_storage_options(url, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
@@ -100,12 +83,12 @@ class _Estate:
         assert client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
 
     def create(self, rows: pa.Table) -> str:
-        """The table, through the create door; the location it answered."""
+        """Create the table and return its location."""
         answer = self._post("create", rows)
         return str(answer.json()["location"])
 
     def register(self, relative: str) -> str:
-        """The dataset at ``relative`` in the estate's bucket, registered as the table; the location the door answered."""
+        """Register the dataset at `relative` in the bucket as the table and return its location."""
         answer = self.client.post(f"/v1/table/{quote(_TABLE, safe='$')}/register", json={"location": relative})
         assert answer.status_code == 200, answer.text
         return str(answer.json()["location"])
@@ -125,11 +108,11 @@ class _Estate:
         return answer
 
     def key_of(self, location: str) -> str:
-        """The store key of ``location`` in the estate's bucket."""
-        return location.removeprefix(f"s3://{self.bucket}/").rstrip("/")
+        """The store key of the URL `location`."""
+        return unquote(location.removeprefix(f"s3://{self.bucket}/").rstrip("/"))
 
     def keys(self, location: str) -> set[str]:
-        """Every object under the table, by its key relative to the table."""
+        """Every object of the table, by its key relative to `location`."""
         pages = self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=f"{self.key_of(location)}/")
         return {str(item["Key"]).removeprefix(f"{self.key_of(location)}/") for page in pages for item in page.get("Contents", [])}
 
@@ -146,7 +129,7 @@ class _Estate:
         return str(self.client.post(f"/v1/table/{quote(_TABLE, safe='$')}/describe", json={}).json()["properties"][UUID_PROPERTY])
 
     def recorded(self) -> list[str]:
-        """The transaction uuids of the commits whose added files the catalog's database still records."""
+        """The transactions whose added files are still recorded."""
         return seeding.committed_file_transactions(self.database.url, self.table_uuid())
 
     def settings(self, **extra: object) -> MaintenanceSettings:
@@ -163,10 +146,10 @@ class _Estate:
         )
 
     def passed(self, location: str, *, reclaiming: bool = False, door: AbstractContextManager[respx.MockRouter] | None = None) -> DatasetResult:
-        """Maintenance's own pass of the table at ``location``, as its task runs it (`table_pass.run_table_pass`), under
-        the policies the catalog's database holds, ``door`` answering its maintain-tier vends (by default, each over the table's
-        location); ``reclaiming`` keeps the latest version alone, under the table's own policy. The table's own dataset's
-        result."""
+        """Run maintenance's pass of the table at `location` and return its result for the table's own dataset.
+
+        `reclaiming` sets a policy that keeps only the latest version. `door` replaces the maintain-tier door.
+        """
         table_uuid = self.table_uuid()
         if reclaiming:
             seeding.put_policy(self.database.url, {"kind": "table", "id": _TABLE, "uuid": table_uuid, "retain_versions": 1})
@@ -179,8 +162,8 @@ class _Estate:
         return result
 
     def reported_from(self, events: Sequence[bytes]) -> dict[str, tuple[str | None, list[str]]]:
-        """The store's ``events`` handled as a replica handles them, then the pass of each table they held: by the
-        table's uuid, what cut the pass short and the files it named."""
+        """Handle the store's `events`, run the pass of each table they queued, and return by table uuid what cut the pass
+        short and the files it named."""
         queue = _HoldingQueue()
         handler = StoreEvents(self.settings(), cast(TaskQueue, queue), database=self.maintenance)
         for event in events:
@@ -191,7 +174,7 @@ class _Estate:
 
 @pytest.fixture
 def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, postgres_database: PostgresDatabase, opened_maintenance_pool: OpenedPool) -> Iterator[_Estate]:
-    bucket = f"lh419-{uuid.uuid4().hex[:10]}"
+    bucket = f"overwritten-{uuid.uuid4().hex[:10]}"
     boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1").create_bucket(Bucket=bucket)
     for key, value in {
         "LANCE_REST_IMPL": "dir",
@@ -201,6 +184,7 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, postgres_database: Po
         "LANCE_S3_ACCESS_KEY_ID": "test",
         "LANCE_S3_SECRET_ACCESS_KEY": "test",
         "LANCE_CONTROL_EMIT_ENABLED": "false",
+        "LANCE_TRASH_GRACE_DAYS": "1",
     }.items():
         monkeypatch.setenv(key, value)
     from catalog.core.config import get_settings
@@ -214,7 +198,7 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, postgres_database: Po
 
 
 def _added_by(estate: _Estate, location: str, commit: Callable[[], None], pattern: str) -> str:
-    """The first file matching ``pattern`` (relative to the table) that ``commit`` added."""
+    """The first file `commit` added that matches `pattern`, relative to the table."""
     before = estate.keys(location)
     commit()
     added = sorted(key for key in estate.keys(location) - before if re.fullmatch(pattern, key))
@@ -223,7 +207,7 @@ def _added_by(estate: _Estate, location: str, commit: Callable[[], None], patter
 
 
 def _stock_append(estate: _Estate, location: str) -> None:
-    """A stock client's append, which it stages itself and asks ``version/create`` to finalize."""
+    """A stock client's append, committed through `version/create`."""
     written = lance.fragment.write_fragments(_rows("bob", 3), location, storage_options=estate.key.in_clear())
     lance.LanceDataset.commit(
         location,
@@ -242,11 +226,12 @@ def _the_create_doors_write(estate: _Estate) -> tuple[str, str]:
 
 
 def _an_insert_into_a_table_registered_under_a_prefix_named_data(estate: _Estate) -> tuple[str, str]:
-    """A pipeline's table registered where it wrote it, under a prefix with a segment named like the directory its data
-    files sit in, then written through the insert door."""
-    written = f"s3://{estate.bucket}/x/data/t"
+    """A registered table whose prefix has a segment named `data`, like Lance's own directory, and one holding a `%`,
+    which its location spells escaped."""
+    key = "x 100%/data/t"
+    written = f"s3://{estate.bucket}/{quote(key)}"
     lance.write_dataset(_rows("bob"), written, storage_options=estate.key.in_clear(), data_storage_version="2.2", enable_stable_row_ids=True)
-    location = estate.register("x/data/t")
+    location = estate.register(key)
     assert "data" in estate.key_of(location).split("/")[1:-1], f"precondition: a segment before the table's own is named data: {location}"
     return location, _added_by(estate, location, lambda: estate.write("insert", _rows("eve", 3)), _DATA_FILE)
 
@@ -267,7 +252,7 @@ def _the_insert_doors_append(estate: _Estate) -> tuple[str, str]:
 
 
 def _the_insert_doors_append_naming_main(estate: _Estate) -> tuple[str, str]:
-    """The insert door's append with main named by name, which Lance records as the unnamed ref."""
+    """An append naming `main`, which Lance records as the unnamed ref."""
     location = estate.create(_rows("bob"))
     return location, _added_by(estate, location, lambda: estate.write("insert?branch=main", _rows("eve", 3)), _DATA_FILE)
 
@@ -305,25 +290,43 @@ def _an_index_file_of_a_stock_clients_version_create(estate: _Estate) -> tuple[s
 
 
 def _overwritten(estate: _Estate, location: str, relative: str) -> None:
-    """Replaced by bytes of its size, as a holder of the table's write vend can."""
+    """Replace the file by other bytes of the same size, as a holder of the table's write vend can."""
     held = estate.read(location, relative)
     estate.put(location, relative, bytes([held[0] ^ 0xFF]) + held[1:])
 
 
 def _deleted(estate: _Estate, location: str, relative: str) -> None:
-    """Deleted while a retained version names it, as a holder of the table's maintain vend can."""
+    """Delete the file while a retained version names it, as a holder of the table's maintain vend can."""
     estate.delete(location, relative)
 
 
 def _deleted_then_put_back(estate: _Estate, location: str, relative: str) -> None:
-    """Every file the commit added deleted, a pass run while they are gone, then put back with ``relative`` replaced: a
-    record the pass forgot while its files were gone would name nothing once they are back."""
+    """Delete every file the commit added, run a pass, then put them back with `relative` replaced.
+
+    A pass that forgot the records while the files were gone would report nothing now.
+    """
     added = {key: estate.read(location, key) for key in estate.keys(location) if key == relative or re.fullmatch(r"_transactions/[^/]+\.txn", key)}
     for key in added:
         estate.delete(location, key)
     estate.passed(location)
     for key, held in added.items():
         estate.put(location, key, bytes([held[0] ^ 0xFF]) + held[1:] if key == relative else held)
+
+
+def _deleted_while_its_branch_is_hidden(estate: _Estate, location: str, relative: str) -> None:
+    """Hide branch `b`, delete the files its commit added, run a pass, then restore all of them but `relative`.
+
+    While the branch is hidden no ref the pass can list names the files, and it must keep their records.
+    """
+    estate.call("branches/delete", {"name": "b"})
+    transactions = {key: estate.read(location, key) for key in estate.keys(location) if re.fullmatch(r"tree/b/_transactions/[^/]+\.txn", key)}
+    for key in (relative, *transactions):
+        estate.delete(location, key)
+    estate.passed(location)
+    for key, held in transactions.items():
+        estate.put(location, key, held)
+    restored = estate.client.post(f"/management/v1/table/{quote(_TABLE, safe='$')}/branches/restore", json={"name": "b"})
+    assert restored.status_code == 200, restored.text
 
 
 @pytest.mark.parametrize(
@@ -341,6 +344,7 @@ def _deleted_then_put_back(estate: _Estate, location: str, relative: str) -> Non
         pytest.param(_an_index_file_of_a_stock_clients_version_create, _overwritten, id="an-index-file"),
         pytest.param(_the_create_doors_write, _deleted, id="deleted"),
         pytest.param(_the_create_doors_write, _deleted_then_put_back, id="deleted-then-put-back"),
+        pytest.param(_a_branch_data_file_of_a_doors_stamped_merge, _deleted_while_its_branch_is_hidden, id="deleted-while-its-branch-is-hidden"),
     ],
 )
 def test_a_file_a_commit_added_is_named_by_its_tables_pass_once_it_is_not_as_committed(
@@ -353,8 +357,7 @@ def test_a_file_a_commit_added_is_named_by_its_tables_pass_once_it_is_not_as_com
 
 
 def _store_event(bucket: str, key: str) -> bytes:
-    """The store's event of a write of ``key``, shaped as RustFS 1.0.3 publishes one (measured 2026-11-09,
-    ``maintenance.services.store_events``): one record, the key URL-encoded under ``data.s3``."""
+    """The event RustFS 1.0.3 publishes for a write of `key`: one record, with the key URL-encoded."""
     name, encoded = "s3:ObjectCreated:Put", quote(key, safe="")
     record = {
         "bucket_name": bucket,
@@ -370,7 +373,7 @@ def _no_policy(estate: _Estate, location: str) -> None:
 
 
 def _a_cadence_that_skips_the_pass(estate: _Estate, location: str) -> None:
-    """The table's own policy, its cadence stamped a minute ago, so its next pass is cut short by it."""
+    """A policy under which the table was maintained a minute ago, so its next pass stops early."""
     policy: dict[str, object] = {"kind": "table", "id": _TABLE, "uuid": estate.table_uuid(), "compact_enabled": True, "compact_interval_hours": 24}
     seeding.put_policy(estate.database.url, policy)
     stamped = datetime.now(UTC) - timedelta(minutes=1)
@@ -409,7 +412,7 @@ def _vended(location: str) -> httpx.Response:
 
 @contextmanager
 def _maintain_door_answering(answer: httpx.Response) -> Generator[respx.MockRouter]:
-    """The maintain-tier door answering the expiry's ask."""
+    """The maintain-tier door, giving `answer` to every request."""
     with respx.mock() as router:
         router.post(url__regex=MAINTAIN_TIER_DOOR, params={"tier": "maintain"}).mock(return_value=answer)
         yield router

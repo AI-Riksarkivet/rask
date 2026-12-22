@@ -1,1 +1,1 @@
-"""Core configuration + cross-cutting infra for the maintenance service (no FastAPI imports)."""
+"""Settings, metrics and run reports of the maintenance service."""

@@ -1,6 +1,4 @@
-"""An announcer for a test that calls a catalog door straight, with no database to file in: it files nothing and sends
-each announcement as the door sends it. What the filing does is pinned through the app, on the catalog's own database,
-by `services/catalog/tests/test_a_door_that_stopped_after_its_change_is_announced_by_the_relay.py`."""
+"""An announcer that files nothing and sends each announcement at once, for a test that calls a door with no database."""
 
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -12,17 +10,16 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from catalog.api.announcing import Announcer, Filing, GrantAction, TupleKey, grant_announcement
 from catalog.services.announcement_intents import Announcement, ControlMessage, Evidence, LineageMarker
 from catalog.services.events_owed import OwedEvent
-from lakehouse.events.control_emit import ControlEmitter
+from catalog.services.owed_control import CatalogControl
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids, fga_writes
 
 
 class _UnfiledFiling:
-    """A :class:`Filing` that holds no row: a control event is emitted when the door sends it, and one owed in a door's
-    transaction is emitted when the door sends it after that transaction committed; a lineage marker goes nowhere."""
+    """A `Filing` that holds no row. A control event is emitted when the door sends it, and a lineage marker goes nowhere."""
 
-    def __init__(self, control: ControlEmitter) -> None:
+    def __init__(self, control: CatalogControl) -> None:
         self._control = control
         self._owed: dict[str, CatalogControlEvent] = {}
 
@@ -31,7 +28,7 @@ class _UnfiledFiling:
 
     @asynccontextmanager
     async def changing(self) -> AsyncGenerator[None]:
-        """Around the door's change: with no row filed, a refusal has nothing to withdraw."""
+        """Do nothing around the door's change, since a refusal has no filed row to withdraw."""
         yield
 
     async def send(self, announcement: Announcement) -> None:
@@ -60,7 +57,7 @@ class _UnfiledFiling:
 
 
 class _Unfiled:
-    def __init__(self, control: ControlEmitter) -> None:
+    def __init__(self, control: CatalogControl) -> None:
         self._control = control
 
     def marker(
@@ -89,10 +86,10 @@ class _Unfiled:
         yield cast(Filing, _UnfiledFiling(self._control))
 
     async def landed(self, evidence: Evidence) -> bool:
-        """Judged only on a keyed takeover, which no straight call of a door makes."""
+        """Asked only when a request takes over another's idempotency key, which no direct call of a door does."""
         raise AssertionError(f"a door called straight judged {evidence!r}")
 
 
-def unfiled(control: ControlEmitter) -> Announcer:
-    """An announcer that sends each control event to ``control`` and each lineage marker nowhere, filing nothing."""
+def unfiled(control: CatalogControl) -> Announcer:
+    """An announcer that sends each control event to `control`."""
     return cast(Announcer, _Unfiled(control))

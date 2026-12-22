@@ -1,23 +1,13 @@
-"""A ref's commit turn is a row: which commit finalizes next on a table's ref once a commit lost its race (ADR 0230 §4,
-ADR 0186, [[LH-259]]).
+"""Which commit may finalize next on a table's main or branch, after a commit has lost a race there.
 
-One row per ``(table, ref)``, under its table's row in ``rask.governed_objects``, so the table's ending deletes its turns
-with it. A take is one conditional upsert that overwrites only a turn lapsed on the database's clock, so the database
-picks the winner of two takers (`catalog.services.commit_turns`); a turn that is never released lapses at its expiry and
-the next take overwrites it, so no sweep is needed. Only the catalog takes, hands, reads and releases turns; maintenance
-holds no grant.
+Deploy it inside a read-only window. The previous image keeps its turns on the object store and this one keeps them here,
+so neither sees the other's, and two commits could hold a turn at once.
 
-DEPLOY IT INSIDE A READ-ONLY WINDOW (owner, 2026-12-14). A pod of the previous image keeps its turns on the control root
-and a pod of this image keeps them as rows, so during a rollout neither sees the other's, and two commit turns for one
-table's ref would be granted at once, one on each side. Three deploys from git: the running image with
-``readOnlyWindow: true``, waiting past the request deadline so no commit holding a turn is still in flight; this image
-with the window still on; then the window off. The window refuses every mutating door, so no turn is taken on either
-side until every pod runs this image.
+1. Deploy the running image with `readOnlyWindow: true`, and wait out the request deadline.
+2. Deploy this image with the window still on.
+3. Turn the window off.
 
-Rollout effect: none beyond the window. Each turn on the store is a lease of 30 seconds and is discarded, not migrated
-(ADR 0230 §13): the window outlasts it. What an upgraded estate left under ``_commit_turns/`` is read by nothing.
-
-Expand only: a new table no previous image reads, so it declares no floor.
+The old turns are not copied: each lapses within 30 seconds. Nothing reads what is left under `_commit_turns/`.
 
 Revision ID: 0040
 """
@@ -43,9 +33,9 @@ def upgrade() -> None:
         sa.Column("table_uuid", sa.Uuid, sa.ForeignKey(f"{SCHEMA}.governed_objects.object_uuid", ondelete="CASCADE"), primary_key=True),
         # '' for main, else the branch as Lance records it.
         sa.Column("ref", sa.Text(collation="C"), primary_key=True),
-        # A door's own token, or '<caller>#<transaction>' for a turn handed to a stock writer.
+        # Random for a commit the catalog makes, `<caller>#<transaction>` for a client's own commit.
         sa.Column("token", sa.Text(collation="C"), nullable=False),
-        # The stock writer's caller a turn was handed to; NULL for a door's own.
+        # The caller whose own commit holds the turn; null for a commit the catalog makes.
         sa.Column("handed_to", sa.Text, nullable=True),
         sa.Column("taken_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
@@ -53,8 +43,6 @@ def upgrade() -> None:
         sa.CheckConstraint("expires_at > taken_at", name="commit_turns_expiry"),
         schema=SCHEMA,
     )
-    # Least privilege, reviewed with the table: the catalog takes, overwrites, reads and releases turns; the primary key
-    # is the only index a take, a read and the foreign key's cascade need.
     grant("SELECT, INSERT, UPDATE, DELETE", _TURNS, to="catalog")
 
 

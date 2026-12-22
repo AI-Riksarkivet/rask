@@ -1,18 +1,7 @@
-"""An erasure drill on the live estate: the catalog records the obligation, a bring-your-own job rewrites, the catalog
-verifies ([[LH-493]], ADR 0163).
+"""An owner asks for a person's data to be erased, a job of the user's own rewrites the table, and the catalog verifies it.
 
-The erasure door records an obligation and commits nothing. A job holding only `writer` and `maintainer` on the
-table's namespace, never an owner, makes every rewrite with stock pylance through the namespace, each commit judged at
-`version/create`: it deletes the subject by row id, compacts, and drops the table's index, which it rebuilds once the
-verification door has released the obligation on the catalog's own reading of storage. The job first leaves the
-compaction out, and the obligation stays open naming it.
-
-Two Dex users from the deployed configmap play the parts. The estate admin creates a scratch tenant (a project, a
-warehouse with its own bucket, a namespace), owns the table it seeds and asks for the erasure. The job identity
-holds `writer` and `maintainer` on the namespace. The tenant is deleted at the end.
-
-Run with `bash scripts/e2e_live.sh tests/e2e-py/test_an_erasure_is_rewritten_by_a_bring_your_own_job.py`, which
-discovers every address from the release, or `make e2e-byo-erasure` with the addresses set.
+The catalog records the request as an obligation and changes no data itself. It releases the obligation only once its own
+reading of storage finds nothing left.
 """
 
 import uuid
@@ -29,7 +18,7 @@ from lance.optimize import Compaction
 from scratch_tenant import Tenant, provisioned
 
 
-#: The identifier being erased, spelled so that a byte search of storage finds nothing else.
+#: The person being erased, unique so that a byte search of storage finds nothing else.
 SUBJECT = f"subject-{uuid.uuid4().hex[:12]}"
 PREDICATE = f"pii = '{SUBJECT}'"
 
@@ -54,8 +43,8 @@ def _verify(identity: Identity, table: str, obligation_id: str) -> dict[str, Any
 
 
 def _authored(rows: list[dict[str, Any]]) -> dict[int, str]:
-    """The `rask_author.sub` of each feed row naming a committed version, by that version. A write's facets ride its run;
-    a definition change's, an index built or dropped among them, ride its dataset (`docs/COMMIT-EVENTS.md`)."""
+    """The author of each version the feed's rows name. A write carries its facets on the run, and a definition change, such
+    as an index built or dropped, on the dataset."""
     authored: dict[int, str] = {}
     for row in rows:
         event = lineage_event(row)
@@ -67,14 +56,14 @@ def _authored(rows: list[dict[str, Any]]) -> dict[int, str]:
 
 
 def _authors_of(identity: Identity, *, since: Cursor, table: str, versions: set[int]) -> dict[int, str]:
-    """The `rask_author.sub` of the feed row that committed each of ``versions`` of ``table``, following the feed forward."""
+    """The author the feed names for each of `versions` of `table`, waiting until it has shown them all."""
     rows, _ = follow(identity, since=since, table=table, until=lambda rows: versions <= set(_authored(rows)))
     authors = _authored(rows)
     return {version: authors[version] for version in sorted(versions)}
 
 
 def _objects_holding(identity: Identity, table_id: list[str], needle: bytes) -> list[str]:
-    """Every object under the table's prefix whose bytes hold ``needle``, read on the credential the catalog vends."""
+    """Every object under the table's prefix whose bytes hold `needle`, read on the credential the catalog vends."""
     store, bucket, prefix = vended_store(identity, table_id)
     holding: list[str] = []
     for page in store.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=f"{prefix}/"):
@@ -92,19 +81,17 @@ def test_a_job_rewrites_every_surface_and_the_catalog_releases_what_it_verifies(
     lance.write_dataset(
         _people(["ann", SUBJECT, "ben"]), namespace_client=owner, table_id=table_id, mode="create", data_storage_version="2.2", enable_stable_row_ids=True
     )
-    tenant.tables.append(table)
     lance.write_dataset(_people(["cat", "dan"]), namespace_client=owner, table_id=table_id, mode="append")
     lance.dataset(namespace_client=owner, table_id=table_id).create_scalar_index("pii", index_type="BTREE", name="pii_idx")
     before = lance.dataset(namespace_client=owner, table_id=table_id).version
     start = feed_head(job)
 
-    # 1. The door records the obligation and commits nothing.
     recorded = admin.http.post(f"{CATALOG}/management/v1/table/{table}/erasure", json={"predicate": PREDICATE}, timeout=120)
     assert recorded.status_code == 202, recorded.text
     obligation = recorded.json()
     assert (obligation["state"], lance.dataset(namespace_client=owner, table_id=table_id).version) == ("open", before)
 
-    # 2. The job deletes by row id and drops the index, and leaves the compaction out: the obligation names it.
+    # The job deletes the rows and drops the index but does not compact, and the obligation names what is still owed.
     stock = job.namespace()
     head = lance.dataset(namespace_client=stock, table_id=table_id)
     ids = head.to_table(columns=[], filter=PREDICATE, with_row_id=True).column("_rowid").to_pylist()
@@ -114,21 +101,25 @@ def test_a_job_rewrites_every_surface_and_the_catalog_releases_what_it_verifies(
     failed = [s["surface"] for s in owed["obligation"]["open_surfaces"] if s["outcome"] == "failed" and s["surface"] != "verify"]
     assert (owed["obligation"]["state"], failed) == ("open", ["compact:main"]), owed["obligation"]["open_surfaces"]
 
-    # 3. The job compacts with Lance's own protocol; the catalog releases; the job rebuilds its index over the result.
+    # A threshold of 0 rewrites every fragment that holds a deleted row.
     head = lance.dataset(namespace_client=stock, table_id=table_id)
     Compaction.commit(head, [task.execute(head) for task in Compaction.plan(head, {"materialize_deletions_threshold": 0.0}).tasks])
     released = _verify(job, table, obligation["obligation_id"])
     assert (released["obligation"]["state"], released["report"]["complete"]) == ("released", True), released["report"]["surfaces"]
     lance.dataset(namespace_client=stock, table_id=table_id).create_scalar_index("pii", index_type="BTREE", name="pii_idx")
 
-    # 4. Every version since the door is the job's own stock commit: the feed names the job as each one's author
-    #    (delete, index drop, the compaction's reservation and rewrite, the index rebuild).
+    # The job's five commits: the delete, the index drop, the compaction's reservation and rewrite, and the new index.
     after = lance.dataset(namespace_client=owner, table_id=table_id).version
     authors = _authors_of(job, since=start, table=table, versions=set(range(before + 1, after + 1)))
     assert (len(authors), set(authors.values())) == (5, {job.principal}), authors
 
-    # 5. The listing shows the obligation released, and no object under the table's prefix holds the subject's bytes.
-    listed = ok(job.http.get(f"{CATALOG}/management/v1/erasures", params={"limit": 1000}, timeout=30))["obligations"]
+    listed = []
+    token: str | None = None
+    while True:  # A page may be empty while a token follows it.
+        page = ok(job.http.get(f"{CATALOG}/management/v1/erasures", params={"limit": 1000} | ({"page_token": token} if token else {}), timeout=30))
+        listed += page["obligations"]
+        if not (token := page.get("page_token")):
+            break
     assert [(entry["state"], entry["overdue"]) for entry in listed if entry["obligation_id"] == obligation["obligation_id"]] == [("released", False)]
     assert _objects_holding(admin, table_id, SUBJECT.encode()) == []
     assert sorted(lance.dataset(namespace_client=owner, table_id=table_id).to_table().column("pii").to_pylist()) == ["ann", "ben", "cat", "dan"]

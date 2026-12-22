@@ -1,27 +1,8 @@
-"""The store's change events (ADR 0198 §3): a write under a table holds that table's pass a delay out.
+"""Holds a table's pass when the object store reports a write under the table.
 
-The store publishes every object write of a rask bucket on the bus subject ``store.events``: its operator configures
-each bucket to (``objectStore.events``; the development store's fixture does it for its own, ``deploy/fixtures/rustfs``),
-and the worker reads them off STORE_EVENTS (:meth:`maintenance.services.queue_worker.Worker.run_store_events`). An event names a
-key, never what it means to the table. The pass it holds reads every file the table's commits recorded again
-(:mod:`maintenance.services.committed_files`), so a file overwritten in place is reported within the follow-up's delay
-rather than at the table's next recheck, which stays the backstop for an event that never arrives. A delete is not acted
-on: a recorded file deleted while a retained version names it breaks every read of the table at once, and the table's
-daily pass names it, while maintenance's own cleanup deletes would otherwise hold a second pass after every pass.
-
-A key's table is a root its key passes through just before a directory a vended writer may put under
-(``lakehouse.lancekit.table_layout.WRITER_PUT_GLOBS``: ``data``, ``_versions``, ``_transactions``, ``_deletions``, ``_indices``, and
-``tree`` for a branch's own), the only places a recorded file can be overwritten; the rest of a table's layout
-(``_blobs``, ``_refs``, ``_bt``, ``lance_docs/lance/format/table/layout.md``) takes no vended write. The claim on that
-root names the table, and the roots are tried shallowest first, so a warehouse prefix that happens to be named like one
-of those directories hides nothing. A key with no such directory, as every record on the control root is, reads nothing.
-Each replica keeps what it found briefly: a commit writes several objects under one table, and its events then cost one
-claim read and one hold, not one each.
-
-Measured on RustFS 1.0.3 with nats-server 2.15.2 (2026-11-09): one message per write, overwrite in place and delete, each
-with one record, its bucket at ``data.s3.bucket.name``, its key URL-encoded at ``data.s3.object.key`` and its event at
-``data.eventName``; writes made while the bus was down were published about 5 s after it returned. A store that sends
-S3's own record shape names them at ``s3.bucket.name``, ``s3.object.key`` and ``eventName``, which are read as well.
+That pass reads the table's recorded files again, so a file overwritten in place is found within the commit delay. The
+table's regular recheck still finds it when an event is lost. Deletes are ignored: maintenance's own cleanup deletes, and
+acting on them would hold a pass after every pass.
 """
 
 import logging
@@ -43,14 +24,14 @@ from maintenance.services.queue_wire import Task
 
 log = logging.getLogger(__name__)
 
-#: The directories a vended writer may put under, relative to a table's root; a key passes through its table's root just
-#: before one of them.
+#: The directories of a table that a vended writer may put files under, so the only places a file can be overwritten.
 _WRITABLE_DIRECTORIES: Final = frozenset(glob.split("/", 1)[0] for glob in (*table_layout.WRITER_PUT_GLOBS, table_layout.BRANCH_STAGING_GLOB))
-#: The event names of a write, the only events acted on.
 _WRITE: Final = "s3:ObjectCreated:"
-#: How long a replica keeps a root's table, or that no table holds the root, and how many roots it keeps.
+#: How long a replica remembers which table is at a root, and that none is, so the many objects of one commit cost one
+#: read of the database.
 _CLAIM_SECONDS: Final = 300.0
 _NO_CLAIM_SECONDS: Final = 30.0
+#: How many entries each memory keeps.
 _REMEMBERED: Final = 4096
 
 
@@ -78,7 +59,7 @@ class _Entity(BaseModel):
 
 
 class _Record(BaseModel):
-    """One object a store event names: its event's name, and its bucket and key."""
+    """One record of a store event."""
 
     event_name: str = Field(default="", validation_alias="eventName")
     s3: _Entity
@@ -86,7 +67,7 @@ class _Record(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _unwrapped(cls, record: object) -> object:
-        """RustFS sends each record under ``data``; S3 sends it bare."""
+        """RustFS puts each record under `data`; S3 sends it bare."""
         if isinstance(record, dict) and isinstance(record.get("data"), dict):
             return record["data"]
         return record
@@ -97,11 +78,10 @@ class _StoreEvent(BaseModel):
 
 
 def stored_keys(body: bytes) -> list[StoredKey]:
-    """Every object the store event ``body`` names, its key decoded.
+    """Every object the store event `body` names, its key URL-decoded.
 
     Raises:
-        ValueError: ``body`` is no store event: not JSON, or a record that names no bucket and key (pydantic's
-            ``ValidationError`` is one).
+        ValueError: `body` is not JSON, or a record names no bucket or key.
     """
     event = _StoreEvent.model_validate_json(body)
     return [
@@ -111,32 +91,32 @@ def stored_keys(body: bytes) -> list[StoredKey]:
 
 
 def table_roots(stored: StoredKey) -> list[str]:
-    """Every root, as a store key (``<bucket>/<prefix>``), the object ``stored`` could be a table's file under, shallowest
-    first: each prefix of its key that a Lance directory follows."""
+    """Every place (`<bucket>/<prefix>`) a table holding this object could be rooted at, shallowest first.
+
+    Several are possible, since a prefix above the table may be named like one of its directories.
+    """
     segments = stored.key.split("/")
     return ["/".join([stored.bucket, *segments[:at]]) for at in range(1, len(segments)) if segments[at] in _WRITABLE_DIRECTORIES]
 
 
 class StoreEvents:
-    """What one replica does with the store's events: hold the pass of each table one writes under."""
+    """Holds the pass of each table that one replica's store events write under."""
 
     def __init__(self, settings: MaintenanceSettings, queue: TaskQueue, *, database: Database) -> None:
         self._settings = settings
         self._queue = queue
-        #: The catalog's database, whose table rows say which table holds the root an event's key is under.
         self._database = database
-        #: Each root asked about lately: until when the answer stands, and the table found there, or none.
+        #: A root to when its answer expires and the task of the table there, or `None` for no table.
         self._found: dict[str, tuple[float, Task | None]] = {}
-        #: Each table whose follow-up this replica holds, until it fires: until then that follow-up covers every write.
+        #: A table's uuid to when the follow-up this replica held for it fires.
         self._holding: dict[str, float] = {}
 
     async def hold_passes(self, body: bytes) -> int:
-        """Hold the pass of each table the store event ``body`` writes an object under, the commit delay out; how many it
-        held. A table whose follow-up is held already is covered by it.
+        """Hold the pass of each table the event `body` writes under, and return how many were not held already.
 
         Raises:
-            ValueError: ``body`` is no store event.
-            ServiceUnavailableError: The catalog's database did not answer which table's row holds a key.
+            ValueError: `body` is no store event.
+            ServiceUnavailableError: The catalog's database did not answer.
             QueueUnavailableError: The bus did not take a follow-up.
         """
         tables: dict[str, Task] = {}
@@ -165,7 +145,7 @@ class StoreEvents:
         return None
 
     async def _claimed(self, root: str) -> Task | None:
-        """The table whose row holds the store key ``root``, or ``None`` when no table's row holds it.
+        """The pass of the table whose row holds the store key `root`, or `None`.
 
         Raises:
             ServiceUnavailableError: The catalog's database did not answer.

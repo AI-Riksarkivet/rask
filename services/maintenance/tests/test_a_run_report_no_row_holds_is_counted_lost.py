@@ -1,13 +1,7 @@
-"""A run report no row holds is lost once, counted and logged, and the pass that made it completes.
+"""Maintenance publishes no report itself: it writes a row that the catalog publishes.
 
-Maintenance writes each run report as an ``owed`` row of ``rask.events_owed`` for the catalog's relay to publish, and
-publishes nothing itself (ADR 0230 §9). A row the catalog's database refuses leaves no report behind it: the pass's emit
-phase returns as it does when the row is written, the loss is counted once on `maintenance.lineage_emit.failed` by its
-reason, logged with its traceback, and nothing is written for it under the catalog's control root.
-
-Driven through what the worker's process starts with (`maintenance.runtime`), configured as the chart renders it, on the
-catalog's database under maintenance's own credential with its INSERT on the table revoked, as an operator's slip would
-leave it, and the store a moto bucket of the test's own.
+Here an operator has revoked its right to insert that row, so the report is lost. The pass completes all the same, and the
+loss is counted and logged.
 """
 
 import logging

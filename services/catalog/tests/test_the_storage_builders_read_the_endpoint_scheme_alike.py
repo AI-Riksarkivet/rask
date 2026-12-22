@@ -1,21 +1,7 @@
-"""The storage builders derive `allow_http` and the pyarrow scheme from the endpoint by one case-insensitive rule.
+"""Lance and pyarrow must reach the same store for one configured endpoint, however its scheme is written.
 
-Two builders hand options to object_store: `lakehouse.storage.objectfs.lance_storage_options`
-(every vend and most service opens) and the catalog's `namespace_properties` (its own `dir` connection).
-object_store lowercases the scheme — measured on pylance 12.0.0 against a closed
-port, `HTTP://127.0.0.1:1` with `allow_http=true` requests `http://127.0.0.1:1/…` and with
-`allow_http=false` dies at `builder error`. So a case-sensitive `startswith("http://")` hands an
-upper-case plaintext endpoint `false`, and the client is never built.
-
-The pyarrow half reads the same endpoint through `s3_filesystem`.
-pyarrow accepts only a lowercase `http`/`https` scheme — measured on pyarrow 25.0.0, `scheme="HTTP"`
-raises `ArrowInvalid: Invalid S3 connection scheme 'HTTP'` — so an endpoint Lance opens must not be
-one every pyarrow consumer refuses. An empty endpoint is AWS proper on both halves, and its regional
-endpoint is TLS.
-
-An endpoint's PATH is part of the root both halves address. Measured against a local listener for
-`http://<host>/tenant`: Lance lists `GET /tenant/bucket?…` and boto3 heads `/tenant/bucket/key`, so a
-pyarrow override that keeps only the host reaches `/bucket/key`, a different root of the same store.
+Lance reads the scheme in any case, and builds no client for a plaintext endpoint when `allow_http` is false. pyarrow
+accepts only a lowercase scheme. The endpoint's path is part of the address for both. An empty endpoint is AWS, over TLS.
 """
 
 import threading
@@ -93,10 +79,9 @@ _UPLOAD_COMPLETED = (
 
 @pytest.fixture
 def s3_stub(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, list[str]]]:
-    """A plaintext S3 stand-in on a free port: ``(its base URL, the request lines it received)``.
+    """A plaintext S3 stand-in on a free port. Yields its base URL and the request lines it received.
 
-    It answers an empty listing, a 404 for anything else read, and a multipart upload that completes,
-    so both clients get far enough to show which path they address and neither retries.
+    It answers just enough for both clients to show which path they address without retrying.
     """
     monkeypatch.delenv("AWS_ALLOW_HTTP", raising=False)
     monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
@@ -140,7 +125,6 @@ def s3_stub(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, list[str]]]:
 
 @pytest.mark.parametrize("path", ["", "/tenant/"])
 def test_pyarrow_addresses_the_root_lance_addresses(s3_stub: tuple[str, list[str]], path: str) -> None:
-    """The request that reaches the store, not the override string: both halves see one root."""
     url, received = s3_stub
     options = lance_storage_options(f"{url}{path}", S3KeyPair(access_key_id="AK", secret_access_key=SecretStr("SK")), "us-east-1")
     root = path.rstrip("/")

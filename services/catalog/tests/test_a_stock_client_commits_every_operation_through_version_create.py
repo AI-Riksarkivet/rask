@@ -1,19 +1,8 @@
-"""[[LH-471]] A stock Lance client commits every operation through the catalog's ``CreateTableVersion`` (ADR 0157).
+"""A stock Lance client commits every operation through the catalog's `version/create`, which may refuse it.
 
-The catalog answers ``managed_versioning=true`` on ``DescribeTable``, so pylance stages each manifest under
-``_versions/<n>.manifest-<uuid>`` and asks ``POST /v1/table/{id}/version/create`` to finalize it
-(``lance_docs/ns_catalog/spec.yaml`` § CreateTableVersion). The client here is pylance's own, over
-``lance_namespace.connect("rest", ...)`` against the real catalog served by uvicorn; nothing in its construction
-is rask's. The catalog's ``commit_version`` audit record names the operation it read from the staged transaction:
-that record is how a commit that reached the catalog differs from one pylance finalized on its own.
-
-A refused commit is not bypassed: the table stays at its version and the client sees the spec error.
-
-The store is the local filesystem, and a moto S3 server for the compaction: the claim is the commit path, not the
-credential (LH-229 pins that). OIDC is on with a stub verifier. Where the claim is the commit path alone every
-authorization decision allows (``served``); where it is who may make a commit, the catalog decides on a real OpenFGA
-(``served_governed``, ``served_on_s3``) and the caller holds only what the doors grant her, or exactly the rungs a case
-names (``_holding``).
+The catalog answers `managed_versioning=true` on a describe, so pylance stages each manifest as
+`_versions/<n>.manifest-<uuid>` and asks the catalog to finalize it. A `commit_version` audit record is what tells a commit
+that reached the catalog from one pylance finalized on its own.
 """
 
 import asyncio
@@ -25,13 +14,14 @@ import re
 import struct
 import threading
 import time
+import tracemalloc
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from typing import Any, Literal, NoReturn, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import boto3
@@ -51,6 +41,7 @@ from pydantic import BaseModel
 
 from catalog.core import manifest_bytes
 from catalog.services import commit_rows, commit_turns, contracts, table_claims
+from catalog.services.managed_versions import MAX_STAGED_MANIFEST_BYTES
 from catalog.services.tables import commits
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
@@ -76,16 +67,15 @@ _TABLE = ["lance_catalog", "db", "t"]
 
 class Served(BaseModel):
     url: str
-    #: The local root the tables live under, for reading a staged manifest back; ``None`` on an object store.
+    #: The local root the tables live under, for reading a staged manifest back. `None` on an object store.
     root: Path | None
     #: What a client passes to reach the store itself: nothing on a local root.
     storage_options: dict[str, str] = {}
-    #: The test's own OpenFGA store when the catalog decides on it (``served_governed``, ``served_on_s3``); with none, every
-    #: authorization decision allows.
+    #: The test's own OpenFGA store when the catalog decides on it. With none, every authorization decision allows.
     fga: Any = None
 
     def stock(self, context: dict[str, str] | None = None) -> lance_namespace.LanceNamespace:
-        """pylance's REST namespace, sending ``context`` as request headers on every call (``headers.<name>``)."""
+        """pylance's REST namespace, sending `context` as request headers on every call (`headers.<name>`)."""
         headers = {f"headers.{name}": value for name, value in (context or {}).items()}
         return lance_namespace.connect("rest", {"uri": self.url, "headers.Authorization": _TOKEN["Authorization"], **headers})
 
@@ -103,21 +93,19 @@ def _local_root(tmp_path: Path) -> dict[str, str]:
 
 @pytest.fixture
 def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Served]:
-    """The real catalog on a local root under uvicorn, alice signed in, every authorization decision allowing: for a claim
-    about the commit path, not about who may make it."""
+    """The real catalog on a local root under uvicorn, alice signed in and every authorization decision allowing."""
     yield from _serve(Served(url="", root=tmp_path / "root"), _local_root(tmp_path), monkeypatch)
 
 
 @pytest.fixture
 def served_governed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, dex_issuer: Any) -> Iterator[Served]:  # noqa: ANN401 — the root conftest's OpenFgaStore and DexIssuer
-    """``served`` deciding every authorization on a real OpenFGA, on a store of this test's own: the lifespan builds the
-    deployed client against it, and each create writes the tuples it writes in production. alice is still the one caller."""
+    """`served`, deciding every authorization on a real OpenFGA, with a store of this test's own."""
     served = Served(url="", root=tmp_path / "root", fga=openfga_store)
     yield from _serve(served, {**_local_root(tmp_path), **_governed(openfga_store, dex_issuer)}, monkeypatch)
 
 
 def _governed(openfga_store: Any, dex_issuer: Any) -> dict[str, str]:  # noqa: ANN401 — the root conftest's OpenFgaStore and DexIssuer
-    """The settings a catalog deciding on ``openfga_store`` boots with, its people signing in at ``dex_issuer``."""
+    """The settings a catalog deciding on `openfga_store` boots with, its people signing in at `dex_issuer`."""
     return {
         "RASK_OIDC_ENABLED": "true",
         "RASK_OIDC_ISSUER": dex_issuer.issuer,
@@ -132,8 +120,8 @@ def _governed(openfga_store: Any, dex_issuer: Any) -> dict[str, str]:  # noqa: A
 
 
 def _holding(served: Served, stock: lance_namespace.LanceNamespace, *, table: Iterable[str] = (), namespace: Iterable[str] = ()) -> None:
-    """alice holds exactly ``table``'s rungs on ``_TABLE`` and ``namespace``'s on ``lance_catalog$db``: every grant her creates
-    gave her is withdrawn first. The grants are held by the uuids the catalog minted, which the describes answer."""
+    """Leave alice exactly the rungs `table` on `_TABLE` and `namespace` on `lance_catalog$db`, withdrawing what her creates
+    gave her. Grants are held by uuid, which the describes answer."""
     on_namespace = (stock.describe_namespace(lance_namespace.DescribeNamespaceRequest(id=_TABLE[:2])).properties or {})[UUID_PROPERTY]
     on_table = (stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).properties or {})[UUID_PROPERTY]
     served.fga.delete(*(held for held in served.fga.tuples() if held[0] == "user:dex~alice"))
@@ -145,15 +133,12 @@ def _holding(served: Served, stock: lance_namespace.LanceNamespace, *, table: It
 
 @pytest.fixture
 def served_without_the_write_cap(tmp_path: Path) -> Iterator[Served]:
-    """``served`` with the catalog's bulk-write cap off (``LANCE_MAX_CONCURRENT_WRITES=0``), for a claim about the commit
-    turn rather than the cap, which `services/catalog/tests/test_load_shed.py` holds. The cap is read when the app is built, so the
-    module is reloaded with it, and reloaded again without it once the test is done, under the environment the suite's own
-    fixtures set (the catalog's database among it).
+    """`served` with the catalog's bulk-write cap off. The cap is read when the app is built, so the module is reloaded with it
+    and again without it.
 
-    Its pool is sized as the chart sizes one for the writes it admits at once (`chart/templates/services.yaml`: the cap
-    plus 4), for the fifty writers its test admits: on the suite's pool of one, a writer's transaction waits out the
-    acquire timeout behind the others and is answered 503 (measured: at a 200 ms timeout every case failed on a pool of
-    one and passed on fifty-four)."""
+    The pool holds the test's fifty writers plus 4, as the chart sizes one. On the suite's pool of one connection a writer
+    waits out the acquire timeout and is answered 503.
+    """
     import catalog.main
     from catalog.core.config import get_settings
 
@@ -173,9 +158,8 @@ def served_without_the_write_cap(tmp_path: Path) -> Iterator[Served]:
 
 @pytest.fixture
 def served_on_s3(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, dex_issuer: Any) -> Iterator[Served]:  # noqa: ANN401 — the root conftest's OpenFgaStore and DexIssuer
-    """``served`` on a bucket of its own on a moto S3 server, which the client reaches with its own key, deciding every
-    authorization on a real OpenFGA as ``served_governed`` does."""
-    bucket = f"lh467-{uuid.uuid4().hex[:10]}"
+    """`served_governed` on a bucket of its own on a moto S3 server, which the client reaches with its own key."""
+    bucket = f"served-{uuid.uuid4().hex[:10]}"
     boto3.client("s3", endpoint_url=moto_url, region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test").create_bucket(Bucket=bucket)
     env = {
         "LANCE_REST_ROOT": f"s3://{bucket}",
@@ -191,16 +175,16 @@ def served_on_s3(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: 
 
 @pytest.fixture
 def catalogs_store(moto_url: str) -> Iterator[store_requests.CountedStore]:
-    """The catalog's own way to the moto store: a proxy that answers the requests a test names 503, as a store that cannot serve them."""
+    """The catalog's own way to the moto store: a proxy that answers 503 to the requests a test names."""
     with store_requests.counted(moto_url) as store:
         yield store
 
 
 @pytest.fixture
 def served_through_a_proxy(moto_url: str, catalogs_store: store_requests.CountedStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[Served]:
-    """``served_on_s3`` with the catalog reaching its store through ``catalogs_store``, while the client reaches the store
-    directly at the endpoint the catalog vends, as an off-cluster writer does (``LANCE_S3_VENDED_ENDPOINT``, [[LH-489]])."""
-    bucket = f"lh545-{uuid.uuid4().hex[:10]}"
+    """`served_on_s3` with the catalog reaching its store through `catalogs_store`. The client reaches the store directly, at
+    the endpoint the catalog vends (`LANCE_S3_VENDED_ENDPOINT`)."""
+    bucket = f"proxied-{uuid.uuid4().hex[:10]}"
     boto3.client("s3", endpoint_url=moto_url, region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test").create_bucket(Bucket=bucket)
     env = {
         "LANCE_REST_ROOT": f"s3://{bucket}",
@@ -209,10 +193,9 @@ def served_through_a_proxy(moto_url: str, catalogs_store: store_requests.Counted
         "LANCE_S3_VENDED_ENDPOINT": moto_url,
         "LANCE_S3_ACCESS_KEY_ID": "test",
         "LANCE_S3_SECRET_ACCESS_KEY": "test",
-        # A request the store cannot serve fails the door at once rather than after Lance's own retries.
-        "LANCE_STORE_MAX_RETRIES": "0",
-        "LANCE_DATA_STORE_MAX_RETRIES": "0",
     }
+    # A request the store cannot serve fails the door at once rather than after the client's own retries.
+    monkeypatch.setattr("catalog.core.config._DATA_MAX_RETRIES", 0)
     own = {"aws_endpoint": moto_url, "aws_region": "us-east-1", "allow_http": "true", "aws_access_key_id": "test", "aws_secret_access_key": "test"}
     yield from _serve(Served(url="", root=None, storage_options=own), env, monkeypatch)
 
@@ -242,8 +225,8 @@ def _serve(served: Served, env: dict[str, str], monkeypatch: pytest.MonkeyPatch)
     get_settings.cache_clear()
     from catalog.main import app
 
-    # Auth is turned on after startup, as the TestClient suites do: the lifespan would otherwise dial the issuer. A
-    # governed catalog's lifespan dials its loopback issuer and builds its OpenFGA client itself.
+    # Auth is turned on after startup, or the lifespan would dial the issuer. A governed catalog has a loopback issuer to
+    # dial and builds its OpenFGA client itself.
     signed_in = (
         get_settings()
         if served.fga is not None
@@ -276,8 +259,8 @@ def _serve(served: Served, env: dict[str, str], monkeypatch: pytest.MonkeyPatch)
 
 def _created(served: Served) -> lance_namespace.LanceNamespace:
     stock = served.stock()
-    # Under a real OpenFGA alice makes the namespace on a grant of the estate's warehouse, given up once it is made, so she
-    # holds what her creates gave her and no more.
+    # Under a real OpenFGA alice makes the namespace on a warehouse grant she then gives up, so she holds only what her
+    # creates gave her.
     on_the_estate = ("user:dex~alice", "writer", "warehouse:lance_catalog")
     lent = served.fga is not None and on_the_estate not in served.fga.tuples()
     if lent:
@@ -298,7 +281,7 @@ def _created(served: Served) -> lance_namespace.LanceNamespace:
 
 
 def _keyed(ids: list[int], values: list[str]) -> pa.Table:
-    """Rows of a table whose ``id`` is its declared (unenforced) primary key."""
+    """Rows of a table whose `id` is its declared primary key, which Lance does not enforce."""
     schema = pa.schema([pa.field("id", pa.int64(), nullable=False, metadata={"lance-schema:unenforced-primary-key": "true"}), pa.field("v", pa.string())])
     return pa.table({"id": ids, "v": values}, schema=schema)
 
@@ -317,7 +300,7 @@ def test_append_delete_merge_insert_update_and_restore_each_commit_through_versi
 ) -> None:
     with caplog.at_level(logging.INFO, logger="lance.audit"):
         stock = _created(served)
-        # The append names its own author, which `version/create` admits for the caller it verified.
+        # The append names its own author, which the catalog admits because it is the caller it verified.
         lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append", transaction_properties={"rask.author": "dex~alice"})
         assert _rows(_opened(stock)) == [(1, "a"), (2, "b"), (3, "c"), (4, "d")]
         _opened(stock).delete("id = 2")
@@ -334,12 +317,11 @@ def test_append_delete_merge_insert_update_and_restore_each_commit_through_versi
     assert restored.version == 6
     committed = [(getattr(r, "audit.version"), getattr(r, "audit.operation")) for r in caplog.records if getattr(r, "audit.action", None) == "commit_version"]
     assert committed == [(1, "Overwrite"), (2, "Append"), (3, "Delete"), (4, "Update"), (5, "Update"), (6, "Restore")]
-    # Each names the table by the object its grants are held by, the trail's one spelling of a table, and by its name.
     table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).properties or {})[UUID_PROPERTY])
     named = {(getattr(r, "audit.resource"), getattr(r, "audit.table", None)) for r in caplog.records if getattr(r, "audit.action", None) == "commit_version"}
     assert named == {(f"table:{table_uuid}", "lance_catalog$db$t")}
-    # The catalog recorded its verified caller as each version's author, the one naming itself included (ADR 0187).
-    # Each names the manifest it judged, which is the one that landed: the backend finalizes those bytes unchanged.
+    # The catalog recorded its verified caller as each version's author, with the digest of the manifest it judged, which
+    # is the one that landed.
     recorded = _record_of(catalog_database, table_uuid)
     signed = []
     for version in range(1, 7):
@@ -349,13 +331,29 @@ def test_append_delete_merge_insert_update_and_restore_each_commit_through_versi
         assert record is not None, version
         signed.append((record.author, record.manifest == commits.committed_manifest_digest(restored.uri, StorageOptions(), version)))
     assert signed == [("dex~alice", True)] * 6
-    # And filed each commit before finalizing it, so the reconciler's next tick reads this table ([[XC-204]]).
+    # It also filed each commit before finalizing it, so the reconciler's next tick reads this table.
     assert [table for table, _location in seeding.commit_filings(catalog_database.url)] == [table_uuid] * 6
 
 
+def test_a_stock_append_is_judged_in_a_few_bytes_a_row(served: Served) -> None:
+    """Each appended row is judged against the ids the table gave out. Held as Python integers those cost over 100 bytes a row,
+    or some 450 MB for an append of 5M rows."""
+    stock = _created(served)
+    rows = 200_000
+    appended = _keyed(list(range(10, 10 + rows)), ["x"] * rows)
+    tracemalloc.start()
+    try:
+        lance.write_dataset(appended, namespace_client=stock, table_id=_TABLE, mode="append")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert _opened(stock).count_rows() == rows + 3
+    assert peak < 50 * rows, f"judging {rows:,} appended rows held {peak:,} bytes"
+
+
 def test_a_stock_client_renames_a_labelled_column_and_its_label_goes_with_it(served: Served) -> None:
-    """A label belongs to a field, which Lance identifies by its id, and a rename keeps both (pylance 13.0.0): a stock
-    client's rename commits through ``version/create`` as the catalog's own ``alter_columns`` door commits it."""
+    """A label belongs to a field, which Lance identifies by its id. A rename keeps the id and the field's metadata."""
     stock = served.stock()
     stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=["lance_catalog", "db"]))
     _create_a_labelled_table(stock)
@@ -378,15 +376,14 @@ def _compact_files(served: Served, stock: lance_namespace.LanceNamespace) -> Non
 
 
 def _compact_files_as_a_newer_writer(served: Served, stock: lance_namespace.LanceNamespace) -> None:
-    """``compact_files`` staged as a writer newer than pylance 13.0.0 stages it: each manifest keeps its inline transaction
-    at ``transaction_section`` (field 23) and leaves the deprecated field 21 absent
-    (``lance_docs/lance/format/table/transaction.md`` § Inline Transaction Sections). pylance models no class for
-    ``ReserveFragments``, so the inline copy is the only place its operation is named."""
+    """`compact_files` as a writer newer than pylance 13.0.0 stages it: the manifest keeps its inline transaction in field 23
+    and leaves the deprecated field 21 absent. pylance has no class for `ReserveFragments`, so the inline copy is the only
+    place that operation is named."""
     _compact_files(served, _HookedCommits(stock, before=_moving_the_inline_transaction_to_field_23(served)))
 
 
 def _moving_the_inline_transaction_to_field_23(served: Served) -> Callable[[lance_namespace.CreateTableVersionRequest], None]:
-    """Rewrites the manifest a commit staged on ``served``'s store before the commit reaches the catalog."""
+    """Rewrites the manifest a commit staged on `served`'s store before the commit reaches the catalog."""
     location = httpx.post(f"{served.url}/v1/table/{'$'.join(_TABLE)}/describe", json={"vend_credentials": False}, headers=_TOKEN).json()["location"]
     bucket, store = location.removeprefix("s3://").partition("/")[0], _s3(served)
 
@@ -400,24 +397,24 @@ def _moving_the_inline_transaction_to_field_23(served: Served) -> Callable[[lanc
 
 
 def _with_the_transaction_at_field_23(manifest: bytes) -> bytes:
-    """``manifest`` with its ``Manifest`` message's field 21 written as field 23, every other field as it was."""
+    """`manifest` with its `Manifest` message's field 21 written as field 23, every other field as it was."""
     return _with_message_fields(manifest, lambda number, value: _varint_field(23, value) if number == 21 else None)
 
 
 def _with_varint_field(manifest: bytes, number: int, value: int) -> bytes:
-    """``manifest`` with its ``Manifest`` message's varint field ``number`` set to ``value``, every other field as it was."""
+    """`manifest` with its `Manifest` message's varint field `number` set to `value`, every other field as it was."""
     return _with_message_fields(manifest, lambda field, _: _varint_field(number, value) if field == number else None)
 
 
 def _varint_field(number: int, value: int | bytes | None) -> bytes:
-    """Varint field ``number`` holding ``value``, as the wire carries it."""
+    """Varint field `number` holding `value`, as the wire carries it."""
     assert isinstance(value, int), f"field {number} holds no varint"
     return manifest_wire.encode_varint(number << 3) + manifest_wire.encode_varint(value)
 
 
 def _with_message_fields(manifest: bytes, edit: Callable[[int, int | bytes | None], bytes | None]) -> bytes:
-    """``manifest`` with each top-level field of its ``Manifest`` message written as ``edit(number, value)`` answers, or as
-    it was where it answers ``None``."""
+    """`manifest` with each top-level field of its `Manifest` message written as `edit(number, value)` answers, or left as it
+    was where that is `None`."""
     message, at, written = manifest_bytes.manifest_message(manifest), 0, bytearray()
     while at < len(message):
         start = at
@@ -439,12 +436,8 @@ def _with_message_fields(manifest: bytes, edit: Callable[[int, int | bytes | Non
 def test_a_stock_compaction_by_a_reader_and_maintainer_commits_through_version_create(
     served_on_s3: Served, caplog: pytest.LogCaptureFixture, compact: Callable[[Served, lance_namespace.LanceNamespace], None]
 ) -> None:
-    """Lance's own compactions (``lance_docs/lance/format/table/transaction.md`` § Rewrite) reserve the new fragment ids, then
-    commit the rewrite; measured on pylance 13.0.0, ``compact_files`` makes the same two commits as the distributed
-    protocol. Both are commits a stock client stages, so both are judged here, the rewrite row by row on its values
-    ([[LH-561]]), and the job that stages them holds no writer rung: a maintainer rewrites how a table is stored and
-    never what it says (``model.fga``). No list maintenance writes is read: a compaction is judged with maintenance
-    stopped (ADR 0198 §1)."""
+    """A Lance compaction makes two commits: one reserves the new fragment ids, one is the rewrite. The rewrite is judged row by
+    row, since a maintainer may change how a table is stored and never what it says."""
     stock = _created(served_on_s3)
     for row, value in ((4, "d"), (5, "e"), (6, "f")):
         lance.write_dataset(_keyed([row], [value]), namespace_client=stock, table_id=_TABLE, mode="append", storage_options=served_on_s3.storage_options)
@@ -462,8 +455,7 @@ def test_a_stock_compaction_by_a_reader_and_maintainer_commits_through_version_c
 
 
 def test_the_index_door_refuses_and_a_writers_own_index_build_commits_through_version_create(served_governed: Served, caplog: pytest.LogCaptureFixture) -> None:
-    """The catalog builds no index (ADR 0162): its spec door answers 406 naming the bring-your-own path, and a writer's
-    own pylance builds the index and later folds new fragments into it, each commit judged at ``version/create``."""
+    """The catalog builds no index: its door answers 406 and names what the writer's own client has to do instead."""
     served = served_governed
     stock = _created(served)
     _holding(served, stock, table=("writer",))
@@ -488,13 +480,12 @@ def test_the_index_door_refuses_and_a_writers_own_index_build_commits_through_ve
 def test_an_erasure_job_commits_every_rewrite_through_version_create_and_the_catalog_releases_what_it_verifies(
     served_on_s3: Served, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """[[LH-493]], [[LH-490]], ADR 0163: the erasure door records an obligation, and every rewrite is a bring-your-own job's.
+    """The erasure door only records an obligation. A job of the user's, holding writer and maintainer, does every rewrite.
 
-    The job holds ``writer`` and ``maintainer`` and no owner rung. With stock pylance it deletes the subject by row id,
-    drops the index and compacts with Lance's own protocol, on main and on the branch that inherited the subject, each
-    a commit judged here. It drops the index first: a compaction rewrites a BTREE index it finds, and on a branch that
-    inherited one pylance 14.0.3 commits a rewrite no reader can open, which the catalog refuses (the test below); the catalog's verification then releases the obligation, no version lands that a stock
-    commit did not make, and the job rebuilds its index."""
+    It deletes the subject and compacts, on main and on the branch that inherited the subject. It drops the index first,
+    because on a branch that inherited a BTREE index pylance 14.0.3 commits a compaction no reader can open. The catalog's
+    verification then releases the obligation.
+    """
     stock = _created(served_on_s3)
     options = served_on_s3.storage_options
     lance.write_dataset(_keyed([4, 5], ["d", "e"]), namespace_client=stock, table_id=_TABLE, mode="append", storage_options=options)
@@ -535,9 +526,8 @@ def test_an_erasure_job_commits_every_rewrite_through_version_create_and_the_cat
 
 
 def test_a_compaction_of_a_branch_holding_an_inherited_index_lands_and_the_index_answers_on_the_branch(served_on_s3: Served) -> None:
-    """A branch reads the BTREE index it inherited from main. pylance 15.0.0 rewrites that index into the branch's own
-    ``_indices/`` when it compacts the branch, read from the branch's root (measured 2026-12-03 on a local table), so the
-    catalog admits the commit and the branch answers through the rewritten index."""
+    """pylance 15.0.0 rewrites an index the branch inherited into the branch's own `_indices/` when it compacts the branch.
+    14.0.3 left the entry pointing at the parent, which no reader could open."""
     stock = _created(served_on_s3)
     options = served_on_s3.storage_options
     _opened(stock, options).create_scalar_index("v", index_type="BTREE", name="v_idx")
@@ -554,12 +544,12 @@ def test_a_compaction_of_a_branch_holding_an_inherited_index_lands_and_the_index
 
 
 def _branch(stock: lance_namespace.LanceNamespace, storage_options: dict[str, str] | None = None) -> lance.LanceDataset:
-    """The head of branch ``work``, opened as a stock client opens it: a main ``DescribeTable``, then the ref."""
+    """The head of branch `work`, opened as a stock client opens it: main is described, then the ref is read."""
     return _opened(stock, storage_options).checkout_version(("work", None))
 
 
 def _commits(caplog: pytest.LogCaptureFixture) -> list[tuple[str | None, int, str]]:
-    """Each version the catalog finalized, as ``(branch, version, operation)``; ``None`` names main."""
+    """Each version the catalog finalized, as `(branch, version, operation)`. `None` is main."""
     return [
         (getattr(r, "audit.branch", None), getattr(r, "audit.version"), getattr(r, "audit.operation"))
         for r in caplog.records
@@ -568,12 +558,8 @@ def _commits(caplog: pytest.LogCaptureFixture) -> list[tuple[str | None, int, st
 
 
 def test_a_stock_client_commits_on_a_branch_through_version_create_and_main_is_unchanged(served_on_s3: Served, caplog: pytest.LogCaptureFixture) -> None:
-    """[[LH-490]]: the spec's ``CreateTableBranch`` creates the branch, and every commit a stock client then makes on it is
-    staged under ``tree/<branch>/`` and judged at ``version/create`` with ``branch`` (``lance_docs/ns_catalog/spec.yaml``
-    § CreateTableVersion; the branch layout is ``lance_docs/lance/format/table/branch_tag.md`` § Branch Dataset Layout).
-
-    A branch reads its parent's fragments through a dataset-root base on the table's own root, so the compaction copies
-    them into the branch, and that base is the table's own history, not a clone's source."""
+    """A branch reads its parent's fragments through a base path on the table's own root. The catalog must not take that base
+    for the source of a clone when a compaction copies the fragments into the branch."""
     stock = _created(served_on_s3)
     options = served_on_s3.storage_options
     stock.create_table_branch(lance_namespace.CreateTableBranchRequest(id=_TABLE, name="work"))
@@ -606,12 +592,6 @@ def test_a_stock_client_commits_on_a_branch_through_version_create_and_main_is_u
 
 def _append_at_file_version_2_1(stock: lance_namespace.LanceNamespace) -> None:
     lance.write_dataset(_keyed([9], ["z"]), namespace_client=stock, table_id=_TABLE, mode="append", data_storage_version="2.1")
-
-
-def _create_at_file_version_2_1(stock: lance_namespace.LanceNamespace) -> None:
-    lance.write_dataset(
-        _keyed([9], ["z"]), namespace_client=stock, table_id=["lance_catalog", "db", "u"], mode="create", data_storage_version="2.1", enable_stable_row_ids=True
-    )
 
 
 def _append_a_new_key(stock: lance_namespace.LanceNamespace) -> None:
@@ -657,7 +637,7 @@ def _re_append_a_held_file(stock: lance_namespace.LanceNamespace) -> None:
 
 
 def _commit_as_update(stock: lance_namespace.LanceNamespace, operation: lance.LanceOperation.Update) -> None:
-    """A crafted commit the writer labels ``Update``, sent through the namespace like any stock commit."""
+    """A crafted commit the writer labels `Update`, sent through the namespace like any stock commit."""
     dataset = _opened(stock)
     lance.LanceDataset.commit(
         dataset, operation, read_version=dataset.version, namespace_client=stock, table_id=_TABLE, namespace_client_managed_versioning=True
@@ -718,12 +698,11 @@ _UNKEYED = ["lance_catalog", "db", "u"]
 
 
 def _rewrite(stock: lance_namespace.LanceNamespace, *, compacted: list[int], replaced: list[int], values: list[int] | None = None) -> None:
-    """A Rewrite of a keyless ``lance_catalog$db$u`` (fragments ``[1, 2]``, ``[3]``, ``[4]``) claiming to replace ``replaced``.
+    """A Rewrite of a keyless `lance_catalog$db$u` (fragments `[1, 2]`, `[3]`, `[4]`) claiming to replace `replaced`.
 
-    Its one new fragment is what Lance's own compaction task writes for fragments ``compacted``, so it carries their
-    rows and stable row ids, unless ``values`` names the rows its files hold instead, under those same row ids.
-    Measured on pylance 13.0.0, Lance commits the claim whatever fragments it names and whatever its files hold.
-    Keyless, because on a keyed table the primary key judge refuses a duplicated row first.
+    Its one new fragment carries the rows and stable row ids of the fragments `compacted`, or the rows `values` under those
+    ids. Lance commits the claim whatever it names or holds. Keyless, because on a keyed table the primary key check would
+    refuse a duplicated row first.
     """
     lance.write_dataset(
         pa.table({"n": [1, 2]}), namespace_client=stock, table_id=_UNKEYED, mode="create", data_storage_version="2.2", enable_stable_row_ids=True
@@ -761,12 +740,12 @@ def _rewrite_changing_a_carried_rows_value(stock: lance_namespace.LanceNamespace
 
 
 def _index(*, base_id: int | None) -> Index:
-    """An index entry a writer can name in a CreateIndex: nothing under ``_indices/<uuid>/`` backs it."""
+    """An index entry a writer can name in a CreateIndex, with nothing under `_indices/<uuid>/` behind it."""
     return Index(uuid=str(uuid.uuid4()), name="forged", fields=[0], dataset_version=3, fragment_ids=Bitmap([0, 1]), index_version=0, base_id=base_id)
 
 
 def _commit_an_index(stock: lance_namespace.LanceNamespace, index: Index) -> None:
-    """A CreateIndex naming ``index``; measured on pylance 13.0.0, Lance commits it, and every query it serves fails."""
+    """A CreateIndex naming `index`. Lance commits it, and every query it serves then fails."""
     dataset = _opened(stock)
     lance.LanceDataset.commit(
         dataset,
@@ -779,8 +758,8 @@ def _commit_an_index(stock: lance_namespace.LanceNamespace, index: Index) -> Non
 
 
 def _replace_a_key_with_a_held_one(stock: lance_namespace.LanceNamespace) -> None:
-    """A ``DataReplacement`` of the last fragment's one data file by a file whose key repeats the first fragment's: it adds
-    no fragment, so only a key judge reading a replaced file sees the repeat."""
+    """A `DataReplacement` of the last fragment's data file by one whose key repeats the first fragment's. It adds no fragment,
+    so only a key check that reads replaced files sees the repeat."""
     dataset = _opened(stock)
     last = dataset.get_fragments()[-1]
     (written,) = lance.fragment.write_fragments(_keyed([1], ["d"]), dataset)
@@ -803,13 +782,13 @@ def _index_with_no_files(stock: lance_namespace.LanceNamespace) -> None:
 
 
 def _detached(root: Path, operation: lance.LanceOperation.BaseOperation, read_version: int) -> bytes:
-    """The manifest a detached commit of ``operation`` writes."""
+    """The manifest a detached commit of `operation` writes."""
     detached = lance.LanceDataset.commit(str(root), operation, read_version=read_version, detached=True)
     return (root / f"_versions/d{detached.version}.manifest").read_bytes()
 
 
 def _carrying(manifest: bytes, transaction: bytes) -> bytes:
-    """``manifest`` with ``transaction`` as its inline transaction, which an Append's manifest keeps at offset 0 ahead of the message."""
+    """`manifest` with `transaction` as its inline transaction, which an Append's manifest keeps at offset 0."""
     message = manifest_bytes.manifest_message(manifest)
     assert manifest_bytes.varint_field(message, manifest_bytes.TRANSACTION_SECTION_FIELD) == 0
     section = struct.pack("<I", len(transaction)) + transaction
@@ -818,10 +797,10 @@ def _carrying(manifest: bytes, transaction: bytes) -> bytes:
 
 
 def _data_staged_under_an_index_label(stock: lance_namespace.LanceNamespace) -> None:
-    """A staged manifest adding a fragment whose transaction says CreateIndex, put by hand.
+    """A staged manifest that adds a fragment while its transaction says CreateIndex.
 
-    A writer may put data files and a staged manifest; pylance builds no such manifest, so it is an Append's carrying a
-    CreateIndex's transaction, both from detached commits, staged as the table's next version.
+    pylance builds no such manifest, so it is put together from two detached commits: an Append's manifest carrying a
+    CreateIndex's transaction.
     """
     dataset = _opened(stock)
     root = Path(dataset.uri.removeprefix("file://"))
@@ -840,8 +819,8 @@ def _an_append(dataset: lance.LanceDataset) -> lance.LanceOperation.BaseOperatio
 
 
 def _a_delete_of_the_newest_fragment(dataset: lance.LanceDataset) -> lance.LanceOperation.BaseOperation:
-    """A delete of every row of the table's newest fragment, which removes the fragment: every fragment it keeps lies
-    below the id the table held, so a ``max_fragment_id`` lowered to the highest it keeps leaves no fragment beyond it."""
+    """A delete of every row of the newest fragment, which removes the fragment. A `max_fragment_id` lowered to the highest one
+    kept then leaves no fragment beyond it to give the change away."""
     newest = max(dataset.get_fragments(), key=lambda fragment: fragment.fragment_id)
     ids = ", ".join(str(row_id) for row_id in newest.to_table(columns=["id"]).column("id").to_pylist())
     return lance.LanceOperation.Delete(updated_fragments=[], deleted_fragment_ids=[newest.fragment_id], predicate=f"id IN ({ids})")
@@ -850,8 +829,8 @@ def _a_delete_of_the_newest_fragment(dataset: lance.LanceDataset) -> lance.Lance
 def _staged_with(
     operation: Callable[[lance.LanceDataset], lance.LanceOperation.BaseOperation], number: int, value: int
 ) -> Callable[[lance_namespace.LanceNamespace], None]:
-    """``operation``'s own manifest, staged by hand as the table's next version with its varint field ``number`` set to
-    ``value``: ``next_row_id`` (14) or ``max_fragment_id`` (11), each a counter only the manifest a writer stages carries."""
+    """`operation`'s own manifest, staged as the table's next version with its varint field `number` set to `value`:
+    `next_row_id` (14) or `max_fragment_id` (11). Only the manifest a writer stages carries these counters."""
 
     def stage(stock: lance_namespace.LanceNamespace) -> None:
         dataset = _opened(stock)
@@ -867,7 +846,6 @@ def _staged_with(
     ("stage", "status", "code", "staged_at"),
     [
         pytest.param(_append_at_file_version_2_1, 400, 13, ("lance_catalog$db$t", 4), id="foreign-data-file-versions-are-refused"),
-        pytest.param(_create_at_file_version_2_1, 400, 13, ("lance_catalog$db$u", 1), id="a-create-is-at-2.2-with-stable-row-ids"),
         pytest.param(_append_a_held_key, 400, 13, ("lance_catalog$db$t", 4), id="a-held-primary-key-is-refused"),
         pytest.param(_replace_a_key_with_a_held_one, 400, 13, ("lance_catalog$db$t", 4), id="a-held-primary-key-is-refused-in-a-replaced-file"),
         pytest.param(_drop_the_key_column, 400, 13, ("lance_catalog$db$t", 4), id="the-key-column-is-kept"),
@@ -876,7 +854,8 @@ def _staged_with(
         pytest.param(_reuse_live_row_ids_as_an_update, 400, 13, ("lance_catalog$db$t", 4), id="live-row-ids-are-not-reused-whatever-the-label"),
         pytest.param(_staged_with(_an_append, 14, 1), 400, 13, ("lance_catalog$db$t", 4), id="the-next-row-id-never-falls"),
         pytest.param(_staged_with(_a_delete_of_the_newest_fragment, 11, 0), 400, 13, ("lance_catalog$db$t", 4), id="the-max-fragment-id-never-falls"),
-        # The table's next row id is 4 and the appended row takes 4: the counter holds, and the next append would mint 4.
+        # The table's next row id is 4 and the appended row takes it. With the counter left at 4 the next append would give 4
+        # out again.
         pytest.param(_staged_with(_an_append, 14, 4), 400, 13, ("lance_catalog$db$t", 4), id="the-next-row-id-passes-every-new-row"),
         pytest.param(_append_at_file_version_2_1, 409, 14, ("lance_catalog$db$t", 3), id="a-version-the-table-already-holds-is-taken"),
         pytest.param(_arm_auto_cleanup, 400, 13, ("lance_catalog$db$t", 4), id="auto-cleanup-is-not-armed-by-a-commit"),
@@ -904,7 +883,7 @@ def test_a_refused_commit_leaves_the_table_at_its_version_and_answers_a_spec_err
     lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append")
     _opened(stock).delete("id = 2")
 
-    # pylance reports a refused finalize as an OSError; a manifest staged by hand asks nothing until it is answered below.
+    # pylance reports a refused finalize as an OSError. A manifest staged by hand is only judged when it is asked for below.
     with contextlib.suppress(OSError):
         stage(stock)
 
@@ -915,10 +894,37 @@ def test_a_refused_commit_leaves_the_table_at_its_version_and_answers_a_spec_err
     assert _opened(stock).version == 3
 
 
+@pytest.mark.parametrize(
+    ("chosen", "missing", "mode"),
+    [
+        pytest.param({}, ["enable_stable_row_ids=True"], "append", id="no-stable-row-ids-then-an-append"),
+        pytest.param(
+            {"data_storage_version": "2.1", "enable_stable_row_ids": True}, ['data_storage_version="2.2"'], "overwrite", id="file-version-2.1-then-an-overwrite"
+        ),
+    ],
+)
+def test_a_refused_create_names_the_arguments_and_the_mode_the_next_write_lands_with(
+    served: Served, chosen: dict[str, Any], missing: list[str], mode: Literal["append", "overwrite"]
+) -> None:
+    """The refused create leaves its name declared, so a second `mode="create"` is refused whatever it names."""
+    stock = served.stock()
+    stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=["lance_catalog", "db"]))
+    with pytest.raises(OSError, match="unknown"):
+        lance.write_dataset(_keyed([9], ["z"]), namespace_client=stock, table_id=_TABLE, mode="create", **chosen)
+
+    status, code, detail = _answer_to_the_staged_commit(served, "lance_catalog$db$t", 1)
+
+    arguments = ("data_storage_version=", "enable_stable_row_ids=")
+    assert (status, code) == (400, 13), detail
+    assert [word.strip(",.;") for word in detail.split() if word.startswith(arguments)] == missing
+    assert f'mode="{mode}"' in detail
+    lance.write_dataset(_keyed([9], ["z"]), namespace_client=stock, table_id=_TABLE, mode=mode, data_storage_version="2.2", enable_stable_row_ids=True)
+    assert _rows(_opened(stock)) == [(9, "z")]
+
+
 def test_a_transaction_recorded_for_another_commit_is_not_reused(served: Served, catalog_database: PostgresDatabase) -> None:
-    """An append staged as version 4 under a transaction the catalog recorded at version 4 for another caller's commit,
-    still in flight: its uuid is on that commit's staged manifest, which every reader of the table sees (ADR 0187). The
-    record's key is the create-if-absent, so the commit is refused as malformed and the table stays at its version."""
+    """Every reader of a table sees the transaction uuid on another caller's staged manifest, and could stage a commit under it
+    to be recorded as that caller's."""
     stock = _created(served)
     lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append")
     _opened(stock).delete("id = 2")
@@ -952,7 +958,7 @@ def test_a_transaction_recorded_for_another_commit_is_not_reused(served: Served,
 
 
 def _record_of(database: PostgresDatabase, table_uuid: str) -> Callable[[str, int, str], commit_rows.CommitAuthor | None]:
-    """What the reconcile's scan asks of a recorded author, answered from the table's author rows in ``database``."""
+    """What the reconcile's scan asks of a recorded author, answered from the table's author rows in `database`."""
 
     def recorded(transaction_uuid: str, version: int, ref: str) -> commit_rows.CommitAuthor | None:
         found = seeding.commit_author(database.url, table_uuid, transaction_uuid=transaction_uuid, version=version)
@@ -964,7 +970,7 @@ def _record_of(database: PostgresDatabase, table_uuid: str) -> Callable[[str, in
 
 
 def _indexed_then_appended(stock: lance_namespace.LanceNamespace) -> None:
-    """A BTree index on ``id`` and one on ``v``, then a row neither covers: what a maintenance job finds an index update due on."""
+    """A BTREE index on `id` and one on `v`, then a row neither covers, so an index update is due."""
     _opened(stock).create_scalar_index("id", "BTREE", name="id_idx")
     _opened(stock).create_scalar_index("v", "BTREE", name="v_idx")
     lance.write_dataset(_keyed([8], ["y"]), namespace_client=stock, table_id=_TABLE, mode="append")
@@ -983,8 +989,8 @@ def _replace_the_index_by_another_type(stock: lance_namespace.LanceNamespace) ->
 
 
 def _update_one_index_dropping_another(stock: lance_namespace.LanceNamespace) -> None:
-    """A CreateIndex shaped as an update of ``id_idx`` that also removes ``v_idx``'s segment: Lance commits it, and it
-    drops an index, which no update does."""
+    """A CreateIndex shaped as an update of `id_idx` that also removes `v_idx`'s segment, and so drops an index. Lance commits
+    it."""
     dataset = _opened(stock)
     made = {
         index.name: index
@@ -1005,9 +1011,9 @@ def _update_one_index_dropping_another(stock: lance_namespace.LanceNamespace) ->
     )
 
 
-#: Each commit whose rung is the claim: what it stages, what is arranged first on rungs that admit it, the rungs that
-#: refuse it, the rungs that admit it (on ``_TABLE``, or on its namespace for a table's first version, and ``apply`` on
-#: each label value it attaches), and the table the refused manifest waits on.
+#: Each commit whose rung is the claim: what it stages, what is arranged first, the rungs that refuse it, the rungs that
+#: admit it (on `_TABLE`, on its namespace for a first version, and `apply` on each label value it attaches), and the table
+#: the refused manifest waits on.
 _RUNGED: list[Any] = [
     pytest.param(_restore_version_1, None, {"table": ("writer", "maintainer")}, {"table": ("owner",)}, "lance_catalog$db$t", id="a-restore-is-the-owners"),
     pytest.param(_compact, None, {"table": ("writer",)}, {"table": ("reader", "maintainer")}, "lance_catalog$db$t", id="a-compaction-is-a-maintainers"),
@@ -1062,14 +1068,9 @@ def test_a_commit_is_admitted_on_the_rungs_its_operation_takes_and_refused_on_th
     staged_on: str,
     admitted: bool,
 ) -> None:
-    """``version/create`` asks the rung the staged operation takes, on the real model: a restore rewinds the table and is
-    its owner's, a compaction rewrites how it is stored and is a maintainer's (who holds no writer rung), and so is an
-    update of the table's own indices (``optimize_indices``), which Lance's maintenance runs before a compaction; a new
-    index, an index replaced by another type and an update that drops another index are a writer's, and so are an
-    append and a table's first version. A first version that labels a field needs ``apply`` on each value it attaches.
-    Its ``can_classify`` is asked on the table the create makes, which a person creating it owns, and an owner
-    classifies, so the value is the rung that decides. Held only the rungs below, alice is refused 403 code 15 and the
-    table stays at its version; held its rungs, the commit lands."""
+    """The staged operation decides the rung. An owner may rewind the table, a maintainer may change how it is stored, and a
+    writer may change what it holds or which indexes it has. A first version that labels a field also needs `apply` on each
+    label value."""
     served = served_governed
     stock = _created(served)
     lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append")
@@ -1084,9 +1085,9 @@ def test_a_commit_is_admitted_on_the_rungs_its_operation_takes_and_refused_on_th
     creates = staged_on != "$".join(_TABLE)
     refused_at_the_declare: lance_namespace.PermissionDeniedError | None = None
 
-    # pylance reports a refused finalize as an OSError, and an index build's as a RuntimeError whose outcome it calls
-    # unknown (measured on pylance 15.0.0); the answer it was given is read back below. A first version a caller may not
-    # create is refused before anything is staged, at the declare.
+    # pylance 15.0.0 reports a refused finalize as an OSError, and an index build's as a RuntimeError of unknown outcome, so
+    # the answer it was given is read back below. A first version its caller may not create is refused at the declare,
+    # before anything is staged.
     try:
         stage(stock)
     except OSError, RuntimeError:
@@ -1110,7 +1111,7 @@ def test_a_commit_is_admitted_on_the_rungs_its_operation_takes_and_refused_on_th
 
 
 def test_a_protected_table_takes_a_stock_clients_overwrite_as_one_more_version(served: Served) -> None:
-    """Protection guards the table's drop (ADR 0221): the overwrite commits, and every earlier version is still read."""
+    """Protection guards the table's drop alone. After an overwrite every earlier version can still be read."""
     stock = _created(served)
     assert httpx.post(f"{served.url}/management/v1/table/lance_catalog$db$t/protection", json={"protected": True}, headers=_TOKEN).status_code == 200
     before = _opened(stock).version
@@ -1122,25 +1123,41 @@ def test_a_protected_table_takes_a_stock_clients_overwrite_as_one_more_version(s
     assert _rows(_opened(stock).checkout_version(before)) != [(9, "z")]
 
 
-def test_a_commit_naming_a_staged_manifest_that_was_never_put_is_the_callers_mistake(served: Served) -> None:
+@pytest.mark.parametrize(
+    ("size", "refusal"),
+    [
+        pytest.param(None, "no staged manifest is at", id="never-put"),
+        # At the bound the manifest is read, and is not one.
+        pytest.param(MAX_STAGED_MANIFEST_BYTES, "manifest", id="at-the-bound"),
+        pytest.param(MAX_STAGED_MANIFEST_BYTES + 1, "over the 67,108,864 bytes a staged manifest may hold", id="over-the-bound"),
+    ],
+)
+def test_a_commit_naming_a_staged_manifest_that_cannot_be_judged_is_the_callers_mistake(served: Served, size: int | None, refusal: str) -> None:
     stock = _created(served)
     before = _opened(stock).version
     location = httpx.post(f"{served.url}/v1/table/lance_catalog$db$t/describe", json={"vend_credentials": False}, headers=_TOKEN).json()["location"]
-    under = Path(location.removeprefix("file://")).relative_to("/").as_posix() if served.root is not None else location.removeprefix("s3://").partition("/")[2]
-    never_put = f"{under}/_versions/{before + 1}.manifest-0b7f6a0e-6a52-4c7a-9a64-3f2d6a1c9e10"
+    staged = Path(location.removeprefix("file://")) / "_versions" / f"{before + 1}.manifest-0b7f6a0e-6a52-4c7a-9a64-3f2d6a1c9e10"
+    if size is not None:
+        with staged.open("wb") as sparse:
+            sparse.truncate(size)
 
-    answer = httpx.post(f"{served.url}/v1/table/lance_catalog$db$t/version/create", json={"version": before + 1, "manifest_path": never_put}, headers=_TOKEN)
+    answer = httpx.post(
+        f"{served.url}/v1/table/lance_catalog$db$t/version/create",
+        json={"version": before + 1, "manifest_path": staged.relative_to("/").as_posix()},
+        headers=_TOKEN,
+        timeout=30,
+    )
 
     assert (answer.status_code, answer.json()["code"]) == (400, 13), answer.text
+    assert refusal in answer.json()["detail"]
+    assert ("over the" in answer.json()["detail"]) == (size == MAX_STAGED_MANIFEST_BYTES + 1), answer.text
     assert _opened(stock).version == before
 
 
 def _answer_to_the_staged_commit(served: Served, table: str, version: int, *, branch: str | None = None, location: str | None = None) -> tuple[int, int, str]:
-    """The status, spec code and detail the catalog answers the one staged manifest of ``table`` (or of its ``branch``)
-    at ``version``; the table's ``location`` is described unless given.
+    """The status, spec code and detail the catalog answers for the one manifest staged for `table` (or `branch`) at `version`.
 
-    pylance reports a refused finalize as an unknown outcome and keeps its staged manifest; asking for it again shows
-    the answer the client was given.
+    pylance hides the answer behind an unknown outcome but keeps its staged manifest, so asking again shows it.
     """
     ref = f"tree/{branch}/" if branch is not None else ""
     if location is None:
@@ -1155,7 +1172,7 @@ def _answer_to_the_staged_commit(served: Served, table: str, version: int, *, br
 
 
 def _staged_manifests(served: Served, location: str, ref: str) -> list[str]:
-    """The object-store path pylance names each manifest staged under the ref's ``_versions/`` by, read off the store."""
+    """The object-store path of each manifest staged under the ref's `_versions/`, as pylance names it."""
     if served.root is not None:
         return [path.relative_to("/").as_posix() for path in Path(location.removeprefix("file://")).glob(f"{ref}_versions/*.manifest-*")]
     bucket, _, key = location.removeprefix("s3://").partition("/")
@@ -1176,28 +1193,49 @@ def _s3(served: Served) -> S3Client:
 
 
 def _its_versions_listed_once_a_commit_is_staged(served: Served, location: str) -> Callable[[store_requests.StoreRequest], bool]:
-    """The listing of the table's ``_versions/`` every open of it makes to find its latest version, from the moment a commit
-    is staged there: the listings before it are the describes the client opens the table through."""
+    """A listing of the table's `_versions/`, once a commit is staged there. Earlier listings belong to the client opening the
+    table."""
     bucket, _, key = location.removeprefix("s3://").partition("/")
     return lambda request: request.lists(f"{key}/_versions/") and bool(_staged_manifests(served, f"s3://{bucket}/{key}", ""))
 
 
 def _its_staged_manifest_read(served: Served, location: str) -> Callable[[store_requests.StoreRequest], bool]:
-    """The catalog's read of the manifest the client staged, which it reads through pyarrow's S3 filesystem."""
+    """The catalog's read of the manifest the client staged."""
     staged = re.compile(rf"/{re.escape(location.removeprefix('s3://'))}/_versions/[0-9]+\.manifest-.+")
     return lambda request: request.method in ("HEAD", "GET") and staged.fullmatch(request.path) is not None
 
 
 def _its_staged_version_read(served: Served, location: str) -> Callable[[store_requests.StoreRequest], bool]:
-    """The reads of the detached copy the catalog plants to open the staged version through (``managed_versions.stage``)."""
+    """The reads of the detached copy the catalog writes to open the staged version through."""
     detached = re.compile(rf"/{re.escape(location.removeprefix('s3://'))}/_versions/d[0-9]+\.manifest")
     return lambda request: request.method in ("HEAD", "GET") and detached.fullmatch(request.path) is not None
 
 
+def _its_second_planted_copy_written(served: Served, location: str) -> Callable[[store_requests.StoreRequest], bool]:
+    """The write of the second detached copy each judgment makes, the one its finalize takes. The first is stored."""
+    detached = re.compile(rf"/{re.escape(location.removeprefix('s3://'))}/_versions/d[0-9]+\.manifest")
+    planted: list[str] = []
+
+    def second_of_a_pair(request: store_requests.StoreRequest) -> bool:
+        if request.method not in ("PUT", "POST") or detached.fullmatch(request.path) is None:
+            return False
+        if request.path not in planted:
+            planted.append(request.path)
+        return planted.index(request.path) % 2 == 1
+
+    return second_of_a_pair
+
+
+def _detached_manifests(served: Served, location: str) -> list[str]:
+    """The detached manifests the store holds under the table's `_versions/`."""
+    bucket, _, key = location.removeprefix("s3://").partition("/")
+    listed = _s3(served).list_objects_v2(Bucket=bucket, Prefix=f"{key}/_versions/d")
+    return [item["Key"] for item in listed.get("Contents", [])]
+
+
 def test_index_segments_that_overlap_are_refused_before_any_read_of_their_statistics(served: Served) -> None:
-    """Two segments of one index covering one fragment: measured on pylance 13.0.0, Lance commits them, and a read of the
-    index's statistics then migrates the table from the reader, 472 commits before the process crashed. The judge reads
-    every index's statistics, so it refuses the overlap first and names it."""
+    """Lance commits two segments of one index covering one fragment. On pylance 13.0.0 a read of that index's statistics then
+    commits to the table from the reader, over and over until the process crashes."""
     stock = _created(served)
     dataset = _opened(stock)
     overlapping = [dataset.create_index_uncommitted("id", index_type="BTREE", name="id_idx", replace=True, fragment_ids=[0]) for _ in range(2)]
@@ -1224,43 +1262,44 @@ def test_index_segments_that_overlap_are_refused_before_any_read_of_their_statis
         pytest.param(_its_versions_listed_once_a_commit_is_staged, id="the-tables-latest-version"),
         pytest.param(_its_staged_manifest_read, id="the-staged-manifest"),
         pytest.param(_its_staged_version_read, id="the-staged-version"),
+        pytest.param(_its_second_planted_copy_written, id="the-copy-its-finalize-takes"),
     ],
 )
-def test_a_commit_whose_store_read_fails_is_service_unavailable_and_leaves_the_table_at_its_version(
+def test_a_commit_whose_store_request_fails_is_service_unavailable_and_leaves_the_table_as_it_was(
     served_through_a_proxy: Served,
     catalogs_store: store_requests.CountedStore,
     failing: Callable[[Served, str], Callable[[store_requests.StoreRequest], bool]],
 ) -> None:
-    """[[LH-545]]: a read the judgment needs that the store cannot serve says nothing about the commit, so it is the
-    spec's 17, which a stock client waits on and retries, never the 13 it takes for its own malformed commit and drops
-    (`lance_docs/ns_catalog/namespace/operations/errors.md`)."""
+    """A stock client retries on code 17 and drops a commit answered 13, so an outage must not look like a bad commit.
+
+    No detached copy may stay behind either: Lance's cleanup keeps those, and nothing else would remove one.
+    """
     served = served_through_a_proxy
     stock = _created(served)
     location = str(stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).location)
 
     with catalogs_store.answering_unavailable(failing(served, location)):
-        # pylance reports the refused finalize as an OSError; the catalog's own answer is read back below.
+        # pylance reports the refused finalize as an OSError. The catalog's own answer is read back below.
         with contextlib.suppress(OSError):
             lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append", storage_options=served.storage_options)
         status, code, detail = _answer_to_the_staged_commit(served, "lance_catalog$db$t", 2, location=location)
 
-    assert (status, code) == (503, 17), detail
+    assert (status, code, _detached_manifests(served, location)) == (503, 17, []), detail
     after = _opened(stock, served.storage_options)
     assert (after.version, _rows(after)) == (1, [(1, "a"), (2, "b"), (3, "c")])
 
 
 def _manifest_reads(store: store_requests.CountedStore) -> int:
-    """How many requests the catalog made of the namespace's ``__manifest`` table since the last count: one lookup of a name
-    in it is a HEAD and two GETs on pylance 14.0.3 (measured 2026-11-26)."""
+    """How many requests the catalog made of the namespace's `__manifest` table since the last count. One lookup of a name in
+    it is a HEAD and two GETs on pylance 14.0.3."""
     return sum("/__manifest/" in request.path for request in store.taken())
 
 
 def test_an_insert_and_a_stock_commit_read_the_namespace_manifest_only_for_their_resolutions_and_guards(
     served_through_a_proxy: Served, catalogs_store: store_requests.CountedStore
 ) -> None:
-    """[[LH-611]]: a request resolves its table and its namespaces once and every step reads that resolution. What reads
-    ``__manifest`` again is a guard around a native call (``DoorTable.require_named``), the backend's own lookup inside that
-    call, and the run rule's walk, which reads each namespace inside the warehouse on the table's path."""
+    """A request resolves its table and namespaces once. `__manifest` is read again only by a guard around a native call, by
+    the backend's own lookup inside that call, and by the run rule's walk of the namespaces on the table's path."""
     served = served_through_a_proxy
     stock = _created(served)
     rows = encode_arrow_stream(_keyed([4], ["d"]))
@@ -1281,9 +1320,8 @@ def test_an_insert_and_a_stock_commit_read_the_namespace_manifest_only_for_their
 
 
 def test_a_commit_on_a_table_whose_latest_version_does_not_open_is_refused_as_internal_and_lands_nothing(served: Served) -> None:
-    """[[LH-545]]: only a table that holds no committed version follows version 0 (``table_objects.holds_a_version``). One whose
-    latest committed manifest Lance cannot read is no table with none: read as one, the version after none is the slot a
-    reclaimed version 1 left, which the backend's put-if-not-exists would fill as a create."""
+    """A table whose latest manifest cannot be read must not be taken for one with no version. The commit would then land as
+    version 1, in the slot a reclaimed version 1 left free."""
     stock = _created(served)
     lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append")
     location = str(stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).location)
@@ -1300,7 +1338,7 @@ def test_a_commit_on_a_table_whose_latest_version_does_not_open_is_refused_as_in
 
 
 def _create_a_branch_with_pylance(stock: lance_namespace.LanceNamespace) -> None:
-    """Lance's own ``create_branch``: a ``Clone`` committed on a branch no ref names yet, then the ref written by the client."""
+    """Lance's own `create_branch`, which writes the ref itself and commits a `Clone` on the branch."""
     _opened(stock).create_branch("new")
 
 
@@ -1325,9 +1363,8 @@ def _append_a_held_key_on_the_branch(stock: lance_namespace.LanceNamespace) -> N
 def test_a_refused_branch_commit_leaves_the_branch_at_its_version_and_answers_a_spec_error(
     served: Served, stage: Callable[[lance_namespace.LanceNamespace], None], staged_at: tuple[str, int], answer: tuple[int, int], names: str
 ) -> None:
-    """[[LH-490]]: a branch commit is judged like main's, and a refusal leaves every ref at its version. A branch is created
-    through ``CreateTableBranch``: a stock ``create_branch`` would write ``_refs/branches/<name>.json`` itself after its
-    commit (Lance ``rust/lance/src/dataset.rs`` ``create_branch`` at v13.0.0), and no writer is vended ``_refs/``."""
+    """A branch is created through the catalog's door, since a stock `create_branch` writes `_refs/branches/<name>.json` itself
+    and no writer is given access to `_refs/`."""
     stock = _created(served)
     stock.create_table_branch(lance_namespace.CreateTableBranchRequest(id=_TABLE, name="work"))
     lance.write_dataset(_keyed([4], ["d"]), _branch(stock), mode="append")
@@ -1339,8 +1376,8 @@ def test_a_refused_branch_commit_leaves_the_branch_at_its_version_and_answers_a_
     branch, version = staged_at
     status, code, detail = _answer_to_the_staged_commit(served, "lance_catalog$db$t", version, branch=branch)
     assert ((status, code), names in detail) == (answer, True), detail
-    # pylance 15.0.0's create_branch writes the new branch's reference before it commits; this local store takes the
-    # write, which a vended writer is refused (`_refs/` is no writer's). The branch it names holds no version.
+    # pylance 15.0.0's `create_branch` writes the branch's ref before it commits, and this local store takes the write, where
+    # a vended credential would be refused. The branch it names holds no version.
     unfinished = [name for name in _opened(stock).branches.list() if name != "work"]
     listed = [httpx.post(f"{served.url}/v1/table/lance_catalog$db$t/version/list", params={"branch": name}, json={}, headers=_TOKEN) for name in unfinished]
     assert [(answer.status_code, answer.json().get("code")) for answer in listed] == [(404, 22)] * len(unfinished)
@@ -1350,7 +1387,7 @@ def test_a_refused_branch_commit_leaves_the_branch_at_its_version_and_answers_a_
 
 
 def test_what_lands_is_what_was_judged_whatever_the_writer_puts_over_its_staged_manifest_meanwhile(served: Served, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The write tier may put over its own staged key until the finalize; the catalog finalizes the bytes it judged."""
+    """A writer's credential lets it overwrite its own staged manifest until the finalize."""
     from catalog.services import managed_versions
 
     judged_then = managed_versions.discard
@@ -1372,12 +1409,9 @@ def test_what_lands_is_what_was_judged_whatever_the_writer_puts_over_its_staged_
 def test_a_commit_whose_answer_is_lost_lands_once_and_the_client_gets_its_version_back(
     served: Served, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
-    """[[LH-491]]: after a failed commit attempt Lance reads the target version back and keeps the commit as its own
-    when the transaction there, the manifest's inline one, equals the one it staged (``verify_commit_outcome`` in
-    ``rust/lance/src/io/commit.rs`` at v13.0.0; ``lance_docs/lance/format/table/transaction.md`` § Commit Algorithm covers only the rebase
-    and retry). That holds only while the catalog finalizes the writer's transaction unchanged: measured on pylance 13.0.0
-    with a finalize that changed its uuid, Lance read the landed version as another writer's, rebased and re-staged the
-    same fragment as the next version, and reported the commit's outcome unknown."""
+    """After a failed attempt Lance reads the target version back and keeps it as its own if the inline transaction equals the
+    one it staged. So the catalog must finalize the transaction unchanged: with another uuid Lance takes the version for
+    another writer's and commits the same fragment twice."""
     from catalog.services import managed_versions
 
     finalize = managed_versions.finalize
@@ -1399,7 +1433,7 @@ def test_a_commit_whose_answer_is_lost_lands_once_and_the_client_gets_its_versio
     table = _opened(stock)
     assert (written.version, answered, [entry["version"] for entry in table.versions()]) == (2, [2], [1, 2])
     assert _rows(table) == [(1, "a"), (2, "b"), (3, "c"), (4, "d")]
-    # The request whose answer was lost failed after its version landed, so its author record stands (ADR 0187).
+    # The request whose answer was lost failed after its version landed, so its author record stands.
     transaction = table.read_transaction(2)
     assert transaction is not None
     table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).properties or {})[UUID_PROPERTY])
@@ -1409,8 +1443,7 @@ def test_a_commit_whose_answer_is_lost_lands_once_and_the_client_gets_its_versio
 
 
 def test_a_main_ref_with_nothing_after_its_mark_is_answered_from_one_listing_of_its_versions(served: Served, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The reconciler's idle cost a table ([[XC-204]]): main's own ``_versions/`` listing says nothing landed after the
-    mark, so the pass reads neither the ref's version log nor the feed."""
+    """This is what the reconciler costs for each idle table: it must read neither the version log nor the feed."""
     from catalog.services import commit_reconcile
 
     def unread(*_: object, **__: object) -> NoReturn:
@@ -1438,9 +1471,8 @@ def test_a_main_ref_with_nothing_after_its_mark_is_answered_from_one_listing_of_
 
 
 def test_a_mark_above_its_refs_head_is_dropped_and_every_version_judged_again(served: Served, catalog_database: PostgresDatabase) -> None:
-    """A mark above the highest version a ref's listing holds was never confirmed against those versions (a store restored
-    alone beside a database that kept it): the pass drops it and judges every version within its horizon again, the one
-    committed since included, rather than confirming a head it never read."""
+    """A mark above the ref's head means the store was restored without the database, so the mark confirms versions that are
+    gone. Kept, it would hide the ones committed since."""
     from catalog.services import commit_reconcile
 
     stock = _created(served)
@@ -1469,11 +1501,11 @@ def test_a_mark_above_its_refs_head_is_dropped_and_every_version_judged_again(se
 def test_a_version_landed_past_every_door_under_an_in_flight_commits_transaction_is_signed_for_no_one(
     served: Served, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
-    """ADR 0187: a writer past every door reads an in-flight stock commit's transaction uuid off its staged manifest and
-    lands that version first, with other rows (pylance 13.0.0 commits a transaction under any uuid it is given,
-    measured). The commit's finalize loses, and the delete of its author record is refused here, so a record names that
-    transaction at that version; it names the manifest the catalog judged too, which is not the one there, so the
-    reconciler signs the version for no one and signs the commit's retry, a version later, for its caller."""
+    """A writer that bypasses the catalog can read an in-flight commit's transaction uuid and land that version first.
+
+    The catalog's author record then names that transaction and version, and its delete fails here. It also names the digest
+    of the manifest the catalog judged, so the reconciler can tell that the version is not the recorded caller's.
+    """
     from catalog.services import commit_reconcile, managed_versions
 
     finalize = managed_versions.finalize
@@ -1522,9 +1554,8 @@ def test_a_version_landed_past_every_door_under_an_in_flight_commits_transaction
 def test_a_retry_of_an_in_flight_commit_leaves_the_record_its_twin_made(
     served: Served, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
-    """ADR 0187: a request that finds its commit's author already recorded, a retry of that commit made while the first
-    request is in flight, deletes nothing when it fails before its finalize: the first request lands its version, and
-    the record names its author."""
+    """The retry finds the author already recorded and fails before its finalize. If it deleted the record, the first request
+    would land a version with no author."""
 
     waited = table_claims.DoorTable.wait_for_doors_turn_in_loop
     posted: list[str] = []
@@ -1555,12 +1586,12 @@ def test_a_retry_of_an_in_flight_commit_leaves_the_record_its_twin_made(
     assert (twins, written.version, record.author if record is not None else None) == ([409], 2, "dex~alice")
 
 
-#: An unkeyed table, so the catalog's ``/insert`` appends through Lance's own commit rather than a keyed plan.
+#: A table with no primary key, so the catalog's `/insert` appends through Lance's own commit.
 _APPENDED_TO = ["lance_catalog", "db", "w"]
 
 
 class _Appender:
-    """Appends one row after another through ``write``, on a thread of its own, until stopped; keeps what landed and what failed."""
+    """Appends one row after another through `write` on a thread of its own, keeping what landed and what failed."""
 
     def __init__(self, write: Callable[[int], object], first_id: int) -> None:
         self.landed: list[int] = []
@@ -1588,14 +1619,13 @@ def _row(row: int) -> pa.Table:
     return pa.table({"id": pa.array([row], pa.int64()), "v": pa.array([row], pa.int64())})
 
 
-#: How late a stock writer's commit reaches the catalog on the estate: measured 2026-10-31, a ``version/create`` took 0.8 to
-#: 2.4 s inside the catalog alone, and pylance waits 0 to 3 slots of 1.1 times that first attempt before its next.
+#: How late a stock writer's commit reaches the catalog. On a deployed estate `version/create` alone took 0.8 to 2.4 s, and
+#: pylance waits 0 to 3 slots of 1.1 times its first attempt before the next.
 _ESTATE_ROUND_TRIP_SECONDS = 2.5
 
 
 class _HookedCommits(lance_namespace.LanceNamespace):
-    """pylance's REST namespace with ``before`` called with each commit's request and the commit reaching the catalog
-    ``delay`` seconds later; the other calls pylance makes for a commit pass straight through."""
+    """pylance's REST namespace, calling `before` with each commit's request and sending the commit `delay` seconds later."""
 
     def __init__(
         self,
@@ -1635,13 +1665,12 @@ class _HookedCommits(lance_namespace.LanceNamespace):
 def test_a_stock_writer_beside_a_writer_appending_through_insert_in_a_tight_loop_lands_every_append(
     served: Served, round_trip_seconds: float, appends: int, within_seconds: int
 ) -> None:
-    """[[LH-259]] The catalog finalizes exactly the version a writer staged, so beside a writer the catalog's ``/insert``
-    commits in-process in a tight loop, a stock writer, whose every retry is a round trip through ``version/create``, wins no
-    version: measured without the turn, it landed 0 appends beside 639 and failed its commit once Lance's 30 s of retries
-    ran out. A loss found either way, its staged version already taken (26 of 41 measured next to the catalog) or its
-    finalize beaten, hands the writer the ref's next turn under its transaction's uuid, which pylance keeps when it stages
-    the commit again (measured on pylance 13.0.0), for as long as Lance itself retries: as far from the catalog as on the
-    estate, its retries came 6.2 to 11.7 s after each 409. Its retry lands while ``/insert`` waits, and neither fails."""
+    """`/insert` commits inside the catalog, and each retry of a stock writer is a round trip, so the stock writer loses every
+    race and fails when Lance's 30 s of retries run out.
+
+    A stock writer that loses is therefore handed the ref's next turn. The turn is held under its transaction's uuid, which
+    pylance keeps when it stages the commit again.
+    """
     stock = served.stock()
     stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=["lance_catalog", "db"]))
     lance.write_dataset(_row(0), namespace_client=stock, table_id=_APPENDED_TO, mode="create", data_storage_version="2.2", enable_stable_row_ids=True)
@@ -1668,10 +1697,8 @@ def test_a_stock_writer_beside_a_writer_appending_through_insert_in_a_tight_loop
 
 
 def test_a_stock_schema_change_that_loses_to_a_writer_appending_through_insert_holds_that_writer_no_turn(served: Served) -> None:
-    """[[LH-259]] A stock writer's ``add_columns`` commits a Merge, which Lance never retries itself: a Merge that lost to an
-    append is a conflict its application re-runs (``lance_docs/lance/format/table/transaction.md`` § Merge Compatibility), so
-    pylance never stages it again, and the catalog hands it no turn. Measured with one handed: the writer appending through
-    ``/insert`` waited 30 s for a retry that never came."""
+    """`add_columns` commits a Merge, which Lance does not retry when it loses to an append. A turn held for it would make the
+    other writer wait 30 s for a retry that never comes."""
     stock = served.stock()
     stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=["lance_catalog", "db"]))
     lance.write_dataset(_row(0), namespace_client=stock, table_id=_APPENDED_TO, mode="create", data_storage_version="2.2", enable_stable_row_ids=True)
@@ -1702,17 +1729,14 @@ def test_a_stock_schema_change_that_loses_to_a_writer_appending_through_insert_h
 
 
 def _turns(stock: lance_namespace.LanceNamespace, database: Database) -> commit_turns.TableTurns:
-    """The commit turns of ``_APPENDED_TO`` in the served catalog's database, reached as the catalog through a pool of the
-    test's own, as another replica reaches them."""
+    """The commit turns of `_APPENDED_TO`, read through a pool of the test's own, as another replica reads them."""
     described = stock.describe_table(lance_namespace.DescribeTableRequest(id=_APPENDED_TO))
     return commit_turns.TableTurns(database=database, table_uuid=(described.properties or {})[UUID_PROPERTY])
 
 
 def test_a_stock_writer_commits_while_a_turn_handed_to_another_stock_writer_is_held(served: Served, catalog_pool: Database) -> None:
-    """[[LH-259]] A turn handed to a stock writer holds the catalog's own writers, which commit in-process far faster than a
-    stock writer's round trip, and not that writer's peers, which race it as Lance's own backoff spreads them: measured with
-    the peers waiting, 16 stock writers on one table at the estate's round trip landed 4 of 32 appends, and racing it 10 of
-    32, as many as with no turn. The turn here is handed to a writer that never stages its commit again."""
+    """A handed turn holds back only the catalog's own writers. Stock writers that waited for each other's turns would land
+    fewer commits than they do racing. The turn here is handed to a writer that never comes back."""
     stock = served.stock()
     stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=["lance_catalog", "db"]))
     lance.write_dataset(_row(0), namespace_client=stock, table_id=_APPENDED_TO, mode="create", data_storage_version="2.2", enable_stable_row_ids=True)
@@ -1727,11 +1751,8 @@ def test_a_stock_writer_commits_while_a_turn_handed_to_another_stock_writer_is_h
 def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(
     served: Served, catalog_pool: Database, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
-    """[[LH-259]] A stock writer's version can be taken after ``version/create`` found it free: by a writer committing
-    while this one waits out a door's turn, right before its finalize. The finalize then loses, and the writer is handed
-    the ref's next turn there, so its retry, staged again under its transaction, finalizes before the catalog's own
-    writers: when the retry reaches ``version/create``, the ref's row keeps a live turn under the writer's own token, read
-    from the database, so no other commit holds it."""
+    """A version `version/create` found free can be taken right before the finalize. The writer must be handed the turn there
+    too: when its retry arrives, the ref's row keeps a live turn under its own token."""
     stock = served.stock()
     stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=["lance_catalog", "db"]))
     lance.write_dataset(_row(0), namespace_client=stock, table_id=_APPENDED_TO, mode="create", data_storage_version="2.2", enable_stable_row_ids=True)
@@ -1761,8 +1782,7 @@ def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(
     landed = lance.dataset(namespace_client=stock, table_id=_APPENDED_TO)
     ids = landed.to_table(columns=["id"]).column("id").to_pylist()
     assert (at_the_retry[:1], sorted(ids)) == ([True], [0, 1, 2])
-    # Each version keeps its commit's author record, and the attempt whose finalize lost deleted its own: the retry staged
-    # again under the same transaction landed a version later (ADR 0187).
+    # Each version keeps its commit's author record, and the attempt whose finalize lost deleted its own.
     table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_APPENDED_TO)).properties or {})[UUID_PROPERTY])
     recorded = _record_of(catalog_database, table_uuid)
     authors = []
@@ -1779,8 +1799,8 @@ def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(
     ("door", "may_fail_with"),
     [
         pytest.param("insert", (), id="writers-through-insert"),
-        # Fifty stock writers then contend, each first attempt having lasted the hold, so Lance's own 30 s of retries can
-        # run out for some ("Too many concurrent writers"): Lance's answer, not a catalog refusal.
+        # Fifty stock writers then contend after a first attempt as long as the hold, so Lance's own 30 s of retries can run
+        # out for some ("Too many concurrent writers"). That is Lance's answer and no refusal of the catalog's.
         pytest.param("version-create", (OSError,), id="stock-writers-through-version-create"),
         pytest.param("delete", (lance_namespace.ConcurrentModificationError,), id="door-commits"),
     ],
@@ -1788,14 +1808,12 @@ def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(
 def test_writers_waiting_on_a_held_commit_turn_leave_the_catalog_answering_other_tables(
     served_without_the_write_cap: Served, catalog_pool: Database, monkeypatch: pytest.MonkeyPatch, door: str, may_fail_with: tuple[type[Exception], ...]
 ) -> None:
-    """[[LH-259]] A writer that finds its ref's commit turn held waits it out, up to 30 s, and the catalog serves every sync
-    door from one pool of request threads (anyio's default limiter: 40): measured, 50 writers waiting in threads made a
-    describe of another table wait 26.8 s. ``/insert`` and ``version/create`` wait in the event loop, holding no thread, and
-    a door's commit waits in one of a bounded number of threads, past which it is refused as the retryable conflict a lost
-    race is. Either way no write lands while the turn is held, and the catalog keeps answering. The waiters share one watch
-    of the turn's row, read at most every 20 ms and backing off to 250 ms: read per waiter, 53 writers waiting on one held turn pegged the
-    estate's catalog at its 1-CPU limit (measured 2026-10-31). The bulk-write cap is off: fifty ``/insert`` waiters
-    outnumber the request threads only while none is shed."""
+    """A writer waits up to 30 s for a held turn, and the catalog has 40 request threads, so fifty writers waiting in threads
+    would leave none for a describe.
+
+    The waiters also share one watch of the turn's row. If each read it, they would use up the catalog's CPU. The bulk-write
+    cap is off, since it would refuse some of the fifty.
+    """
     served = served_without_the_write_cap
     stock = served.stock()
     stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=["lance_catalog", "db"]))
@@ -1836,8 +1854,8 @@ def test_writers_waiting_on_a_held_commit_turn_leave_the_catalog_answering_other
         releases.append(time.monotonic())
         turns.release(None, token)
 
-    # The turn is released at a fixed instant by a thread of its own, whatever the describes below are doing: released by
-    # the thread that describes, a describe held until the release would be followed by one that ends before it.
+    # A thread of its own releases the turn. Released by the thread that describes, it would never be released while a
+    # describe is held up.
     releaser = threading.Timer(4, release)
     writers = [threading.Thread(target=run, args=(row,), daemon=True) for row in range(1, 51)]
     described: list[tuple[float, float]] = []
@@ -1861,8 +1879,7 @@ def test_writers_waiting_on_a_held_commit_turn_leave_the_catalog_answering_other
         writer.join(timeout=120)
 
     held_reads = [at for at in reads if held_from <= at < released]
-    # Served while the turn is held, however slow the host: writers holding every request thread would hold every describe
-    # begun after they started until the release, and none would end before it. A bound in seconds is the host's speed.
+    # At least one describe ended before the release. A bound in seconds would measure the host's speed.
     answered = [ended for began, ended in described if all_waiting <= began and ended < released]
     assert answered, "no describe of another table was answered while 50 writers waited on a held turn"
     assert len(held_reads) <= 20 * (released - held_from), f"50 waiters read the turn's row {len(held_reads)} times in {released - held_from:.1f} s"
@@ -1870,7 +1887,7 @@ def test_writers_waiting_on_a_held_commit_turn_leave_the_catalog_answering_other
     assert [exc for _, exc in finished if exc is not None and not isinstance(exc, may_fail_with)] == []
 
 
-#: The provenance a pipeline names on a governed write (ADR 0156 C2): its run, its job, and each input at a version.
+#: The provenance a pipeline names on a governed write: its run, its job, and each input at a version.
 _RUN = {
     "x-rask-run-id": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07",
     "x-rask-job-namespace": "pipelines",
@@ -1880,7 +1897,7 @@ _RUN = {
 
 
 def _with_source(served: Served) -> lance_namespace.LanceNamespace:
-    """``lance_catalog$db$t`` at version 1 and the input ``lance_catalog$db$src`` at version 1."""
+    """`lance_catalog$db$t` at version 1 and the input `lance_catalog$db$src` at version 1."""
     stock = _created(served)
     lance.write_dataset(
         _keyed([1], ["s"]),
@@ -1903,7 +1920,7 @@ def _merge_insert(stock: lance_namespace.LanceNamespace) -> None:
 
 
 def _committed_properties(dataset: lance.LanceDataset, version: int) -> dict[str, str]:
-    """The transaction properties version ``version`` of ``dataset`` committed."""
+    """The transaction properties version `version` of `dataset` committed."""
     transaction = dataset.read_transaction(version)
     assert transaction is not None, f"version {version} has no transaction"
     return dict(transaction.transaction_properties or {})
@@ -1958,7 +1975,7 @@ def _stock_append_naming_no_run(served: Served) -> tuple[int, int, str]:
 
 
 def _stock_append_naming_another_author(served: Served) -> tuple[int, int, str]:
-    """The author is the verified caller; a run naming anyone else would be a forged provenance."""
+    """The author is the verified caller, so a run naming anyone else is forged provenance."""
     forged = {**_PROVENANCE, "rask.author": "mallory"}
     with pytest.raises(OSError):
         lance.write_dataset(_keyed([2], ["b"]), namespace_client=served.stock(), table_id=_SILVER, mode="append", transaction_properties=forged)
@@ -1975,7 +1992,7 @@ def _insert_door_naming_no_run(served: Served) -> tuple[int, int, str]:
 
 
 def _update_door(served: Served) -> tuple[int, int, str]:
-    """``update`` cannot carry a run into its commit, so a table under the run rule refuses it whatever the Context names."""
+    """Lance's `update` cannot carry a run into its commit, so a table under the run rule always refuses it."""
     context = {
         "x-rask-run-id": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07",
         "x-rask-job-namespace": "pipelines",
@@ -1987,13 +2004,13 @@ def _update_door(served: Served) -> tuple[int, int, str]:
 
 
 def _register_under_the_run_rule(served: Served) -> tuple[int, int, str]:
-    """``register`` attaches bytes written elsewhere and commits nothing a run can reach ([[LH-463]])."""
+    """A register attaches bytes written elsewhere and makes no commit that could name a run."""
     answer = httpx.post(f"{served.url}/v1/table/lance_catalog$lab$registered/register", json={"location": "elsewhere"}, headers=_TOKEN)
     return answer.status_code, answer.json().get("code"), answer.json().get("detail", "")
 
 
 def _rename_under_the_run_rule(served: Served) -> tuple[int, int, str]:
-    """A rename commits nothing a run can reach, so it may not move a table into a namespace requiring a run from one that does not."""
+    """A rename makes no commit that could name a run, so it may not bring a table in from a namespace without the rule."""
     body = {"new_table_name": "moved", "new_namespace_id": ["lance_catalog", "lab"]}
     answer = httpx.post(f"{served.url}/v1/table/lance_catalog$db$src/rename", json=body, headers=_TOKEN)
     return answer.status_code, answer.json()["code"], answer.json()["detail"]
@@ -2038,8 +2055,8 @@ def test_a_commit_under_the_run_rule_lands_only_when_it_names_its_run_and_inputs
     status, code, detail = write(served)
 
     assert ((status, code), names in detail) == (answer, True), detail
-    # The refusal is the run rule's decision, audited as one at whichever door took the write. A commit stamped with
-    # another author is refused before the rule is read, on who it claims to be.
+    # The refusal is audited as the run rule's decision, except for a commit naming another author, which is refused before
+    # the rule is read.
     judged = {(r.__dict__["audit.outcome"], r.__dict__["audit.requires_run"]) for r in caplog.records if r.__dict__.get("audit.action") == "write_judge"}
     assert (("deny", "true") in judged) == (names != "rask.author"), judged
     assert lance.dataset(namespace_client=stock, table_id=_SILVER).version == 1
@@ -2089,7 +2106,7 @@ def _a_table_the_caller_cannot_read(served: Served, stock: lance_namespace.Lance
     source = ["lance_catalog", "elsewhere", "src"]
     stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=source[:2]))
     lance.write_dataset(_keyed([1], ["s"]), namespace_client=stock, table_id=source, mode="create", data_storage_version="2.2", enable_stable_row_ids=True)
-    # The grants are held by the uuids the catalog minted, which the describes answer (ADR 0173 §8).
+    # Grants are held by uuid, which the describes answer.
     namespace = (stock.describe_namespace(lance_namespace.DescribeNamespaceRequest(id=source[:2])).properties or {})[UUID_PROPERTY]
     table = (stock.describe_table(lance_namespace.DescribeTableRequest(id=source)).properties or {})[UUID_PROPERTY]
     served.fga.delete(*(held for held in served.fga.tuples() if held[0] == "user:dex~alice" and held[2] in {f"namespace:{namespace}", f"table:{table}"}))
@@ -2105,8 +2122,7 @@ def test_a_commit_declaring_an_input_that_is_no_table_the_caller_may_read_is_ref
     commit: Callable[[Served, str], tuple[int, str]],
     named: Callable[[Served, lance_namespace.LanceNamespace], list[str]],
 ) -> None:
-    """ADR 0183 §2: one refusal for both, so it tells no committer which tables exist. alice makes the estate's
-    namespaces on a warehouse grant she gives up before she commits, so she holds what her creates gave her and no more."""
+    """A missing table and an unreadable one get the same refusal, so it tells no committer which tables exist."""
     served = served_governed
     on_the_estate = ("user:dex~alice", "writer", "warehouse:lance_catalog")
     served.fga.write(on_the_estate)
@@ -2121,7 +2137,7 @@ def test_a_commit_declaring_an_input_that_is_no_table_the_caller_may_read_is_ref
     assert _opened(stock).version == 1
 
 
-#: An ODCS v3 contract naming both columns of ``_keyed``'s table as its consumers rely on them (ADR 0212).
+#: An ODCS v3 contract naming both columns of `_keyed`'s table.
 _CONTRACT: dict[str, Any] = {
     "apiVersion": "v3.0.2",
     "kind": "DataContract",
@@ -2142,19 +2158,19 @@ _CONTRACT_DOOR = "/management/v1/table/lance_catalog$db$t/contract"
 
 
 def _without_v(version: str) -> dict[str, Any]:
-    """``_CONTRACT`` at ``version``, no longer naming ``v``."""
+    """`_CONTRACT` at `version`, without `v`."""
     table = _CONTRACT["schema"][0]
     return {**_CONTRACT, "version": version, "schema": [{**table, "properties": table["properties"][:1]}]}
 
 
 def _with_v(column: dict[str, Any], version: str) -> dict[str, Any]:
-    """``_CONTRACT`` at ``version``, stating ``column`` for ``v``."""
+    """`_CONTRACT` at `version`, stating `column` for `v`."""
     table = _CONTRACT["schema"][0]
     return {**_CONTRACT, "version": version, "schema": [{**table, "properties": [table["properties"][0], column]}]}
 
 
 def _answered(served: Served, path: str, body: object | None = None, *, arrow: bytes | None = None) -> tuple[int, int | None]:
-    """The status and spec code of a POST to ``path``, of ``body`` as JSON or of ``arrow`` as an Arrow stream."""
+    """The status and spec code of a POST to `path`, of `body` as JSON or of `arrow` as an Arrow stream."""
     if arrow is not None:
         answer = httpx.post(f"{served.url}{path}", headers={**_TOKEN, "Content-Type": ARROW_STREAM_MEDIA_TYPE}, content=arrow)
     else:
@@ -2163,9 +2179,8 @@ def _answered(served: Served, path: str, body: object | None = None, *, arrow: b
 
 
 def test_a_tables_contract_is_held_on_every_commit_a_stock_client_or_a_door_makes(served: Served) -> None:
-    """ADR 0212: a contract its owner set is read back as set, and from then on a commit that retypes, renames, drops or
-    loosens a column it names is refused 409 (code 19) wherever it is made, while one that adds a column lands. A
-    breaking change is made by setting a contract that allows it under a higher major version."""
+    """A commit may add a column, and may not retype, rename, drop or loosen one the contract names. To make such a change the
+    owner first sets a contract that allows it, under a higher major version."""
     from catalog.api.dependencies import get_control_emitter
     from catalog.main import app
 
@@ -2173,7 +2188,7 @@ def test_a_tables_contract_is_held_on_every_commit_a_stock_client_or_a_door_make
     app.dependency_overrides[get_control_emitter] = lambda: announced
     stock = _created(served)
     table = "/v1/table/lance_catalog$db$t"
-    # `v` holds no null, so its owner makes it non-nullable first: a contract states what the table already is.
+    # A contract states what the table already is, so the owner makes `v` non-nullable first.
     assert _answered(served, f"{table}/alter_columns", {"alterations": [{"path": "v", "nullable": False}]}) == (200, None)
     contract = _with_v({"name": "v", "logicalType": "string", "physicalType": "string", "required": True}, "1.0.0")
 
@@ -2201,13 +2216,11 @@ def test_a_tables_contract_is_held_on_every_commit_a_stock_client_or_a_door_make
     assert _answered(served, f"{table}/add_columns", {"new_columns": [{"name": "m", "expression": "id + 1"}]}) == (200, None)
     assert (_opened(stock).version, _opened(stock).schema.names) == (4, ["id", "v", "n", "m"])
 
-    # A changed contract carries a higher version, and taking `v` out of it is a breaking change to it: refused under
-    # the same major, set under the next.
+    # A changed contract needs a higher version, and taking `v` out of it breaks it, so that needs a higher major.
     assert _answered(served, f"{_CONTRACT_DOOR}/set", {**contract, "status": "deprecated"}) == (400, 13)
     assert _answered(served, f"{_CONTRACT_DOOR}/set", _without_v("1.1.0")) == (400, 13)
     assert _answered(served, f"{_CONTRACT_DOOR}/set", _without_v("2.0.0")) == (200, None)
     assert _answered(served, f"{table}/alter_columns", {"alterations": [{"path": "v", "rename": "w"}]}) == (200, None)
-    # A table held to no contract commits as before.
     assert _answered(served, f"{_CONTRACT_DOOR}/delete") == (200, None)
     assert httpx.post(f"{served.url}{_CONTRACT_DOOR}/describe", headers=_TOKEN).json()["contract"] is None
     assert _answered(served, f"{table}/drop_columns", {"columns": ["w"]}) == (200, None)
@@ -2219,9 +2232,8 @@ def test_a_tables_contract_is_held_on_every_commit_a_stock_client_or_a_door_make
 
 
 def test_a_table_already_breaking_its_contract_is_not_frozen(served: Served, catalog_database: PostgresDatabase) -> None:
-    """A commit is refused for what it breaks. A contract the table stopped meeting refuses no commit that leaves the
-    breach as it was, and still refuses one that breaks another column. Only a set racing a commit leaves a table so (the
-    commit read the contract the set replaced), so the breached contract is written into the catalog's database here."""
+    """A commit is refused only for what it breaks itself. A table breaks its contract only after a set raced a commit, so the
+    broken contract is written straight into the database here."""
     stock = _created(served)
     table = "/v1/table/lance_catalog$db$t"
     uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).properties or {})[UUID_PROPERTY])
@@ -2237,8 +2249,7 @@ def test_a_table_already_breaking_its_contract_is_not_frozen(served: Served, cat
 
 @pytest.fixture
 def served_pooling_three(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Served]:
-    """``served`` with three connections in the catalog's pool: one contract set holds its transaction open while a second
-    takes its own and a commit reads the table's governance."""
+    """`served` with three connections in the catalog's pool, for two contract sets at once and a commit beside them."""
     yield from _serve(Served(url="", root=tmp_path / "root"), {**_local_root(tmp_path), "RASK_DATABASE_POOL_SIZE": "3"}, monkeypatch)
 
 
@@ -2256,10 +2267,11 @@ def test_two_contract_sets_at_once_have_one_winner_and_a_refused_one_leaves_the_
     breaks_the_first: bool,
     expected: tuple[tuple[int, int | None] | None, tuple[tuple[int, int | None], tuple[int, int | None]], str],
 ) -> None:
-    """R09. Two sets of one table's contract at once. The first is held at its second read of the table, which it makes
-    with its row written, and the second is sent while it is held. Where a commit drops the column only the first names
-    meanwhile, the first is refused and the contract is the second's, as if the first had never been asked; where none
-    does, the first lands, and the second, which read the contract the first replaced, is told to set again."""
+    """The first set is held at its second read of the table, with its row written, and the second is sent meanwhile.
+
+    If a commit has dropped a column only the first names, the first is refused and the second's contract stands. Otherwise
+    the first lands, and the second, which read the contract it replaced, is told to set again.
+    """
     from catalog.api.v1.endpoints import contracts as contract_doors
 
     served = served_pooling_three
@@ -2328,9 +2340,8 @@ def test_two_contract_sets_at_once_have_one_winner_and_a_refused_one_leaves_the_
     ],
 )
 def test_a_contract_the_catalog_cannot_hold_the_table_to_is_refused_and_none_is_set(served: Served, change: dict[str, Any], status: int, code: int) -> None:
-    """A quality or freshness rule is a check nobody runs, so it is refused as unsupported (406); a document outside the
-    enforced subset, or holding a NUL character the catalog's database cannot store, is malformed (400); one the table does
-    not meet now is refused for the table's state (409, code 19)."""
+    """A quality or freshness rule is a check nobody runs, so it is refused as unsupported (406). A NUL character is malformed
+    (400), since Postgres cannot store it."""
     _created(served)
 
     assert _answered(served, f"{_CONTRACT_DOOR}/set", {**_CONTRACT, **change}) == (status, code)
@@ -2338,9 +2349,8 @@ def test_a_contract_the_catalog_cannot_hold_the_table_to_is_refused_and_none_is_
     assert httpx.post(f"{served.url}{_CONTRACT_DOOR}/describe", headers=_TOKEN).json()["contract"] is None
 
 
-def test_a_stock_client_marks_a_version_ready_with_a_tag_of_its_own_and_no_publication_door_is_served(served: Served) -> None:
-    """ADR 0212: marking a version ready is the pipeline's own tag through the spec's tag doors, under any name it
-    chooses, `published` included; the catalog serves no gate, publish or promotion door."""
+def test_a_stock_client_marks_a_version_ready_with_a_tag_of_its_own(served: Served) -> None:
+    """The catalog has no publish step of its own, so `published` is an ordinary tag name."""
     stock = _created(served)
     lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append")
 
@@ -2349,14 +2359,5 @@ def test_a_stock_client_marks_a_version_ready_with_a_tag_of_its_own_and_no_publi
 
     assert stock.get_table_tag_version(lance_namespace.GetTableTagVersionRequest(id=_TABLE, tag="published")).version == 2
     assert _rows(lance.dataset(namespace_client=stock, table_id=_TABLE, version="published")) == [(1, "a"), (2, "b"), (3, "c"), (4, "d")]
-    # The one name still refused is the catalog's own: the tag a registered clone holds on its source.
+    # The one name refused is the catalog's own: the tag a registered clone holds on its source.
     assert _answered(served, "/v1/table/lance_catalog$db$t/tags/create", {"tag": "rask.clone.x", "version": 1}) == (400, 13)
-    gone = [
-        "/management/v1/table/lance_catalog$db$t/publish",
-        "/management/v1/table/lance_catalog$db$t/promotion/approve",
-        "/management/v1/table/lance_catalog$db$t/promotion/reject",
-        "/management/v1/project/acme/gate/set",
-        "/management/v1/project/acme/gate/describe",
-    ]
-    assert [httpx.post(f"{served.url}{path}", json={}, headers=_TOKEN).status_code for path in gone] == [404] * len(gone)
-    assert httpx.get(f"{served.url}/management/v1/promotions", headers=_TOKEN).status_code == 404

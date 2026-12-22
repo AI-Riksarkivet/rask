@@ -1,9 +1,7 @@
-"""The events the catalog owes the bus: one row an event, written in the transaction of the change it announces, relayed
-to the bus and marked sent (ADR 0230 §7).
+"""The events the catalog owes the bus, each written in the transaction of the change it announces and then sent.
 
-The ``intended`` state, the ``filing`` and ``evidence`` columns and their index are the table's design for an event
-written before the change it announces, whose writer is a later revision of the code; a revision is never taken back, so
-the table holds them from its first one.
+An `intended` row is written before a change that is no row of this database. It becomes owed once `evidence` shows that
+the change happened.
 
 Revision ID: 0007
 """
@@ -25,11 +23,11 @@ depends_on = None
 def upgrade() -> None:
     op.create_table(
         "events_owed",
-        # The envelope's id, the message id the stream deduplicates on; compared by code point, as every key is (0006).
+        # The event's id, by which the bus drops a second copy.
         sa.Column("event_id", sa.Text(collation="C"), primary_key=True),
         sa.Column("seq", sa.BigInteger, sa.Identity(always=True), nullable=False),
         sa.Column("topic", sa.Text, nullable=False),
-        # The signed envelope exactly as it is published: text, since a signature covers bytes a jsonb would reorder.
+        # The signed event as it is sent. Text, because jsonb would reorder the bytes the signature covers.
         sa.Column("body", sa.Text, nullable=False),
         sa.Column("state", sa.Text, nullable=False),
         sa.Column("filing", sa.Uuid, nullable=True),
@@ -45,15 +43,11 @@ def upgrade() -> None:
         sa.CheckConstraint("evidence IS NULL OR jsonb_typeof(evidence) = 'object'", name="events_owed_evidence_object"),
         schema=SCHEMA,
     )
-    # Each index matches its reader's predicate exactly, so the planner can prove the query implies it: the relay reads
-    # the owed rows in the order they were written, and a judge the intended rows past their lease.
+    # Postgres uses a partial index only for a query whose condition implies the index's, so change the two together.
     op.create_index("events_owed_owed", "events_owed", ["seq"], schema=SCHEMA, postgresql_where=sa.text("state = 'owed'"))
     op.create_index("events_owed_intended", "events_owed", ["owed_at"], schema=SCHEMA, postgresql_where=sa.text("state = 'intended'"))
-    # The refused rows' door pages by seq, and a prune finds the sent rows by when they were settled.
     op.create_index("events_owed_refused", "events_owed", ["seq"], schema=SCHEMA, postgresql_where=sa.text("state = 'refused'"))
     op.create_index("events_owed_sent", "events_owed", ["settled_at"], schema=SCHEMA, postgresql_where=sa.text("state = 'sent'"))
-    # Least privilege, reviewed with the table: only the catalog writes, relays, settles and prunes the events it owes;
-    # maintenance may only insert its own owed rows (0023).
     grant("SELECT, INSERT, UPDATE, DELETE", "events_owed", to="catalog")
 
 

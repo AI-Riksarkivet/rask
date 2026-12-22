@@ -1,16 +1,10 @@
 """The repo-side half of `fga-store-check.sh`: which store, and does it hold this checkout's model.
 
-The pod half only fetches raw JSON. Every decision is made here, from the CHECKOUT's own rule, because
-the catalog image can lag the checkout, which is exactly the state the check exists to report. A rule
-imported from the image is missing there, or is a different rule from the one this checkout ships.
-
-    plan             < {"pinned": ..., "stores": [...]}     prints "<store id> <page bound>"
+    plan             < {"pinned": ..., "stores": [...]}     prints "<store id> <page bound> <page size>"
     compare <store>  < one model page per line, newest first  exit 0 held, 1 absent
 
-THE QUESTION IS THE ONE EVERY SERVICE ASKS ([[LH-201]]): does the store hold a model whose canonical
-body is this checkout's `model.json`, at any depth of its history (`fga_provision.ModelHistory`)? A service
-checks against the model its own image carries, so a body held below the newest is one a pod built from
-this checkout resolves, and the chart's hook writes only a body the store lacks.
+The pod half only fetches JSON: the catalog image may lag the checkout, so its own rule may differ. A model held below the
+newest counts, because each service resolves the model its own image carries.
 """
 
 import sys
@@ -25,7 +19,7 @@ from lakehouse.governed.fga_provision import MODEL_MAX_PAGES, MODEL_PAGE_SIZE, M
 
 
 class StoreListing(BaseModel):
-    """The pod's report on stores: the catalog's `RASK_FGA_STORE_ID`, and OpenFGA's `GET /stores`."""
+    """The catalog's `RASK_FGA_STORE_ID`, and OpenFGA's `GET /stores`."""
 
     pinned: str = ""
     stores: list[dict[str, Any]] | None = None
@@ -38,7 +32,7 @@ class ModelPage(BaseModel):
 
 
 def plan(listing: StoreListing) -> int:
-    """Print the store the estate uses and the page bound its history is read under."""
+    """Print the store the estate uses, and how many pages of what size to read of its history."""
     named = newest_store(listing.stores or [], STORE_NAME)
     if listing.pinned:
         store, how = listing.pinned, "pinned by the catalog's RASK_FGA_STORE_ID"
@@ -53,7 +47,7 @@ def plan(listing: StoreListing) -> int:
 
 
 def read_history(pages: Iterable[str], desired: dict[str, Any]) -> ModelHistory:
-    """The streamed pages read against ``desired``, stopped at the first model that carries it."""
+    """The history read up to the first model that equals `desired`."""
     wanted, history = canonical_model(desired), ModelHistory[dict[str, Any]]()
     for line in pages:
         if not line.strip():
@@ -65,7 +59,7 @@ def read_history(pages: Iterable[str], desired: dict[str, Any]) -> ModelHistory:
 
 
 def compare(store: str, history: ModelHistory, desired: dict[str, Any]) -> int:
-    """Report whether ``store`` holds ``desired``; exit 0 when it does at any depth, 1 when it does not."""
+    """Print whether `store` holds `desired`, and answer 0 when it does, 1 when it does not."""
     shipped = rungs(desired)
     if history.carrying is not None and not history.held_below_newest:
         print(f">> store {store}'s newest model {history.carrying['id']} carries this checkout's model ({len(shipped)} relations)")

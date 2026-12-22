@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -36,11 +37,10 @@ const (
 	// ConditionConflict says the resource changes nothing, because another resource declares its id or an object of
 	// its id stands that git does not declare.
 	ConditionConflict = "Conflict"
-	// ConditionDrifted says what the last reconcile found changed behind the declaration: set before the correction,
-	// cleared once it is made.
+	// ConditionDrifted says what a reconcile found the catalog holding otherwise than declared: set before the
+	// correction, cleared once it is made.
 	ConditionDrifted = "Drifted"
-	// ConditionWaiting says the resource changes nothing yet, because the project resource it names is missing from its
-	// namespace or not Ready.
+	// ConditionWaiting says the resource changes nothing yet, because something it names is missing or not Ready.
 	ConditionWaiting = "Waiting"
 )
 
@@ -50,11 +50,9 @@ const (
 	ReasonDeclared = "Declared"
 	// ReasonRefused: a door refused the change; the message is the catalog's problem type and detail.
 	ReasonRefused = "Refused"
-	// ReasonCatalogUnreachable: the catalog gave no answer about the request: none at all, a failure, a shed request, a
-	// token it did not take, or one its document does not describe.
+	// ReasonCatalogUnreachable: the catalog gave no answer about the request (catalog.ErrUnavailable among others).
 	ReasonCatalogUnreachable = "CatalogUnreachable"
-	// ReasonNotFound: the catalog answered, mid-reconcile, that it holds no object of the id that is git's; the next
-	// reconcile reads it again and makes, or reports, what stands.
+	// ReasonNotFound: the object disappeared, or stopped being git's, during the reconcile; the next one reads it again.
 	ReasonNotFound = "NotFound"
 	// ReasonConflict: Ready is false because the Conflict condition holds.
 	ReasonConflict = "Conflict"
@@ -62,63 +60,61 @@ const (
 	ReasonDeclaredElsewhere = "DeclaredElsewhere"
 	// ReasonNotDeclaredByGit: an object of the id stands that git does not declare, and the resource does not adopt it.
 	ReasonNotDeclaredByGit = "NotDeclaredByGit"
-	// ReasonNotAllowed: the resource's namespace may not declare the id (Scope), so the resource changes nothing.
+	// ReasonNotAllowed: the resource's namespace may not declare the id (Scope).
 	ReasonNotAllowed = "NotAllowed"
-	// ReasonOperatorRoleMissing: the catalog answered an object absent, and no longer takes the operator as the
-	// declaring identity, so the absence proves nothing and the resource is kept until it does.
+	// ReasonOperatorRoleMissing: the operator has lost its catalog role, so an absence it was answered proves nothing and
+	// the deleted resource is kept.
 	ReasonOperatorRoleMissing = "OperatorRoleMissing"
 	// ReasonNone: no conflict.
 	ReasonNone = "None"
-	// ReasonFound: a difference behind the declaration was found and is being corrected.
+	// ReasonFound: a difference was found and is being corrected.
 	ReasonFound = "Found"
 	// ReasonCorrected: the difference the message names was corrected.
 	ReasonCorrected = "Corrected"
-	// ReasonAsDeclared: no reconcile has found a difference behind the declaration.
+	// ReasonAsDeclared: no reconcile has found a difference.
 	ReasonAsDeclared = "AsDeclared"
 	// ReasonWaiting: Ready is false because the Waiting condition holds.
 	ReasonWaiting = "Waiting"
-	// ReasonProjectMissing: no project resource of the name the resource gives stands in its namespace.
+	// ReasonProjectMissing: the project resource named does not stand in the resource's namespace.
 	ReasonProjectMissing = "ProjectMissing"
-	// ReasonProjectNotReady: the project resource the resource names is not Ready, is being deleted, or declares an id
-	// its namespace may not declare.
+	// ReasonProjectNotReady: the project resource named is not Ready, is being deleted, or declares an id its namespace
+	// may not declare.
 	ReasonProjectNotReady = "ProjectNotReady"
-	// ReasonProjectReady: the project resource the resource names is Ready.
+	// ReasonProjectReady: the project resource named is Ready.
 	ReasonProjectReady = "ProjectReady"
-	// ReasonDependentsRemain: a deleted project resource waits for the warehouse and role resources that name it.
+	// ReasonDependentsRemain: a deleted resource waits for the resources that name it to be deleted first.
 	ReasonDependentsRemain = "DependentsRemain"
-	// ReasonWarehouseMissing: no warehouse resource of the name the resource gives stands in its namespace.
+	// ReasonWarehouseMissing: the warehouse resource named does not stand in the resource's namespace.
 	ReasonWarehouseMissing = "WarehouseMissing"
-	// ReasonWarehouseNotReady: the warehouse resource the resource names is not Ready, is being deleted, or declares an
-	// id its namespace may not declare.
+	// ReasonWarehouseNotReady: the warehouse resource named is not Ready, is being deleted, or declares an id its
+	// namespace may not declare.
 	ReasonWarehouseNotReady = "WarehouseNotReady"
-	// ReasonRoleMissing: no role resource of the name the resource gives stands in its namespace.
+	// ReasonRoleMissing: the role resource named does not stand in the resource's namespace.
 	ReasonRoleMissing = "RoleMissing"
-	// ReasonRoleNotReady: the role resource the resource names is not Ready, or is being deleted.
+	// ReasonRoleNotReady: the role resource named is not Ready, or is being deleted.
 	ReasonRoleNotReady = "RoleNotReady"
-	// ReasonNamespaceMissing: the catalog holds no namespace of the path the grant names; the grant is made once it does.
+	// ReasonNamespaceMissing: the catalog holds no namespace of the path the grant names.
 	ReasonNamespaceMissing = "NamespaceMissing"
-	// ReasonResolved: everything the grant names stands, and the catalog was asked for it.
+	// ReasonResolved: everything the grant names stands.
 	ReasonResolved = "Resolved"
 )
 
-// referent is a kind of resource another resource names, and the reasons that one waits for it: missing, and not Ready.
+// referent is a kind of resource another names, and the reasons for waiting while it is missing or not Ready.
 type referent struct {
 	kind, missing, notReady string
 }
 
-// The kinds of resource another names.
 var (
 	projectReferent   = referent{"project", ReasonProjectMissing, ReasonProjectNotReady}
 	warehouseReferent = referent{"warehouse", ReasonWarehouseMissing, ReasonWarehouseNotReady}
 	roleReferent      = referent{"role", ReasonRoleMissing, ReasonRoleNotReady}
 )
 
-// wait is why a resource changes nothing yet: a reason and a message, or none.
+// wait is why a resource changes nothing yet; the zero value waits for nothing.
 type wait struct {
 	reason, message string
 }
 
-// none says the resource waits for nothing.
 func (w wait) none() bool { return w.reason == "" }
 
 // declaring is a resource that declares one object in the catalog, and the status the operator writes on it.
@@ -127,8 +123,7 @@ type declaring interface {
 	Declared() *raskv1alpha1.DeclarationStatus
 }
 
-// declarations is what every reconciler of a declaring resource shares: the API server, the events it records, how
-// long after a reconcile a resource is read against the catalog again, and what each namespace may declare.
+// declarations is what every reconciler of a declaring resource shares.
 type declarations struct {
 	client  client.Client
 	events  events.EventRecorder
@@ -136,23 +131,22 @@ type declarations struct {
 	scope   Scope
 }
 
-// next is when a resource is read against the catalog again: the recheck, spread by up to a fifth of it, so the
-// resources one start or one change reconciles together are not read together ever after.
+// next is the recheck, spread by up to a fifth, so resources reconciled together at start are not always read together.
 func (d declarations) next() time.Duration {
 	return d.recheck + rand.N(d.recheck/5+1) //nolint:gosec // G404: a spread of timers, which nobody gains by predicting
 }
 
-// inScope keeps, of the resources declaring an id, those whose namespace may declare it (allowed), and resource
-// itself: a resource outside the list never holds the id, so it cannot keep the object from one inside it.
+// inScope keeps resource and those of others whose namespace may declare the id, so a resource outside its list cannot
+// hold the id against one inside.
 func inScope(resource client.Object, others []client.Object, allowed func(namespace string) bool) []client.Object {
 	return slices.DeleteFunc(others, func(other client.Object) bool {
 		return other.GetUID() != resource.GetUID() && !allowed(other.GetNamespace())
 	})
 }
 
-// outside handles a resource whose namespace may not declare its object: it reports Conflict, holds no finalizer and
-// calls no door. One that held the object before its namespace's list was narrowed is still given back once deleted,
-// released and never deleted whatever its policy, unless a resource inside the list declares it, which keeps it.
+// outside handles a resource whose namespace may not declare its object: it reports Conflict and calls no door. One
+// that held the object before its namespace's list was narrowed releases it once deleted, whatever its deletion policy,
+// unless a resource inside the list declares it.
 func (d declarations) outside(ctx context.Context, resource declaring, others []client.Object, e ending) (ctrl.Result, error) {
 	if !resource.GetDeletionTimestamp().IsZero() {
 		e.deleting = false
@@ -167,10 +161,10 @@ func (d declarations) outside(ctx context.Context, resource declaring, others []
 	})
 }
 
-// holderOf is the resource that holds the id resource declares, among the resources declaring it, where that is
-// another. A resource carrying finalizer already holds it and keeps it, so one applied in the same second as the holder
-// never takes over after the holder has acted; among the rest the oldest holds it, by creation and then by namespace and
-// name.
+// holderOf is the resource among others that holds the id resource declares, or nil where resource does. One carrying
+// finalizer already holds it; creation times have one-second resolution, so without that a resource applied in the same
+// second could take over after the holder has acted. Among the rest the oldest holds it, then the first by namespace
+// and name.
 func holderOf(resource client.Object, others []client.Object, finalizer string) client.Object {
 	if len(others) == 0 {
 		return nil
@@ -201,8 +195,7 @@ func holderOf(resource client.Object, others []client.Object, finalizer string) 
 	return first
 }
 
-// yield leaves the object to the resource that holds its id: this one reports the conflict and acts on nothing, and
-// once deleted it goes without a call to the catalog.
+// yield leaves the object to holder: resource reports the conflict, and once deleted goes without a call to the catalog.
 func (d declarations) yield(ctx context.Context, resource declaring, holder client.Object, object, finalizer string) (ctrl.Result, error) {
 	if !resource.GetDeletionTimestamp().IsZero() {
 		return ctrl.Result{}, d.letGo(ctx, resource, finalizer)
@@ -224,8 +217,7 @@ func (d declarations) notAdopted(ctx context.Context, resource declaring, object
 	})
 }
 
-// drifted records a difference found behind the declaration, before it is corrected: a Warning event and the Drifted
-// condition, both naming it.
+// drifted records a difference before it is corrected, as a Warning event and the Drifted condition.
 func (d declarations) drifted(ctx context.Context, resource declaring, differs string) error {
 	d.events.Eventf(resource, nil, corev1.EventTypeWarning, ConditionDrifted, "Correct", "the catalog differed from the declaration: %s", differs)
 
@@ -235,18 +227,15 @@ func (d declarations) drifted(ctx context.Context, resource declaring, differs s
 }
 
 // answered writes the catalog's answer about object to the resource's status and says when to read it again: on the
-// controller's backoff when the catalog gave no answer, and on the recheck otherwise. A Drifted condition still set is
-// cleared once the catalog holds the object as declared, by whichever reconcile made the correction. An answer that
-// says nothing about the object leaves a Ready condition of this generation as it stands: the object it describes is
-// unchanged, and a resource naming it would otherwise stop on one dropped connection.
+// controller's backoff when the catalog gave no answer, and on the recheck otherwise. No answer leaves a true Ready
+// condition as it stands, since the resources naming this one would otherwise stop on one dropped connection.
 //
-// also changes the status in the same write, where the reconcile has more to record.
+// also changes the status in the same write.
 func (d declarations) answered(ctx context.Context, resource declaring, object string, answer error, also ...func()) (ctrl.Result, error) {
 	generation := resource.GetGeneration()
 	ready := readyCondition(object, generation, answer)
 
 	if ready.Reason == ReasonCatalogUnreachable && wasReady(resource) {
-		// Retried with the controller's backoff, as below.
 		return ctrl.Result{}, answer
 	}
 
@@ -269,45 +258,40 @@ func (d declarations) answered(ctx context.Context, resource declaring, object s
 	}
 
 	if ready.Reason == ReasonCatalogUnreachable {
-		// Retried with the controller's backoff: the catalog may be starting, or the network may be down.
 		return ctrl.Result{}, answer
 	}
 
 	return ctrl.Result{RequeueAfter: d.next()}, nil
 }
 
-// ending is how a deleted resource's object is ended at the catalog's doors, as its deletion policy says.
+// ending is how a deleted resource's object is released or deleted, as its deletion policy says.
 type ending struct {
 	// object names it in a status message (`warehouse "a"`), and finalizer is the one the resource holds it by.
 	object, finalizer string
 	// deleting says the policy is Delete; otherwise it is Retain.
 	deleting bool
-	// protected is the declared protection: a Delete first clears a protection the declaration no longer sets, so a team
-	// retires a protected object by unprotecting it in git, as the catalog's refusal tells it to.
+	// protected is the declared protection. A Delete first clears a protection the declaration does not set, so a team
+	// retires a protected object by unprotecting it in git.
 	protected bool
 	// held reads the object and answers whether it is protected, ErrNotFound where none of its id is git's,
 	// errNotHeld where the one that stands is not the object the resource declares, or errCannotExist where the
 	// catalog refuses the id itself.
 	held func(context.Context) (bool, error)
-	// authorized proves the catalog still takes the operator as the declaring identity, so that an absence a door
-	// answered it is one: catalog.ErrNotPermitted where it does not.
+	// authorized is catalog.Client.Authorized for the object's project.
 	authorized func(context.Context) error
 	// release hands the object back to its doors; unprotect clears its protection; remove deletes it without force.
 	release, unprotect, remove func(context.Context) error
 }
 
-// errNotHeld is an object that stands under the resource's id but is not the one the resource declares, which its
-// deletion leaves as it stands.
+// On errNotHeld, errNothingToEnd and errCannotExist a deleted resource is let go with the catalog left as it stands.
 var errNotHeld = errors.New("the object of this id is not the one the resource declares")
 
-// errNothingToEnd is a deleted resource that made nothing at the catalog, so its deletion completes without a call.
 var errNothingToEnd = errors.New("the resource made nothing to end")
 
-// errCannotExist is an id the catalog refuses as one no object can have, so nothing of the resource's stands.
 var errCannotExist = errors.New("the catalog refuses the id: no object of it can stand")
 
-// cannotExist is errCannotExist where a read door refused the request itself (400, which every door answers for an
-// id or a parameter it cannot read), so the id can name no object, and err otherwise.
+// cannotExist is errCannotExist where a read door answered 400, which it does for an id no object can have, and err
+// otherwise.
 func cannotExist(err error) error {
 	if problem, ok := errors.AsType[*catalog.ProblemError](err); ok && problem.Status == http.StatusBadRequest {
 		return fmt.Errorf("%w: %w", errCannotExist, err)
@@ -336,12 +320,10 @@ func (e ending) end(ctx context.Context) error {
 	return e.remove(ctx)
 }
 
-// finish ends the object of a deleted resource that holds it, and lets the resource go once the catalog has: an end the
-// catalog refuses keeps the resource, with the refusal on its status, and is asked again on the recheck. An object a
-// successor declares (another resource, not being deleted, for which succeeds holds) stays git's, untouched, for it to
-// take; an object that is not the one the resource declares, or whose id the catalog refuses, is left as it stands;
-// and one the catalog answers absent is let go only once the operator has proved it is still the declaring identity,
-// since a door answers an identity that lost its role the same absence.
+// finish ends the object of a deleted resource that holds it, and then lets the resource go. An end the catalog refuses
+// keeps the resource, with the refusal on its status, until a recheck succeeds. An object another resource declares
+// (not being deleted, and one succeeds admits) is left git's for that resource. An absence the catalog answers counts
+// only once the operator has proved it still holds its role, since a door answers an identity without it the same.
 func (d declarations) finish(
 	ctx context.Context,
 	resource declaring,
@@ -378,8 +360,35 @@ func (d declarations) finish(
 	return ctrl.Result{}, d.letGo(ctx, resource, e.finalizer)
 }
 
-// unproven keeps a deleted resource whose object the catalog answered absent while the operator could not prove it is
-// still the declaring identity: the object may stand, locked as git's, with nothing left to release it.
+// dependentsRemain says whether resources that name a deleted resource remain (others and the grants), and writes them
+// to its status.
+func (d declarations) dependentsRemain(ctx context.Context, resource declaring, others ...string) (bool, error) {
+	grants, err := d.grantsNaming(ctx, resource)
+	if err != nil {
+		return false, err
+	}
+
+	names := slices.Clone(others)
+	for _, grant := range grants {
+		names = append(names, "grant "+grant.GetName())
+	}
+
+	if len(names) == 0 {
+		return false, nil
+	}
+
+	message := "waits for the resources that name it to be deleted first: " + strings.Join(names, ", ")
+
+	return true, d.writeStatus(ctx, resource, func(status *raskv1alpha1.DeclarationStatus) {
+		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+			Type: ConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: resource.GetGeneration(),
+			Reason: ReasonDependentsRemain, Message: message,
+		})
+	})
+}
+
+// unproven keeps a deleted resource whose object the catalog answered absent while the operator could not prove its
+// role: the object may still stand, locked as git's, and letting the resource go would leave nothing to release it.
 func (d declarations) unproven(ctx context.Context, resource declaring, object string, proof error) (ctrl.Result, error) {
 	if !errors.Is(proof, catalog.ErrNotPermitted) {
 		return d.answered(ctx, resource, object, proof)
@@ -409,8 +418,7 @@ func (d declarations) letGo(ctx context.Context, resource client.Object, finaliz
 	return nil
 }
 
-// hold adds the operator's finalizer, so the resource is not deleted before the object it declares is released or
-// deleted.
+// hold adds the operator's finalizer, so the resource outlives the object it declares.
 func (d declarations) hold(ctx context.Context, resource client.Object, finalizer string) error {
 	if !controllerutil.AddFinalizer(resource, finalizer) {
 		return nil
@@ -423,8 +431,8 @@ func (d declarations) hold(ctx context.Context, resource client.Object, finalize
 	return nil
 }
 
-// writeStatus applies change to the resource's status, stamped with the generation it describes, and sends nothing
-// where that changes nothing, so a recheck that finds the catalog as declared writes no status.
+// writeStatus applies change to the resource's status, stamped with its generation, and sends nothing where the status
+// is unchanged.
 func (d declarations) writeStatus(ctx context.Context, resource declaring, change func(*raskv1alpha1.DeclarationStatus)) error {
 	before, ok := resource.DeepCopyObject().(client.Object)
 	if !ok {
@@ -445,11 +453,10 @@ func (d declarations) writeStatus(ctx context.Context, resource declaring, chang
 	return nil
 }
 
-// errNotAResource is a resource whose deep copy is not an API object, which a generated type never is.
 var errNotAResource = errors.New("not an API resource")
 
-// wasReady says whether the last reconcile left the catalog holding this generation as declared, so that a difference
-// found now was made behind the declaration rather than one a refusal left.
+// wasReady says whether the last reconcile left the catalog holding this generation as declared. A difference found
+// after that was made in the catalog, and is drift.
 func wasReady(resource declaring) bool {
 	ready := meta.FindStatusCondition(resource.Declared().Conditions, ConditionReady)
 
@@ -474,14 +481,13 @@ func noConflict(status *raskv1alpha1.DeclarationStatus, generation int64) {
 	})
 }
 
-// setDrifted sets the Drifted condition.
 func setDrifted(status *raskv1alpha1.DeclarationStatus, generation int64, state metav1.ConditionStatus, reason, message string) {
 	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 		Type: ConditionDrifted, Status: state, ObservedGeneration: generation, Reason: reason, Message: message,
 	})
 }
 
-// readyCondition is the Ready condition the catalog's answer about object (`project "a"`) amounts to.
+// readyCondition is the Ready condition for the catalog's answer about object (`project "a"`).
 func readyCondition(object string, generation int64, answer error) metav1.Condition {
 	ready := metav1.Condition{Type: ConditionReady, ObservedGeneration: generation}
 	if answer == nil {
@@ -552,7 +558,6 @@ func requestsFor(others []client.Object, resource client.Object) []reconcile.Req
 	}))
 }
 
-// requestsOf are the reconcile requests of listed.
 func requestsOf(listed []client.Object) []reconcile.Request {
 	requests := make([]reconcile.Request, 0, len(listed))
 	for _, o := range listed {
@@ -562,24 +567,16 @@ func requestsOf(listed []client.Object) []reconcile.Request {
 	return requests
 }
 
-// namingAProject registers reconciler for kind, a resource that declares an object in the project a project resource
-// names: a resource is reconciled when its spec changes or its deletion starts, the others declaring its object (same)
-// when one is made or removed, and every resource naming a project resource (naming) when that resource changes, so a
-// resource waiting for its project goes on once the project is Ready.
-func namingAProject(mgr ctrl.Manager, kind client.Object, name string, same, naming handler.MapFunc, reconciler reconcile.Reconciler) error {
-	if err := ctrl.NewControllerManagedBy(mgr).
+// namingAProject builds the controller of kind, whose resources name a project resource. same maps a resource to the
+// others declaring its object, and naming maps a project resource to the resources that name it.
+func namingAProject(mgr ctrl.Manager, kind client.Object, name string, same, naming handler.MapFunc) *builder.Builder {
+	return ctrl.NewControllerManagedBy(mgr).
 		For(kind, builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, deletionStarted()))).
 		Watches(kind, handler.EnqueueRequestsFromMapFunc(same), builder.WithPredicates(arrivedOrGone())).
 		Watches(&raskv1alpha1.LakehouseProject{}, handler.EnqueueRequestsFromMapFunc(naming), builder.WithPredicates(readinessChanged())).
-		Named(name).
-		Complete(reconciler); err != nil {
-		return fmt.Errorf("registering the %s controller: %w", name, err)
-	}
-
-	return nil
+		Named(name)
 }
 
-// objects are pointers to items, as the objects an index lists.
 func objects[T any, P interface {
 	*T
 	client.Object
@@ -593,8 +590,7 @@ func objects[T any, P interface {
 }
 
 // readyProject is the Ready project resource ref names in resource's own namespace, or nil, with resource marked
-// Waiting, where that resource is missing, not Ready for its generation, or being deleted. Only a resource in the
-// declaring resource's namespace is read, so a team attaches what it declares only to a project it declares itself.
+// Waiting, where there is none. No other namespace is read, so a team attaches objects only to its own projects.
 func (d declarations) readyProject(ctx context.Context, resource declaring, ref raskv1alpha1.ProjectReference) (*raskv1alpha1.LakehouseProject, error) {
 	var project raskv1alpha1.LakehouseProject
 
@@ -614,9 +610,27 @@ func (d declarations) readyProject(ctx context.Context, resource declaring, ref 
 	return &project, nil
 }
 
-// readiness reads the resource of kind (project, warehouse, role) named name in namespace into named, and is what a
-// resource naming it waits for: none where it stands Ready for its generation and is not being deleted.
+// readiness reads the resource name of namespace into named, and is what a resource naming it waits for: none where it
+// is Ready for its generation and not being deleted.
 func (d declarations) readiness(ctx context.Context, namespace, name string, of referent, named declaring) (wait, error) {
+	waiting, err := d.standing(ctx, namespace, name, of, named)
+
+	switch {
+	case err != nil || !waiting.none():
+		return waiting, err
+	case !named.GetDeletionTimestamp().IsZero():
+		return wait{of.notReady, fmt.Sprintf("the %s resource %q is being deleted", of.kind, name)}, nil
+	case !wasReady(named):
+		return wait{of.notReady, fmt.Sprintf("the %s resource %q is not Ready", of.kind, name)}, nil
+	}
+
+	return wait{}, nil
+}
+
+// standing is readiness for a resource that may be being deleted or not Ready: none where it exists, holds its id and
+// its namespace may declare it. A resource that yields its id to another, or was never answered for, does not hold it,
+// and a grant found through it could be the holder's.
+func (d declarations) standing(ctx context.Context, namespace, name string, of referent, named declaring) (wait, error) {
 	err := d.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, named)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return wait{}, fmt.Errorf("reading the %s resource %s/%s: %w", of.kind, namespace, name, err)
@@ -625,9 +639,7 @@ func (d declarations) readiness(ctx context.Context, namespace, name string, of 
 	switch {
 	case apierrors.IsNotFound(err):
 		return wait{of.missing, fmt.Sprintf("no %s resource %q stands in namespace %s", of.kind, name, namespace)}, nil
-	case !named.GetDeletionTimestamp().IsZero():
-		return wait{of.notReady, fmt.Sprintf("the %s resource %q is being deleted", of.kind, name)}, nil
-	case !wasReady(named):
+	case !meta.IsStatusConditionFalse(named.Declared().Conditions, ConditionConflict):
 		return wait{of.notReady, fmt.Sprintf("the %s resource %q is not Ready", of.kind, name)}, nil
 	case !d.allowed(named):
 		return wait{of.notReady, fmt.Sprintf("the %s resource %q declares an id namespace %s may not declare", of.kind, name, namespace)}, nil
@@ -636,9 +648,8 @@ func (d declarations) readiness(ctx context.Context, namespace, name string, of 
 	return wait{}, nil
 }
 
-// allowed says whether named's namespace may declare what it declares, read now rather than from its Ready condition,
-// so a namespace whose list was narrowed attaches nothing more to it before its own reconcile reports the Conflict. A
-// role is confined through its project resource, which its own readiness checks.
+// allowed says whether named's namespace may declare what it declares. A Ready condition may predate a narrowed list, so
+// it is no substitute. A role is confined through its project resource, which its own readiness checks.
 func (d declarations) allowed(named declaring) bool {
 	switch resource := named.(type) {
 	case *raskv1alpha1.LakehouseProject:
@@ -650,8 +661,8 @@ func (d declarations) allowed(named declaring) bool {
 	}
 }
 
-// awaiting writes the Waiting condition: true, with Ready false, for what the resource waits for; otherwise false, for
-// the reason and message given.
+// awaiting writes the Waiting condition: true, with Ready false, where waiting names something, and otherwise false with
+// reason and message.
 func (d declarations) awaiting(ctx context.Context, resource declaring, waiting wait, reason, message string) error {
 	generation := resource.GetGeneration()
 
@@ -672,9 +683,9 @@ func (d declarations) awaiting(ctx context.Context, resource declaring, waiting 
 	})
 }
 
-// heldProject is the project id the project resource ref names in namespace declares, where that resource stands and
-// holds its id: the project what a resource naming it declares stands in. A project resource is not removed while a
-// resource names it, and its id is fixed, so this is the project the object was made in; anything else is errNotHeld.
+// heldProject is the id of the project the project resource ref of namespace declares, or errNotHeld where that resource
+// is missing or does not hold its id. A project resource outlives the resources naming it and its id is fixed, so this
+// is the project their objects were made in.
 func (d declarations) heldProject(ctx context.Context, namespace string, ref raskv1alpha1.ProjectReference) (string, error) {
 	var project raskv1alpha1.LakehouseProject
 
@@ -703,22 +714,19 @@ func (d declarations) heldProject(ctx context.Context, namespace string, ref ras
 const (
 	// idField indexes a declaring resource by the id it declares.
 	idField = ".spec.id"
-	// projectRefField indexes a warehouse or role resource by the project resource it names, in its own namespace.
+	// projectRefField indexes a warehouse or role resource by the project resource it names.
 	projectRefField = ".spec.projectRef.name"
-	// roleField indexes a role resource by the role it declares: the project resource it names and the role's name,
-	// listed in the resource's own namespace.
+	// roleField indexes a role resource by roleKey, unique in the resource's namespace only.
 	roleField = ".spec.role"
-	// grantField indexes a grant resource by the grant it declares: its target, rung and grantee, listed in the
-	// resource's own namespace.
+	// grantField indexes a grant resource by grantKey, unique in the resource's namespace only.
 	grantField = ".spec.grant"
 )
 
-// roleKey is the role a role resource declares, as roleField indexes it.
 func roleKey(spec raskv1alpha1.LakehouseRoleSpec) string {
 	return spec.ProjectRef.Name + "/" + spec.Name
 }
 
-// IndexFields registers, once for the manager, the fields every reconciler lists resources by.
+// IndexFields registers the fields the reconcilers list resources by. Call it once per manager.
 func IndexFields(ctx context.Context, mgr ctrl.Manager) error {
 	indexer := mgr.GetFieldIndexer()
 
@@ -791,8 +799,8 @@ func IndexFields(ctx context.Context, mgr ctrl.Manager) error {
 	return nil
 }
 
-// inItsNamespace succeeds a resource only to another in its own namespace: a resource elsewhere declaring the id is
-// another team's, which finds the object released rather than left git's for it.
+// inItsNamespace admits as a successor only a resource in resource's own namespace: one elsewhere is another team's, and
+// finds the object released.
 func inItsNamespace(resource client.Object) func(client.Object) bool {
 	return func(other client.Object) bool { return other.GetNamespace() == resource.GetNamespace() }
 }

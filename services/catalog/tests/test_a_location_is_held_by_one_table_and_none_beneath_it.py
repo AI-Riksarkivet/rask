@@ -1,6 +1,5 @@
-"""A table's row is its location claim: no two tables hold one location, and none holds a location containing another's
-or beneath it, data directories included, whether the claims come one after the other or at once (ADR 0230 §1, §10;
-LH-620). Driven on the catalog's own database, under the catalog's role."""
+"""A table's row claims its location: no table holds a location equal to, containing or beneath another's, data directories
+included, whether the claims come in turn or at once."""
 
 import uuid
 from collections.abc import Iterator
@@ -70,6 +69,23 @@ def test_a_claim_is_refused_where_its_location_overlaps_another_tables(
         assert first.run(_claim, asked).path == asked.removeprefix("s3://").replace("%25", "%")
 
 
+def test_a_refused_claim_names_the_directory_that_overlaps(two_pools: tuple[OpenedPool, OpenedPool]) -> None:
+    first, _ = two_pools
+    first.run(_claim, "s3://lake/wh/a", directories=("s3://lake/data/x",))
+    adding = first.run(_claim, "s3://lake/wh/b")
+
+    async def _add(*directories: str, database: Database) -> None:
+        async with database.writing() as session:
+            await table_rows.add_directories(session, adding.uuid, directories)
+
+    with pytest.raises(table_rows.LocationHeldError) as added:
+        first.run(_add, "s3://lake/data/f", "s3://lake/data/x")
+    with pytest.raises(table_rows.LocationHeldError) as claimed:
+        first.run(_claim, "s3://lake/wh/c", directories=("s3://lake/data/f", "s3://lake/data/x"))
+
+    assert (added.value.path, claimed.value.path) == ("lake/data/x", "lake/data/x")
+
+
 def test_two_claims_at_overlapping_locations_at_once_hold_one_and_refuse_the_other(
     two_pools: tuple[OpenedPool, OpenedPool], postgres_database: PostgresDatabase
 ) -> None:
@@ -90,8 +106,7 @@ def test_two_claims_at_overlapping_locations_at_once_hold_one_and_refuse_the_oth
 def test_two_claims_in_one_bucket_that_do_not_overlap_do_not_wait_for_each_other(
     two_pools: tuple[OpenedPool, OpenedPool], postgres_database: PostgresDatabase
 ) -> None:
-    """Claims share only their ancestors' keys, which they hold shared: both reach their write while the table is held,
-    rather than one waiting on the other's lock of the bucket."""
+    """Two claims lock their common ancestors in shared mode, so neither waits on the other's lock of the bucket."""
     first, second = two_pools
     with psycopg.connect(postgres_database.url) as holder:
         holder.execute(f"LOCK TABLE {SCHEMA}.governed_objects IN SHARE MODE")

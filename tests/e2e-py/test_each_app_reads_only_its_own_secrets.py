@@ -1,16 +1,7 @@
-"""Each app reads only its own secrets, from the store and as itself, and the store refuses another app's.
+"""On the deployed estate each app reads its own signing key from the secret store, and the store refuses it another's.
 
-[[XC-165]] (#659), [[XC-199]] (#787), read back on the deployed estate. The render holds the same claim offline
-(`tests/chart/test_every_secret_in_the_dev_store_has_exactly_its_readers.py`); this asks the running layers:
-
-- the app's own login: inside the pod of each Deployment an app runs (the catalog's and the maintenance worker's), the process's own read (`lakehouse.governed.secrets`, with the store, the role and the projected token its
-  pod was given) returns a secret the app owns and nothing of one another app owns;
-- the store: a token the store issues to one app's ServiceAccount, through the Kubernetes auth role its Deployment
-  names the app's process (`RASK_SECRET_STORE_ROLE`), reads the app's own secret and is refused another app's; the same
-  account is refused another app's role; and `root`, the token a store in dev mode publishes, reads nothing.
-
-The store is reached from its own seed container, which runs `bao`. A ServiceAccount token, a store token and every secret
-value stay in this process or on a command's stdin, never in an argument list or an assertion message.
+Tokens and secret values stay in this process or on a command's stdin, never in an argument list or an assertion message,
+where other processes or the run's log would show them.
 """
 
 import json
@@ -23,8 +14,7 @@ import pytest
 
 pytestmark = pytest.mark.e2e
 
-#: app -> (a secret its own login reads, a field of it, a secret it may not read). No app holds a store pair (ADR 0170): a
-#: signer's own read is its signing key.
+#: app -> (a secret it owns, a field of that secret, a secret it may not read).
 OWN_READS: Final[frozendict[str, tuple[str, str, str]]] = frozendict(
     {
         "catalog": ("signing-key-rask-sa-catalog", "seed", "signing-key-rask-sa-maintenance"),
@@ -32,13 +22,13 @@ OWN_READS: Final[frozendict[str, tuple[str, str, str]]] = frozendict(
     }
 )
 
-#: The apps that sign, each the only reader of its own signing key in the store.
+#: The apps that sign events.
 SIGNERS: Final = ("catalog", "maintenance")
 
-#: app -> the release's Deployment that runs its process. Maintenance's one process is its worker.
+#: app -> the release's Deployment that runs it.
 DEPLOYMENTS: Final = frozendict({"catalog": f"{chaos.RELEASE}-catalog", "maintenance": f"{chaos.RELEASE}-maintenance-worker"})
 
-#: Reads each named secret as the pod's own process does, and prints, per secret, the FIELD NAMES the store gave it.
+#: Reads each named secret as the pod's own process does, and prints the names of its fields, never a value.
 _READ_AS_THE_APP: Final = """\
 import json, sys
 from lakehouse.governed.secrets import SecretStore, SecretStoreSettings
@@ -49,14 +39,13 @@ store.close()
 
 
 def _run(*args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
-    """`kubectl args` in the release's namespace, with ``stdin``; its outcome, which a caller judges without echoing stdin."""
+    """Run `kubectl args` in the release's namespace. `stdin` may hold a token, so a caller must not print it."""
     command = ["kubectl", *(("--namespace", chaos.KUBE_NAMESPACE) if chaos.KUBE_NAMESPACE else ()), *args]
     return subprocess.run(command, input=stdin, capture_output=True, text=True, check=False, timeout=chaos.SETTLE_SECONDS)  # noqa: S603 — a fixed tool, argv built here
 
 
 def _apps() -> dict[str, dict[str, str]]:
-    """app -> the Deployment that runs its process and that Deployment's own container, for each app of `DEPLOYMENTS` the
-    release runs. A Deployment that asks for a pod and has none running stays, and fails the ask."""
+    """app -> its Deployment and that Deployment's own container. One scaled to zero is left out."""
     running: dict[str, dict[str, str]] = {}
     names = {deployment: app for app, deployment in DEPLOYMENTS.items()}
     for deployment in json.loads(chaos.kubectl("get", "deployments", "-o", "json"))["items"]:
@@ -67,13 +56,14 @@ def _apps() -> dict[str, dict[str, str]]:
 
 
 def _store_pod() -> str:
+    """The secret store's pod, whose `seed` container holds the `bao` client."""
     pods = chaos.Workload(kind="deployment", name=chaos.SECRET_STORE).pods()
     assert len(pods) == 1, f"the dev store runs {len(pods)} pods"
     return pods[0].removeprefix("pod/")
 
 
 def _login(pod: str, mount: str, role: str, account: str, audience: str) -> tuple[int, str]:
-    """Log `account` in to `role` with a token the API server issues it for `audience`: the exit code and the store token."""
+    """Log the ServiceAccount `account` in to `role`: the exit code, and the store's token."""
     jwt = chaos.kubectl("create", "token", account, "--audience", audience, "--duration", "10m")
     done = _run("exec", "-i", pod, "-c", "seed", "--", "bao", "write", "-format=json", f"auth/{mount}/login", f"role={role}", "jwt=-", stdin=jwt)
     token = json.loads(done.stdout)["auth"]["client_token"] if done.returncode == 0 else ""
@@ -89,10 +79,8 @@ def _read_as(pod: str, token: str, secret: str) -> tuple[int, str]:
 
 
 def _asked_in_each_pod(script: str, apps: dict[str, dict[str, str]]) -> dict[str, tuple[tuple[str, str, str], dict[str, list]]]:
-    """Deployment -> (its app's own secret, that secret's field, a foreign secret) and what ``script`` printed for the two,
-    run in the app's own container of every Deployment ``apps`` names."""
-    assert apps, "the release runs none of the apps asked"
-    assert apps.keys() <= OWN_READS.keys(), f"the release runs {sorted(apps.keys() - OWN_READS.keys())}, which this test does not ask"
+    """Run `script` in each app's own container: Deployment -> (the app's row of `OWN_READS`, what it printed)."""
+    assert apps.keys() == OWN_READS.keys(), f"the release runs {sorted(apps)}, and this test asks {sorted(OWN_READS)}"
     answers = {}
     for app, deployment, container in sorted((app, name, container) for app, held in apps.items() for name, container in held.items()):
         own, _field, foreign = OWN_READS[app]
@@ -113,7 +101,7 @@ def test_each_app_reads_its_own_secret_from_the_store_as_itself_and_none_of_anot
 
 
 def _told(spec: dict) -> dict[str, str]:
-    """What a pod's own container is told of the secret store, by its environment."""
+    """The secret store's settings in a pod's environment."""
     return {row["name"]: row["value"] for row in spec["containers"][0].get("env") or [] if row["name"].startswith("RASK_SECRET_STORE_") and "value" in row}
 
 
@@ -141,6 +129,7 @@ def test_the_store_refuses_each_app_s_token_another_app_s_secret_and_role() -> N
             found[f"{app} reading {keys[foreign]}"] = other
         if _login(pod, mount, roles[foreign], account, audience)[0] == 0:
             found[f"{app}'s account logging in as {foreign}"] = "admitted"
+    # A store run in dev mode accepts the well-known token `root`.
     published = _read_as(pod, "root", keys["catalog"])
     if published[0] == 0 or "permission denied" not in published[1]:
         found["the once-published root token"] = published

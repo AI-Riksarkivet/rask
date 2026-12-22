@@ -1,17 +1,7 @@
-"""Write this package's authorization model into an OpenFGA store, if it is not already there.
+"""The chart's `openfga-model` hook: write this image's authorization model into the OpenFGA store, unless it is held.
 
-[[LH-174]]. `model.fga` is the source of truth for every `can_*` the services derive, and nothing put
-it in the store — `openfga-migrate` is the DATABASE migration, and `make fga-test` diffs `model.json`
-against `model.fga`, two of three copies. The store was the third, checked by nothing, and fell nine
-relations behind: measured 2026-09-18 it defined 26/27/26 on warehouse/namespace/table against the
-repo's 30/29/29, so `warehouse#maintainer` could not be written and the tuple-granting hook CrashLooped
-on it, wedging the release.
-
-IT LIVES HERE, BESIDE THE MODEL IT WRITES, rather than inline in the chart's hook. The history read is the part that
-matters, and it is the one every service shares (`fga_provision.model_history`): an OpenFGA model is immutable and
-versioned, so writing unconditionally mints a new id on every upgrade — the store already held 50. The hook speaks to
-OpenFGA through the SDK client every service builds (`fga_provision.client_configuration`), presenting the same
-projected token, with the SDK's own retries off so the wait below is the one retry layer.
+It runs before an upgrade, so a new image's model exists before its pods look for it. The store's whole model history is
+read first: OpenFGA models are immutable, and an unconditional write would add one on every upgrade.
 """
 
 import asyncio
@@ -38,33 +28,31 @@ from lakehouse.process.log_handler import setup_logging
 
 log = logging.getLogger(__name__)
 
-#: The store the estate uses, found the way every service finds it: `fga_provision.newest_store`.
+#: The name of the store the estate uses.
 STORE_NAME: Final = "lance-catalog"
 
 
 def model_document() -> dict[str, Any]:
-    """The model as the services import it — the same bytes, never a second copy."""
+    """The model this package ships, as the services load it."""
     return json.loads((files("lakehouse.governed.auth") / "model.json").read_text(encoding="utf-8"))
 
 
 def shape(model: dict[str, Any]) -> dict[str, list[str]]:
-    """Each type's relation NAMES — a readable index of a model, never the test of whether to write.
+    """Each type's relation names, for a readable report.
 
-    A drift report reads as "warehouse lacks maintainer" from this, where two canonical strings would
-    only say "different". It cannot decide a write: a rule narrowed under an unchanged name —
-    ``can_read_data: reader or pass_grants`` to ``reader`` — leaves every name in place, so a name
-    comparison reports the store current while the store keeps granting through the removed path.
+    Never decide a write from it: a rule narrowed under an unchanged name leaves every name in place, and the store would
+    go on granting through the removed path.
     """
     return {t["type"]: sorted(t.get("relations") or {}) for t in model.get("type_definitions", [])}
 
 
 def fga_headers(token_file: str | None) -> dict[str, str]:
-    """The ``Authorization`` header carrying this pod's `rask-openfga` token, read now; none without a file ([[XC-077]])."""
+    """The `Authorization` header carrying this pod's `rask-openfga` token, read now; none without a file."""
     return identity_bearer(token_file) if token_file else {}
 
 
 class ModelHookSettings(BaseSettings):
-    """What the chart's `openfga-model` Job is told: where OpenFGA is, the token it presents, and the store when one is pinned."""
+    """Where OpenFGA is, the token the Job presents, and the store when one is pinned."""
 
     model_config = SettingsConfigDict(frozen=True)
 
@@ -73,29 +61,25 @@ class ModelHookSettings(BaseSettings):
     store_id: str = Field(default="", alias="RASK_FGA_STORE_ID")
 
 
-#: What a store still coming up answers a request with: a refused or reset connection, a timeout, or an answer OpenFGA
-#: gave that is not a refusal of the Job's token. A 401 or a 403 is no store coming up, and neither is a token file the
-#: Job cannot read (`IdentityTokenUnavailableError`, which is none of these).
+#: What a request to an OpenFGA still coming up ends in.
 _NOT_READY: Final = (ApiException, aiohttp.ClientError, TimeoutError, OSError)
 
 #: How many times the hook asks for the stores, and the seconds between two asks.
 _ATTEMPTS: Final = 60
 _ATTEMPT_SECONDS: Final = 2
 
-#: The longest one read of the stores or of the history waits for OpenFGA's answer, and the longest the write does.
+#: The longest wait for the answer to one read, and to the write.
 _READ_TIMEOUT_MILLISECONDS: Final = 30_000
 _WRITE_TIMEOUT_MILLISECONDS: Final = 60_000
 
 
 def _not_ready(exc: BaseException) -> bool:
-    """Whether ``exc`` is a store still coming up, which the hook waits out, and not its token refused."""
+    """Whether `exc` is an OpenFGA still coming up. A refused token (401, 403) is not: waiting does not repair it."""
     return isinstance(exc, _NOT_READY) and not isinstance(exc, UnauthorizedException | ForbiddenException)
 
 
 async def _stores_named(api: str, *, token_file: str) -> list[Store]:
-    """The stores named `STORE_NAME`, asked up to `_ATTEMPTS` times `_ATTEMPT_SECONDS` apart while OpenFGA is not ready.
-
-    The stores of the estate's name, never the first page of every store (`fga_provision.newest_store`).
+    """The stores named `STORE_NAME`, asked for again while OpenFGA is not ready.
 
     Raises:
         UnauthorizedException: OpenFGA refused the Job's token (401), at once.
@@ -110,16 +94,10 @@ async def _stores_named(api: str, *, token_file: str) -> list[Store]:
 
 
 def main() -> int:
-    """The chart's `openfga-model` hook: write this image's model unless the store already holds it.
+    """Write this image's model unless the store already holds it anywhere in its history.
 
-    Pre-upgrade, so a new image's model exists before its pods resolve it ([[LH-201]]). The store is the
-    newest one named `lance-catalog` unless `RASK_FGA_STORE_ID` pins one, and a held body is not written
-    again wherever it sits in the history. Nothing to pre-write exits 0 rather than failing the upgrade:
-    with no store yet, or OpenFGA unreachable, the catalog writes its image's model when it boots, and a
-    failed pre-upgrade hook would refuse the very upgrade that repairs OpenFGA. Every request presents the
-    Job's projected `rask-openfga` token from `RASK_FGA_TOKEN_FILE` ([[XC-077]]), which the chart always sets.
-    A 401 or 403 exits 1, and a token file the Job cannot read raises: neither is a store still coming up, and
-    no later boot repairs either.
+    With no store yet, or OpenFGA unreachable, it exits 0: the catalog writes the model at its own boot, and a failed hook
+    would refuse the very upgrade that repairs OpenFGA. A refused token exits 1, since no later boot repairs that.
 
     Raises:
         IdentityTokenUnavailableError: The Job's token file cannot be read.
@@ -129,9 +107,8 @@ def main() -> int:
 
 
 async def _write(settings: ModelHookSettings) -> int:
-    """`main`'s work on its own event loop: find the store, read its history, write the model it lacks."""
+    """`main`'s work: find the store, read its history, write the model it lacks."""
     api, token_file = settings.api_url, settings.token_file
-    # The store may still be coming up behind the migrate hook, which is the ordering this hook sits in the middle of.
     try:
         stores = await _stores_named(api, token_file=token_file)
     except (UnauthorizedException, ForbiddenException) as exc:

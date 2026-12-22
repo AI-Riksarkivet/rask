@@ -1,33 +1,11 @@
 #!/usr/bin/env python3
-"""Every image a chart render schedules that the NODE must already hold, and the stem that builds it.
+"""List the images a chart render needs on the node already, each with the name `dagger-image.sh` builds it by.
 
-`image.localImages=true` makes `rask.image` emit a bare `<component>:<tag>`, which containerd resolves
-against Docker Hub when the kubelet does not already hold it: `pull access denied, repository does not
-exist`, and the pod sits in ImagePullBackOff forever. So a kind stack has to build and `kind load`
-exactly the set its OWN overlay schedules, and that set must be derived from the render — a list kept
-beside the script falls behind the day a service is added (measured 2026-09-24 on `e2e-stack`: the
-overlay scheduled seven rask images and the script built one).
+    helm template ... | uv run python scripts/side_loaded_images.py --tag dev
 
-PARSE THE DOCUMENTS, NEVER MATCH THE TEXT. Chart call sites pass `rask.image` through `quote`, so a
-reference renders as `image: "lance-rest-catalog:dev"` — a filter anchored on an unquoted scalar matches nothing
-at all. Measured the same day against the `e2e-stack` overlay: fifteen `:dev` references in the render,
-zero matches, and because a stack that finds no image aborts rather than deploying, BOTH live lanes
-died there before they reached a single assertion. Parsing costs milliseconds and cannot be wrong about
-quoting, indentation, or whether the key sits under `containers`, `initContainers` or a CRD's own spec.
-
-A BARE REFERENCE IS NOT ENOUGH ON ITS OWN — THE TAG DECIDES. `busybox:1.36` and `nats:2.14.2-alpine`
-are bare too and pull from Docker Hub perfectly well; what marks an image as this repo's is that it
-carries the tag the chart was rendered with. Hence `--tag`, which the caller passes the same value it
-gave `image.tag`.
-
-Emits `<image> <stem>` so the caller needs to know neither rule: the stem is what
-`scripts/dagger-image.sh --name` takes, and the two names the product chart renders that differ from
-their `.docker/<stem>.dockerfile` are `lance-rest-catalog` (`rest-catalog`) and the console's `web-console`
-(`frontend`).
-
-Usage:  helm template ... | uv run python scripts/side_loaded_images.py --tag dev
-Pinned by `tests/chart/test_a_stack_builds_every_image_it_side_loads.py`, which imports the two
-functions below so the gate and the stack scripts cannot hold different answers.
+With `image.localImages` the chart names rask's images without a registry, so one missing from the node is looked up on
+Docker Hub and its pod never starts. Upstream images such as `busybox:1.36` have no registry either, so rask's are told
+apart by `--tag`, the value the render had for `image.tag`.
 """
 
 import argparse
@@ -39,21 +17,21 @@ from typing import Final
 import yaml
 
 
-#: A side-loaded reference: a bare name, no registry path and no digest.
+#: A name and a tag, with no registry and no digest.
 _BARE = re.compile(r"^[a-z0-9][a-z0-9-]*:[A-Za-z0-9][A-Za-z0-9._-]*$")
 
-#: The rendered image names whose dockerfile stem is another name.
+#: The images whose dockerfile has another name.
 _STEMS: Final = frozendict({"lance-rest-catalog": "rest-catalog", "web-console": "frontend"})
 
 
 def dockerfile_stem(image: str) -> str:
-    """The `.docker/<stem>.dockerfile` that builds this rendered image name."""
+    """The `<stem>` of the `.docker/<stem>.dockerfile` that builds `image`."""
     name = image.split(":")[0]
     return _STEMS.get(name, name)
 
 
 def _images(node: object) -> Iterator[str]:
-    """Every `image:` scalar anywhere in a manifest, at any depth."""
+    """Every `image:` in a manifest, at any depth."""
     if isinstance(node, dict):
         for key, value in node.items():
             if key == "image" and isinstance(value, str):
@@ -66,7 +44,7 @@ def _images(node: object) -> Iterator[str]:
 
 
 def _scaled_to_zero(doc: object) -> bool:
-    """A workload rendered with `replicas: 0` schedules no pod, so the node never pulls what it names."""
+    """Whether a workload has `replicas: 0`, and so needs no image."""
     if not isinstance(doc, dict):
         return False
     spec = doc.get("spec")
@@ -74,13 +52,13 @@ def _scaled_to_zero(doc: object) -> bool:
 
 
 def side_loaded_in(docs: Iterable[object], tag: str) -> list[str]:
-    """The sorted, unique `<component>:<tag>` references these parsed documents schedule."""
+    """The images tagged `tag` that these parsed manifests need, sorted, each once."""
     suffix = f":{tag}"
     return sorted({image for doc in docs if not _scaled_to_zero(doc) for image in _images(doc) if image.endswith(suffix) and _BARE.match(image)})
 
 
 def side_loaded(rendered: str, tag: str) -> list[str]:
-    """The same, from Helm's raw stdout."""
+    """`side_loaded_in` for Helm's output."""
     return side_loaded_in(yaml.safe_load_all(rendered), tag)
 
 

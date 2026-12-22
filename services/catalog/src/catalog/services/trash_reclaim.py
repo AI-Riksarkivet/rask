@@ -1,32 +1,15 @@
-"""Ending what the trash keeps, judged on the catalog's own reads: what maintenance reclaims the trash through ([[XC-084]]).
+"""Decides whether a dropped object may be released, purged and ended after its deadline.
 
-A recoverable drop keeps its object's bytes, its records and its grants for an undrop until the record's deadline, past
-which the drop is DropTable's, its data deleted asynchronously (ADR 0146). Maintenance runs that ending and holds no
-write of its own on the store and no client that writes grants, so every write it needs is the catalog's:
+The three steps come in this order, each asked for by maintenance and checked here:
 
-- the release, once the deadline has passed on the database's clock: the catalog claims the object's row for the
-  release, revokes the object's grants, tells each person who lost one, and stamps the row released;
-- the purge of a released table's bytes, under a session the catalog vends for that record alone (:func:`scope_of`),
-  which lists and deletes at the location and in the table's own data directories and reaches nothing on the control
-  root;
-- the ending of a released record, once nothing it names holds a byte: the catalog revokes what grants remain, ends the
-  records the object holds under its uuid, its base record, and its row last
-  (:func:`end_records`, the same ending the warehouse cascade gives its trash).
+1. Release: the object's grants are revoked and the people who held them are told. An undrop is refused from then on.
+2. Purge: a table's bytes are deleted, with a credential vended for that table alone (`scope_of`).
+3. End: the object's records are deleted, once its bytes are gone.
 
-The release comes first because its claim and an undrop's are one statement each on the object's row, so of the two
-racing at the deadline exactly one finds its condition true (ADR 0230 §1), and because only the release tells the people
-who lose access: measured on the dev estate 2026-11-08 (helm revision 25), a bytes session
-vended on the deadline alone let maintenance delete a dropped table's bytes and end its record, revoking its grants
-unannounced, three minutes after its deadline and twelve before its release.
+A purge before the release would take people's access away without telling them. The checks read only the catalog's own
+database and the store, never anything the caller sends, and refuse a record whose location another table holds.
 
-Every judgement reads only what no session can write: the kind and uuid the door names, the record the catalog filed
-under them in its database, and the row holding the record's location, which must be the record's own, so a record naming
-another table's place is refused rather than vended for. Whether a live object holds the place or the name again is the door's to ask
-(``catalog.api.v1.endpoints.trash_reclaim``), through the request's own resolution. A refusal is counted on the row
-(:func:`catalog.services.trashing.note_refusal`), as maintenance's own refusals are, so an object refused tick after tick
-sorts behind the ones that move (:func:`lakehouse.records.trash.due_for_purge`).
-
-A function that reads the store is BLOCKING IO; callers threadpool it.
+A function that takes `settings` or `database` blocks, so call it from a worker thread.
 """
 
 from typing import Final
@@ -37,7 +20,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from catalog.core.config import CatalogStore
 from catalog.core.vending import ReclaimScope
 from lakehouse.database import Database
-from lakehouse.lancekit.base_refs import decoded_segments, store_of
+from lakehouse.lancekit.base_refs import decoded_segments, key_uri, store_of
 from lakehouse.records import clone_sources, table_rows, trash
 from lakehouse.records.control_prefixes import CONTROL_PREFIXES
 from lakehouse.records.data_directories import directories_to_end, directory_uri
@@ -47,12 +30,11 @@ from lakehouse.storage.stored_objects import list_under
 from lakehouse.table_paths import objects_at
 
 
-#: Why a record past its deadline is neither purged nor ended before its release.
 _UNRELEASED: Final = "the record is not released yet: its grants go, told to each person who held one, at the release"
 
 
 async def read_record(session: AsyncSession, kind: TrashKind, uuid: str) -> TrashRecord:
-    """The trash record of the ``kind`` object ``uuid`` names.
+    """The trash record of an object.
 
     Raises:
         TableNotFoundError: No trashed table holds that uuid.
@@ -67,21 +49,21 @@ async def read_record(session: AsyncSession, kind: TrashKind, uuid: str) -> Tras
 
 
 def _settling(record: TrashRecord) -> str | None:
-    """Why nothing is judged of a record a request's step is still owed on, or ``None``."""
+    """Why the record must wait for a drop or undrop that is still under way, or `None`."""
     if record.owed_step is None:
         return None
     return f"a {record.owed_step} of the object is still settling; the catalog completes or withdraws it within its lease"
 
 
 async def place_holder(session: AsyncSession, record: TrashRecord) -> TableRow | None:
-    """The row holding the record's location; ``None`` for a record naming no location, or a location no row holds."""
+    """The table that holds the record's location now, or `None` where no table does or the record has no location."""
     if not record.location:
         return None
     return await table_rows.at_path(session, record.location)
 
 
 def vend_refusal(record: TrashRecord, holder: TableRow | None, *, kind: TrashKind, uuid: str) -> str | None:
-    """Why no session deleting the record's bytes is vended, or ``None``: a released table's, at its own place."""
+    """Why no credential to delete the record's bytes may be vended, or `None` where it may."""
     location = record.location
     if kind != "table" or not location:
         return "the record names no bytes, so no session deletes anything of it; end it once it is released"
@@ -97,10 +79,7 @@ def vend_refusal(record: TrashRecord, holder: TableRow | None, *, kind: TrashKin
 
 
 def clone_refusal(settings: CatalogStore, record: TrashRecord) -> str | None:
-    """Why a released table's bytes are kept, or ``None``: a registered clone reads its files (ADR 0198 §1).
-
-    The clone's tag is what says so (:mod:`lakehouse.records.clone_sources`), and the clone's own end releases it, so the purge
-    reclaims the bytes on a later attempt. The refusal is noted on the record like any other.
+    """Why a released table's bytes must stay, or `None`. A registered clone that reads its files keeps them.
 
     Raises:
         OSError: The store refused, or could not be reached for, the listing of the table's tags.
@@ -111,10 +90,7 @@ def clone_refusal(settings: CatalogStore, record: TrashRecord) -> str | None:
 
 
 def end_refusal(settings: CatalogStore, database: Database, record: TrashRecord, *, holder: TableRow | None, kind: TrashKind, uuid: str) -> str | None:
-    """Why the record is not ended yet, or ``None``: released, and naming no byte or at its own place holding none.
-
-    A released table record whose bytes are gone is ended at any time, as the purge leaves one after its deletes and a
-    warehouse whose bucket went before its trash leaves one: no undrop restores what is not there.
+    """Why the object's records may not be deleted yet, or `None` where they may.
 
     Raises:
         OSError: The store refused, or could not be reached for, a listing.
@@ -139,7 +115,7 @@ def end_refusal(settings: CatalogStore, database: Database, record: TrashRecord,
 
 
 def release_refusal(record: TrashRecord) -> str | None:
-    """Why the record's grants are not released yet, or ``None`` once its deadline has passed with no step owed on it."""
+    """Why the object's grants may not be revoked yet, or `None` where they may."""
     if (settling := _settling(record)) is not None:
         return settling
     if record.past_deadline():
@@ -148,24 +124,20 @@ def release_refusal(record: TrashRecord) -> str | None:
 
 
 def scope_of(database: Database, record: TrashRecord, *, uuid: str) -> ReclaimScope:
-    """What the purge of ``record`` deletes: its table's bytes at its location, and in the data directories its row
-    holds ([[LH-286]], :func:`lakehouse.records.data_directories.directories_to_end`).
+    """What the purge of a table may delete: its location, and the data directories its row names.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
     """
     location = record.location
     directories = directories_to_end(database, location, uuid=uuid)
-    return ReclaimScope(location=location, data_directories=tuple(directory_uri(directory) for directory in directories))
+    return ReclaimScope(location=location, data_directories=tuple(key_uri(directory.store, directory.path) for directory in directories))
 
 
 def _place_refusal(location: str, holder: TableRow | None, *, uuid: str) -> str | None:
-    """Why ``location`` is not the trashed table's own place, or ``None``.
+    """Why `location` may not be deleted as the trashed table's own, or `None`.
 
-    It names one place below a store root and crosses no control prefix, as the catalog's destructive drop requires of
-    a location it deletes, and the row holding it is the record's own: a create, a register or a rename claims a place
-    for its table's row, and a recoverable drop keeps the row, so no record can steer a reclaim to a place another table
-    holds or one no table holds.
+    It must lie below the root of a bucket, outside the catalog's control prefixes, and belong to the table's row.
     """
     segments = decoded_segments(location)
     if segments is None or (store_of(location) != "file" and len(segments) < 2):
@@ -180,7 +152,7 @@ def _place_refusal(location: str, holder: TableRow | None, *, uuid: str) -> str 
 
 
 def _objects_held(settings: CatalogStore, database: Database, record: TrashRecord, *, uuid: str) -> int:
-    """How many objects the record's location, in both spellings, and the data directories its row holds still hold."""
+    """The number of objects left at the record's location and in its data directories."""
     so = settings.storage_options()
     location = record.location
     directories = directories_to_end(database, location, uuid=uuid)

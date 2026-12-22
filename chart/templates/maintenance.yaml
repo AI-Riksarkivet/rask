@@ -9,7 +9,7 @@
 {{- if include "lance.otelEnabled" $root }}
 {{- include "lance.otelEnv" (list $root .Values.maintenance.appId) | nindent 0 }}
 {{- end }}
-- { name: MAINTENANCE_READ_ONLY, value: {{ required "readOnlyWindow is unset — upgrade with --reset-then-reuse-values, not --reuse-values" $root.Values.readOnlyWindow | quote }} }
+- { name: MAINTENANCE_READ_ONLY, value: {{ required "readOnlyWindow is unset: upgrade with --reset-then-reuse-values, not --reuse-values" $root.Values.readOnlyWindow | quote }} }
 {{- with include "lance.signingEnv" (list $root .Values.maintenance.appId) }}{{ . | nindent 0 }}{{- end }}
 {{- include "lance.busSessionUser" (list $root "maintenance-worker") }}
 {{- include "lance.busEnv" (list $root "") | nindent 0 }}
@@ -46,7 +46,10 @@
 - { name: MAINTENANCE_CONTROL_EMIT_ENABLED, value: "true" }
 {{- end }}
 - { name: MAINTENANCE_OLDER_THAN_DAYS, value: {{ .Values.maintenance.olderThanDays | quote }} }
-{{- $queue := required "maintenance.queue is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.maintenance.queue }}
+- { name: MAINTENANCE_VENDED_CREDENTIAL_SECONDS, value: {{ eq .Values.vending.mode "web_identity" | ternary .Values.vending.ttlSeconds 0 | quote }} }
+{{- $queue := required "maintenance.queue is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.maintenance.queue }}
+- { name: MAINTENANCE_LANCE_METADATA_CACHE_MB, value: {{ required "maintenance.lanceCache.metadataMb is required" .Values.maintenance.lanceCache.metadataMb | int | quote }} }
+- { name: MAINTENANCE_LANCE_INDEX_CACHE_MB, value: {{ required "maintenance.lanceCache.indexMb is required" .Values.maintenance.lanceCache.indexMb | int | quote }} }
 - { name: MAINTENANCE_NATS_URL, value: {{ include "lance.natsUrl" . | quote }} }
 - { name: MAINTENANCE_TASK_HEARTBEAT_SECONDS, value: {{ required "maintenance.queue.heartbeatSeconds is required" $queue.heartbeatSeconds | quote }} }
 - { name: MAINTENANCE_TASK_ACK_WAIT_SECONDS, value: {{ required "maintenance.queue.ackWaitSeconds is required" $queue.ackWaitSeconds | quote }} }
@@ -59,18 +62,21 @@
 - { name: MAINTENANCE_RETRY_SECONDS, value: {{ required "maintenance.queue.retrySeconds is required" $queue.retrySeconds | quote }} }
 - { name: MAINTENANCE_AUDIT_SCHEDULE, value: {{ required "maintenance.queue.auditSchedule is required" $queue.auditSchedule | quote }} }
 - { name: MAINTENANCE_SCAN_SCHEDULE, value: {{ required "maintenance.queue.scanSchedule is required" $queue.scanSchedule | quote }} }
-{{- $check := required "maintenance.orphanCheck is unset — upgrade with --reset-then-reuse-values, not --reuse-values" $root.Values.maintenance.orphanCheck }}
+{{- $check := required "maintenance.orphanCheck is unset: upgrade with --reset-then-reuse-values, not --reuse-values" $root.Values.maintenance.orphanCheck }}
 - { name: MAINTENANCE_ORPHAN_CHECK_ENABLED, value: {{ required "maintenance.orphanCheck.enabled is required" $check.enabled | quote }} }
 - { name: MAINTENANCE_ORPHAN_CHECK_CEILING_DAYS, value: {{ required "maintenance.orphanCheck.ceilingDays is required" $check.ceilingDays | quote }} }
 - { name: MAINTENANCE_ORPHAN_CHECK_MAX_SECONDS, value: {{ required "maintenance.orphanCheck.maxSeconds is required" $check.maxSeconds | quote }} }
 - { name: MAINTENANCE_UNREFERENCED_GRACE_SECONDS, value: {{ required "maintenance.orphanCheck.unreferencedGraceSeconds is required" $check.unreferencedGraceSeconds | quote }} }
-{{- /* The development store's fixture configures every bucket's events itself (deploy/fixtures/rustfs); a platform store's operator attests it. */}}
+{{- /* The rustfs fixture configures every bucket's events itself. */}}
 - { name: MAINTENANCE_STORE_EVENTS_EXPECTED, value: {{ or $root.Values.objectStore.enabled ($root.Values.objectStore.events).provisioned | quote }} }
 - { name: MAINTENANCE_DRAIN_SECONDS, value: {{ $drain | quote }} }
 - { name: MAINTENANCE_WORKER_PORT, value: {{ required "maintenance.worker.port is required" $root.Values.maintenance.worker.port | quote }} }
-- { name: MAINTENANCE_MIN_VERSIONS_TO_EXPIRE, value: {{ required "maintenance.minVersionsToExpire is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.maintenance.minVersionsToExpire | quote }} }
+- { name: MAINTENANCE_MIN_VERSIONS_TO_EXPIRE, value: {{ required "maintenance.minVersionsToExpire is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.maintenance.minVersionsToExpire | quote }} }
 - { name: MAINTENANCE_S3_ENDPOINT, value: "{{ include "lance.s3Endpoint" . }}" }
+- { name: MAINTENANCE_STORE_CONNECT_TIMEOUT_S, value: {{ required "maintenance.store.connectTimeoutSeconds is required" .Values.maintenance.store.connectTimeoutSeconds | quote }} }
+- { name: MAINTENANCE_STORE_REQUEST_TIMEOUT_S, value: {{ required "maintenance.store.requestTimeoutSeconds is required" .Values.maintenance.store.requestTimeoutSeconds | quote }} }
 {{- include "lance.objectStoreSessionEnv" (list $root "MAINTENANCE" "maintenance") | nindent 0 }}
+{{- include "lance.objectStoreCa" (list $root "env") | nindent 0 }}
 {{- include "lance.secretStoreEnv" (list $root .Values.maintenance.appId) | nindent 0 }}
 - { name: MAINTENANCE_S3_BUCKET, value: {{ .Values.objectStore.bucket | quote }} }
 
@@ -96,11 +102,11 @@
 
 {{- if .Values.maintenance.enabled }}
 {{- $root := . }}
-{{- $worker := required "maintenance.worker is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.maintenance.worker }}
+{{- $worker := required "maintenance.worker is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.maintenance.worker }}
 {{- $probes := required "maintenance.worker.port is required" $worker.port }}
 {{- $grace := int .Values.lifecycle.maintenanceTerminationGracePeriodSeconds }}
 {{- $budget := sub (sub $grace (int .Values.lifecycle.teardownSeconds)) (int .Values.lifecycle.preStopSeconds) }}
-{{- $drain := int (required "maintenance.queue.drainSeconds is required" (required "maintenance.queue is unset — upgrade with --reset-then-reuse-values, not --reuse-values" .Values.maintenance.queue).drainSeconds) }}
+{{- $drain := int (required "maintenance.queue.drainSeconds is required" (required "maintenance.queue is unset: upgrade with --reset-then-reuse-values, not --reuse-values" .Values.maintenance.queue).drainSeconds) }}
 {{- if ge $drain $budget }}
 {{- fail (printf "maintenance.queue.drainSeconds (%d) is not inside the %d s the pod's grace leaves after preStop and the teardown: a stopping replica would be killed with its pass still running" $drain $budget) }}
 {{- end }}
@@ -168,6 +174,7 @@ spec:
           volumeMounts:
             {{- include "lance.tmpMount" . | nindent 12 }}
             {{- include "lance.identityTokens" (list "mounts" "rask-catalog" (include "lance.objectStoreAudience" .)) | nindent 12 }}
+            {{- include "lance.objectStoreCa" (list $root "mounts") | nindent 12 }}
             {{- include "lance.storeIdentity" (list . .Values.maintenance.appId "mounts") | nindent 12 }}
             {{- include "lance.busIdentity" (list $root "mounts") | nindent 12 }}
             {{- include "lance.otlpIdentity" (list $root "mounts") | nindent 12 }}
@@ -179,6 +186,7 @@ spec:
         {{- include "lance.databaseCa" (list $root "volumes") | nindent 8 }}
         {{- include "lance.storeIdentity" (list $root .Values.maintenance.appId "volumes") | nindent 8 }}
         {{- include "lance.identityTokens" (list "volumes" "rask-catalog" (include "lance.objectStoreAudience" .)) | nindent 8 }}
+        {{- include "lance.objectStoreCa" (list $root "volumes") | nindent 8 }}
         {{- include "lance.busIdentity" (list $root "volumes") | nindent 8 }}
         {{- include "lance.otlpIdentity" (list $root "volumes") | nindent 8 }}
 {{- end }}

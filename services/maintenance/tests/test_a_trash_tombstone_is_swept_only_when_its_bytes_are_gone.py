@@ -1,24 +1,6 @@
-"""An orphaned trash record is removed only after PROVING the location it names holds nothing.
+"""The sweep removes a trash record whose warehouse is gone, once nothing is left at the location it names.
 
-[[LH-061]]'s storage tier. `repair.py` handles the authz tier and REFUSES `orphaned_trash` by name,
-with the right reason: a trash record is the only remaining POINTER to the bytes it describes, so
-dropping it blind strands them silently. That refusal is not overturned here — it is satisfied. This
-pass deletes no bytes at all; it removes a record only where the bytes are already gone, which turns
-"the only pointer" objection into a measurement instead of an assumption.
-
-WHY THE MEASUREMENT IS WORTH MAKING, on this estate today: all 989 orphaned trash records point at a
-bucket that holds nothing (measured in-pod 2026-09-20 across 63 buckets — 62 empty or absent, and the
-one that still holds objects is a LIVE warehouse whose records are not orphaned at all). Their bytes
-went with the deleted warehouse's bucket. What is left is a promise of recovery the estate can no
-longer perform and a purge slot it can never use.
-
-THE REFUSAL LEGS ARE THE POINT, and both are asserted rather than assumed from today's zero:
-
-* a location that still HOLDS objects is refused and named — deleting it is the stranding this row
-  exists to avoid, and today's 989/989 is not tomorrow's;
-* a probe that FAILS is refused too. "We could not tell" reads as the refusal everywhere else in this
-  estate's guards, for the reason `refuse_a_referring_datasets_source` gives — what it guards is
-  unrecoverable.
+The record is the only pointer to those bytes. It stays while any remain, and when the store cannot be read.
 """
 
 from functools import partial
@@ -56,7 +38,7 @@ def _report() -> ReconcileReport:
 
 
 def _probe(finding: OrphanedTrash) -> int:
-    """Object count at the finding's location; raises where the store cannot be read."""
+    """The number of objects at the finding's location."""
     if finding.location == _UNREADABLE:
         raise OSError("registry blip")
     return 3 if finding.location == _ALIVE else 0
@@ -68,13 +50,7 @@ def _settings(**over: object) -> MaintenanceSettings:
 
 
 class _Deleter:
-    """Records instead of writing to the registry — a class, not a lambda, so its type is the seam's.
-
-    The seam takes the whole :class:`~maintenance.services.tombstones.Tombstone` rather than an id,
-    because `trash.clear` is keyed on (uuid, KIND) ([[LH-525]]): several records can be dropped under one
-    name, so only the uuid says which one is swept, and clearing under the wrong kind would leave the real
-    one behind while reporting a sweep.
-    """
+    """Keeps the uuid of each record it is asked to delete: two dropped tables may share a name."""
 
     def __init__(self) -> None:
         self.seen: list[str] = []
@@ -86,10 +62,7 @@ class _Deleter:
 def test_a_record_whose_bytes_stand_only_in_its_data_directories_is_refused(
     tmp_path: Path, maintenance_database: Database, catalog_database: PostgresDatabase
 ) -> None:
-    """The sweep's probe asks every place the catalog's end door judges ([[LH-286]]): the table's location, in both
-    spellings, and each data directory its row holds. A table whose fragments sit on a data base holds
-    them there with its root already empty, and a record swept on the root alone strands them, or is refused by the
-    door the sweep then asks."""
+    """A table may keep its data files in a directory outside its own root, which is empty here."""
     options = StorageOptions()
     location, directory = f"file://{tmp_path / 'gone' / 'ns$t'}", tmp_path / "base" / "t"
     seeding.put_base_record(catalog_database.url, location, [RecordedBase(path=f"file://{directory}", role=BaseRole.DATA, origin=BaseOrigin.CREATE)])

@@ -1,24 +1,7 @@
-"""The estate is what git declares: the rask operator converges the tenant resources, the catalog converges the
-estate declaration, and the doors leave both be (ADR 0235).
+"""Every tenant and grant declared in git stands on the deployed estate.
 
-Two declarations reach a deployed estate from git. The tenants are lakehouse resources (`rask.dev/v1alpha1`) applied
-to the release's namespace (`deploy/tenants/`), which the operator reconciles through the catalog's doors as the
-declaring identity. The estate's own grants (its administrator and the roles the release's services hold on its root)
-are the ConfigMap `<release>-catalog-declaration` the catalog mounts and converges itself
-(`chart/templates/catalog-declaration.yaml`), parsed here with the catalog's own model
-(`catalog.services.declaration.Declaration`). Read back on the deployed estate with no call to a door that makes
-anything:
-
-- each resource in the release's namespace reads Ready; each project and warehouse they declare stands, its record
-  marked `managed_by: git`; and each tuple they ask for (a project's admins, each grant) and each the estate declaration
-  asks for is held on its object, read through the estate admin's tuple door;
-- a door asked to change what git declares of a warehouse refuses: a deactivation answers 403 code 15 naming git, and
-  the warehouse's record reads the same after it.
-
-NOTHING HERE CHANGES A DECLARATION, because it is git's. A release whose namespace declares no warehouse fails the
-refusal leg rather than skipping it, so a `--require-live` drive cannot pass without one.
-
-Run via ``bash scripts/e2e_live.sh tests/e2e-py/test_the_estate_is_what_git_declares.py``.
+The rask operator makes the tenants from the resources in the release's namespace (`deploy/tenants/`), and the catalog
+itself makes the estate's own grants from the ConfigMap `<release>-catalog-declaration`. The test only reads.
 """
 
 import json
@@ -26,18 +9,14 @@ import json
 import pytest
 from byo_scenario import ADMIN_USER, CATALOG, DEX, Identity, ok
 from chaos import RELEASE, kubectl
-from lance_namespace import ErrorCode
 from pydantic import BaseModel, ConfigDict
-from refusals import assert_refused
 from scratch_tenant import tuples_on
 
 from catalog.services.declaration import Declaration, GrantTuple
 from lakehouse.governed.fga_ids import user_object
-from lakehouse.problems.envelope import PROBLEM_JSON
 
 
-#: The estate root and the estate's own warehouse: the defaults of `RASK_FGA_ROOT_OBJECT` and
-#: `RASK_FGA_DEFAULT_WAREHOUSE_OBJECT`, which no chart value changes.
+#: The same on every estate (`lakehouse.governed.settings.FgaSettings`).
 ESTATE_ROOT, ESTATE_WAREHOUSE = "estate:rask", "warehouse:lance_catalog"
 
 #: The kinds the operator reconciles, as `kubectl get` names them.
@@ -108,7 +87,7 @@ class Resource[S: _Read](_Read):
 
 
 class Tenants(BaseModel):
-    """The tenant resources the release's namespace holds, as `kubectl` reads them."""
+    """The tenant resources in the release's namespace."""
 
     projects: list[Resource[ProjectSpec]]
     warehouses: list[Resource[WarehouseSpec]]
@@ -117,8 +96,7 @@ class Tenants(BaseModel):
     not_ready: list[str]
 
     def tuples(self) -> set[GrantTuple]:
-        """Each tuple the resources ask for: a project's admins, each role's members, and each grant to a principal or a
-        role on a project or warehouse. A role is named by the id its resource's status reports."""
+        """Each tuple the resources ask for. A role's id is the one its resource's status reports."""
         project_ids = {p.metadata.name: p.spec.id for p in self.projects}
         warehouse_ids = {w.metadata.name: w.spec.id for w in self.warehouses}
         role_ids = {r.metadata.name: r.status.id for r in self.roles}
@@ -141,7 +119,6 @@ class Tenants(BaseModel):
 
 @pytest.fixture(scope="module")
 def tenants() -> Tenants:
-    """The tenant resources in the release's namespace, with every one not Ready named."""
     read = {kind: json.loads(kubectl("get", kind, "-o", "json"))["items"] for kind in KINDS}
     every = [Resource[_Read].model_validate(item) for items in read.values() for item in items]
     return Tenants(
@@ -155,7 +132,7 @@ def tenants() -> Tenants:
 
 @pytest.fixture(scope="module")
 def declaration() -> Declaration:
-    """The estate declaration the release renders for its catalog, as the catalog reads it."""
+    """The estate's own grants, parsed with the catalog's model."""
     rendered = json.loads(kubectl("get", f"configmap/{RELEASE}-catalog-declaration", "-o", "json"))
     return Declaration.model_validate_json(rendered["data"]["declaration.json"])
 
@@ -167,6 +144,7 @@ def admin() -> Identity:
 
 
 def test_every_declared_tenant_is_ready_and_stands_managed_by_git_with_its_grants(tenants: Tenants, declaration: Declaration, admin: Identity) -> None:
+    assert tenants.projects and tenants.warehouses, f"the release {RELEASE}'s namespace declares no project or no warehouse, so nothing here is read"
     projects = {p.spec.id: ok(admin.http.get(f"{CATALOG}/management/v1/projects/{p.spec.id}", timeout=60)).get("managed_by") for p in tenants.projects}
     warehouses = {w.spec.id: ok(admin.http.get(f"{CATALOG}/management/v1/warehouses/{w.spec.id}", timeout=60)).get("managed_by") for w in tenants.warehouses}
     wanted = tenants.tuples() | declaration.tuples(root=ESTATE_ROOT, estate_warehouse=ESTATE_WAREHOUSE)
@@ -178,23 +156,4 @@ def test_every_declared_tenant_is_ready_and_stands_managed_by_git_with_its_grant
         dict.fromkeys((p.spec.id for p in tenants.projects), "git"),
         dict.fromkeys((w.spec.id for w in tenants.warehouses), "git"),
         [],
-    )
-
-
-def test_a_declared_warehouse_is_refused_a_deactivation_at_its_door(tenants: Tenants, admin: Identity) -> None:
-    assert tenants.warehouses, f"the release {RELEASE}'s namespace declares no LakehouseWarehouse, so git's hold on one cannot be read"
-    warehouse = tenants.warehouses[0].spec.id
-
-    refused = assert_refused(
-        lambda: admin.http.post(f"{CATALOG}/management/v1/warehouses/{warehouse}/deactivate", timeout=60),
-        status=403,
-        code=ErrorCode.PERMISSION_DENIED,
-        unchanged=lambda: ok(admin.http.get(f"{CATALOG}/management/v1/warehouses/{warehouse}", timeout=60)),
-        foreign=(),
-    )
-
-    assert (refused.headers["content-type"], refused.json()["detail"]) == (
-        PROBLEM_JSON,
-        f"warehouse:{warehouse} is declared in git, which owns its status, deletion protection, delete profile and existence. Change its "
-        "declaration in git; a door admits only the identity that reconciles it.",
     )

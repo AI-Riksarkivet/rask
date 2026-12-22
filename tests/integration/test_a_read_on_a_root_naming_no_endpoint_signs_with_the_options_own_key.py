@@ -1,14 +1,7 @@
-"""A read on an ``s3://`` root whose options name no endpoint signs with the options' key pair ([[LH-572]] C7).
+"""A store named without an endpoint is AWS itself, and it is read with the key pair the options name.
 
-A root naming no endpoint is AWS proper. Every write reaches it through the object client, signed by the options' key
-pair; a read through pyarrow's filesystem (`lakehouse.storage.objectfs.fs_and_base`) must reach it under the same
-identity, never the pod's ambient credential chain, or one object is read and written by two identities, and the read by
-whichever role the pod happens to hold.
-
-The ambient environment here names a different key pair and points ``AWS_ENDPOINT_URL`` at the store, so a read signed
-by the chain reaches it and is seen. A client naming no endpoint addresses the regional endpoint itself, so it reaches the
-store through the front ``store_requests.at_aws_proper`` stands for that endpoint: pyarrow's own ``S3FileSystem`` is
-handed the front's proxy and CA, and nothing else about the client changes.
+Otherwise an object would be written under one identity and read under whichever role the pod holds. The environment here
+names another key pair and points `AWS_ENDPOINT_URL` at the store, so a read that used it would be seen.
 """
 
 from collections.abc import Iterator
@@ -30,7 +23,7 @@ _BUCKET = "tables-at-aws"
 
 @pytest.fixture
 def store(moto_url: str) -> Iterator[store_requests.CountedStore]:
-    """The moto server behind a counting proxy, holding one table's version under ``t/``."""
+    """The moto server behind a counting proxy, holding one version of a table under `t/`."""
     seed = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="seed", aws_secret_access_key="seed", region_name="us-east-1")
     seed.create_bucket(Bucket=_BUCKET)
     seed.put_object(Bucket=_BUCKET, Key="t/_versions/1.manifest", Body=b"manifest")
@@ -63,8 +56,7 @@ def test_a_read_on_a_root_naming_no_endpoint_signs_with_the_options_key_pair(sto
 
 
 def test_a_record_write_on_a_root_naming_no_endpoint_addresses_aws_and_no_endpoint_the_environment_names(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The client every record write goes through addresses the region's own endpoint, as the read does: an endpoint the
-    pod's environment names, the deployment's own store or any other, would take the options' key pair and the record."""
+    """A store the pod's environment names would otherwise receive the record and a request signed with the key pair."""
     from lakehouse.storage.options import object_client
 
     for name in ("AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "RASK_S3_ENDPOINT_URL"):

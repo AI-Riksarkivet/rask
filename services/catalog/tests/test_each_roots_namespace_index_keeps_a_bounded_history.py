@@ -1,12 +1,7 @@
-"""Each root's namespace index keeps a bounded history, and the catalog still reads its latest ([[LH-251]]).
+"""The catalog reclaims the history of each root's `__manifest`, which Lance's `dir` backend never does.
 
-A ``dir`` root keeps its namespaces and tables as rows of the ``__manifest`` Lance table
-(``lance_docs/ns_catalog/catalog/dir/index.md`` § V2: Manifest), and every namespace operation rewrites it as a new
-version that nothing in the backend reclaims (measured on pylance 13.0.0: one version per operation, a dropped id
-readable at latest - 1). The catalog, its only writer, reclaims each root's history on its own timer with Lance's
-``cleanup_old_versions``, and a connection it holds is never older than that history's retention allows, because the
-backend reloads a held ``__manifest`` by probing only the version after it (lance v13.0.0
-``rust/lance-namespace-impls/src/dir/manifest.rs``, ``DatasetConsistencyWrapper``).
+Every namespace operation writes a version of it. A connection must be younger than the retention: the backend reloads a
+held `__manifest` by probing only the version after it, so it would never see past a reclaimed one.
 """
 
 import importlib.util
@@ -33,7 +28,7 @@ if TYPE_CHECKING:
 
 
 class Catalog(BaseModel):
-    """The catalog app over a ``dir`` estate root, a registered warehouse on its bucket, and the database its row is in."""
+    """The catalog app over an estate root, a registered warehouse on its bucket, and the database its row is in."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -45,8 +40,7 @@ class Catalog(BaseModel):
 
 @pytest.fixture
 def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moto_url: str, catalog_database: PostgresDatabase) -> Iterator[Catalog]:
-    """The catalog with its own namespace connections, keeping no ``__manifest`` version but the latest, its tenant's
-    warehouse on a bucket of a moto server."""
+    """The catalog with its own namespace connections, keeping only the latest `__manifest` version."""
     estate = tmp_path / "estate"
     for key, value in {
         "LANCE_REST_IMPL": "dir",
@@ -76,7 +70,7 @@ def _tenant(catalog: Catalog) -> LanceNamespace:
 
 
 def _reclaim(catalog: Catalog) -> ManifestReclaimTick:
-    """One reclaim tick on the catalog app's own event loop, as its timer runs one."""
+    """Run one reclaim tick on the catalog's own event loop."""
     from catalog.api import manifest_reclaim
     from catalog.api.ticks import Tick
     from catalog.core.config import get_settings
@@ -87,8 +81,7 @@ def _reclaim(catalog: Catalog) -> ManifestReclaimTick:
 
 @pytest.fixture
 def failed_roots(monkeypatch: pytest.MonkeyPatch) -> Callable[[], list[int]]:
-    """The tick's ``catalog.manifest_reclaim.failed`` counter, built by its own module against an in-memory reader:
-    each exported series' count. Requested before the catalog, so the app starts on the measured counter."""
+    """Each exported series of `catalog.manifest_reclaim.failed`. Request it before the catalog, which starts on it."""
     from opentelemetry import metrics as otel_metrics
     from opentelemetry.sdk.metrics import MeterProvider
     from opentelemetry.sdk.metrics.export import InMemoryMetricReader, NumberDataPoint
@@ -121,7 +114,7 @@ def failed_roots(monkeypatch: pytest.MonkeyPatch) -> Callable[[], list[int]]:
 
 
 def _index(root: str, version: int | None = None) -> lance.LanceDataset:
-    """The ``__manifest`` index at ``root``, at ``version`` or its latest, opened on the catalog's own store options."""
+    """The `__manifest` of `root` at `version`, or its latest."""
     from catalog.core.config import get_settings
 
     return lance.dataset(f"{root}/__manifest", version=version, storage_options=get_settings().storage_options().in_clear())
@@ -136,8 +129,7 @@ def _versions(root: str) -> list[int]:
 
 
 def test_the_reclaim_keeps_each_roots_history_bounded_and_the_catalog_reads_the_latest(catalog: Catalog) -> None:
-    """Every root keeps only its retained versions, no retained version holds a dropped id, and a connection the
-    catalog built before another writer moved its root on still lists what that writer made."""
+    """A connection the catalog built before another writer moved the root on still lists what that writer made."""
     assert catalog.client.post("/v1/namespace/lance_catalog$kept/create", json={}).status_code == 200
     replica = connect("dir", {"root": catalog.estate})
     replica.create_namespace(CreateNamespaceRequest(id=["lance_catalog", "other"]))
@@ -160,8 +152,7 @@ def test_the_reclaim_keeps_each_roots_history_bounded_and_the_catalog_reads_the_
 
 
 def test_a_root_the_reclaim_cannot_read_is_counted_and_leaves_the_others(failed_roots: Callable[[], list[int]], catalog: Catalog, moto_url: str) -> None:
-    """A root whose index Lance cannot open fails alone: the tick still completes, reclaims every other root, and counts
-    the failure on a series the catalog created at 0 when it started, so the first failure is an increase."""
+    """The counter's series starts at 0 with the catalog, so the first failure is an increase an alert can see."""
     broken = f"broken-{token_hex(4)}"
     store = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
     store.create_bucket(Bucket=broken)
@@ -194,8 +185,7 @@ class _Clock:
 def test_a_connection_is_built_again_once_a_quarter_of_the_retention_old(
     age: float, built_again: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With 400 s of retention a connection is served for 100 s, and three quarters of the retention stay between the
-    last read a served connection made and any version the reclaim removes: the margin for clocks that disagree."""
+    """The other three quarters of the retention are the margin for clocks that disagree. Here it is 400 s."""
     for key, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": str(tmp_path),
@@ -218,9 +208,7 @@ def test_a_connection_is_built_again_once_a_quarter_of_the_retention_old(
 
 
 def test_the_namespace_index_is_written_without_indexes_of_its_own(catalog: Catalog) -> None:
-    """The catalog's connections leave ``inline_optimization_enabled`` off: measured over moto at 100 and 1,000
-    objects, the three spec indexes made a namespace create 16 store requests instead of 12 and a describe 6 instead
-    of 3, since the unindexed index is one data file a read takes in one GET."""
+    """The spec's three indexes cost more store requests than they save: `__manifest` is one data file, read in one GET."""
     assert catalog.client.post("/v1/namespace/lance_catalog$one/create", json={}).status_code == 200
 
     indexes = lance.dataset(f"{catalog.estate}/__manifest").describe_indices()

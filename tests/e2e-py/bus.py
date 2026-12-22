@@ -1,18 +1,8 @@
-"""The NATS JetStream bus the estate's events ride, read and written as an outside client (XC-094).
+"""The NATS JetStream bus the estate's events ride, read and written as an outside client.
 
-Each event is published as a CloudEvent (`docs/COMMIT-EVENTS.md` § The envelope on the bus): a message's data is the
-envelope, and the envelope's `data` is the event its producer signed. Every read here is by stream sequence (`$JS.API.STREAM.MSG.GET`), so a reader creates no
-consumer on a stream the estate's subscribers share. A write is a plain publish, which each service pulls from its
-consumer on its own connection exactly as it pulls a producer's. `declared` and `wait_until_acked` read a durable
-consumer's info (`$JS.API.CONSUMER.INFO`) and change nothing.
-
-THE CLIENT HOLDS NO BUS CREDENTIAL. A bus that takes anyone (the NATS fixture's default, `nats.auth.server` off, as the
-e2e-stack lane runs it) is dialled with nothing. A bus in operator mode (`tls://`, the dev estate's) is dialled as its
-services dial it: presenting a ServiceAccount token for the bus's audience (`LANCE_E2E_NATS_TOKEN_FILE`, minted by
-`scripts/e2e_live.sh` with a TokenRequest) under the name of a session user the estate's values declare for these
-suites (`LANCE_E2E_NATS_USER`), over TLS verified against the bus's CA (`LANCE_E2E_NATS_CA_FILE`) under the name its
-certificate carries (`LANCE_E2E_NATS_TLS_NAME`, since the address is the Service's cluster IP). That user's row covers
-the streams read and the subjects written here (deploy/values-e2e-suites.yaml, docs/OPERATORS.md § 7).
+Messages are read by stream sequence, so no consumer is created on a stream the estate's subscribers share. A `tls://`
+bus is dialled as its services dial it, with a ServiceAccount token in the name of a session user that
+`deploy/values-e2e-suites.yaml` grants the streams and subjects used here. Any other bus is dialled with no credential.
 """
 
 import asyncio
@@ -36,8 +26,8 @@ if TYPE_CHECKING:
 
 #: The bus, `nats://<host>:4222`, or `tls://<host>:4222` for one in operator mode.
 NATS = os.environ.get("LANCE_E2E_NATS_URL", "")
-#: What a bus in operator mode is presented with: the session user asked for, the file its ServiceAccount's token is
-#: on, the bus's CA, and the name the bus's certificate carries.
+#: For a bus in operator mode: the session user to ask for, the file holding its ServiceAccount token, the bus's CA, and
+#: the name in the bus's certificate, which the address (a cluster IP) does not match.
 NATS_USER = os.environ.get("LANCE_E2E_NATS_USER", "")
 NATS_TOKEN_FILE = os.environ.get("LANCE_E2E_NATS_TOKEN_FILE", "")
 NATS_CA_FILE = os.environ.get("LANCE_E2E_NATS_CA_FILE", "")
@@ -45,8 +35,7 @@ NATS_TLS_NAME = os.environ.get("LANCE_E2E_NATS_TLS_NAME", "")
 
 
 class BusMessage(BaseModel):
-    """One message a stream holds: where it sits, when the server stored it, the headers it was published with, and
-    the CloudEvent it carries."""
+    """One message a stream holds. `time` is when the server stored it, and `envelope` is the CloudEvent it carries."""
 
     stream: str
     seq: int
@@ -83,15 +72,14 @@ async def _messages_since(stream: str, since: datetime) -> list[BusMessage]:
         jetstream = client.jetstream()
         state = (await jetstream.stream_info(stream)).state
         found: list[BusMessage] = []
-        # An empty stream reports sequence 0 at both ends, which no message holds: measured on a fresh JetStream,
-        # asking for it answers 400 `bad request`.
+        # An empty stream reports sequence 0 at both ends, and JetStream answers a request for it 400.
         if not state.messages:
             return found
         for seq in range(state.last_seq, state.first_seq - 1, -1):
             try:
                 raw = await jetstream.get_msg(stream, seq)
             except NotFoundError:
-                # A sequence the stream no longer holds (a purge, a per-subject limit) is a hole, not the end.
+                # A purge or a per-subject limit leaves a hole; older messages may still follow it.
                 continue
             assert raw.time is not None, f"{stream} message {seq} carries no stored time"
             if raw.time < since:
@@ -107,7 +95,7 @@ async def _messages_since(stream: str, since: datetime) -> list[BusMessage]:
 
 
 def messages_since(stream: str, since: datetime) -> list[BusMessage]:
-    """Every message ``stream`` holds that the server stored at or after ``since``, oldest first."""
+    """Every message `stream` holds that the server stored at or after `since`, oldest first."""
     return asyncio.run(_messages_since(stream, since))
 
 
@@ -120,7 +108,7 @@ async def _last_seq(stream: str) -> int:
 
 
 def last_seq(stream: str) -> int:
-    """The sequence of the newest message ``stream`` holds; 0 while it holds none."""
+    """The sequence of the newest message `stream` holds; 0 while it holds none."""
     return asyncio.run(_last_seq(stream))
 
 
@@ -135,10 +123,10 @@ async def _publish(subject: str, envelope: dict[str, Any], msg_id: str | None) -
 
 
 def publish(subject: str, envelope: dict[str, Any], *, msg_id: str | None) -> int:
-    """Publish one CloudEvent on ``subject``; the stream sequence it was stored at.
+    """Publish one CloudEvent on `subject`; the stream sequence it was stored at.
 
-    ``msg_id`` is the `Nats-Msg-Id` the stream deduplicates on within its window. ``None`` sends none, which is how a
-    re-publish of a stored message reaches every subscriber again.
+    `msg_id` is the `Nats-Msg-Id` the stream deduplicates on within its window. With `None` a stored message can be
+    published again and reaches every subscriber again.
     """
     return asyncio.run(_publish(subject, envelope, msg_id))
 
@@ -155,8 +143,7 @@ async def _declared(stream: str, consumer: str) -> bool:
 
 
 def declared(stream: str, consumer: str) -> bool:
-    """Whether ``stream`` holds the durable consumer ``consumer``: the chart's stream Job declares a lane's consumer only
-    when the release runs that lane."""
+    """Whether `stream` holds the durable consumer `consumer`. The chart declares one only for a lane the release runs."""
     return asyncio.run(_declared(stream, consumer))
 
 
@@ -174,11 +161,10 @@ async def _acked(stream: str, consumers: Iterable[str], seq: int, deadline: floa
 
 
 def wait_until_acked(stream: str, consumers: Iterable[str], seq: int, *, within: float) -> None:
-    """Block until each durable consumer of ``stream`` has settled every message up to ``seq``.
+    """Block until each named durable consumer of `stream` has settled every message up to `seq`.
 
-    A service acknowledges a delivery once its handling has answered it, which moves the consumer's ack floor past it; a
-    delivery handed back keeps the floor below it until it is settled. So past this point each service has decided what
-    to do with the message at ``seq``.
+    A service acknowledges a delivery once it has handled it, so after this each one has decided what to do with the
+    message at `seq`.
     """
     floors = asyncio.run(_acked(stream, list(consumers), seq, time.monotonic() + within))
     assert all(floor >= seq for floor in floors.values()), f"{stream} message {seq} was not acknowledged within {within:.0f} s: ack floors {floors}"

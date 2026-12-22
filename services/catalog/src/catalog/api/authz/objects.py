@@ -1,13 +1,12 @@
-"""A name to the FGA object its grants are held by.
+"""Resolves a name to the OpenFGA object that holds its grants: `table:<uuid>` or `namespace:<uuid>`.
 
-A table or namespace is asked about as the object its grants are held by, ``table:<uuid>`` or ``namespace:<uuid>``
-(ADR 0173 §8, [[LH-524]]): every door is addressed by name, and the name is resolved once per request
-(``catalog.api.dependencies.Resolver``), so the door acts on the object it authorized.
+A name is resolved once per request (`catalog.api.dependencies.Resolver`), so a request acts on the object it was
+authorized on even when the name is given to another object meanwhile.
 """
 
 import asyncio
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Literal
 
 from fastapi.concurrency import run_in_threadpool
@@ -16,7 +15,7 @@ from lance_namespace import LanceNamespace, NamespaceNotFoundError
 from catalog.api.authz.rungs import TRASH_DOORS
 from catalog.api.dependencies import Resolver
 from catalog.core import write_judge
-from catalog.services import object_uuids, table_claims
+from catalog.services import object_uuids, table_claims, table_rows, table_search
 from catalog.services.governed_object import Descendants, GovernedObject, UnidentifiedTable
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
@@ -29,7 +28,9 @@ __all__ = [
     "GovernedObject",
     "identify_descendants",
     "identify_namespace",
+    "listed_namespaces",
     "listed_object",
+    "listed_tables",
     "namespace_parent",
     "owned_object",
     "parent_now",
@@ -39,6 +40,7 @@ __all__ = [
     "rung_on",
     "standing",
     "standing_ancestors",
+    "staying_among",
     "trashed_among",
     "trashed_at_or_above",
 ]
@@ -48,7 +50,7 @@ log = logging.getLogger(__name__)
 
 
 def _named(fga_type: str, segments: Sequence[str], *, in_trash: bool = False) -> write_judge.Named | None:
-    """``fga_type`` ``segments`` as a name its grants' object is resolved from, or ``None`` for a type no uuid keys."""
+    """`segments` as a name to resolve to a uuid, or `None` for a type that is not identified by one."""
     if fga_type == "table":
         return write_judge.Named(kind="table", segments=tuple(segments), in_trash=in_trash)
     if fga_type == "namespace":
@@ -57,18 +59,18 @@ def _named(fga_type: str, segments: Sequence[str], *, in_trash: bool = False) ->
 
 
 def rung_on(relation: str, fga_type: str, segments: Sequence[str], *, suffix: str = "") -> write_judge.Rung:
-    """``relation`` on ``fga_type`` ``segments``: on the name a table or namespace is resolved from, else on the id's object.
+    """The question of `relation` on the object `segments` names.
 
-    A trash door's name also resolves to the object the trash holds under it (:data:`TRASH_DOORS`).
+    On a route in `TRASH_DOORS`, the name may also resolve to an object in the trash.
     """
     named = _named(fga_type, segments, in_trash=suffix in TRASH_DOORS)
     return write_judge.Rung(relation=relation, on=named if named is not None else fga_ids.addressed_object(fga_type, list(segments)))
 
 
 def rung_label(rung: write_judge.Rung) -> str:
-    """The object ``rung`` is asked on, by name: what a refusal and the audit of an absent object say.
+    """The object `rung` asks about, by name, for a refusal or an audit record.
 
-    One spelling for a table that is there and one that is not, so a refusal does not tell a caller which names exist.
+    The label is the same whether or not the object exists, so a refusal does not reveal which names exist.
     """
     if isinstance(rung.on, str):
         return rung.on
@@ -76,52 +78,42 @@ def rung_label(rung: write_judge.Rung) -> str:
 
 
 async def resolve_rung(resolver: Resolver, rung: write_judge.Rung) -> str | None:
-    """The FGA object ``rung`` is asked on: what its name resolves to, ``None`` when nothing has that name.
+    """The OpenFGA object `rung` asks about, or `None` when nothing has its name.
 
-    A trash door's name with no live object resolves to the one trashed object it names; several are asked one by one
-    (:func:`require_trashed`).
+    On a trash route, a name with no live object resolves to the trashed one, and to `None` when the trash holds several.
     """
     if isinstance(rung.on, str):
         return rung.on
     obj = await resolver.object(rung.on.kind, list(rung.on.segments))
     if obj is None and rung.on.in_trash:
         trashed = await resolver.trashed(rung.on.kind, list(rung.on.segments))
-        if len(trashed) == 1 and (uuid := trashed[0].uuid) is not None:
-            return fga_ids.object_of(rung.on.kind, uuid)
+        if len(trashed) == 1:
+            return fga_ids.object_of(rung.on.kind, trashed[0].uuid)
     return obj
 
 
 async def standing_ancestors(resolver: Resolver, segments: list[str]) -> list[str]:
-    """The object of every ancestor namespace of ``segments`` that stands.
-
-    An ancestor no uuid identifies raises, as it does at every door that resolves it ([[LH-534]]).
-    """
-    standing: list[str] = []
-    for depth in range(1, len(segments)):
-        if (ancestor := await resolver.object("namespace", segments[:depth])) is not None:
-            standing.append(ancestor)
-    return standing
+    """The OpenFGA object of every ancestor namespace of `segments` that exists."""
+    return [ancestor for depth in range(1, len(segments)) if (ancestor := await resolver.object("namespace", segments[:depth])) is not None]
 
 
 async def trashed_at_or_above(resolver: Resolver, fga_type: str, segments: list[str]) -> list[str]:
-    """The objects a recoverable drop trashed at ``segments`` or at an ancestor's name, whatever stands there now.
+    """The objects the trash holds under `segments` or an ancestor's name, whatever has those names now.
 
-    What stands is not asked: a walk anchored at a standing namespace the caller cannot see would admit a trashed grant
-    where none stands and refuse it under a namespace created there since, and so tell that namespace from an absent one
-    ([[LH-236]]). The trash doors list a name's records the same way.
+    An answer that depended on what exists there now would tell the caller about a namespace it cannot see.
     """
     objects: list[str] = []
     for depth in range(1, len(segments) + 1):
         if depth == len(segments) and fga_type not in ("table", "namespace"):
-            continue  # the trash keeps tables and namespaces, so no other type was trashed under its own name
+            continue  # the trash holds only tables and namespaces
         kind: TrashKind = "namespace" if depth < len(segments) or fga_type == "namespace" else "table"
-        trashed = {uuid for record in await resolver.trashed(kind, segments[:depth]) if (uuid := record.uuid) is not None}
+        trashed = {record.uuid for record in await resolver.trashed(kind, segments[:depth])}
         objects += [fga_ids.object_of(kind, uuid) for uuid in sorted(trashed)]
     return objects
 
 
 async def listed_object(resolver: Resolver, kind: Literal["table", "namespace"], name: str, *, segments: list[str]) -> str | None:
-    """The FGA object a listing's candidate ``name`` resolves to; ``None`` for one that names nothing or records no uuid."""
+    """The OpenFGA object a listed `name` resolves to, or `None` when it names nothing or has no uuid, which is logged."""
     try:
         return await resolver.object(kind, segments)
     except object_uuids.UnidentifiedObjectError as unidentified:
@@ -129,15 +121,46 @@ async def listed_object(resolver: Resolver, kind: Literal["table", "namespace"],
         return None
 
 
+async def listed_tables(resolver: Resolver, named: Sequence[tuple[str, Sequence[str]]]) -> list[str | None]:
+    """`listed_object` for a batch of tables, each the name it is listed under and its segments, in one statement.
+
+    A table's row holds its name, so a name held by one standing row that owes no step is that row's table. Any other name
+    is resolved by itself: a row that owes a step may be changing its name, two rows can hold one name while a table is
+    made or moved, and a name no row holds is a table no uuid identifies.
+    """
+    database = await resolver.database()
+    async with database.reading() as session:
+        held = await table_search.settled_by_name(session, [fga_ids.canonical_object_id(list(segments)) for _, segments in named])
+    return await _judged_on(resolver, "table", named, uuids=held)
+
+
+async def listed_namespaces(resolver: Resolver, uuids: Mapping[str, str], named: Sequence[tuple[str, Sequence[str]]]) -> list[str | None]:
+    """`listed_object` for a batch of namespaces inside a warehouse, from the uuids the warehouse's index records by name.
+
+    A name `uuids` lacks is resolved by itself: the namespace is gone by now, or carries no uuid.
+    """
+    return await _judged_on(resolver, "namespace", named, uuids=uuids)
+
+
+async def _judged_on(
+    resolver: Resolver, kind: Literal["table", "namespace"], named: Sequence[tuple[str, Sequence[str]]], *, uuids: Mapping[str, str]
+) -> list[str | None]:
+    async def judged_on(listed: str, segments: Sequence[str]) -> str | None:
+        if (uuid := uuids.get(fga_ids.canonical_object_id(list(segments)))) is not None:
+            return fga_ids.object_of(kind, uuid)
+        return await listed_object(resolver, kind, listed, segments=list(segments))
+
+    return list(await asyncio.gather(*(judged_on(listed, segments) for listed, segments in named)))
+
+
 async def identify_namespace(resolver: Resolver, ns: LanceNamespace, segments: list[str]) -> GovernedObject:
-    """The namespace ``segments`` names as this request resolved it, with its uuid: the one the router authorized, so a
-    door keeps every record under the uuid its caller was judged on (ADR 0173 §7), as a table door does through
-    ``ResolvedTableDep``; ``ns``, the door's connection, is read only where the request resolved no such name yet. A
-    door that acts on the namespace by name asks :func:`require_namespace_as_identified` first.
+    """The namespace `segments` names, as this request first resolved it, which is the one it was authorized on.
+
+    Before changing the namespace by name, call `require_namespace_as_identified`: the name may hold another by then.
 
     Raises:
         NamespaceNotFoundError: No such namespace.
-        UnidentifiedNamespaceError: The namespace carries no uuid, which no door leaves.
+        UnidentifiedNamespaceError: The namespace has no uuid.
     """
     uuid = await resolver.namespace_uuid(segments, ns=ns)
     if uuid is None:
@@ -146,15 +169,15 @@ async def identify_namespace(resolver: Resolver, ns: LanceNamespace, segments: l
 
 
 async def standing(ns: LanceNamespace, database: Database, kind: Literal["table", "namespace"], *, segments: list[str]) -> GovernedObject:
-    """The object ``segments`` names now, read afresh: for a walker enumerating what lies under the container its
-    request was authorized on, and for a door confirming after it acted that the name still holds its object. A door
-    acting on the object its request names reads it as the request resolved it: :func:`identify_namespace`, or
-    ``ResolvedTableDep`` for a table.
+    """The object `segments` names now, read afresh.
+
+    This may not be the object the request was authorized on. For that one, use `identify_namespace` or
+    `ResolvedTableDep`.
 
     Raises:
         TableNotFoundError: No such table.
         NamespaceNotFoundError: No such namespace.
-        UnidentifiedObjectError: The object carries no uuid, which no door leaves.
+        UnidentifiedObjectError: The object has no uuid.
     """
     if kind == "table":
         resolved = await run_in_threadpool(table_claims.resolve, ns, database, segments)
@@ -163,14 +186,10 @@ async def standing(ns: LanceNamespace, database: Database, kind: Literal["table"
 
 
 async def identify_descendants(ns: LanceNamespace, database: Database, descendants: list[tuple[str, list[str]]]) -> Descendants:
-    """Every descendant a cascade is about to remove, read while it still stands: with its uuid, or, for a table no uuid
-    identifies, apart, so the namespace door's cascade and the warehouse's detach it alike.
-
-    CONCURRENT (catalog-api-11): one independent read per descendant on the pre-flight of a cascade, so its latency
-    does not grow with the subtree. Enumeration order is kept, so a refusal names the FIRST protected descendant.
+    """Every descendant a cascade is about to remove, in the order given, with tables that have no uuid listed apart.
 
     Raises:
-        UnidentifiedNamespaceError: A namespace carries no uuid, which no door leaves.
+        UnidentifiedNamespaceError: A namespace has no uuid.
     """
     found = await asyncio.gather(*(_listed(ns, database, resource=resource, segments=child) for resource, child in descendants))
     return Descendants(
@@ -180,7 +199,7 @@ async def identify_descendants(ns: LanceNamespace, database: Database, descendan
 
 
 async def _listed(ns: LanceNamespace, database: Database, *, resource: str, segments: list[str]) -> GovernedObject | UnidentifiedTable:
-    """The descendant a cascade listed: with its uuid, or as a table at a location no row holds."""
+    """One descendant with its uuid, or as a table whose location no row holds."""
     try:
         return await standing(ns, database, "table" if resource == "table" else "namespace", segments=segments)
     except object_uuids.UnidentifiedTableError as unidentified:
@@ -189,28 +208,19 @@ async def _listed(ns: LanceNamespace, database: Database, *, resource: str, segm
         return UnidentifiedTable(segments=segments, location=unidentified.location)
 
 
-# --------------------------------------------------------------------------- #
-# Post-create ownership seeding — the single write-side authz policy. Every create
-# endpoint calls this instead of inlining the guard + grant_on_create + parent_object.
-# --------------------------------------------------------------------------- #
-
-
 def owned_object(resource: str, uuid: str) -> str:
-    """The FGA object a just-created ``resource`` with ``uuid`` is seeded on ([[LH-524]])."""
+    """The OpenFGA object a new `resource`'s first grants are written on."""
     return fga_ids.object_of("table" if resource == "table" else "namespace", uuid)
 
 
 async def parent_object_of(resolver: Resolver, settings: FgaSettings, resource: str, *, segments: list[str]) -> str | None:
-    """The object a just-created child's ``parent`` edge names: the object its parent's name is governed as
-    (:meth:`Resolver.object`), ``warehouse:<id>`` for a name directly in a warehouse and the parent namespace's uuid
-    object below it ([[LH-593]]).
+    """The object a new child's `parent` edge names: its warehouse directly under one, else the namespace above it.
 
-    A name of one segment has no parent to name. No door creates one (:func:`_require_a_name_inside_a_warehouse`), and
-    it is answered the estate's warehouse object for a namespace and ``None`` for a table (``table.parent`` accepts only
-    a namespace), which :func:`require_parent` refuses.
+    No route creates a name of one segment. Its parent is the default warehouse for a namespace and `None` for a table,
+    whose `parent` relation takes only a namespace.
 
     Raises:
-        NamespaceNotFoundError: The parent namespace is gone; the create door checked it existed before its write.
+        NamespaceNotFoundError: The parent namespace is gone.
     """
     if len(segments) > 1:
         parent = await resolver.object("namespace", segments[:-1])
@@ -221,15 +231,21 @@ async def parent_object_of(resolver: Resolver, settings: FgaSettings, resource: 
 
 
 async def parent_now(resolver: Resolver, settings: FgaSettings, segments: list[str]) -> str | None:
-    """The object the parent of the namespace ``segments`` names is governed as, as its name resolves now (the estate's
-    warehouse object for a namespace of one segment); ``None`` where no namespace has the parent's name."""
+    """The object the parent of namespace `segments` resolves to, or `None` when nothing has the parent's name.
+
+    A namespace of one segment has the default warehouse as its parent.
+    """
     if len(segments) > 1:
         return await resolver.object("namespace", segments[:-1])
     return settings.fga_default_warehouse_object
 
 
 async def namespace_parent(resolver: Resolver, settings: FgaSettings, segments: list[str]) -> str:
-    """:func:`parent_object_of` for a namespace, which always names one: its warehouse, or the namespace above it."""
+    """`parent_object_of` for a namespace, which always has a parent.
+
+    Raises:
+        NamespaceNotFoundError: The parent namespace is gone.
+    """
     parent = await parent_object_of(resolver, settings, "namespace", segments=segments)
     if parent is None:
         raise NamespaceNotFoundError(f"namespace not found: {segments[:-1]}")
@@ -237,9 +253,9 @@ async def namespace_parent(resolver: Resolver, settings: FgaSettings, segments: 
 
 
 async def trashed_among(database: Database, objects: Collection[str]) -> set[str]:
-    """Which of the FGA objects ``objects`` name a table or namespace the trash holds, whose grants and records stay: for
-    its undrop where a drop keeps it, and until its release and its end where a destroying drop left its bytes for the
-    purge.
+    """Which of the OpenFGA `objects` the trash holds, whose grants and records must stay.
+
+    An undrop needs them, and so does the purge of a destroyed table's bytes.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
@@ -247,3 +263,16 @@ async def trashed_among(database: Database, objects: Collection[str]) -> set[str
     uuids = {obj.partition(":")[2]: obj for obj in objects if obj.startswith(("table:", "namespace:"))}
     async with database.reading() as session:
         return {uuids[kept] for kept in await trash.kept_among(session, uuids)}
+
+
+async def staying_among(database: Database, objects: Collection[str]) -> set[str]:
+    """Which of the OpenFGA `objects` a removal of their namespace leaves alone when only a `child` edge names them.
+
+    Those are the objects in the trash, and each table with a row, unless the row owes the table's own removal.
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    uuids = {obj.partition(":")[2]: obj for obj in objects if obj.startswith(("table:", "namespace:"))}
+    async with database.reading() as session:
+        return {uuids[staying] for staying in await table_rows.staying_among(session, uuids)}

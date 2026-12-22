@@ -1,8 +1,4 @@
-"""Certificates minted for a run: a CA of its own, and a server certificate it signs for one host.
-
-The suite's Postgres serves TLS under such a CA, so every connection a test opens verifies its server as a pod verifies
-the platform's (`verify-full`), and a test that needs a server its client must refuse mints a second CA.
-"""
+"""A CA minted for one run, and the server certificates it signs."""
 
 import datetime
 import ipaddress
@@ -16,12 +12,11 @@ from cryptography.x509.oid import NameOID
 from pydantic import BaseModel, ConfigDict
 
 
-#: Long past any run, short of a certificate anyone would keep.
 _LIFETIME = datetime.timedelta(days=2)
 
 
 class CertificateAuthority(BaseModel):
-    """A CA minted for the run: the certificate file a client trusts, and the key that signs a server's certificate."""
+    """A CA: the certificate file a client trusts, and the key that signs a server's certificate."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
@@ -31,7 +26,7 @@ class CertificateAuthority(BaseModel):
 
 
 def mint_ca(directory: pathlib.Path, name: str) -> CertificateAuthority:
-    """A new CA named ``name``, its certificate written to ``directory``."""
+    """A new CA named `name`, its certificate written to `directory`."""
     key = ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
     now = datetime.datetime.now(datetime.UTC)
@@ -66,9 +61,11 @@ def mint_ca(directory: pathlib.Path, name: str) -> CertificateAuthority:
 
 
 def mint_server_certificate(ca: CertificateAuthority, directory: pathlib.Path, *, host: str, owner: tuple[int, int] | None = None) -> None:
-    """A certificate ``ca`` signs for ``host``, an IP address, written to ``directory`` as `server.crt` and `server.key`,
-    the key readable by its owner alone, as a server refuses one others may read; ``owner`` is the ``(uid, gid)`` the server
-    runs as, when another account writes the files."""
+    """Write `server.crt` and `server.key` for the IP address `host` to `directory`.
+
+    The key is readable by its owner alone, or Postgres refuses it. `owner` is the `(uid, gid)` the server runs as, when
+    another account writes the files.
+    """
     key = ec.generate_private_key(ec.SECP256R1())
     now = datetime.datetime.now(datetime.UTC)
     certificate = (

@@ -1,11 +1,7 @@
-"""A catalog that vends its store's sessions, on a moto server that enforces IAM, and the key a stock client brings.
+"""A catalog that vends store sessions on a moto server that enforces IAM, and a key the store refuses.
 
-For the tests that drive a stock Lance client on what the catalog vends. The catalog holds no key: its projected token is
-exchanged on moto's STS for sessions under a role that may read the bucket (ADR 0170), its own and each vend's. The
-client brings its own key, one the store refuses, as an ambient key outside the governed estate is; the process
-environment carries no ``AWS_*`` key and instance metadata is off. So a client that reads or writes did so signed with
-what the catalog vended, over what it brought. moto lets an unsigned request through, so a client with no credential at
-all would prove nothing.
+A stock client in these tests brings the refused key, so what it reads or writes was signed with what the catalog vended.
+It must bring one, because moto lets an unsigned request through.
 """
 
 from pathlib import Path
@@ -19,7 +15,7 @@ REGION: Final = "us-east-1"
 
 
 class VendingStore(BaseModel):
-    """The estate bucket, a role allowed it that the catalog's token is exchanged for, and the projected token."""
+    """The estate's bucket, the role the catalog assumes to reach it, and the token it exchanges for that role."""
 
     url: str
     bucket: str
@@ -28,16 +24,17 @@ class VendingStore(BaseModel):
 
 
 def vending_store(two_stores: Any, tmp_path: Path) -> VendingStore:  # noqa: ANN401 — conftest.TwoStores
-    """The estate bucket of ``two_stores`` as a vending catalog reaches it, its projected token written under ``tmp_path``."""
+    """The estate's bucket of `two_stores`, with the catalog's token written under `tmp_path`."""
     token = tmp_path / "projected-rask-object-store-token"
     token.write_text("projected-for-rask-object-store")
     return VendingStore(url=two_stores.url, bucket=two_stores.estate_bucket, role_arn=two_stores.role_on(two_stores.estate_bucket), token_file=str(token))
 
 
 def vending_catalog_env(store: VendingStore, monkeypatch: pytest.MonkeyPatch, **extra: str) -> None:
-    """Set the environment a catalog app built after this reads: its root and control root on ``store``'s bucket, its
-    store session and every vend exchanged on moto's STS, no announcing, no authentication or authorization, no key of its
-    own anywhere in the environment; ``extra`` sets or replaces any of it."""
+    """Set the environment for a catalog app built after this, on `store`'s bucket and with no store key anywhere.
+
+    Announcing, authentication and authorization are off. `extra` sets or replaces any variable.
+    """
     for key, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": f"s3://{store.bucket}",
@@ -62,6 +59,5 @@ def vending_catalog_env(store: VendingStore, monkeypatch: pytest.MonkeyPatch, **
 
 
 def refused_key(store: VendingStore) -> dict[str, str]:
-    """A key ``store`` refuses, as an ambient key outside the governed estate is: a client holding it reads and writes only
-    on what the catalog vends it."""
+    """A key `store` refuses, so a client holding it reads and writes only with what the catalog vends."""
     return {"aws_endpoint": store.url, "aws_region": REGION, "allow_http": "true", "aws_access_key_id": "AKIAUNKNOWN", "aws_secret_access_key": "unknown"}

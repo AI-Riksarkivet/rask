@@ -1,32 +1,9 @@
-"""The settle of each change of a table's name a request owed on the table's row and never finished (ADR 0230 §12).
+"""Finishes or undoes each create, register, rename and deregister of a table whose request stopped partway.
 
-A create, a register, a rename and a deregister each owe their step on the table's row before their first ``__manifest``
-call and clear it, or end the row, in a second statement after their last, so no transaction is held across a store
-call and no other change of the table's name starts while one is owed. A request that stops between the two leaves the
-step owed. Past the lease a request can run for, the catalog's timer takes the step over in one conditional write,
-which starts the lease again for that tick alone, after which nothing the request writes on the row lands (a retried
-create may still take a create step back, and the tick's settle then misses), and settles it on what ``__manifest``
-shows, by the row's uuid and path, as the request would have:
-
-- a **create** is completed where the name resolves to the row's location, and otherwise undone: its reservation
-  marker deleted, its base record forgotten, the grants written for the table taken back, the row ended with its data
-  directories and what the catalog keeps under its uuid. One its request withdrew after a failed first write is undone
-  whatever the name resolves to, the name dropped first where it still does;
-- a **register** is completed where the request recorded its dataset admitted and the name resolves to the location,
-  and otherwise undone as its door undoes one: the name detached where it resolves there, the base record and the clone
-  tags its admission took released (nothing is deleted at a registered location, which is its registrar's), the grants
-  taken back and the row ended as a create's is;
-- a **rename** is finished where the destination resolves to the location, its child edge written; withdrawn where the
-  source does, the edges it moved put back; and where neither does, the destination is registered at the location (or,
-  taken by another table since, the source again) and settled as one of the two. One its request recorded as undoing
-  (the destination refused the name) is withdrawn whatever resolves: the destination detached, the source registered
-  again;
-- a **deregister** detaches the name where it still resolves to the location, releases the tags the table held as a
-  clone, revokes the table's grants, and ends the row with what the catalog keeps under its uuid.
-
-A step it cannot settle (the store or OpenFGA did not answer, the warehouse is deactivated) is logged, counted and left
-behind the others for the next tick. It runs on the catalog's own timer, beside the trash's steps
-(:mod:`catalog.api.owed_steps`), once a window whatever the replica count.
+The request records its step on the table's row before it changes `__manifest`, and clears it after. Once the lease has
+passed, the catalog's timer takes over a step left there in one conditional write, so nothing the request still writes on
+the row lands, and settles it by what `__manifest` shows now. Only a retried create may take its step back; the timer then
+leaves the row alone.
 """
 
 import logging
@@ -52,19 +29,20 @@ from openfga_sdk import OpenFgaClient
 from opentelemetry import metrics
 from pydantic import BaseModel
 
-from catalog.api.dependencies import Resolver, app_wire, get_fga_client, namespace_for_table
+from catalog.api.authz import object_grants
+from catalog.api.dependencies import Resolver, app_wire, get_fga_client, namespace_for_table, require_active_warehouse
 from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import Settings
-from catalog.core.table_objects import RESERVED_MARKER, delete_table_object
+from catalog.core.table_objects import RESERVED_MARKER, delete_table_object, holds_a_version
 from catalog.services import object_endings, table_claims, table_rows
 from catalog.services.tables import registering
 from catalog.services.tables.rename import RenameDetail
 from lakehouse.database import Database
-from lakehouse.governed import fga_ids, fga_writes
+from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.lancekit.base_refs import key_uri, store_of
 from lakehouse.naming import CATALOG_DELIMITER
-from lakehouse.records import base_registry
+from lakehouse.records import base_registry, data_directories
 from lakehouse.records.table_rows import TableRow, claimed_path
 
 
@@ -72,7 +50,7 @@ log = logging.getLogger(__name__)
 
 #: How many owed name steps one tick settles; the rest wait one period.
 BATCH_LIMIT: Final = 200
-#: Who the trail names as having written or revoked a tuple the timer settles: the catalog acting on its own.
+#: Who the audit trail names for a tuple written or revoked here.
 ACTOR: Final = "system:catalog"
 
 _meter = metrics.get_meter("lance.catalog")
@@ -103,7 +81,7 @@ class _Settling(BaseModel):
 
 
 async def tick(ctx: Tick, *, lease: timedelta) -> NameStepsTick:
-    """Settle every change of a table's name left owed for longer than ``lease``."""
+    """Settle up to `BATCH_LIMIT` steps owed for longer than `lease`; one that fails stays owed, behind the others."""
     database = app_wire(ctx.request, "database", Database)
     async with database.reading() as session:
         left = await table_rows.left_owed(session, older_than=lease, limit=BATCH_LIMIT)
@@ -133,22 +111,20 @@ async def tick(ctx: Tick, *, lease: timedelta) -> NameStepsTick:
 
 
 async def _take_over(database: Database, row: TableRow, *, lease: timedelta) -> TableRow | None:
-    """Take ``row``'s step from whoever left it, under a name of this tick's own and for a lease of its own; ``None``
-    where it was settled, acted on again or taken by another tick since the read."""
+    """Take the step `row` owes for a new lease; `None` where somebody settled or took it since the read."""
     async with database.writing() as session:
         return await table_rows.take_over(session, row, older_than=lease, by=f"{ACTOR}:{uuid.uuid4()}")
 
 
 async def _postpone(database: Database, row: TableRow, *, lease: timedelta) -> None:
-    """Hand the step this tick took on ``row`` back for the next tick, behind the others; where the database does not
-    answer, it stays this tick's until the lease its takeover began has passed."""
+    """Leave the step to the next tick, or, where the database does not answer, until this tick's lease has passed."""
     with suppress(LanceNamespaceError):
         async with database.writing() as session:
             await table_rows.postpone(session, row, older_than=lease)
 
 
 async def _settle(settling: _Settling, row: TableRow) -> bool:
-    """Settle the step ``row`` owes; whether it was still owed when the settle's last statement ran.
+    """Settle the step `row` owes, and say whether it was still owed at the end.
 
     Raises:
         Exception: A store, OpenFGA or the catalog's database did not answer, or the warehouse is deactivated.
@@ -165,7 +141,7 @@ async def _settle(settling: _Settling, row: TableRow) -> bool:
 
 
 async def _resolves_here(settling: _Settling, segments: list[str], row: TableRow) -> bool:
-    """Whether ``segments`` names, in ``__manifest`` now, the table at the location ``row`` holds."""
+    """Whether `__manifest` now gives the name `segments` to the location `row` holds."""
     try:
         resolved = await Resolver(settling.request, settling.settings).table_now(segments)
     except TableNotFoundError, NamespaceNotFoundError:
@@ -174,16 +150,27 @@ async def _resolves_here(settling: _Settling, segments: list[str], row: TableRow
 
 
 async def _settle_a_claim(settling: _Settling, owed: table_claims.Marked) -> bool:
-    """A create, completed where its name resolves to the location and its request did not withdraw it; a register,
-    completed where it was also admitted; either undone otherwise, a withdrawn create's name dropped as its request
-    would have dropped it."""
+    """Complete a create or a register whose name reached `__manifest`, and undo any other.
+
+    A create that committed a version is completed even where its namespace is gone: undoing it deletes its rows, which its
+    caller may have been told are saved. Any other create, and a register, are undone where the namespace is gone or
+    replaced. A create its request had withdrawn and a register whose dataset was never recorded as admitted are always
+    undone. Undoing a register deletes nothing at its location, which is not the catalog's.
+
+    Raises:
+        ConcurrentModificationError: Something above a table with no committed version, or above a register, is being
+            dropped. The step is settled once that is over.
+        OSError: The store did not say whether the create committed a version.
+    """
     row = owed.row
+    location = key_uri(store_of(settling.settings.root), row.path)
+    so = settling.settings.storage_options()
     resolves = await _resolves_here(settling, row.segments, row)
     kept = not await _withdrawn(settling.database, owed) if owed.step == "create" else await _admitted(settling.database, owed)
     if resolves and kept:
-        return await run_in_threadpool(table_claims.settle, settling.database, owed)
-    location = key_uri(store_of(settling.settings.root), row.path)
-    so = settling.settings.storage_options()
+        committed = owed.step == "create" and await run_in_threadpool(holds_a_version, location, so)
+        if committed or await _namespace_admits(settling, row.segments, parents=await _parents_of(settling, row)):
+            return await run_in_threadpool(table_claims.settle, settling.database, owed)
     if resolves:
         ns = await namespace_for_table(settling.request, settling.settings, row.segments)
         undo = ("drop_table", DropTableRequest(id=row.segments)) if owed.step == "create" else ("deregister_table", DeregisterTableRequest(id=row.segments))
@@ -192,8 +179,11 @@ async def _settle_a_claim(settling: _Settling, owed: table_claims.Marked) -> boo
     if owed.step == "create" and row.catalog_laid_out:
         # The catalog chose the directory, so the marker in it is the catalog's.
         await run_in_threadpool(delete_table_object, location, so, RESERVED_MARKER)
-    # The record's entries, its directories and the tags on what it clones, a create's as a register's: a create whose
-    # first write claimed bases and whose rollback the database did not answer leaves its record for this undo.
+    if owed.step == "create":
+        # While the base record still names them. A register's data directories are its registrar's.
+        delete = partial(data_directories.delete_table_directories, settling.database, location, uuid=row.uuid, storage_options=so)
+        await run_in_threadpool(delete)
+    # A create leaves such a record too, where its first write claimed bases and its own undo failed.
     await run_in_threadpool(partial(base_registry.forget_base_record, settling.database, location, uuid=row.uuid, storage_options=so))
     if settling.client is not None:
         await fga_writes.revoke_object_tuples(settling.client, fga_ids.table_object(row.uuid), actor=ACTOR, origin="create")  # noqa: TID251
@@ -204,58 +194,92 @@ async def _settle_a_claim(settling: _Settling, owed: table_claims.Marked) -> boo
 
 
 async def _withdrawn(database: Database, owed: table_claims.Marked) -> bool:
-    """Whether the request that owes the create ``owed`` withdrew it after its first write failed
-    (:func:`catalog.services.table_rows.withdraw`)."""
+    """Whether the create's own request withdrew it, after its first write failed."""
     async with database.reading() as session:
         detail = await table_rows.owed_detail(session, table_uuid=owed.row.uuid, step=owed.step, by=owed.by)
     return bool(detail and detail.get(table_rows.WITHDRAWING))
 
 
 async def _admitted(database: Database, owed: table_claims.Marked) -> bool:
-    """Whether the registration ``owed`` recorded its dataset admitted (:data:`registering.ADMITTED`)."""
+    """Whether the register's request recorded that its dataset was admitted."""
     async with database.reading() as session:
         detail = await table_rows.owed_detail(session, table_uuid=owed.row.uuid, step=owed.step, by=owed.by)
     return bool(detail and detail.get(registering.ADMITTED))
 
 
 async def _settle_a_rename(settling: _Settling, owed: table_claims.Marked) -> bool:
-    """A rename: finished where its destination resolves to the location, withdrawn where its source does, and otherwise
-    the destination registered there (the source, where another table took the destination since). Where other tables
-    took both names since, no name is left to register the location under: the step stays owed, each tick failing on it
-    (`CatalogNameStepUnsettled`), until an operator frees one.
+    """Finish a rename whose new name reached `__manifest`, and withdraw one whose old name still stands.
+
+    Where neither name does, the table is registered under the new one, or under the old one if another table took the
+    new one since or its namespace is gone. A new name whose namespace is no longer the one the rename was for is undone.
+
+    A table whose warehouse was deleted while it had neither name is ended as that delete ends a table. The delete listed
+    it nowhere.
 
     Raises:
-        TableAlreadyExistsError: Other tables hold both the destination and the source.
+        ConcurrentModificationError: Something above the new name is being dropped. The step is settled once that is over.
+        TableAlreadyExistsError: Other tables have taken both names. Every tick fails on the step until an operator frees
+            one of them.
+        NamespaceNotFoundError: The new name cannot be taken and the old one's namespace is gone. Every tick fails on the
+            step until the namespace is made again.
     """
     row = owed.row
-    detail = RenameDetail.model_validate(await _detail_of(settling.database, owed))
+    if await require_active_warehouse(settling.request, settling.settings, row.segments[0]) is None:
+        return await _settle_a_deregister(settling, owed)
+    detail = await _detail_of(settling.database, owed)
     if detail.undoing:
         return await _undo(settling, owed, detail)
     destination = detail.destination
-    if await _resolves_here(settling, destination, row):
-        return await _finish(settling, owed, detail)
-    if await _resolves_here(settling, row.segments, row):
-        return await _withdraw(settling, owed, detail)
-    ns = await namespace_for_table(settling.request, settling.settings, destination)
-    try:
-        await run_in_threadpool(_register, ns, destination, detail.location)
-    except TableAlreadyExistsError:
+    if not await _resolves_here(settling, destination, row):
+        if await _resolves_here(settling, row.segments, row):
+            return await _withdraw(settling, owed, detail)
+        ns = await namespace_for_table(settling.request, settling.settings, destination)
         try:
-            await run_in_threadpool(_register, ns, row.segments, detail.location)
-        except TableAlreadyExistsError:
-            log.error("name_step_rename_without_a_name", extra={"uuid": row.uuid, "source": row.name, "destination": CATALOG_DELIMITER.join(destination)})
-            raise
-        return await _withdraw(settling, owed, detail)
-    return await _finish(settling, owed, detail)
+            await run_in_threadpool(_register, ns, destination, detail.location)
+        except TableAlreadyExistsError, NamespaceNotFoundError:
+            try:
+                await run_in_threadpool(_register, ns, row.segments, detail.location)
+            except TableAlreadyExistsError, NamespaceNotFoundError:
+                log.error("name_step_rename_without_a_name", extra={"uuid": row.uuid, "source": row.name, "destination": CATALOG_DELIMITER.join(destination)})
+                raise
+            return await _withdraw(settling, owed, detail)
+    if await _namespace_admits(settling, destination, parents=None if detail.entered is None else [detail.entered]):
+        return await _finish(settling, owed, detail)
+    return await _undo(settling, owed, detail)
+
+
+async def _namespace_admits(settling: _Settling, segments: list[str], *, parents: list[str] | None) -> bool:
+    """Whether a table may keep the name `segments`: its namespace stands, and is what the table was to inherit from.
+
+    The request can have stopped before it looked for a drop of that namespace, and the drop before it saw the name.
+    `parents` is `None` when nothing says what the table was to inherit from.
+
+    Raises:
+        ConcurrentModificationError: Something above the name is being dropped.
+    """
+    resolver = Resolver(settling.request, settling.settings)
+    await object_grants.require_no_drop_above(resolver, resource="table", segments=segments, left_owed=True)
+    standing = await resolver.namespace_uuid_now(segments[:-1])
+    return standing is not None and (parents is None or fga_ids.namespace_object(standing) in parents)
+
+
+async def _parents_of(settling: _Settling, row: TableRow) -> list[str] | None:
+    """What the table inherits from in OpenFGA, or `None` when OpenFGA holds no `parent` edge of it or is switched off.
+
+    A missing edge does not show that the table belongs to another namespace.
+    """
+    if settling.client is None:
+        return None
+    held = await fga_reads.read_object_tuples(settling.client, fga_ids.table_object(row.uuid))
+    return [each.user for each in held if each.relation == "parent"] or None
 
 
 async def _undo(settling: _Settling, owed: table_claims.Marked, detail: RenameDetail) -> bool:
-    """Withdraw a rename its request was undoing, the destination having refused the name: the destination detached
-    where it still resolves to the location, the source registered there again where it does not, and the edges put
-    back. Never finished: the name it was refused under is not one it may keep.
+    """Withdraw a rename its own request was undoing because the new name was refused.
 
     Raises:
-        TableAlreadyExistsError: Another table took the source since; the step stays owed until an operator frees it.
+        TableAlreadyExistsError: Another table has taken the old name. Every tick fails on the step until an operator
+            frees it.
     """
     row = owed.row
     if await _resolves_here(settling, detail.destination, row):
@@ -279,7 +303,7 @@ def _register(ns: LanceNamespace, segments: list[str], location: str) -> None:
 
 
 async def _finish(settling: _Settling, owed: table_claims.Marked, detail: RenameDetail) -> bool:
-    """Finish a rename that landed: the edges it moved completed, then the row held under the destination."""
+    """Finish a rename that landed: its parent edges in OpenFGA, then the table's row under the new name."""
     if settling.client is not None and detail.left is not None and detail.entered is not None:
         obj = fga_ids.table_object(owed.row.uuid)
         await fga_writes.move_parent(settling.client, obj=obj, source=detail.left, destination=detail.entered, actor=ACTOR, origin="rename")  # noqa: TID251
@@ -289,7 +313,7 @@ async def _finish(settling: _Settling, owed: table_claims.Marked, detail: Rename
 
 
 async def _withdraw(settling: _Settling, owed: table_claims.Marked, detail: RenameDetail) -> bool:
-    """Withdraw a rename that did not land: the edges it moved put back, then its step cleared."""
+    """Withdraw a rename that did not land: put its parent edges in OpenFGA back, then clear the step."""
     if settling.client is not None and detail.left is not None and detail.entered is not None:
         obj = fga_ids.table_object(owed.row.uuid)
         await fga_writes.move_parent(settling.client, obj=obj, source=detail.entered, destination=detail.left, actor=ACTOR, origin="rename")  # noqa: TID251
@@ -298,9 +322,7 @@ async def _withdraw(settling: _Settling, owed: table_claims.Marked, detail: Rena
 
 
 async def _settle_a_deregister(settling: _Settling, owed: table_claims.Marked) -> bool:
-    """A deregister: the name detached where it still resolves to the location, the table's tags on what it clones
-    released, its grants revoked, and the row ended with what was kept for it under its uuid, as the door ends them; the
-    bytes and their base record stay, as the door leaves them."""
+    """Complete a deregister. The table's bytes and the record of the bases they refer to stay."""
     row = owed.row
     if await _resolves_here(settling, row.segments, row):
         ns = await namespace_for_table(settling.request, settling.settings, row.segments)
@@ -317,14 +339,14 @@ async def _settle_a_deregister(settling: _Settling, owed: table_claims.Marked) -
     return ended
 
 
-async def _detail_of(database: Database, owed: table_claims.Marked) -> dict[str, object]:
-    """What the request that owes ``owed`` recorded beside its step.
+async def _detail_of(database: Database, owed: table_claims.Marked) -> RenameDetail:
+    """What the rename's request recorded beside its step.
 
     Raises:
-        ValueError: The step recorded nothing, which no door that owes a rename leaves.
+        ValueError: It recorded nothing, which no rename leaves.
     """
     async with database.reading() as session:
         detail = await table_rows.owed_detail(session, table_uuid=owed.row.uuid, step=owed.step, by=owed.by)
     if detail is None:
         raise ValueError(f"the rename owed on table {owed.row.uuid} recorded no destination")
-    return detail
+    return RenameDetail.model_validate(detail)

@@ -1,10 +1,4 @@
-"""The three cases that ARE the comment rule, plus the two properties that keep the gate usable.
-
-The rule (docs/adr/0044-comments-carry-rationale-and-provenance-never-a-changelog.md, owner 2026-08-30) sorts module prose into RATIONALE (keep), PROVENANCE
-(keep, with its measurement) and HISTORY-OF-THE-PROSE (banned in new code). A gate that cannot tell
-the third from the first two would be rejected on its first false positive, so the accept cases are
-load-bearing here in exactly the way the reject case is.
-"""
+"""The comment gate refuses a new comment that tells what an older comment said, and lets reasons and measurements pass."""
 
 import shutil
 import subprocess
@@ -22,8 +16,6 @@ def gate(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     return script("comment_history_gate", monkeypatch)
 
 
-# --- kind (3): HISTORY OF THE PROSE — must be REJECTED ------------------------------------------
-
 HISTORY_SAMPLES = [
     '"""Resolve the active head.\n\n    This docstring used to say the lookup was cached; it never was.\n    """\n',
     "# The comment above claimed the lock was held here, which was wrong.\n",
@@ -37,14 +29,11 @@ def test_a_comment_whose_subject_is_a_previous_comment_is_rejected(body: str, ga
 
 
 def test_a_history_phrase_wrapped_across_two_comment_lines_is_still_caught(gate: ModuleType) -> None:
-    """A comment reflowed at 160 columns must not buy an exemption."""
     source = "x = 1\n# The reader's docstring used to\n# promise a fallback that does not exist.\n"
     findings = gate.scan_source("services/example/src/example/mod.py", source)
     assert findings, "a phrase split across two comment lines evaded the gate"
     assert findings[0].line == 2, "a wrapped phrase must be reported once, on the line it starts on"
 
-
-# --- kind (1): RATIONALE — must be ACCEPTED ------------------------------------------------------
 
 RATIONALE_SAMPLES = [
     "# SORT AND CAP FIRST, VALIDATE SECOND. The old order — validate every job, then sort — built a\n"
@@ -59,8 +48,6 @@ def test_rationale_that_explains_a_past_shape_is_accepted(body: str, gate: Modul
     assert not findings, f"kind-(1) rationale was rejected: {[f.render() for f in findings]}"
 
 
-# --- kind (2): PROVENANCE — must be ACCEPTED -----------------------------------------------------
-
 PROVENANCE_SAMPLES = [
     "# Measured 2026-08-26: the chart export alone takes 238 s, which is why this path caches.\n",
     "# Pinned by tests/chart/test_invariants.py::test_every_declared_application_is_provided.\n",
@@ -73,17 +60,14 @@ def test_dated_measurements_and_named_pins_are_accepted(body: str, gate: ModuleT
     assert not findings, f"kind-(2) provenance was rejected: {[f.render() for f in findings]}"
 
 
-# --- the properties that make a FORWARD gate a forward gate --------------------------------------
-
-
 def test_the_gate_ignores_code_that_merely_contains_the_words(gate: ModuleType) -> None:
-    """Only comment and docstring lines are read — a string literal or an identifier is not prose."""
+    """A string or an identifier may hold the same words."""
     source = 'MESSAGE = "this docstring used to say the lookup was cached"\n'
     assert not gate.scan_source("services/example/src/example/mod.py", source)
 
 
 def test_only_added_lines_are_gated_so_existing_prose_is_untouched(gate: ModuleType) -> None:
-    """The ban is FORWARD ONLY: the same file gates on a new line and stays silent on an old one."""
+    """The same comment passes on a line that was there before."""
     source = "x = 1\n# This docstring used to say the lookup was cached.\n"
     path = "services/example/src/example/mod.py"
     assert gate.scan_source(path, source, only_lines={2}), "an ADDED history line must be caught"
@@ -96,14 +80,12 @@ def test_markdown_is_out_of_scope_because_docs_keep_a_trail(gate: ModuleType) ->
     assert gate.is_gated("frontend/console/src/lib/x.ts")
 
 
-# --- the modes, driven on a repository of the test's own ------------------------------------------
-
 _BANNED = "# This comment used to say the lookup was cached.\n"
 
 
 @pytest.fixture
 def repo(gate: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A git repository holding one committed file, which the gate reads as its own."""
+    """A git repository with one committed file, which the gate checks instead of this one."""
 
     def git(*args: str) -> None:
         subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)  # noqa: S607
@@ -145,8 +127,7 @@ def test_a_path_that_is_not_a_file_is_refused_rather_than_passed(gate: ModuleTyp
     ],
 )
 def test_a_change_set_from_a_diff_file_is_judged_on_a_tree_with_no_git(gate: ModuleType, repo: Path, tmp_path: Path, added: str, verdict: int) -> None:
-    """The CI lane's shape: git makes the diff where the history is, and the gate judges it on a tree that has no `.git`.
-    Only the added line is judged: the file's first line stays as it was committed."""
+    """CI makes the diff first and then runs the gate on a copy of the files without `.git`."""
     (repo / "run.sh").write_text(f"echo ok\n{added}", encoding="utf-8")
     changes = tmp_path / "changes.diff"
     changes.write_text(gate._diff("HEAD"), encoding="utf-8")

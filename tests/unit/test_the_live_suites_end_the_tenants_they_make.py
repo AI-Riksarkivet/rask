@@ -1,8 +1,6 @@
-"""[[XC-242]] A later session's sweep ends what an earlier one left, and only what a suite made.
+"""A run of the live tests deletes the projects that an earlier run left behind, and no others.
 
-Measured on the dev estate 2026-12-12: tenant ``byo-bff05627`` of a bring-your-own run on 2026-11-16 was never torn down,
-its 35 objects' grants outliving it until drift repair. Which tenants a sweep ends is a function of names and a clock,
-asked directly; the live session's own finaliser holds each teardown to ending everything it recorded.
+It goes by the name, which holds the test's purpose and the time the project was made.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -34,8 +32,7 @@ def _made(intent: str, ago: timedelta) -> str:
     ],
 )
 def test_a_sweep_ends_only_the_suites_tenants_past_their_time(monkeypatch: pytest.MonkeyPatch, name: str, ended: bool) -> None:
-    """A suite's name ends after six hours, a kept drive's after its soak window (a day here) and three days more; a name
-    of any other shape, or a stamp no suite's intent carries, is never ended."""
+    """A project is deleted after six hours. One kept for a soak has the soak's time, a day here, and three days more."""
     monkeypatch.syspath_prepend(str(_E2E))
     import tenants
 

@@ -1,11 +1,8 @@
-"""Every lakehouse workload that reaches the object store presents the store identity the chart provisions for its account.
+"""Every lakehouse workload reaches the object store with its ServiceAccount token, under the policy provisioned for its
+account, and the development Dex issues the lakehouse's audience only to the clients it declares.
 
-[[XC-083]], [[XC-084]], ADR 0170. No workload holds a store key: each pod projects a ServiceAccount token for the audience
-the store trusts, the store grants a verified token exactly the canned policy its `sub` names, and the provisioning hook
-writes each account's policy from `<release>-object-store-identities`. Each part alone is a distinct failure: a policy
-written for another account leaves the workload's token mapping to nothing, so every exchange is refused; an audience the
-store does not trust is refused at verification; a key pair in the environment is a second identity no rotation reaches;
-and a role policy grants its policy to every ServiceAccount token in the cluster.
+No workload holds a store key. The store grants a verified token the canned policy its `sub` names, so a policy written
+under another account's name leaves the workload with none.
 """
 
 import itertools
@@ -21,8 +18,7 @@ from tests.chart.chart_render import containers, env_of, render, render_fixture
 
 REPO = Path(__file__).resolve().parents[2]
 
-#: `{workload: (the container that signs with the store, its settings' variable prefix)}`: every lakehouse workload that
-#: reaches the object store, as the development estate runs it.
+#: Every lakehouse workload that reaches the object store: its container, and the prefix of that container's settings.
 STORE_CLIENTS = {
     "Deployment/rask-catalog": ("catalog", "LANCE"),
     "Deployment/rask-maintenance-worker": ("worker", "MAINTENANCE"),
@@ -45,9 +41,8 @@ def _store_server() -> dict[str, str]:
 
 
 def test_the_store_grants_a_token_only_the_policy_its_subject_names() -> None:
-    """The dev store's provider grants a verified token the canned policy its `sub` names and no role policy, verified with
-    the keys rask's issuer mirror serves for the cluster's issuer (measured 2026-10-18 on RustFS 1.0.3,
-    `scripts/rustfs_web_identity_measure.py`)."""
+    """A role policy would be granted to every ServiceAccount token in the cluster. The store verifies a token with the keys
+    the issuer mirror serves."""
     chart = _estate()
     server = _store_server()
     [mirror] = [doc for doc in chart if doc.get("kind") == "Service" and doc["metadata"]["name"] == "rask-issuer-mirror"]
@@ -89,32 +84,21 @@ def test_each_workload_presents_the_store_identity_the_chart_provisions_for_its_
     assert (written.get(f"system:serviceaccount:default:{account}"), declared["Version"]) == (declared, "2012-10-17")
 
 
-#: The lakehouse services whose doors verify a person's token. Maintenance has no human door: its worker serves only its
-#: probes.
+#: The lakehouse services whose doors verify a person's token.
 _LAKEHOUSE_DOORS = ("rask-catalog",)
 
 
 def test_the_lakehouse_doors_check_the_audience_the_idp_issues_to_the_clients_it_trusts(tmp_path: Path) -> None:
-    """[[LH-515]] The lakehouse checks an audience of its own, which the IdP issues only to the clients it trusts.
+    """Dex puts an audience in a client's token only when the audience's own client lists that client in `trustedPeers`.
 
-    Measured on Dex v2.42.0: a client that asks for `audience:server:client_id:<audience>` gets an id token and an access
-    token whose `aud` is `[<audience>, <client>]`, and only when the audience client lists it in `trustedPeers`; any
-    other client is refused 400 for the scope. A public audience client would let anyone sign in as it (200, `aud` the
-    audience alone) and skip the trust. So the doors' audience is the dev Dex's audience client, distinct from its
-    sign-in client, confidential and trusting exactly the clients the fixture declares: the sign-in client, each machine
-    client, which signs in for itself with the client-credentials grant (ADR 0181), and each client release's own sign-in
-    client, which a pinned lakehouse registers for that client's e2e ([[XC-189]]), and which may itself trust another
-    client it declares, so that client's token can name it as an audience beside the lakehouse's ([[XC-227]]). A browser
-    app's client is public and
-    holds no secret, so its code is bound to an S256 challenge Dex enforces for every client; the fixture's own sign-in
-    client, which the live lanes sign in as with the password grant, is confidential and registers no redirect, so no
-    browser signs in through it (owner decision D2, #769).
+    The audience client is confidential, since anyone could sign in as a public one and skip that trust. A browser app
+    holds no secret, so its code is bound to an S256 challenge, which Dex enforces for every client. `rask-web` registers
+    no redirect, so no browser signs in through it.
     """
     chart = render("--set", "image.localImages=true", "-f", str(REPO / "deploy/values-local.yaml"))
     client = {"id": "a-client", "secret": "a-client-secret", "redirectURIs": ["http://localhost:9999/auth/callback"]}
     browser = {"id": "a-browser-app", "public": True, "redirectURIs": ["http://localhost:9999/auth/callback"]}
-    # Each client comes from a values file of its own, as two repositories would supply them: a client is an entry keyed
-    # by its id, so the two files merge, and each client's own origins join the ones Dex answers CORS for ([[XC-221]]).
+    # Two values files, as two repositories would supply them, must merge.
     one, other = tmp_path / "one.yaml", tmp_path / "other.yaml"
     one.write_text(yaml.safe_dump({"clients": {"a-client": {"secret": client["secret"], "redirectURIs": client["redirectURIs"]}}}))
     other.write_text(
@@ -147,8 +131,6 @@ def test_the_lakehouse_doors_check_the_audience_the_idp_issues_to_the_clients_it
     assert sorted(doors) == sorted(_LAKEHOUSE_DOORS)
     assert (clients[audience].get("public", False), sorted(clients[audience].get("trustedPeers", []))) == (False, others)
     assert clients["a-client"] == {"name": "a-client", **client}
-    # A client that names where its sign-out may land, or the clients it trusts, has them registered; one that names none
-    # registers none.
     assert clients["a-browser-app"] == {
         "name": "a-browser-app",
         **browser,
@@ -185,10 +167,7 @@ def test_the_lakehouse_doors_check_the_audience_the_idp_issues_to_the_clients_it
     ],
 )
 def test_a_dex_client_declared_wrongly_is_refused_at_the_render(browser: object, refusal: str) -> None:
-    """A public client holds no secret, and names each redirect it may receive a code at: one that names a secret is a
-    confidential client mis-declared, and one with no redirect is a client Dex hands a code to at any loopback,
-    out-of-band or device callback (v2.46.1 `server/authflow/request.go:96-113`), so either is refused at the render, as is
-    a trusted peer no client of this Dex declares, which would trust whoever later registers that id."""
+    """A trusted peer no client declares would trust whoever later registers that id."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_fixture("dex", "--set-json", f"clients={json.dumps(browser)}")
     assert refusal in refused.value.stderr
@@ -205,11 +184,9 @@ _VALUES = ("--set", "image.localImages=true", "-f", str(REPO / "deploy/values-lo
 
 
 def test_a_clients_declared_bucket_and_policy_are_what_the_hook_converges_on() -> None:
-    """XC-232. A client's values declare its bucket and the canned policy its ServiceAccount's token is granted. Both
-    hook Jobs hand the bucket to the run as the client's, which makes and marks it or refuses one standing unmarked, and
-    write the policy beside the lakehouse's; the catalog reserves the bucket, so no warehouse is created over it. The
-    policy grants the declared object actions on the declared keys, and lists only that folder of the client's bucket:
-    `out/` as well as `out/*`, since a listing of the folder itself sends a prefix `out/*` does not match on the store."""
+    """The hook makes the bucket as the client's and writes its policy, and the catalog reserves the bucket, so no
+    warehouse is created over it. The policy lists `out/` as well as `out/*`: listing the folder itself sends a prefix
+    `out/*` does not match."""
     docs = render(*_VALUES, "--set-json", f"objectStore.provisioning.clients={json.dumps({'client': _CLIENT})}")
 
     hooks = {
@@ -278,9 +255,8 @@ def _client(**changes: object) -> dict[str, object]:
     ],
 )
 def test_a_client_declared_beyond_its_own_store_objects_is_refused_at_the_render(clients: dict[str, object], values: tuple[str, ...], refusal: str) -> None:
-    """A client is granted only object actions on buckets it declares, none the lakehouse owns, under a subject no
-    lakehouse identity holds: a client naming the catalog's account would replace the catalog's policy. A warehouse holds a bucket the render cannot see;
-    the hook refuses that one (`scripts/rustfs_admin.py`, its client-bucket mark)."""
+    """A client naming the catalog's account would replace the catalog's policy. A bucket a warehouse holds is unknown to the
+    render; the hook refuses that one."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render(
             *_VALUES,

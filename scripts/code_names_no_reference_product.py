@@ -1,12 +1,6 @@
 """The code names no reference product: fail when a code file names a product rask's design research reads.
 
-Owner, 2026-11-07: "I don't like you mentioning lakekeeper in code". rask's code states its own rationale; naming
-another product in it reads as the code being a copy of that product. The comparison belongs where research is
-recorded, so `docs/`, the ADRs, the agent instructions and issue bodies keep it, and every code tree here is held to
-the rule: a comment, a docstring, a test, the chart, a script. A rule about what files say is a lint, so this runs in
-`make lint` and `dagger call lint`.
-
-`REFERENCE_PRODUCTS` is the one place in code that names one, as the no-client lint's `DEPARTED` is for clients.
+A comment gives rask's own reason. The comparison with another product belongs in `docs/`, which this does not judge.
 """
 
 import argparse
@@ -21,13 +15,10 @@ from _judged_text import judged_text, line_hits, spelled
 
 ROOT = Path(__file__).resolve().parent.parent
 
-#: The products the design research reads and the code never names, matched in any case.
 REFERENCE_PRODUCTS = frozenset({"gravitino", "lakekeeper", "polaris"})
-#: The code trees, and the root files that are code.
 CODE_TREES = ("packages", "services", "tests", "chart", "deploy", "scripts", "frontend", ".dagger", ".docker", ".github")
 CODE_FILES = ("conftest.py", "Makefile", "pyproject.toml", "prek.toml", ".importlinter", ".vulture-whitelist.py")
-#: Vendored upstream files rask does not write, the OpenLineage models generated from upstream's schemas (whose field
-#: examples are OpenLineage's text), this lint, and its own test, which plants the name to show it refused.
+#: Vendored charts, models generated from upstream's schemas, this lint and its test.
 EXCLUDED = (
     "/charts/",
     "packages/lakehouse/src/lakehouse/events/openlineage_models.py",
@@ -42,7 +33,7 @@ def pattern(names: frozenset[str]) -> re.Pattern[str]:
 
 
 def code_files(root: Path) -> list[str]:
-    """The files under the code trees (`_files_under.files_under`), less the vendored ones, this lint and its test."""
+    """The files to judge, relative to `root`."""
     return [name for name in files_under(root, [*CODE_TREES, *CODE_FILES]) if not any(excluded in name for excluded in EXCLUDED)]
 
 

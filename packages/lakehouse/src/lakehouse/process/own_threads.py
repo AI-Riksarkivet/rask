@@ -1,20 +1,7 @@
-"""Worker threads a lakehouse process bounds apart from the request pool its doors hold.
+"""Worker threads for blocking work that must not wait behind the requests.
 
-A sync door, and whatever a door hands to ``run_in_threadpool``, runs under anyio's default limiter (40 threads). Work
-that must not wait behind those doors, or that must hold none of their threads while it waits, runs on a
-:class:`ThreadSet`: an executor of the set's own, so a burst that fills the request pool, or one set, queues nothing in
-another, and none of it runs on the event loop's default executor, where asyncio resolves names.
-
-A process's own set is its supervisor's (`lakehouse.process.supervision.Supervisor.threads`), built and ended with the
-lifespan or the worker that enters it, so two apps in one process share none. It carries what lets a process recover and
-what its loops do: its store session's exchange and renewal, its secret store's login, its keys' resolves, its OIDC
-refresh, its timers' window claims and its readiness reads. Work that callers drive takes a set of its own, so no burst of
-them queues that recovery: a pool's reads of its credential (`lakehouse.database`).
-
-A caller that is cancelled stops waiting at once, so a budget or a shutdown is not held until the call returns. A call
-that has started runs on and keeps its seat until it returns, and one still waiting for a seat is dropped, so a set
-never runs more threads than it seats, whatever is cancelled, and a call that hangs holds a seat for as long as it
-does: a call given to a set should be bounded by a timeout of its own.
+Sync doors and `run_in_threadpool` share anyio's 40 threads. What a process needs to recover, such as a login or a key
+refresh, runs on a `ThreadSet`, so that a burst of requests cannot hold it up. Work that callers drive takes another set.
 """
 
 import asyncio
@@ -22,29 +9,33 @@ import contextvars
 import os
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from typing import Final
 
 
 class ThreadSet:
-    """A bounded set of worker threads, apart from the request pool and from every other set, named
-    ``lakehouse-<name>_<n>``, which is how a thread dump tells the sets apart."""
+    """A bounded set of worker threads, named `lakehouse-<name>_<n>` in a thread dump."""
 
-    #: How many of a set's calls run at once, sized as asyncio sizes its default executor
-    #: (``min(32, os.process_cpu_count() + 4)``); a further call waits its turn, holding no thread.
+    #: How many calls run at once, sized as asyncio sizes its default executor. A further call waits its turn.
     seats: Final = min(32, (os.process_cpu_count() or 1) + 4)
 
     def __init__(self, name: str) -> None:
         self._threads = ThreadPoolExecutor(max_workers=self.seats, thread_name_prefix=f"lakehouse-{name}")
 
     async def run[*Ts, R](self, call: Callable[[*Ts], R], *args: *Ts) -> R:
-        """``call(*args)``, a blocking call, on a thread of this set, under the caller's context variables."""
-        in_context = partial(contextvars.copy_context().run, call, *args)
+        """Run the blocking `call(*args)` on a thread of this set, under the caller's context variables.
+
+        A cancelled caller stops waiting at once, but a call that has started keeps its seat until it returns. So give each
+        call a timeout of its own.
+        """
+        context = contextvars.copy_context()
+
+        def in_context() -> R:
+            return context.run(call, *args)
+
         return await asyncio.get_running_loop().run_in_executor(self._threads, in_context)
 
     def close(self) -> None:
-        """End the set, for the lifespan that built it: a call still waiting for a seat is dropped, and this returns once
-        each call that had started has. Blocking, so an async caller runs it in a worker thread."""
+        """End the set: drop the calls still waiting, and return once every started one has; blocking."""
         self._threads.shutdown(wait=True, cancel_futures=True)
 
 

@@ -1,14 +1,7 @@
-"""The two rungs between the data rungs ([[LH-570]]): a describer sees a table and reads none of it, and a modifier
-runs its lifecycle and hands out nothing.
+"""A describer sees a table and reads none of it, and a modifier runs its lifecycle and hands out nothing.
 
-Seeing a table (its name in a listing, its describe answer with where it is stored) is `describer`'s, the lowest rung:
-a steward or a discovery page needs no row for it. The lifecycle (protection, restore, drop) is `modifier`'s, which
-holds the writer's and reader's rungs and no grant authority: giving access, taking it back and seeing who holds it
-stay with whoever manages the object's grants.
-
-Against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's
-own: alice makes `lance_catalog$db` and `lance_catalog$db$t` through their doors, so she owns both, and grants bob
-`describer` and carol `modifier` on the table through its access door.
+`describer` is the lowest rung: a table's name in a listing and its describe answer. `modifier` adds protection, restore and
+drop to the writer's rung, without giving access or seeing who holds it.
 """
 
 from typing import Any
@@ -20,7 +13,7 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from tests import seeding
 
 
-#: The Lance Namespace spec's code for a refused caller (`lance_docs/ns_catalog/spec.yaml`).
+#: The Lance Namespace spec's code for a refused caller.
 PERMISSION_DENIED = 15
 
 TABLE = "lance_catalog$db$t"
@@ -41,8 +34,7 @@ def estate(governed_catalog: Any) -> Any:  # noqa: ANN401 — the catalog confte
 
 
 def test_a_describer_lists_and_describes_a_table_and_reads_no_row_and_gets_no_credential(estate: Any) -> None:  # noqa: ANN401
-    """Its commit log is the describer's too, less the one field that is data: a delete's predicate names row values,
-    so alice, who reads the rows, is shown it and bob is not."""
+    """The commit log is the describer's too, less a delete's predicate, which names row values."""
     bob, alice = estate.bearer("bob"), estate.bearer("alice")
     assert estate.client.post(f"/v1/table/{TABLE}/delete", json={"predicate": "id = 1"}, headers=alice).status_code == 200
 
@@ -80,12 +72,9 @@ def test_a_modifier_runs_the_lifecycle_and_neither_grants_nor_sees_who_holds_wha
 
 
 def test_a_rung_given_on_the_project_covers_a_table_of_its_warehouse(estate: Any, catalog_database: Any) -> None:  # noqa: ANN401
-    """One grant on a project reaches every warehouse of it, a table beneath included, and membership gives nothing:
-    dave holds no rung on the table, and grace, an admin of the project, gives him `describer` on the project at its
-    access door. A security admin of the project, who holds no data, is refused giving it."""
+    """grace, an admin of the project, gives dave `describer` on it. A security admin, who holds no data, may not give `modifier`."""
     dave = estate.bearer("dave")
-    # No door makes a project's first admins or places the estate's own warehouse in a project: the estate's
-    # declaration does, so they are seeded as it writes them, the project's row with them.
+    # No door makes a project's first admins or places the estate's own warehouse in a project, so they are seeded.
     seeding.put_project(catalog_database.url, {"id": "default"})
     estate.store.write(
         (estate.person("grace"), "admin", "project:default"),

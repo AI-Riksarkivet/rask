@@ -19,8 +19,7 @@ type Role struct {
 	Adopt bool
 }
 
-// DeclaredRole is the role the declared create answered: as the catalog holds it, with its direct assignees, and whether
-// the create made it.
+// DeclaredRole is a role git declares, as the catalog holds it.
 type DeclaredRole struct {
 	Role *doors.Role
 	// Made says the role was absent and the create made it, with no assignee.
@@ -37,10 +36,9 @@ func (d DeclaredRole) Assignees() []string {
 	return *d.Role.Assignees
 }
 
-// DeclareRole makes the role in its project, marked as git's, or answers the one git declares as it stands, given the
-// declared description. The catalog refuses a role of the name that stands and git does not declare, without Adopt,
-// and every declared role of a project git does not declare, with the problem NotDeclaredByGit names. A role is found by
-// its project and name, the way git names it, so the operator keeps no id of its own.
+// DeclareRole makes the role in its project, marked as git's, or sets the description of the one git already declares
+// under that name. The catalog refuses, with the problem NotDeclaredByGit names, a role that stands and git does not
+// declare, unless Adopt is set, and any role of a project git does not declare.
 func (c *Client) DeclareRole(ctx context.Context, wanted Role) (DeclaredRole, error) {
 	managed := doors.RoleCreateRequestManagedByGit
 
@@ -63,9 +61,7 @@ func (c *Client) DeclareRole(ctx context.Context, wanted Role) (DeclaredRole, er
 		created.ApplicationproblemJSONDefault)
 }
 
-// ReadRole is the read door's record of role id of project, or ErrNotFound where the operator may read none. The door
-// admits the declaring identity only to a role git declares, and answers 404 for one that does not stand and for one
-// its project's doors manage, so the 404 is this identity's absence.
+// ReadRole is the read door's record of role id of project, or ErrNotFound where none stands that git declares.
 func (c *Client) ReadRole(ctx context.Context, project string, id openapi_types.UUID) (*doors.Role, error) {
 	read, err := c.api.GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse(ctx, project, id,
 		&doors.GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetParams{})
@@ -134,9 +130,9 @@ func (c *Client) DeleteRole(ctx context.Context, project string, id openapi_type
 		deleted.ApplicationproblemJSON503, deleted.ApplicationproblemJSONDefault)
 }
 
-// UserOf is the OpenFGA user the catalog stores for principal: user: and the principal key with every byte outside the
-// RFC 3986 unreserved set (A-Za-z0-9 and -._~) percent-encoded, upper-case, as the catalog encodes it. A machine
-// identity's colons are encoded, so its grant is read back under this spelling and not its own.
+// UserOf is the OpenFGA user the catalog stores for principal: `user:` and the principal with every byte outside the
+// RFC 3986 unreserved set percent-encoded in upper case. It must match the catalog's own encoding, since grants are
+// compared under it.
 func UserOf(principal string) string {
 	const hex = "0123456789ABCDEF"
 
@@ -158,7 +154,6 @@ func UserOf(principal string) string {
 	return encoded.String()
 }
 
-// unreserved says whether b is in RFC 3986's unreserved set, which percent-encoding leaves as it is.
 func unreserved(b byte) bool {
 	switch {
 	case 'a' <= b && b <= 'z', 'A' <= b && b <= 'Z', '0' <= b && b <= '9':

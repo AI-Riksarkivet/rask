@@ -1,21 +1,8 @@
 """Once a governed object is dropped through its door, no tuple in the store names it, as its object or as its user.
 
-A tuple left naming a dropped object is a stale grant: an object later made under the same id inherits it. A revoke
-reads an object's tuples BY OBJECT, so a tuple in which the dropped object stands in the USER position is one that
-read cannot see, and each such shape needs its own answer on delete (the inverse ``child`` edge a revoke rebuilds from
-the ``parent`` edge, a project's delete ending its roles, a warehouse's delete taking its project edge).
-
-The shapes are read off the authorization model the catalog loads, so a shape the model gains is held to the property
-the day it lands: a tuple of every shape is on the store before the drops, written by the doors where they write one
-and seeded straight to the store where none does. A shape over a type this test builds no instance of fails it until
-the type is built and dropped here or named in :data:`NOT_DROPPED` with the reason no door drops it.
-
-On the catalog as deployed with authorization on, a real OpenFGA deciding on a store of the test's own: root
-administers the estate, makes the project ``acme``, its warehouse on a bucket of its own, a namespace, a namespace in
-it, a table in that, and a role of the project, each through its door, then drops them leaf first through theirs. A
-tuple naming a child is swept by its parent's own revoke when the parent is dropped too, so a namespace in the estate's
-own warehouse, which no door drops, stands for every child whose parent outlives it: the inverse ``child`` edge naming
-it goes only by its own drop.
+An object made later under the same id would inherit a tuple left behind. A revoke reads tuples by object, so it misses
+those holding the dropped object as the user, and each such shape needs its own clean-up. The shapes are read off the
+authorization model: a new type fails here until it is built and dropped, or named in `NOT_DROPPED` with a reason.
 """
 
 from typing import Any
@@ -28,7 +15,8 @@ ROOT = "root"
 PROJECT, WAREHOUSE = "acme", "acme-wh"
 OUTER, INNER = f"{WAREHOUSE}$raw", f"{WAREHOUSE}$raw$inner"
 TABLE = f"{INNER}$t"
-#: A namespace in the estate's own warehouse, whose parent outlives it.
+#: A namespace in the estate's own warehouse, which no door drops, so only the namespace's own drop can end the `child`
+#: edge naming it. The others' edges are also swept when their parents are dropped.
 LOOSE = "loose"
 
 #: The types that stand in an object-as-user shape and that no door makes or drops, each with the reason.
@@ -42,10 +30,9 @@ NOT_DROPPED: dict[str, str] = {
 
 
 def _object_as_user_shapes() -> set[tuple[str, str, str]]:
-    """Each ``(object type, relation, user type)`` the model admits with a governed object, not a person, as the user.
+    """Each `(object type, relation, user type)` the model admits with a governed object as the user.
 
-    A ``relation``-qualified entry (``role#assignee``) is a userset and a ``wildcard`` one a public grant: neither puts
-    an object in the user position.
+    A userset (`role#assignee`) and a wildcard put no object in the user position.
     """
     model = fga_model.load_model()
     governed = {definition["type"] for definition in model["type_definitions"]} - {"user"}
@@ -84,7 +71,7 @@ def _built(catalog: GovernedCatalog) -> dict[str, list[str]]:
 
 
 def _seed_every_shape(catalog: GovernedCatalog, shapes: set[tuple[str, str, str]], built: dict[str, list[str]]) -> None:
-    """Write a tuple of each of ``shapes`` no door wrote, between instances ``built`` holds."""
+    """Write a tuple of each of `shapes` that no door wrote, between instances `built` holds."""
     held = {(obj.partition(":")[0], relation, user.partition(":")[0]) for user, relation, obj in catalog.store.tuples() if "#" not in user}
     for object_type, relation, user_type in sorted(shapes - held):
         if object_type in NOT_DROPPED or user_type in NOT_DROPPED:

@@ -1,15 +1,7 @@
-"""Any catalog replica answers the events poll, with the cursor any other replica gave (LH-601, LH-583).
+"""Any catalog replica answers the events poll, with the cursor any other replica gave.
 
-`GET /management/v1/events` reads the control topic's durable stream, and its cursor is the stream's sequence, which is
-the same on every replica. So the Service needs no session affinity: a console handed from one replica to another misses
-no event and repeats none, and is told to reset only when the stream no longer holds what came after its cursor.
-
-What the poll serves is what a control signer signed ([[CTL-32]], ADR 0171): an event the enforcing door refuses is
-passed over, and one whose signers' keys cannot be read yet is not passed over: the poll answers up to it, and serves it
-once the keys are read.
-
-Two catalog apps stand for two replicas: they share one bus, whose stream is what the catalog's emitter published on it
-(`tests.bus_double.BusDouble`). The keys are read from the secret store, which the suite's double answers.
+The cursor is the sequence of the control topic's stream, which is the same on every replica. Two catalog apps on one bus
+stand for two replicas.
 """
 
 from collections.abc import Iterator
@@ -55,11 +47,11 @@ class _Estate:
         self.signer = signer
 
     def sign(self, event: dict[str, Any]) -> dict[str, Any]:
-        """``event`` as the catalog signs it, on behalf of the person it names."""
+        """`event` as the catalog signs it, on behalf of the person it names."""
         return self.signer.sign_control(event, on_behalf_of=event["actor"])
 
     def publish(self, *events: dict[str, Any]) -> None:
-        """Put ``events`` on the control topic's stream, each in the envelope the catalog publishes it in."""
+        """Put `events` on the control topic's stream, each in the envelope the catalog publishes it in."""
         for event in events:
             self.bus.take(TOPIC, {"data": event})
 
@@ -82,7 +74,6 @@ def estate(
     signer = event_signer(CATALOG)
     settings = catalog_settings(
         LANCE_CONTROL_EMIT_ENABLED="true",
-        LANCE_CONTROL_PAGE_SIZE=4,
         RASK_SIGNATURE_DOORS="enforce",
         RASK_EVENT_SIGNERS=[CATALOG],
         RASK_EVENT_DELEGATORS=[CATALOG],
@@ -91,6 +82,7 @@ def estate(
     secret_store.hold(signing_public_secret(signer.identity), {"keys": signer.public})
     from catalog.api.v1.endpoints import events
 
+    monkeypatch.setattr(events, "PAGE_SIZE", 4)
     bus = BusDouble()
     apps = []
     for _ in range(2):
@@ -118,10 +110,13 @@ def test_a_poller_handed_to_another_replica_misses_nothing_and_resets_only_when_
     handed_on = estate.poll(1, cursor)
     estate.bus.expire_through(4)
     after_expiry = estate.poll(0, cursor)
+    estate.bus.expire_through(5)
+    caught_up, behind = estate.poll(1, 5), estate.poll(0, cursor)
 
     assert (seen, reset) == (["event-1", "event-2", "event-3"], False)
     assert handed_on == (["event-4", "event-5"], 5, False)
     assert after_expiry == (["event-5"], 5, True)
+    assert (caught_up, behind) == (([], 5, False), ([], 5, True)), "an emptied stream answered a poller by what it holds, not by what the poller missed"
 
 
 def test_a_forged_event_is_passed_over_and_one_whose_keys_cannot_be_read_yet_is_served_once_they_are(estate: _Estate, secret_store: SecretStoreDouble) -> None:
@@ -138,8 +133,7 @@ def test_a_forged_event_is_passed_over_and_one_whose_keys_cannot_be_read_yet_is_
 
 
 def test_only_a_poll_that_delivers_or_resets_is_audited(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A console polls every few seconds, so an empty poll writes nothing to the audit trail; one that delivers events, or
-    tells the caller to reset, writes one record."""
+    """A console polls every few seconds, so a record for each empty poll would flood the audit trail."""
     from catalog.api.v1.endpoints import events
 
     audited: list[dict[str, Any]] = []

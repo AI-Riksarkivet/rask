@@ -1,37 +1,13 @@
-"""At the catalog every caller is the principal its issuer names, `<idp-id>~<claim>`, and OpenFGA alone authorizes it.
+"""Every caller of the catalog is the principal its issuer names, `<idp-id>~<claim>`, and OpenFGA alone authorizes it.
 
-[[LH-474]], ADR 0156 C5. A pipeline on Kubernetes authenticates with its own namespace's service-account token: the
-door verifies it offline against the cluster issuer (signature, `iss`, the door's audience, expiry) and the caller is
-`kubernetes~system:serviceaccount:<ns>:<sa>`, from any namespace, with no list of accounts in front of the door. A token
-another key signed under the issuer's name, or one minted for another door, authenticates nobody.
+- A Kubernetes service account, from any namespace, is `kubernetes~system:serviceaccount:<ns>:<sa>`.
+- A person is `<idp-id>~<subject>`, the subject being the first of the issuer's configured claims the token carries.
+- Behind Dex a person is the idp id mapped to their connector and the upstream user id in `federated_claims`. Dex's own
+  `sub` encodes the connector, so it would change when a connector is renamed.
+- A client signed in for itself is `<idp-id>-client~<client id>`.
 
-[[XC-214]], ADR 0208. At any OpenID provider a person is `<idp-id>~<subject>`: the idp id the deployment names for the
-issuer (`RASK_OIDC_IDP_ID`, or a further issuer's in `RASK_OIDC_PROVIDERS`) and the first of its subject claims the token
-carries, `sub` by default (`conftest.OidcIssuer`). A token from an issuer the deployment does not name is refused 401 before any naming rule runs,
-which `a-token-another-clusters-issuer-signed` pins.
-
-[[LH-063]], ADR 0159 D5. Behind a Dex mapped connector by connector a person is `<idp-id>~<user id>`: the idp id the
-deployment names for the Dex connector that authenticated them (`RASK_OIDC_CONNECTORS`), and the upstream user id Dex
-reports in `federated_claims`, never Dex's own `sub`, which encodes the connector (measured on the dev Dex v2.42.0,
-`conftest.dex_subject`). So a connector renamed under the same idp id keeps every grant, and a token that names no
-mapped connector names nobody.
-
-ADR 0181, ADR 0208. A client signed in for itself with the client-credentials grant is the machine
-`<issuer's idp id>-client~<client id>` (`dex-client~` at a Dex named `dex`): its token carries the mark its issuer is
-configured with, or else its `sub` is the client's, equal to the `client_id` it names (RFC 9068 § 2.2, `conftest.OidcIssuer.mint_client`), or, at
-Dex, Dex's encoding of the client named in `azp` under the empty connector id no connector may carry
-(`conftest.DexIssuer.mint_client`). A person's token that asked for another audience carries
-`azp` too, but its `sub` encodes a connector, so without federated claims it still names nobody.
-
-What a subject may do is decided by the tuples that name it, as the `user` OpenFGA accepts: `user:` and the principal,
-percent-encoded. A user id may carry one `:` only (measured on the live store 2026-10-14:
-`user:kubernetes~system:serviceaccount:default:rask-sa-maintenance` is refused "the 'user' field is malformed", HTTP 400)
-and a `#` makes it a userset, so neither reaches the store unencoded.
-
-The catalog app as deployed, on a real `dir` namespace, with authentication on: its lifespan builds the verifiers from
-these settings, and the deployed OpenFGA client against a store of the test's own on the pinned server, which holds one
-tuple per principal granted below and refuses a user id that is not one user as the live store does. A caller admitted is
-therefore the one user its tuple names, and a caller refused holds none.
+The OpenFGA user is the principal percent-encoded: OpenFGA refuses a user id with more than one `:`, and a `#` makes it a
+userset.
 """
 
 import json
@@ -127,7 +103,7 @@ def _catalog(person_issuer: dict[str, str], sa_issuer: Any, store: Any, tmp_path
     }
     for key, value in env.items():
         monkeypatch.setenv(key, value)
-    # The namespace the request reads, holding the uuid the catalog mints for one: the object its grants are held by.
+    # Grants on a namespace are held by the uuid the catalog mints for it.
     db = f"namespace:{uuid.uuid4()}"
     estate = connect("dir", {"root": str(tmp_path)})
     warehouses.ensure_catalog_row(estate, "lance_catalog")
@@ -138,9 +114,7 @@ def _catalog(person_issuer: dict[str, str], sa_issuer: Any, store: Any, tmp_path
     get_settings.cache_clear()
     from catalog.main import app
 
-    # The namespace the request reads, a reader's on it for the pipeline's account, the person, the user ids carrying `#`
-    # and `|` and each client and person below; and the root object the access-admin door's gate checks, owned by the
-    # person.
+    # The access-admin door's gate checks the root object, so the person owns it.
     store.write(
         *((user, "reader", db) for user in _GRANTED),
         (_PERSON_USER, "owner", "estate:rask"),
@@ -311,37 +285,44 @@ def test_a_dex_client_signed_in_for_itself_is_its_client_principal_and_its_tuple
 @pytest.mark.parametrize(
     ("caller", "owner"),
     [
-        pytest.param("person", _PERSON_USER, id="a-person-creating-a-table-owns-it"),
-        pytest.param("client", None, id="a-client-creating-a-table-is-a-machine-and-is-not-granted-owner"),
+        pytest.param("person", _PERSON_USER, id="a-person-owns-what-it-creates"),
+        pytest.param("client", None, id="a-client-is-a-machine-and-is-not-granted-owner"),
+        pytest.param("service-account", None, id="a-service-account-is-not-granted-owner"),
     ],
 )
-def test_a_dex_client_is_a_machine_so_a_table_it_creates_is_owned_by_its_project_not_by_it(
-    catalog: tuple[TestClient, Any], dex_issuer: Any, caller: str, owner: str | None
+def test_a_dex_client_is_a_machine_so_what_it_creates_is_owned_by_its_project_not_by_it(
+    catalog: tuple[TestClient, Any], dex_issuer: Any, sa_issuer: Any, caller: str, owner: str | None
 ) -> None:
-    """A machine never owns what it creates: the project's admin owns it through the namespace (LH-433)."""
+    """A machine never owns the table or the namespace it creates: the project's admin owns both through their parent."""
     client, store = catalog
     token = {
         "person": lambda: dex_issuer.mint(_PERSON_ID, connector="corp", audience="lance-catalog"),
         "client": lambda: dex_issuer.mint_client(_CLIENT_ID, audience="lance-catalog"),
+        "service-account": lambda: sa_issuer.mint(_PIPELINE_SA, audience="rask-catalog", namespace=_PIPELINE_NS),
     }[caller]()
     # The creator writes in the namespace it reads, the object its describe names.
     db = f"namespace:{_describe(client, token).json()['properties'][UUID_PROPERTY]}"
-    store.write(({"person": _PERSON_USER, "client": _CLIENT_USER}[caller], "writer", db))
+    store.write(({"person": _PERSON_USER, "client": _CLIENT_USER, "service-account": _PIPELINE_USER}[caller], "writer", db))
     rows = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
+
+    before = store.tuples()
 
     created = client.post(
         "/v1/table/lance_catalog$db$t/create", content=rows, headers={"Authorization": f"Bearer {token}", "Content-Type": ARROW_STREAM_MEDIA_TYPE}
     )
+    nested = client.post("/v1/namespace/lance_catalog$db$made/create", json={}, headers={"Authorization": f"Bearer {token}"})
 
-    assert created.status_code == 200, created.text
-    owners = [user for user, relation, obj in store.tuples() if relation == "owner" and obj.startswith("table:")]
-    assert owners == ([owner] if owner else []), f"owner tuples written: {owners}"
+    assert (created.status_code, nested.status_code) == (200, 200), (created.text, nested.text)
+    written = store.tuples() - before
+    owned = sorted((obj.partition(":")[0], user) for user, relation, obj in written if relation == "owner")
+    assert owned == ([("namespace", owner), ("table", owner)] if owner else []), f"owner tuples written: {owned}"
+    # The project's admin owns both through these edges.
+    assert sorted((obj.partition(":")[0], user) for user, relation, obj in written if relation == "parent") == [("namespace", db), ("table", db)]
 
 
 def test_the_actor_a_door_announces_is_the_one_user_its_callers_grants_name(catalog: tuple[TestClient, Any], dex_issuer: Any) -> None:
-    """A person is one string across events, records and grants ([[LH-608]]): the actor an event names is the OpenFGA
-    user every tuple naming them holds, so a client joining an event to the grants finds the person. Driven by an
-    upstream user id carrying `|`, which an OpenFGA user id holds encoded."""
+    """A client joining an event to the grants finds the person, because both name the same OpenFGA user. The user id here
+    carries `|`, which OpenFGA holds encoded."""
     client, store = catalog
     announced = ControlEmitterDouble()
     app_of(client).dependency_overrides[get_control_emitter] = lambda: announced
@@ -361,13 +342,12 @@ def test_the_actor_a_door_announces_is_the_one_user_its_callers_grants_name(cata
     assert (actors, owners) == ({_PIPED_USER}, {_PIPED_USER})
 
 
-#: The object a raw tuple names: a table's uuid's (ADR 0173 §8).
-_TABLE = "table:0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01"
+#: The object a raw tuple names. The estate is one no request creates.
+_ESTATE = "estate:rask"
 
 #: The door's refusal of `alice`, bare or as the stored user id `user:alice`, which names the same string.
 _NOT_A_PRINCIPAL = "'alice' is not a principal: 'alice' names no identity provider: a principal is '<idp-id>~<subject>'"
-#: The door's refusal of a principal under an idp id no issuer of this catalog names, which names that idp id and none
-#: the catalog's configuration names.
+#: The door's refusal of a principal under an idp id no issuer names. It does not disclose the configured idp ids.
 _NO_ISSUER_NAMES = "no issuer this deployment names gives the idp id 'okta', so 'okta~alice' is nobody a grant can reach"
 
 
@@ -379,7 +359,7 @@ _NO_ISSUER_NAMES = "no issuer this deployment names gives the idp id 'okta', so 
             200,
             "application/json",
             {"user": "user:dex~alice"},
-            [("user:dex~alice", "reader", _TABLE)],
+            [("user:dex~alice", "event_reader", _ESTATE)],
             id="a-principal-is-the-one-user-it-is",
         ),
         pytest.param("alice", 400, "application/problem+json", {"detail": _NOT_A_PRINCIPAL}, [], id="a-bare-name-is-refused"),
@@ -390,14 +370,13 @@ _NO_ISSUER_NAMES = "no issuer this deployment names gives the idp id 'okta', so 
 def test_a_seeded_tuple_names_a_principal_and_a_bare_name_is_refused(
     catalog: tuple[TestClient, Any], dex_issuer: Any, user: str, status: int, media: str, answer: dict[str, str], written: list[tuple[str, str, str]]
 ) -> None:
-    """The door every seed writes its grants through ([[LH-063]]): a grant names a principal, `<idp-id>~<subject>`, and is
-    stored as the one OpenFGA user it is; a name no identity provider vouches for is refused before anything is written."""
+    """A grant names a principal, `<idp-id>~<subject>`; a name no identity provider vouches for is refused and nothing is written."""
     client, store = catalog
     before = store.tuples()
     admin = dex_issuer.mint(_PERSON_ID, connector="corp", audience="lance-catalog", federated=True)
 
     answered = client.post(
-        "/management/v1/access/tuples", json={"user": user, "relation": "reader", "object": _TABLE}, headers={"Authorization": f"Bearer {admin}"}
+        "/management/v1/access/tuples", json={"user": user, "relation": "event_reader", "object": _ESTATE}, headers={"Authorization": f"Bearer {admin}"}
     )
 
     body = answered.json()
@@ -425,11 +404,8 @@ def test_a_seeded_tuple_names_a_principal_and_a_bare_name_is_refused(
 def test_a_person_at_any_openid_provider_is_its_idp_id_and_their_subject_and_their_tuples_alone_authorize_them(
     oidc_catalog: tuple[TestClient, Any], oidc_issuer: Any, partner_issuer: Any, ops_issuer: Any, caller: str, status: int
 ) -> None:
-    """[[XC-214]], ADR 0208: OpenID Connect Core 1.0 § 2 makes `sub` unique and never reassigned within its issuer, so the
-    issuer's idp id and that subject name one person whatever the provider; a deployment may name the claims read before
-    it. Each issuer names its people and its clients under idp ids of its own, so one client id at two issuers is two
-    machines, and a person at the second issuer whose token names its client in `azp` and a type other than the mark's
-    value is a person."""
+    """OpenID Connect makes `sub` unique within its issuer only, so each issuer has an idp id of its own and one client id at
+    two issuers is two machines. A token whose `azp` names a client but which lacks the client mark is a person's."""
     client, _ = oidc_catalog
     token = {
         "granted-person-by-oid": lambda: oidc_issuer.mint("pairwise-7f3e", audience="lance-catalog", oid=_OIDC_SUBJECT),

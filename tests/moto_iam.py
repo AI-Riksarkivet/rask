@@ -1,5 +1,4 @@
-"""moto judging every request by its caller's IAM policy, for a test whose claim is which identity a store read or
-write is made as."""
+"""moto judging every request by its caller's IAM policy, for a claim about which identity reads or writes the store."""
 
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -13,19 +12,13 @@ from moto.iam.access_control import IAMRequestBase
 
 @contextmanager
 def iam_enforced() -> Generator[None]:
-    """Enforce IAM on every moto server of this process for the block; entered once the users and roles a test needs
-    exist, since moto's gates are process-global.
+    """Enforce IAM on every moto server of this process during the block. Create the users and roles before entering it.
 
-    moto enforces IAM once ``INITIAL_NO_AUTH_ACTION_COUNT`` is reached, set here to 0. Its SIGNATURE check is switched
-    off and its POLICY check is not: measured on moto 5.2.2, the object_store client's list request
-    (``prefix=t%2F_versions%2F``) is rejected ``SignatureDoesNotMatch`` by moto's canonicalisation while boto3's
-    identical request passes, so with the check on no Lance write can land at all. The access key id still decides
-    whose policy answers.
+    Policies are judged and signatures are not: moto 5.2.2 answers `SignatureDoesNotMatch` to the object_store client's
+    list requests, so no Lance write could land. The access key id still decides whose policy applies.
 
-    ``AssumeRoleWithWebIdentity`` is answered unauthenticated, as AWS answers it: the token in the body is the
-    credential, so the call carries no signature, and moto 5.2.2's gate authenticates every action but a few Cognito
-    targets (``moto/core/authorization.py``), answering the unsigned exchange 500. A session it issues is still held to
-    its role's policy.
+    `AssumeRoleWithWebIdentity` is let through unsigned, as on AWS, because moto 5.2.2 answers it 500. The session it
+    issues is held to its role's policy.
     """
     gate = ActionAuthenticatorMixin._authenticate_and_authorize_normal_action  # noqa: SLF001 — moto publishes no seam for this
 

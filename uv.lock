@@ -296,6 +296,7 @@ source = { editable = "services/catalog" }
 dependencies = [
     { name = "boto3" },
     { name = "cachetools" },
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "lakehouse" },
@@ -314,6 +315,7 @@ dependencies = [
 requires-dist = [
     { name = "boto3", specifier = ">=1.35" },
     { name = "cachetools", specifier = ">=6" },
+    { name = "cryptography", specifier = ">=49" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "lakehouse", editable = "packages/lakehouse" },

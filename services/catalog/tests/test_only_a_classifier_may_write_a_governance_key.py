@@ -1,40 +1,7 @@
-"""A plain table WRITER may not label data, and may not un-label it either; a classifier attaches only the values it holds.
+"""Who may set or clear a column's classification, which decides whether the table's raw bytes may be vended.
 
-[[LH-058]]. `rask.classification` on a field decides whether that table's bytes may be vended as raw
-object storage. `update_field_metadata` is the one door that writes field metadata, and it resolves to
-`can_write_data`. So before this gate, any writer could CLEAR a classification and make their own table directly vendable
-again. The control the estate had just gained could be switched off by the population it governs.
-
-THE REFERENCE MODEL NAMES THE PRINCIPLE, not the mechanism: "independent of `modify` (separation of
-duties: classify without holding data/DDL rights)". The rung here is `can_classify: classifier`, with
-`classifier` shaped exactly like `maintainer` — grantable, conditional, cascading from the parent —
-because it is the same kind of privilege: a standing, narrow capability held by someone who is not the
-data's owner.
-
-NOT the reference's `tag` TYPE, and the deviation is Lance's: `tag` already means a VERSION REF in this
-estate (`can_create_tag`, `_refs/tags/`), because the format defines it that way.
-
-THE DELETE IS THE CASE THAT MATTERS. `update_field_metadata` signals removal with a `None` value, so a
-gate that only looked at non-null writes would leave the exact escape open — set is a restriction the
-writer would not want, clear is the one they would. `replace` drops every key the body does NOT name, so it un-labels
-without ever spelling `rask.`: measured against a real dataset, after `update_field_metadata({"payload": {}},
-replace=True)` the classification is GONE and the rows are untouched. A replace is therefore a governance-key write BY
-CONSTRUCTION, whether or not the body spells one.
-
-HOLDING `can_classify` IS NOT HOLDING THE LABEL ([[LH-055]], `docs/adr/0070-four-owner-answers-and-the-reference-implementation-that.md`):
-the door also asks `can_apply` on each `classification:<value>` the body attaches, every one and not only the first, so
-a data-protection officer trusted to mark `pii` cannot mark a table `restricted`. UN-LABELLING IS NOT DELEGATED: `apply`
-attaches and never detaches, so a clear asks the table rung alone, and a narrow grant strands no label its holder could
-attach and nobody present could remove.
-
-CLASSIFYING IS NOT WRITING (ADR 0225, owner 2026-11-21): a body that changes governance keys and nothing else asks
-``can_classify`` in ``can_write_data``'s place, so a classifier labels columns holding no writer rung; one that changes
-any ordinary key, alone or beside a label, or replaces a field's metadata, still asks ``can_write_data``. A caller
-holding nothing on the table is refused 403 code 15 whatever its body.
-
-Every decision is the real model's, on a store of this test's own: alice owns ``lance_catalog$db$t`` and has labelled
-its ``payload`` ``pii``; bob holds exactly the rungs a case names. A refused write leaves every field's metadata as it
-was.
+A writer who could clear one would switch that control off for their own table. `replace` clears every key the body does
+not name, so it counts as a clear. Setting a value also needs `can_apply` on it; clearing needs `can_classify` alone.
 """
 
 import logging
@@ -131,8 +98,7 @@ def test_a_missing_path_discloses_no_schema_the_caller_cannot_see(
     detail: str | None,
     fields: list[str] | None,
 ) -> None:
-    """A caller who cannot see the table is told the rask sentence naming only its own path; one who can is told Lance's
-    own answer, whose field list is read out of it (the sentence around the list is Lance's and not pinned here)."""
+    """Lance's own answer lists the table's fields, so only a caller who can see the table is given it."""
     catalog = governed_catalog
     location = _a_table_bob_holds(catalog, held)
     before = _field_metadata(location)
@@ -169,9 +135,7 @@ def test_a_value_openfga_cannot_name_is_refused_as_bad_input_before_any_check(
     value: str,
     shown: str,
 ) -> None:
-    """OpenFGA v1.18.3 refuses each of these as an object id (``classification:<value>``), which the door read as an outage:
-    503 and an ``authz_unavailable`` record for a caller's bad input. Each is refused 400 code 13 before ``can_apply`` is
-    asked, so no decision on it is recorded and the field keeps its metadata."""
+    """OpenFGA refuses each of these as an object id, and a refused check reads as an outage, answered 503."""
     catalog = governed_catalog
     location = _a_table_bob_holds(catalog, {"classifier"})
     before = _field_metadata(location)
@@ -196,7 +160,7 @@ def test_a_value_openfga_cannot_name_is_refused_as_bad_input_before_any_check(
 
 
 def _a_table_bob_holds(catalog: Any, held: set[str]) -> str:  # noqa: ANN401 — the catalog conftest's GovernedCatalog
-    """``lance_catalog$db$t``, alice's, its ``payload`` labelled ``pii``, with bob holding ``held``; its location."""
+    """Make alice's `lance_catalog$db$t` with `payload` labelled `pii` and bob holding `held`, and answer its location."""
     alice = catalog.bearer("alice")
     catalog.store.write((catalog.person("alice"), "apply", "classification:pii"))
     assert catalog.create_in_the_estate("alice", "db").status_code == 200

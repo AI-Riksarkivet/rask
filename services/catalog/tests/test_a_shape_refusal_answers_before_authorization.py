@@ -1,18 +1,7 @@
-"""[[LH-526]] A request that names nothing a door can name is refused 400 before any permission is asked (ADR 0173 §4).
+"""A request that names nothing a door can name is refused 400 before any permission is asked.
 
-Every door judges a request in one order: who is asking (401), whether the request is well formed (400), whether the
-caller may make it (403). A malformed request is the caller's mistake whatever they hold, and a 403 sends them to ask
-for a grant that no grant can give. The router judges three shapes before authorization: a `delimiter` other than the
-spec's (`lance_docs/ns_catalog/spec.yaml:2314-2318`, "When not specified, the `$` delimiter must be used"), a segment
-a naming door is handed that is not a name, in its path, a rename's destination or a batch's ids, and an id no warehouse
-holds ([[LH-593]]): a namespace id of one segment is a warehouse, which a namespace door only reads, and a table lies in
-a namespace of a warehouse, three segments at least. Bob holds no grant on anything here, so each refusal below is one
-he would read as his 403 if authorization came first.
-
-The delimiter is the spec's, and no setting moves it: with `LANCE_NS_DELIMITER` at `.` in the catalog's environment,
-it splits identifiers on `$` and refuses a client naming `.`.
-
-Every decision is the real model's, on a store of this test's own ([[LH-235]]).
+A 403 would send the caller to ask for a grant that cannot help. Bob holds no grant here, so if authorization came first
+each case would answer 403. A namespace id of one segment is a warehouse, and a table's id has three segments at least.
 """
 
 from typing import Any
@@ -23,13 +12,14 @@ import pytest
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
 
-#: The spec's code for a malformed request (`lance_docs/ns_catalog/spec.yaml`), which a stock client reads.
+#: The spec's code for a malformed request, which a stock client reads.
 INVALID_INPUT = 13
 
 
 @pytest.fixture
 def estate(governed_catalog: Any, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401 — the catalog conftest's GovernedCatalog
-    """`lance_catalog$db1` with the table `lance_catalog$db1$t`, both alice's, and the old delimiter setting at `.` from here on."""
+    """`lance_catalog$db1` with the table `lance_catalog$db1$t`, both alice's, and `LANCE_NS_DELIMITER` at `.`, which the
+    catalog must ignore: the spec's delimiter is `$`."""
     alice = governed_catalog.bearer("alice")
     client = governed_catalog.client
     assert governed_catalog.create_in_the_estate("alice", "db1").status_code == 200

@@ -1,9 +1,7 @@
-"""Alembic's environment for the catalog's revisions: run on the connection :func:`catalog.core.schema.migrate` opened,
-inside the transaction it holds the advisory lock in, so every pending revision commits together or not at all, and the
-floor each declares with it (:func:`catalog.core.schema.record_floor`).
+"""Alembic's environment for the catalog's revisions.
 
-Alembic sets ``context.config`` only while it runs a migration, so a module imported outside one (a walk over the
-package's modules) runs nothing.
+They run on the connection and in the transaction of `catalog.core.schema.migrate`, which holds an advisory lock, so every
+pending revision commits or none does. Imported outside a migration, this module runs nothing.
 """
 
 from collections.abc import Callable, Collection, Mapping
@@ -19,13 +17,12 @@ from lakehouse.database import SCHEMA
 
 
 def _on_version_apply(*, ctx: MigrationContext, step: MigrationInfo, heads: Collection[object], run_args: Mapping[str, object]) -> None:
-    """Alembic's hook after each revision applied: the floor it declares."""
+    """Record, after each revision, the oldest image it says the schema still serves."""
     del heads, run_args
     record_floor(ctx=ctx, step=step)
 
 
-#: Alembic calls the hook with its four arguments by name (``alembic.runtime.migration.MigrationContext.run_migrations``,
-#: alembic 1.20.1), while its stub types it as positional; the hook is keyword-only, so a call by position fails loudly.
+#: Alembic 1.20.1 calls the hook with its arguments by name, and its stub wrongly types them as positional.
 _HOOK = cast("Callable[[MigrationContext, MigrationInfo, Collection[object], Mapping[str, object]], None]", _on_version_apply)
 
 

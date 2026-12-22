@@ -1,6 +1,4 @@
-# The operator's whole Kubernetes authority: its own kinds, their status and finalizers, and the events it records on
-# them, where it watches; its leader-election lease and the events the election records where it runs. No Secret, Deployment, Service, Job or
-# ConfigMap, and no ClusterRole.
+# The operator's whole Kubernetes authority. Keep it to its own kinds, their events and its lease, with no ClusterRole.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

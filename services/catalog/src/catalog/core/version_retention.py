@@ -1,12 +1,4 @@
-"""Which of a dataset's versions its cleanup would reclaim, by version, in Lance's own words; and the refs that pin them.
-
-``explain_cleanup_old_versions`` is ``cleanup_old_versions`` asked without deleting (pylance 13.0.0), so a preview built
-on it names exactly what the run removes ([[LH-562]]). It counts versions and lists the files it would remove, each
-version's manifest among them, named as ``lance_docs/lance/format/table/transaction.md`` (Manifest Naming Schemes)
-spells it, so the versions are read off those names. Tags and child branches pin versions
-(``lance_docs/lance/guide/tags_and_branches.md``): :func:`tag_versions` and :func:`fork_versions` name them for a door
-that refuses to delete a pinned version.
-"""
+"""Which versions a cleanup would remove, and which ones a tag or a branch pins."""
 
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
@@ -19,15 +11,13 @@ if TYPE_CHECKING:
     from lance.lance import CleanupExplanation
 
 
-#: The default ref. Lance records main as null — a tag's ``branch`` and a branch's ``parentBranch``
-#: (``lance_docs/lance/format/table/branch_tag.md`` "Tag File Format" / "Branch Metadata File Format"). It is not in ``branches.list()`` on
-#: any dataset, so a branch create's collision pre-check cannot see it, and pylance answers a request to create it with
-#: its own bug-report text (measured on 11.0.0, 2026-09-15).
+#: The default branch. Lance records it as null in tags and branches, and `branches.list()` never holds it, so a check for
+#: a taken branch name must ask about it separately.
 MAIN_BRANCH: Final = "main"
 
 
 class VersionedDataset(Protocol):
-    """The slice of a ``LanceDataset`` the rule reads."""
+    """What this module reads of a `LanceDataset`'s refs."""
 
     @property
     def version(self) -> int: ...
@@ -42,9 +32,7 @@ class VersionedDataset(Protocol):
 
 
 class ExplainedDataset(Protocol):
-    """The slice of a ``LanceDataset`` :func:`reclaimable_versions` reads: its versions and its cleanup's explanation."""
-
-    def versions(self) -> Sequence[Mapping[str, Any]]: ...
+    """What `reclaimable_versions` calls on a `LanceDataset`."""
 
     def explain_cleanup_old_versions(
         self,
@@ -59,11 +47,7 @@ class ExplainedDataset(Protocol):
 
 
 def recorded_branch(branch: object) -> str | None:
-    """A ref as Lance records it: ``None`` for main, the branch name otherwise.
-
-    Lance stores a reference spelled ``("main", n)`` as null too (measured on pylance 12.0.0), while a request may
-    name main by name, so comparing refs through this makes both spellings one ref.
-    """
+    """A branch as Lance records it: `None` for main, else its name. Compare branches through this."""
     if branch is None or branch == MAIN_BRANCH:
         return None
     if not isinstance(branch, str):
@@ -72,10 +56,9 @@ def recorded_branch(branch: object) -> str | None:
 
 
 def tag_versions(ds: VersionedDataset, branch: str | None) -> dict[str, int]:
-    """``{tag: version}`` for the tags pinning a version OF ``branch`` — the only tags its cleanup honours.
+    """The version each tag of `branch` pins, by tag.
 
-    Branch histories are numbered independently (``lance_docs/lance/guide/tags_and_branches.md`` Branches), and measured on pylance 12.0.0 a tag
-    on ``work`` v3 leaves main's v3 to ``cleanup_old_versions``.
+    Each branch numbers its versions on its own, so a tag on version 3 of another branch does not pin version 3 of this.
     """
     ref = recorded_branch(branch)
     return {
@@ -86,11 +69,7 @@ def tag_versions(ds: VersionedDataset, branch: str | None) -> dict[str, int]:
 
 
 def fork_versions(ds: VersionedDataset, branch: str | None) -> dict[str, int]:
-    """``{child branch: version}`` for the branches cut from ``branch`` — each pins the version it forked at.
-
-    Measured on pylance 12.0.0 at ``older_than=0``: main keeps the version a branch was cut from and deletes its
-    untagged neighbours. Only DIRECT children are read: a grandchild stands on the same parent version its ancestor does.
-    """
+    """The version each direct child of `branch` was created from, by child. Lance's cleanup keeps those versions."""
     ref = recorded_branch(branch)
     return {
         name: int(version)
@@ -99,26 +78,30 @@ def fork_versions(ds: VersionedDataset, branch: str | None) -> dict[str, int]:
     }
 
 
-#: The candidate files one explanation lists: a version's manifest is one of them, beside its data, transaction,
-#: deletion and index files. Past it, Lance truncates the list and the versions are asked one at a time.
+#: The most files one explanation lists, those of every kind counted. Past it Lance truncates the list.
 EXPLAIN_FILE_LIMIT: Final = 100_000
 
 
-def reclaimable_versions(ds: ExplainedDataset, *, older_than: timedelta, retain_versions: int | None) -> list[int]:
-    """The versions ``cleanup_old_versions(older_than, retain_versions, error_if_tagged_old_versions=False)`` would
-    remove from the ref ``ds`` is opened on, newest first: its explanation's manifests, or, when Lance truncated the
-    list it gives, its explanation of each version alone."""
+def reclaimable_versions(ds: ExplainedDataset, *, older_than: timedelta, retain_versions: int | None, candidates: list[int]) -> list[int]:
+    """The versions a cleanup with these arguments would remove from the branch `ds` is opened on, newest first.
+
+    They are read from the manifests Lance says it would delete. When Lance truncated that list, each candidate is asked
+    about on its own.
+    """
     explained = ds.explain_cleanup_old_versions(
-        older_than=older_than, retain_versions=retain_versions, error_if_tagged_old_versions=False, include_files=True, max_files=EXPLAIN_FILE_LIMIT
+        older_than=older_than,
+        retain_versions=retain_versions,
+        error_if_tagged_old_versions=False,
+        versions=candidates,
+        include_files=True,
+        max_files=EXPLAIN_FILE_LIMIT,
     )
     if not explained.candidate_files_truncated:
         named = (committed_version(candidate.path) for candidate in explained.candidate_files if candidate.kind == "manifest")
         return sorted((version for version in named if version is not None), reverse=True)
-    held = (int(v["version"]) for v in ds.versions())
-    return sorted((version for version in held if _removes(ds, version, older_than=older_than, retain_versions=retain_versions)), reverse=True)
+    return sorted((version for version in candidates if _removes(ds, version, older_than=older_than, retain_versions=retain_versions)), reverse=True)
 
 
 def _removes(ds: ExplainedDataset, version: int, *, older_than: timedelta, retain_versions: int | None) -> bool:
-    """Whether the cleanup would remove ``version``, by its explanation of that version alone."""
     explained = ds.explain_cleanup_old_versions(older_than=older_than, retain_versions=retain_versions, error_if_tagged_old_versions=False, versions=[version])
     return explained.stats.old_versions > 0

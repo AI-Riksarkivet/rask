@@ -1,30 +1,10 @@
-"""The upgrade lane's client: what a pipeline and an administrator make on the previous release, read and written through
-both releases' catalog pods while the upgrade rolls, and read back on this tree's pods alone (ADR 0230 § 11, [[XC-243]];
-`dagger call upgrade-from-previous`, `.dagger/upgrade_from_previous.go`, `scripts/upgrade_from_previous.sh`).
+"""Check that an upgrade from the previous release keeps what users made, also while both releases serve.
 
-It speaks only the catalog's public doors, the namespace spec's and the management API's, as they stood at the release
-`deploy/upgrade-from.yaml` pins, and writes rows with stock pylance on the credentials the catalog vends. The lane
-addresses each catalog pod by its own port-forward, so a phase holds one image to what the other wrote. Each phase is a
-command; a difference fails it with every differing item named:
+Each phase is a command, and one that finds differences fails and names them all. `seed` fills the previous release and
+records what it reads there. `both` writes through a pod of each release and reads each write through the other. `verify`
+reads everything back after the rollout. `audits` compares maintenance's audit logs from before, during and after.
 
-- ``seed``: on the previous release, a project with a warehouse whose drops are kept 7 days, two namespaces, a table
-  written in three versions with a tag on its first, a table derived from it whose two commits name their run and their
-  input (so provenance rows exist), two tables dropped into the trash and one kept to be dropped later, a role with an
-  assignee granted on a namespace, a direct grant on a table, a label definition and a label, and a data contract; then
-  what all of it reads as, recorded.
-- ``both``: through an old-image pod and a new-image pod, after the migration Job has applied this tree's revisions:
-  each reads the record as seeded; each inserts rows, grants a rung, and commits rows naming its run and input, and each
-  write is read through the other pod (the rows, the grant, the commit's provenance and upstream link); the new pod
-  undrops one trashed table and drops the kept one, and the old pod reads the trash and both tables as it left them;
-  then both read the whole estate again and must agree.
-- ``verify``: through a new pod once the rollout is done: the estate as both pods left it, the trashed table still in
-  the trash, undropped and read, and every tuple the release's estate declaration asks for still held.
-- ``audits``: neither the previous maintenance image's audit on the upgraded schema nor this tree's after the upgrade
-  reports drift the audit after the seed did not.
-
-Six Dex users play the parts (the dex fixture's): alice administers the estate, publisher@rask.internal is the pipeline
-(writer on both namespaces, so it owns what it makes), dave is the role's assignee, erin holds the direct grant, carol
-receives the grants written during the rollout, and bob holds nothing.
+The previous release must be able to answer every request here, so use only catalog endpoints it already has.
 """
 
 import argparse
@@ -52,27 +32,28 @@ from lakehouse.naming import CATALOG_DELIMITER, uuid_of
 PROJECT: Final = "upgrade-lane"
 RAW: Final = f"{PROJECT}$raw"
 CURATED: Final = f"{PROJECT}$curated"
-#: Written by the pipeline with stock pylance in three versions, its first tagged; the rollout's inserts land here.
+#: The table both pods insert into during the rollout.
 EVENTS: Final = f"{RAW}$events"
-#: Dropped into the trash once written; undropped after the upgrade.
+#: Dropped by the seed and undropped after the upgrade.
 SCRATCH: Final = f"{RAW}$scratch"
-#: Dropped into the trash once written; undropped by the new pod during the rollout, then read by the old one.
+#: Dropped by the seed and undropped by the new pod during the rollout.
 RESTORED: Final = f"{RAW}$restored"
-#: Written and kept by the seed; dropped by the new pod during the rollout, then found in the trash by the old one.
+#: Kept by the seed and dropped by the new pod during the rollout.
 DOOMED: Final = f"{RAW}$doomed"
-#: Derived from EVENTS: created through the catalog's create door naming its run and input, then a stock append naming
-#: the same input as transaction properties.
+#: Derived from `EVENTS`: every commit to it names a run that read `EVENTS`.
 DAILY: Final = f"{CURATED}$daily"
 TABLES: Final = (EVENTS, DAILY)
 NAMESPACES: Final = (RAW, CURATED)
 TAG: Final = "first"
 ROLE: Final = "analysts"
-#: How long the warehouse keeps a drop: the trashed table stays restorable for the whole lane.
+#: How long the warehouse keeps a dropped table: longer than any run of these phases.
 GRACE_DAYS: Final = 7
-#: The rung every access question asks.
+#: The action every access question asks about.
 READ: Final = "can_read_data"
-#: The estate root and the estate's own warehouse, as the catalog's FGA settings name them by default.
+#: The catalog's default names for the estate and the estate's own warehouse in the authorization store.
 ESTATE_ROOT, ESTATE_WAREHOUSE = "estate:rask", "warehouse:lance_catalog"
+#: The development Dex's user for each part. The analyst reads through a role and the reader through a direct grant, the
+#: grantee is granted during the rollout, and the stranger never.
 PEOPLE: Final = frozendict(
     admin="alice@example.com",
     pipeline="publisher@rask.internal",
@@ -81,8 +62,7 @@ PEOPLE: Final = frozendict(
     grantee="carol@example.com",
     stranger="bob@example.com",
 )
-#: Who may read which table, asked of every pod: the role's assignee reads the curated namespace's table, the direct
-#: grantee the events table, and the stranger neither.
+#: The questions "may this person read this table" put to every pod.
 ASKED: Final = tuple((table, part) for table in TABLES for part in ("analyst", "reader", "stranger", "grantee"))
 CONTRACT: Final = frozendict(
     apiVersion="v3.0.2",
@@ -92,32 +72,32 @@ CONTRACT: Final = frozendict(
     status="active",
     schema=[{"name": "daily", "properties": [{"name": "id", "physicalType": "int64"}, {"name": "payload", "physicalType": "string"}]}],
 )
-#: How long a commit's provenance may take to be answered: the catalog's reconcile pass records one whose answer was lost.
+#: How long the seed waits for the provenance of its commits.
 SETTLE_SECONDS: Final = 120.0
-#: How long a pod's read waits for the provenance of a commit the other pod made during the rollout. Well inside the
-#: reconcile pass's grace (`LANCE_COMMIT_RECONCILE_GRACE_SECONDS`, 600 s by default), so what is read is what the
-#: committing pod recorded, never a later pass's record of it.
+#: How long one pod waits to read the provenance of the other pod's commit. The catalog later records any commit that is
+#: missing its provenance, after `LANCE_COMMIT_RECONCILE_GRACE_SECONDS` (600 s by default). A wait that long would hide
+#: that the committing pod did not record its own.
 RUN_READ_SECONDS: Final = 20.0
-#: The one action a table reader's grant gives on each namespace above the table.
+#: The one action that a `reader` grant on a table gives on the namespace above it.
 PARENT_ACTION: Final = "can_get_metadata"
 
 
 class DoorError(RuntimeError):
-    """A door answered anything but success (2xx)."""
+    """An HTTP request was not answered with a 2xx status."""
 
     def __init__(self, method: str, url: str, answer: requests.Response) -> None:
         super().__init__(f"{method} {url} -> {answer.status_code}: {answer.content.decode('utf-8', errors='replace')[:500]}")
 
 
 class DifferenceError(AssertionError):
-    """What a pod read differs from what it should have read; every differing item is named."""
+    """What was read is not what was expected. The message holds one line per difference."""
 
     def __init__(self, differences: Sequence[str]) -> None:
         super().__init__("\n".join(differences))
 
 
 def sign_in(dex: str, email: str) -> str:
-    """A bearer for ``email``, from Dex's password grant on the live lanes' confidential client."""
+    """A bearer token for `email`, from Dex's password grant."""
     answer = requests.post(
         f"{dex.rstrip('/')}/token",
         data={
@@ -136,12 +116,12 @@ def sign_in(dex: str, email: str) -> str:
 
 
 def id_of(name: str) -> list[str]:
-    """``name``'s identifier as the namespace spec spells it: its segments."""
+    """The segments of `name`, as Lance Namespace requests take an identifier."""
     return name.split(CATALOG_DELIMITER)
 
 
 def path(name: str) -> str:
-    """``name`` as one path segment."""
+    """`name` as one URL path segment."""
     return quote(name, safe=CATALOG_DELIMITER)
 
 
@@ -156,10 +136,10 @@ class Caller:
         self.http.headers["connection"] = CLOSE_EACH_REQUEST
 
     def call(self, method: str, route: str, **sent: Any) -> Any:
-        """The JSON a door answers on success (2xx: a create answers 201).
+        """The JSON body of a successful answer.
 
         Raises:
-            DoorError: The door answered anything else.
+            DoorError: The status is not 2xx.
         """
         answer = self.http.request(method, f"{self.catalog}{route}", timeout=120, **sent)
         if not 200 <= answer.status_code < 300:
@@ -167,7 +147,7 @@ class Caller:
         return answer.json()
 
     def namespace(self, **context: str) -> lance_namespace.LanceNamespace:
-        """The stock client a pipeline gets at this pod, sending ``context`` as spec Context headers on every call."""
+        """A stock namespace client for this pod, which sends `context` as headers on every call."""
         headers = {f"headers.{name}": value for name, value in context.items()}
         return lance_namespace.connect(
             "rest", {"uri": self.catalog, "headers.Authorization": f"Bearer {self.bearer}", "headers.Connection": CLOSE_EACH_REQUEST, **headers}
@@ -175,7 +155,7 @@ class Caller:
 
 
 class Pod:
-    """Every part signed in at one catalog pod."""
+    """One catalog pod, with a caller for each part in `PEOPLE`."""
 
     def __init__(self, catalog: str, bearers: dict[str, str]) -> None:
         self.catalog = catalog
@@ -191,7 +171,7 @@ class Pod:
 
 
 def signed_in(dex: str) -> dict[str, str]:
-    """A bearer for every part."""
+    """A bearer token for each part in `PEOPLE`."""
     return {part: sign_in(dex, email) for part, email in PEOPLE.items()}
 
 
@@ -200,7 +180,7 @@ class _Record(BaseModel):
 
 
 class TableState(_Record):
-    """A table as a stock reader sees it: its uuid, its version and every version it holds, its tags and its rows."""
+    """A table as a stock client reads it."""
 
     uuid: str
     version: int
@@ -218,25 +198,24 @@ class Asked(_Record):
 
 
 class Estate(_Record):
-    """What one pod reads of everything the lane made."""
+    """What one pod answers about everything these phases made."""
 
     listed: dict[str, list[str]]
     tables: dict[str, TableState]
     asked: list[Asked]
-    #: Who holds each action on each object, as `access/list` answers it: one ``"<can_* action> <user>"`` per holder, sorted.
+    #: For each object, one `<action> <user>` line per holder.
     grants: dict[str, list[str]]
     assignees: list[str]
     labels: dict[str, Any]
     contract: dict[str, Any] | None
-    #: The provenance door's answer for each version of DAILY.
+    #: The provenance of each version of `DAILY`.
     provenance: dict[int, dict[str, Any]]
     upstream: dict[str, Any]
-    #: The warehouse's trash, each entry as the trash door answers it.
     trash: list[dict[str, Any]]
 
 
 class Seeded(_Record):
-    """What the seed made, and what the previous release read it as."""
+    """What the seed made, and what the previous release answers about it."""
 
     people: dict[str, str]
     role: str
@@ -249,7 +228,7 @@ class Seeded(_Record):
 
 
 class PodWrite(_Record):
-    """What one pod wrote during the rollout: the version its insert answered, the rows, and the table it granted carol."""
+    """One pod's insert into `EVENTS` during the rollout, and the table on which it made the grantee a reader."""
 
     pod: str
     version: int
@@ -258,7 +237,7 @@ class PodWrite(_Record):
 
 
 class RunCommit(_Record):
-    """A commit one pod made to DAILY during the rollout naming its run and one input: EVENTS at ``input_version``."""
+    """One pod's commit to `DAILY` during the rollout, by a run that read `EVENTS` at `input_version`."""
 
     pod: str
     version: int
@@ -268,7 +247,7 @@ class RunCommit(_Record):
 
 
 class Written(_Record):
-    """Both pods' writes, and the estate both read once each had written."""
+    """Both pods' writes, and what the new pod answers after them."""
 
     old: PodWrite
     new: PodWrite
@@ -278,7 +257,7 @@ class Written(_Record):
 
 
 def table_state(stock: lance_namespace.LanceNamespace, table: str) -> TableState:
-    """``table`` as the stock reader ``stock`` sees it."""
+    """`table` as the client `stock` reads it."""
     table_id = id_of(table)
     described = stock.describe_table(lance_namespace.DescribeTableRequest(id=table_id, load_detailed_metadata=True))
     dataset = lance.dataset(namespace_client=stock, table_id=table_id)
@@ -292,13 +271,13 @@ def table_state(stock: lance_namespace.LanceNamespace, table: str) -> TableState
 
 
 def grants_on(admin: Caller, kind: str, name: str) -> list[str]:
-    """Every holder of every action on the ``kind`` object ``name``, as its `access/list` door answers it."""
+    """One sorted `<action> <user>` line for each holder of each action on an object."""
     listed = admin.call("POST", f"/management/v1/{kind}/{path(name)}/access/list", json={})
     return sorted(f"{held['relation']} {user}" for held in listed["grants"] for user in held["users"])
 
 
 def read_estate(pod: Pod, *, people: dict[str, str], role: str) -> Estate:
-    """Everything the lane made, as ``pod`` answers it."""
+    """Everything these phases made, as `pod` answers it."""
     admin, stock = pod.admin, pod.pipeline.namespace()
     listed = {name: sorted(stock.list_tables(lance_namespace.ListTablesRequest(id=id_of(name))).tables) for name in NAMESPACES}
     asked = [
@@ -330,7 +309,7 @@ def read_estate(pod: Pod, *, people: dict[str, str], role: str) -> Estate:
 
 
 def differences(expected: Estate, read: Estate, where: str) -> list[str]:
-    """Each item of ``read`` that is not as ``expected``, named with ``where`` it was read."""
+    """One line for each item of `read` that is not as `expected`, starting with `where`."""
     found: list[str] = []
     wanted, got = expected.model_dump(), read.model_dump()
     for field, value in wanted.items():
@@ -344,17 +323,17 @@ def differences(expected: Estate, read: Estate, where: str) -> list[str]:
 
 
 def require(found: Sequence[str]) -> None:
-    """Fail on every difference ``found``.
+    """Fail unless `found` is empty.
 
     Raises:
-        DifferenceError: ``found`` names one or more.
+        DifferenceError: `found` holds a difference.
     """
     if found:
         raise DifferenceError(found)
 
 
 def waited(read: Callable[[], Estate], complete: Callable[[Estate], bool]) -> Estate:
-    """``read()`` again while ``complete`` refuses it and ``SETTLE_SECONDS`` last; the last read."""
+    """Call `read` until `complete` accepts its result or `SETTLE_SECONDS` have passed, and return the last result."""
     deadline = time.monotonic() + SETTLE_SECONDS
     estate = read()
     while not complete(estate) and time.monotonic() < deadline:
@@ -364,12 +343,12 @@ def waited(read: Callable[[], Estate], complete: Callable[[Estate], bool]) -> Es
 
 
 def provenance_recorded(estate: Estate) -> bool:
-    """Whether every version of DAILY answers the input its commit named."""
+    """Whether the provenance of every version of `DAILY` names an input."""
     return all(answer.get("inputs") for answer in estate.provenance.values())
 
 
 def seed(dex: str, catalog: str) -> Seeded:
-    """Make the estate on the previous release and record what it reads as."""
+    """Fill the previous release with one of each thing a user can make, and record what it answers about them."""
     pod = Pod(catalog, signed_in(dex))
     admin, pipeline = pod.admin, pod.pipeline
     people = {part: str(caller.call("GET", "/management/v1/me")["sub"]) for part, caller in pod.parts.items()}
@@ -448,7 +427,7 @@ def seed(dex: str, catalog: str) -> Seeded:
 
 
 def write_raw(stock: lance_namespace.LanceNamespace, table: str, ids: range, *, author: str) -> str:
-    """Create ``table`` in RAW with the rows ``ids`` through stock pylance; its uuid."""
+    """Create `table` with the rows `ids` through stock pylance, and return its uuid."""
     lance.write_dataset(
         rows_of(ids),
         namespace_client=stock,
@@ -462,7 +441,10 @@ def write_raw(stock: lance_namespace.LanceNamespace, table: str, ids: range, *, 
 
 
 def seeded_shape(seeded: Seeded) -> list[str]:
-    """What the seed must have made, read back on the release that made it: a seed that made less checks nothing later."""
+    """What the previous release does not answer as the seed made it.
+
+    The later phases compare with the seed's record, so anything missing from it would go unchecked.
+    """
     estate, people = seeded.estate, seeded.people
     allowed = {(asked.table, asked.part): asked.allowed for asked in estate.asked}
     expected_allowed = {(EVENTS, "reader"): True, (DAILY, "analyst"): True} | dict.fromkeys(
@@ -476,7 +458,6 @@ def seeded_shape(seeded: Seeded) -> list[str]:
         "daily rows": (estate.tables[DAILY].ids, list(range(9))),
         "listed tables": (estate.listed, {RAW: ["doomed", "events"], CURATED: ["daily"]}),
         "access answers": (allowed, expected_allowed),
-        # The role door names an assignee as the store's user, `user:<principal>`.
         "role's assignees": (estate.assignees, [f"user:{people['analyst']}"]),
         "labels": (estate.labels, {"tier": "silver"}),
         "contract": (estate.contract, dict(CONTRACT)),
@@ -490,7 +471,7 @@ def seeded_shape(seeded: Seeded) -> list[str]:
 
 
 def write_through(pod: Pod, *, label: str, first: int, people: dict[str, str], granted: str) -> PodWrite:
-    """Insert four rows into EVENTS through ``pod``'s insert door and grant carol `reader` on ``granted``."""
+    """Through `pod`, insert four rows into `EVENTS` and make the grantee a reader of `granted`."""
     ids = list(range(first, first + 4))
     inserted = pod.pipeline.namespace().insert_into_table(
         lance_namespace.InsertIntoTableRequest(id=id_of(EVENTS), mode="append"), encode_arrow_stream(rows_of(range(first, first + 4)))
@@ -500,7 +481,7 @@ def write_through(pod: Pod, *, label: str, first: int, people: dict[str, str], g
 
 
 def read_the_write(pod: Pod, write: PodWrite, *, label: str, people: dict[str, str]) -> list[str]:
-    """Whether ``pod`` reads ``write``, which the other pod made: its rows at its version, and carol's grant."""
+    """What `pod` does not see of `write`, which the other pod made."""
     found: list[str] = []
     state = table_state(pod.pipeline.namespace(), EVENTS)
     if not set(write.ids) <= set(state.ids) or write.version not in state.versions:
@@ -512,8 +493,7 @@ def read_the_write(pod: Pod, write: PodWrite, *, label: str, people: dict[str, s
 
 
 def commit_run(pod: Pod, *, label: str, first: int, input_version: int, people: dict[str, str]) -> RunCommit:
-    """Append three rows to DAILY through ``pod`` with stock pylance, the commit naming its run and EVENTS at
-    ``input_version`` as its input, as the seed's second commit to DAILY does."""
+    """Append three rows to `DAILY` through `pod`, in a commit that names its run and `EVENTS` as the run's input."""
     ids = range(first, first + 3)
     run = NamedRun(job_namespace="upgrade-lane", job=f"daily-{label}", inputs=[{"table": id_of(EVENTS), "version": input_version}])
     dataset = lance.write_dataset(
@@ -527,7 +507,7 @@ def commit_run(pod: Pod, *, label: str, first: int, input_version: int, people: 
 
 
 def read_the_provenance(pod: Pod, commit: RunCommit, *, label: str, events_uuid: str) -> list[str]:
-    """Whether ``pod`` answers ``commit``'s version at the provenance door with the run and the one input it named."""
+    """A line if `pod` does not answer the provenance of `commit` with its run and its one input."""
     answer = pod.admin.call("GET", f"/management/v1/table/{path(DAILY)}/provenance", params={"version": commit.version})
     named = [(str(entry["uuid"]), int(entry["version"])) for entry in answer.get("inputs") or []]
     if answer.get("run_id") == commit.run_id and named == [(events_uuid, commit.input_version)]:
@@ -539,8 +519,10 @@ def read_the_provenance(pod: Pod, commit: RunCommit, *, label: str, events_uuid:
 
 
 def read_the_link(pod: Pod, commit: RunCommit, *, label: str) -> list[str]:
-    """Whether ``pod``'s upstream door names ``commit`` on DAILY's link from EVENTS: the link carries the latest commit
-    that confirmed it, so only the latest such commit is asked for."""
+    """A line if `pod` does not name `commit` on the link from `EVENTS` upstream of `DAILY`.
+
+    A link carries only the latest commit that made it, so `commit` must be the latest.
+    """
     links = [
         (link["commit"].get("version"), link["commit"].get("run_id"), link["commit"].get("input_version"))
         for link in pod.admin.call("GET", f"/management/v1/table/{path(DAILY)}/upstream")["links"]
@@ -554,8 +536,7 @@ def read_the_link(pod: Pod, commit: RunCommit, *, label: str) -> list[str]:
 
 
 def read_the_run(pod: Pod, commit: RunCommit, *, label: str, events_uuid: str) -> list[str]:
-    """Whether ``pod`` answers the latest commit naming a run, ``commit``, at the provenance door and the upstream door;
-    read again for ``RUN_READ_SECONDS`` while it does not."""
+    """What `pod` still does not answer about `commit`, the latest to `DAILY`, after `RUN_READ_SECONDS` of asking."""
     deadline = time.monotonic() + RUN_READ_SECONDS
     while True:
         found = [*read_the_provenance(pod, commit, label=label, events_uuid=events_uuid), *read_the_link(pod, commit, label=label)]
@@ -565,14 +546,13 @@ def read_the_run(pod: Pod, commit: RunCommit, *, label: str, events_uuid: str) -
 
 
 def move_the_trash(pod: Pod) -> None:
-    """Through ``pod``: undrop RESTORED from the trash and drop DOOMED into it."""
+    """Through `pod`, undrop `RESTORED` and drop `DOOMED`."""
     pod.admin.call("POST", f"/management/v1/table/{path(RESTORED)}/undrop", json={})
     pod.pipeline.call("POST", f"/v1/table/{path(DOOMED)}/drop", json={})
 
 
 def read_the_moves(pod: Pod, record: Seeded, *, label: str) -> list[str]:
-    """Whether ``pod`` reads the trash as the other pod left it: RESTORED back, with its uuid and rows, and listed; DOOMED
-    and SCRATCH in the trash; DOOMED no longer listed."""
+    """What `pod` answers differently from what the other pod's undrop and drop left."""
     stock = pod.pipeline.namespace()
     restored = table_state(stock, RESTORED)
     trash = sorted(str(entry["uuid"]) for entry in pod.admin.call("GET", f"/management/v1/warehouses/{PROJECT}/trash")["objects"])
@@ -588,10 +568,11 @@ def read_the_moves(pod: Pod, record: Seeded, *, label: str) -> list[str]:
 
 
 def after_writes(record: Seeded, written: Written, read: Estate) -> Estate:
-    """The seeded estate with both pods' writes: EVENTS holds both inserts and DAILY both run-naming commits at their
-    versions, carol reads each table granted her, RESTORED is listed and DOOMED not. What the two pods' answers decide
-    (each holder, the new versions' provenance, the upstream links, the trash's entries) is taken from ``read``, after
-    :func:`added_grants`, :func:`read_the_run` and :func:`read_the_moves` judged it."""
+    """What a pod should answer once both pods have written, worked out from the seed's record.
+
+    The grants, the new versions' provenance, the upstream links and the trash are copied from `read`, so comparing the
+    result with `read` proves nothing about them. `added_grants`, `read_the_run` and `read_the_moves` check those.
+    """
     seeded = record.estate
     events, daily = seeded.tables[EVENTS], seeded.tables[DAILY]
     runs = (written.old_run, written.new_run)
@@ -627,24 +608,25 @@ def after_writes(record: Seeded, written: Written, read: Estate) -> Estate:
 
 
 def holders(lines: Sequence[str]) -> set[tuple[str, str]]:
-    """Each ``(action, user)`` of an `access/list` answer's lines."""
+    """The `(action, user)` pair of each of an object's grant lines."""
     return {(action, user) for action, user in (line.split(" ", 1) for line in lines)}
 
 
 def actions_of(estate: Estate, obj: str, user: str) -> list[str]:
-    """The actions ``user`` holds on ``obj``, as ``estate`` read them, sorted."""
+    """The actions `user` holds on `obj`, sorted."""
     return sorted(action for action, holder in holders(estate.grants.get(obj, [])) if holder == user)
 
 
 def reader_rung(estate: Estate, people: dict[str, str]) -> set[str]:
-    """What a direct `reader` grant on a table gives: the actions the seed's direct grantee holds on EVENTS."""
+    """The actions a direct `reader` grant on a table gives, read off the seed's own grant on `EVENTS`."""
     return set(actions_of(estate, f"table {EVENTS}", people["reader"]))
 
 
 def added_grants(seeded: Estate, read: Estate, *, written: Sequence[PodWrite], people: dict[str, str], where: str) -> list[str]:
-    """Each object whose holders ``read`` differs from the seed's other than by exactly what the rollout's grants give
-    carol: the reader rung on each table a pod granted her `reader`, and `can_get_metadata` alone on each namespace above
-    one, each compared by its user, exactly."""
+    """Each object whose holders changed since the seed by more or less than the grants in `written` account for.
+
+    A `reader` grant on a table gives its actions there and `PARENT_ACTION` on the namespace above.
+    """
     grantee, rung = people["grantee"], reader_rung(seeded, people)
     granted = {write.granted for write in written}
     expected: dict[str, set[tuple[str, str]]] = {f"table {table}": {(action, grantee) for action in rung} for table in granted} | {
@@ -661,9 +643,10 @@ def added_grants(seeded: Estate, read: Estate, *, written: Sequence[PodWrite], p
 
 
 def both(dex: str, *, old: str, new: str, record: Seeded) -> Written:
-    """Read the record through an old-image pod and a new-image pod, write through each, and read each write through the
-    other: rows through the insert door, a grant, a commit naming its run and input, and (by the new pod) an undrop and
-    a drop."""
+    """Write through a pod of each release while both serve the new schema, and read each write through the other.
+
+    Only the new pod undrops and drops a table. At the end both must answer alike about everything.
+    """
     bearers = signed_in(dex)
     pods = {"old": Pod(old, bearers), "new": Pod(new, bearers)}
     people = record.people
@@ -696,8 +679,10 @@ def both(dex: str, *, old: str, new: str, record: Seeded) -> Written:
 
 
 def verify(dex: str, catalog: str, *, record: Seeded, written: Written, declaration: Path) -> list[str]:
-    """Read everything back through a new pod: the estate as both pods left it, the trashed table restored and read, and
-    every tuple the estate declaration asks for held. What was read, for the report."""
+    """Read everything back once only the new release runs, and undrop the table the seed dropped.
+
+    Every authorization tuple that `declaration` asks for must still be held. Returns the lines to print.
+    """
     pod = Pod(catalog, signed_in(dex))
     estate = read_estate(pod, people=record.people, role=record.role)
     require(differences(written.estate, estate, "after the rollout"))
@@ -726,7 +711,7 @@ def verify(dex: str, catalog: str, *, record: Seeded, written: Written, declarat
 
 
 def tuples_on(admin: Caller, obj: str) -> list[tuple[str, str]]:
-    """Every ``(user, relation)`` the store holds on ``obj``, through the estate admin's tuple door, page by page."""
+    """Every `(user, relation)` the authorization store holds on `obj`."""
     found: list[tuple[str, str]] = []
     params = {"object": obj}
     while True:
@@ -737,27 +722,29 @@ def tuples_on(admin: Caller, obj: str) -> list[tuple[str, str]]:
         params["continuation"] = str(page["continuation"])
 
 
-#: The audit's report (`maintenance.services.audit._report_and_repair`): its message, then its extras in the order it
-#: passes them, each written as a Python literal (`lakehouse.process.log_handler.DiagnosticFormatter` writes ``repr``).
+#: The audit's log line is one of these messages and then these fields in this order, each written as `<name>=<repr>`.
+#: `maintenance.services.audit` sets the fields, and `lakehouse.process.log_handler` writes them.
 AUDIT_EVENTS: Final = ("reconcile_clean", "reconcile_drift")
 AUDIT_EXTRAS: Final = ("total", "counts", "unavailable", "skipped", "incomplete", "findings")
 
 
 class AuditReport(_Record):
-    """One audit's drift report, as its log line reads."""
+    """What one audit logged about drift."""
 
     event: str
     total: int
     counts: dict[str, int]
     unavailable: list[str]
     incomplete: list[str]
-    #: Each drift category's findings, by identity (`maintenance.services.audit._drift_names`).
+    #: For each category of drift, what was found adrift.
     findings: dict[str, list[str]]
 
 
 def literal_at(line: str, start: int) -> tuple[Any, int]:
-    """The Python literal ``line`` writes from ``start`` to a space (or its end), and where it ends: the shortest such
-    span that parses, so a space inside a quoted value does not end it."""
+    """The Python literal at `start` in `line`, and where it ends.
+
+    A value may hold spaces, so the span grows from space to space until it parses.
+    """
     end = start
     while True:
         end = line.find(" ", end + 1)
@@ -770,10 +757,10 @@ def literal_at(line: str, start: int) -> tuple[Any, int]:
 
 
 def audit_report(line: str) -> AuditReport:
-    """The report ``line`` logs.
+    """The report in an audit's log line.
 
     Raises:
-        ValueError: ``line`` is no audit report.
+        ValueError: `line` is not an audit report.
     """
     event = next((name for name in AUDIT_EVENTS if f" {name} total=" in line), None)
     if event is None:
@@ -789,14 +776,15 @@ def audit_report(line: str) -> AuditReport:
 
 
 def findings_of(report: AuditReport) -> list[str]:
-    """Each finding ``report`` names, as ``<category>: <identity>``."""
+    """One `<category>: <identity>` line for each finding."""
     return [f"{category}: {identity}" for category, identities in report.findings.items() for identity in identities]
 
 
 def audits(before: str, during: str, after: str) -> list[str]:
-    """Fail when the previous maintenance image's audit on the upgraded schema (``during``), or this tree's after the
-    upgrade, reports a finding, an unavailable category or an incomplete source the audit after the seed did not; the
-    three reports, for the report."""
+    """Fail when a later audit reports something that the audit after the seed did not.
+
+    `during` is the previous release's audit on the new schema, and `after` the new release's. Returns the lines to print.
+    """
     was = audit_report(before)
     reports = {"the previous image's audit on the new schema": audit_report(during), "this tree's audit after the upgrade": audit_report(after)}
     require(
@@ -815,7 +803,7 @@ def audits(before: str, during: str, after: str) -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run one phase; 1 with every difference named when it finds any."""
+    """Run one phase, and return the exit status."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     phases = parser.add_subparsers(dest="phase", required=True)
     seeding = phases.add_parser("seed")

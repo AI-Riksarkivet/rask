@@ -1,17 +1,7 @@
-"""[[LH-209]] An external blob base is registered per table and only on request, and no vend grants one.
+"""A table may point at blobs outside its own location only under a base its creator asked for, and no credential covers it.
 
-THE ESTATE is the real catalog app on a moto bucket whose ``models/`` prefix holds a victim model's
-weights, with ``LANCE_EXTERNAL_BLOB_BASES`` naming that prefix and a separate
-corpus bucket, and the lifespan's own vendor, whose token exchange is captured so the session
-policy it would send is what the test reads. Measured before the fix: every create registered the
-``models/`` base, so a plain create's read vend granted ``ListBucket`` and ``GetObject`` on
-``<bucket>/models/*``, and a create whose rows named the victim's weights by ``Blob.from_uri`` was
-accepted.
-
-A base is requested the way ingest's catalog client requests it: the create door's ``external_blob_base``
-parameter. The commit-side half (a fragment pointing at the victim through a base the writer planted) is
-a case in ``test_a_forged_fragment_is_refused_and_the_table_is_unchanged.py``, beside every other forged
-fragment.
+The bucket's `models/` prefix holds somebody else's object. The configuration approves that prefix, and a table that did
+not ask for it must reach nothing there.
 """
 
 import json
@@ -47,7 +37,7 @@ class _Estate:
         self.client = client
         self.bucket = bucket
         self.corpus = corpus
-        #: The estate key a writer's write vend stands in for.
+        #: The estate's key stands in for vended write credentials.
         self.key = lance_storage_options(url, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
         self.s3: S3Client = boto3.client("s3", endpoint_url=url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
         self.victim = f"s3://{bucket}/models/victim/tok/weights.bin"
@@ -72,7 +62,7 @@ class _Estate:
 
 @pytest.fixture
 def estate(moto_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Estate]:
-    bucket, corpus = f"lh209-{uuid.uuid4().hex[:10]}", f"lh209c-{uuid.uuid4().hex[:10]}"
+    bucket, corpus = f"tables-{uuid.uuid4().hex[:10]}", f"corpus-{uuid.uuid4().hex[:10]}"
     s3 = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
     for name in (bucket, corpus):
         s3.create_bucket(Bucket=name)
@@ -89,7 +79,7 @@ def estate(moto_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> It
         "LANCE_VENDING_MODE": "web_identity",
         "LANCE_S3_STS_ENDPOINT": moto_url,
         "LANCE_S3_ASSUME_ROLE_ARN": "arn:aws:iam::000000000000:role/lance-vend",
-        # Each approved base names the warehouses it is approved for ([[LH-410]]): `rented/` is another warehouse's.
+        # Each approved base names its warehouses. `rented/` is approved for another one.
         "LANCE_EXTERNAL_BLOB_BASES": json.dumps(
             {
                 f"s3://{bucket}/models/": ["lance_catalog"],
@@ -118,7 +108,7 @@ def estate(moto_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> It
     "requested",
     [
         pytest.param(None, id="a-plain-create"),
-        # Its base is a pointer base the blob door serves: sanctioned, never granted, and never a reason to withhold the direct credential.
+        # The credential does not cover the base, whose blobs the blob door serves, and is still handed out.
         pytest.param("s3://{corpus}/media/pages/", id="a-create-naming-an-approved-external-base"),
     ],
 )
@@ -133,8 +123,13 @@ def test_a_create_is_vended_nothing_outside_its_table_prefix(estate: _Estate, re
     assert vended.status_code == 200, vended.text
     assert vended.json()["mode"] == "direct", vended.text
     [policy] = estate.policies
-    granted = [(statement["Resource"], statement.get("Condition", {}).get("StringLike", {}).get("s3:prefix")) for statement in policy["Statement"]]
-    assert granted == [(f"arn:aws:s3:::{estate.bucket}", [f"{prefix}/*"]), (f"arn:aws:s3:::{estate.bucket}/{prefix}/*", None)]
+    granted = [
+        (statement["Action"], statement["Resource"], statement.get("Condition", {}).get("StringLike", {}).get("s3:prefix")) for statement in policy["Statement"]
+    ]
+    assert granted == [
+        (["s3:ListBucket"], f"arn:aws:s3:::{estate.bucket}", [f"{prefix}/*"]),
+        (["s3:GetObject"], f"arn:aws:s3:::{estate.bucket}/{prefix}/*", None),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -160,11 +155,9 @@ def test_a_create_pointing_at_another_tenants_object_is_refused(estate: _Estate,
 
 
 def _carried(descriptor: object, base: str) -> Blob:
-    """A scanned external descriptor in the shape a write takes, as a pipeline forwards it.
+    """The `Blob` to write for an external blob a scan returned.
 
-    A scan returns ``struct<kind, position, size, blob_id, blob_uri>`` and a write takes a ``Blob``. ``blob_uri`` is
-    relative to the base, and a ``size`` of 0 means the whole object: passed back as a slice length it reads no bytes
-    and raises nothing.
+    A scanned `size` of 0 means the whole object. Written as a length it would read no bytes and raise nothing.
     """
     assert isinstance(descriptor, dict), descriptor
     assert descriptor["kind"] == EXTERNAL_KIND, descriptor
@@ -175,8 +168,7 @@ def _carried(descriptor: object, base: str) -> Blob:
 
 
 def test_a_derived_tier_takes_its_upstreams_carried_pointers(estate: _Estate) -> None:
-    """A pipeline forwards an external upstream's pointers into the tier it creates through the catalog: it asks the
-    create for the upstream's base, and a carried pointer then merges into the new tier and reads back."""
+    """A pipeline copies a table's external pointers into a new table created with the same base, and they read back."""
     base = f"s3://{estate.corpus}/media/pages/"
     estate.s3.put_object(Bucket=estate.corpus, Key="media/pages/p-1.bin", Body=b"PAGE-ONE")
     rows = pa.table({"id": pa.array([1], pa.int64()), "payload": blob_array([Blob.from_uri(f"{base}p-1.bin")])})
@@ -198,8 +190,8 @@ def test_a_derived_tier_takes_its_upstreams_carried_pointers(estate: _Estate) ->
 
 
 def test_a_base_over_the_model_tree_is_sanctioned_by_nothing_but_a_record(estate: _Estate) -> None:
-    """A write-vend holder can write any manifest: a base inside the configured ``models/`` entry, planted with
-    ``add_bases`` and pointed through, is refused at the blob door, and a dataset declaring one is refused at register."""
+    """A writer adds a base under `models/` to its table's manifest directly. The blob door serves nothing through it,
+    and a dataset that declares it cannot be registered."""
     created = estate.create("lance_catalog$db$plant", pa.table({"id": pa.array([1], pa.int64()), "payload": blob_array([b"own"])}), None)
     assert created.status_code == 200, created.text
     location = str(created.json()["location"])
@@ -224,9 +216,8 @@ def test_a_base_over_the_model_tree_is_sanctioned_by_nothing_but_a_record(estate
 
 
 def test_a_registration_reaches_no_base_approved_for_another_warehouse(estate: _Estate) -> None:
-    """The register door admits a declared base inside an entry approved for its table's warehouse, and no table at a
-    location inside any approved entry ([[LH-410]]): a dataset declaring a base under another warehouse's entry is
-    refused, and so is one registered inside another warehouse's entry, whose vend would grant what that base holds."""
+    """A dataset is refused when it declares such a base, and also when it lies inside one, since its credentials would
+    then cover what the base holds."""
     rented = lance.DatasetBasePath(f"s3://{estate.corpus}/rented/pages/", name="rented", is_dataset_root=False)
     rows = pa.table({"id": pa.array([1], pa.int64()), "payload": blob_array([b"own"])})
     lance.write_dataset(
@@ -250,8 +241,7 @@ def test_a_registration_reaches_no_base_approved_for_another_warehouse(estate: _
 
 
 def test_an_approved_base_naming_no_warehouse_is_refused_when_the_settings_are_read() -> None:
-    """An approved base open to every warehouse is what the scoping exists to end ([[LH-410]]), so a deployment
-    declaring one does not boot."""
+    """Such a base would be open to every warehouse, so the catalog does not start."""
     from pydantic import ValidationError
 
     from catalog.core.config import Settings

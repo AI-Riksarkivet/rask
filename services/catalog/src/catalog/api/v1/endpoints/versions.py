@@ -1,13 +1,11 @@
-"""Table version endpoints.
+"""The endpoints that list, describe, commit and delete table versions.
 
-``list`` and ``describe`` delegate to the native backend, ``delete`` is served in-process through
-``cleanup_old_versions``, ``create`` judges and finalizes a stock client's staged version (ADR 0157), and the two batch
-ops answer 406, since the catalog judges one table version at a time (:func:`_batches_are_not_judged`).
+A client that writes with Lance itself commits through `create_table_version`, which judges every such commit (ADR 0157).
 """
 
 import logging
 from functools import partial
-from typing import Annotated, Final
+from typing import Annotated, Final, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Query
@@ -57,79 +55,70 @@ from lakehouse.lancekit import branch_layout
 from lakehouse.records.history_holds import HistoryWork
 from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions
+from lakehouse.table_paths import store_place
 
 
 log = logging.getLogger(__name__)
 
 
 spec_router = APIRouter(prefix="/v1/table", tags=["version"])
-
-#: THE MANAGEMENT SURFACE ([[LH-021]]). This module serves SPEC operations on `router` and rask's own
-#: on this one — split by AUDIENCE rather than by topic, because a spec client discovering a verb like
-#: `blobs` or `commit` on a spec prefix meets something the Lance namespace document never defines.
-#: Both routers inherit the same three rungs from `api/v1/router.py`.
 management_router = APIRouter(prefix="/management/v1/table", tags=["version-management"])
 
 
 class HistoryRow(BaseModel):
-    """One version of the table's commit log.
+    """One version in the table's commit log.
 
-    OPEN ON PURPOSE: beside the fields named here a row carries whichever detail fields its operation has in Lance's
-    transaction (`tables.versions._TXN_DETAIL_FIELDS`), a list as its count, so an operation a later Lance adds is
-    listed with what it carries rather than dropped by a closed shape. A field the version has no value for is absent.
+    A row may hold further fields, the details Lance records for its operation, with a list given as its length. A field
+    without a value is left out.
     """
 
     model_config = ConfigDict(extra="allow")
 
     version: int
-    #: When the version was committed, as the manifest says it.
     timestamp: str
-    #: Lance's own name for the operation (``Append``, ``Delete``, ``Overwrite``, ...); absent where the version's
-    #: transaction could not be read.
+    #: Lance's name for the operation, such as `Append` or `Delete`; absent when the transaction could not be read.
     operation: str | None = None
-    #: A delete's or an update's predicate as its caller wrote it, for a caller who may read the table's rows.
+    #: A delete's or an update's predicate, shown only to a caller who may read the table's rows.
     predicate: str | None = None
     #: Whether the version set the table's columns.
     schema_set: bool | None = None
-    #: Who committed the version, the verified caller the catalog recorded it for; absent where the catalog recorded no
-    #: commit of it (a version committed past every door, or one older than the catalog's provenance).
+    #: The verified caller; absent when the catalog did not record the commit.
     author: str | None = None
-    #: The run that wrote the version, as its writer named it in the commit's Context; absent where it named none.
+    #: The run as the writer named it; absent when it named none.
     run_id: UUID | None = None
     job_namespace: str | None = None
     job: str | None = None
 
 
 class TableHistory(BaseModel):
-    """A page of the table's commit log, newest first, and the token that continues it below the last version served
-    (absent once the oldest version is served)."""
+    """A page of the table's commit log, newest first, and the token for the next page if there is one."""
 
     table: str
     versions: list[HistoryRow]
     page_token: str | None = None
 
 
-#: The highest version Lance numbers (a u64), and the digits it takes.
+#: The highest version number Lance can hold, a u64.
 _MOST_VERSION: Final = 2**64 - 1
 _MOST_VERSION_DIGITS: Final = len(str(_MOST_VERSION))
 
 
 def _history_token(page_token: str | None) -> int | None:
-    """The version a history page starts below, read off its token: a version number, as the door gave it.
+    """The version a history page starts below, read off its token.
 
     Raises:
-        InvalidInputError: The token is not one this door gives.
+        InvalidInputError: The token is not a version number.
     """
     if not page_token:
         return None
-    # Measured by length first: Python refuses `int()` of more than 4,300 digits, and a version is Lance's u64.
+    # The length comes first, because Python's `int()` raises on more than 4,300 digits.
     if len(page_token) > _MOST_VERSION_DIGITS or not page_token.isascii() or not page_token.isdigit() or int(page_token) > _MOST_VERSION:
         raise InvalidInputError(f"page_token must be the version number a history page answered, got {page_token[:_MOST_VERSION_DIGITS]!r}")
     return int(page_token)
 
 
 @management_router.get("/{id}/history", response_model_exclude_none=True)
-async def table_history(  # noqa: PLR0913 — the table, the store, the caller, the database and the page
+async def table_history(
     *,
     id: str,
     table: DoorTableDep,
@@ -137,36 +126,13 @@ async def table_history(  # noqa: PLR0913 — the table, the store, the caller, 
     token: CurrentToken,
     client: FgaClientDep,
     database: DatabaseDep,
-    # `ge=1`: the page is a slice of the versions, and a negative bound would read as all but the last.
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    page_token: Annotated[str | None, Query(description="The token a page answered: the next page starts below the last version it served.")] = None,
+    page_token: Annotated[str | None, Query(description="The previous page's `page_token`, to continue with older versions.")] = None,
 ) -> TableHistory:
-    """The table's commit log, a page at a time — one row per version, newest first: **what** changed, **when**, and
-    **who** committed it.
+    """The commit log of the table's main branch, newest first, a page at a time: what changed, when and by whom.
 
-    WHAT and WHEN come from the format itself: ``versions()`` gives the timestamps and the transaction log the substance
-    (the operation kind, the delete predicate exactly as the caller wrote it, which fields an update rewrote, fragment
-    deltas, whether the schema was set). WHO is the catalog's own record, not the format's: every commit the catalog
-    announces leaves its provenance as a row of its database (ADR 0231), and the page's versions are joined to those rows
-    of the table's main in one statement, so each row carries the ``author`` the catalog verified and the ``run_id``,
-    ``job_namespace`` and ``job`` its writer named, each absent where none is recorded.
-
-    The describer's: ``can_get_metadata`` on the table, the same rung as describe/list-versions. A commit log is
-    metadata about the data, so it is gated exactly like the schema is rather than being treated as public. One field
-    of it is data: a delete's or an update's ``predicate`` names row values, so a row carries it only for a caller who
-    may read the table's rows (``can_read_data``, [[LH-570]]).
-
-    THE RUNG IS THE ROUTER'S, and this route has to be NAMED in ``read_actions.META_READ_ACTIONS`` to get it:
-    ``authorize`` is a router-wide dependency, so an unnamed suffix is refused for every caller and no reader
-    ever arrives. Pinned by
-    ``services/catalog/tests/test_fga_model_contract.py::test_a_door_admits_the_rung_its_tier_names_and_refuses_the_one_below``.
-
-    ``limit`` bounds one page's transaction reads, at most 200, so a table with 10k versions never turns a UI page
-    into 10k object-store round trips; ``page_token`` reaches every version below, with no ceiling on the history.
-
-    Raises:
-        InvalidInputError: ``page_token`` is not a token this door gave.
-        ServiceUnavailableError: The catalog's database did not answer the provenance read.
+    Requires `can_get_metadata`. A delete's or an update's `predicate` names row values, so it is left out for a caller
+    without `can_read_data`. A `page_token` that is not a version number is refused with 400.
     """
     before = _history_token(page_token)
     page = await run_in_threadpool(partial(versions.table_history, table, so, limit, before=before))
@@ -185,26 +151,25 @@ async def table_history(  # noqa: PLR0913 — the table, the store, the caller, 
 
 
 def _batches_are_not_judged(operation: str) -> UnsupportedOperationError:
-    """The refusal for a multi-table commit: the catalog judges and finalizes one table version at a time.
+    """The refusal of a commit of several tables at once.
 
-    ``CreateTableVersion`` judges a staged manifest before the backend's put-if-not-exists, so a refusal leaves
-    that table at its version. A batch finalizes several tables as one, and judging each before one atomic
-    finalize is not something the ``dir`` backend offers, so a stock client commits each table on its own.
+    The namespace backend cannot commit several tables atomically after each has been judged.
     """
     return UnsupportedOperationError(f"{operation} is not supported: commit each table through CreateTableVersion, which the catalog judges per table")
 
 
 @spec_router.post("/version/batch-create", response_model_exclude_none=True)
-def batch_create_table_versions(body: BatchCreateTableVersionsRequest) -> BatchCreateTableVersionsResponse:
-    """Not supported (406): a batch finalizes several tables at once, and the catalog judges one at a time."""
+def batch_create_table_versions(body: BatchCreateTableVersionsRequest) -> BatchCreateTableVersionsResponse:  # noqa: ARG001
+    """Not supported (406). Commit each table with `POST /v1/table/{id}/version/create`."""
     raise _batches_are_not_judged("BatchCreateTableVersions")
 
 
 @spec_router.post("/batch-commit", response_model_exclude_none=True)
-def batch_commit_tables(body: BatchCommitTablesRequest) -> BatchCommitTablesResponse:
-    """Not supported (406): no sub-operation runs, ``declare_table`` and ``deregister_table`` included. Those two
-    have their own doors, which carry the protection, ownership and lineage a batch would skip, and a version is
-    committed per table through ``CreateTableVersion``."""
+def batch_commit_tables(body: BatchCommitTablesRequest) -> BatchCommitTablesResponse:  # noqa: ARG001
+    """Not supported (406), and none of the operations in the body is run.
+
+    Commit each table with `POST /v1/table/{id}/version/create`, and declare or deregister each with its own call.
+    """
     raise _batches_are_not_judged("BatchCommitTables")
 
 
@@ -217,33 +182,24 @@ def list_table_versions(
     limit: ListLimit,
     page_token: str | None = None,
     descending: bool | None = None,
-    branch: Annotated[str | None, Query(description="The ref whose version history to list. Omit for main.")] = None,
+    branch: Annotated[str | None, Query(description="The branch whose versions to list; omit for main.")] = None,
 ) -> ListTableVersionsResponse:
-    """List the versions of table ``id`` via ``list_table_versions``; ``descending=true`` guarantees
-    latest-to-oldest ordering, ``branch`` targets a non-main branch (spec 0.9 query params).
+    """List a table's versions, a page at a time; `descending=true` gives the newest first.
 
-    PAGED HERE, NOT DOWNSTREAM, because the backend cannot page. Driven against a `dir` namespace
-    2026-09-13 on a seven-version table: `limit=3` serves three rows and answers `page_token: None`,
-    and a token it is handed changes nothing. `None` is what a client stops on, so forwarding `limit`
-    told a caller asking for three of seven that it had seen everything — truncation wearing
-    pagination's clothes.
-
-    So the native call is made UNPAGINATED — the same rule `catalog.core.pagination` states for the name
-    listings — and the cursor is this layer's. The full list is what the backend returns unbounded
-    (measured: no limit gives all seven), and `ListLimit` still bounds what leaves the door.
+    A branch the table does not have is answered 404 (code 22), and a `page_token` that is not a version number is
+    refused with 400.
     """
     req = ListTableVersionsRequest(
         id=parse_identifier(id),
-        # Deliberately not forwarded: either one truncates or skips before this layer can page, and the
-        # two cursors would then disagree about what "the next page" means.
+        # The page is cut below: given a limit, the backend cuts the list and answers no token for the rest.
         page_token=None,
         limit=None,
         descending=descending,
         branch=branch,
     )
-    # The backend reports a branch the table lacks as a missing table; opening the ref answers the spec's 22 ([[LH-406]]).
+    # Opening the branch answers the spec's code 22 for a missing one, which the backend reports as a missing table.
     table.open_unchecked(so, branch=version_retention.recorded_branch(branch))
-    answer = table.read_natively("list_table_versions", req)
+    answer = cast("ListTableVersionsResponse", table.read_natively("list_table_versions", req))  # typed by the method's name
     rows = list(answer.versions or [])
     by_version = {row.version: row for row in rows}
     try:
@@ -268,17 +224,15 @@ async def create_table_version(
     resolver: ResolverDep,
     database: DatabaseDep,
 ) -> CreateTableVersionResponse:
-    """Finalize a client-staged manifest as the next version of the table or of one of its branches, after judging it
-    ([[LH-471]], [[LH-490]], ADR 0157).
+    """Commit a manifest a client has staged in the table's storage as the next version of the table or of a branch.
 
-    The catalog answers ``managed_versioning=true``, so a stock writer stages ``_versions/<n>.manifest-<uuid>`` (under
-    ``tree/<branch>/`` for a branch, which ``branch`` names) and asks here; ``managed_versions`` judges the version it
-    describes against the one it follows on that ref and finalizes the judged bytes through the backend's
-    put-if-not-exists. A refusal leaves the ref at its version and answers a typed spec error. A branch is created
-    through ``CreateTableBranch``, and a branch this table does not list answers 404 (code 22).
+    A Lance client makes this call itself when the table is described with `managed_versioning: true`. Before the commit,
+    the change is checked as it would be on the table's other endpoints: the caller's permission for that operation, the
+    run and inputs it must name, the table's data contract, and the files it adds. A refused commit leaves the table at
+    its version and the staged manifest where it is.
 
-    The staged manifest is judged at the door's location while it still holds the table authorized, and the finalize,
-    which names the table, is made once the name is found still resolving there ([[LH-530]]).
+    Refused with 409 when another writer has taken the version. A branch the table does not have is answered 404 (code
+    22); create one with `POST /v1/table/{id}/branches/create`.
     """
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
@@ -290,13 +244,12 @@ async def create_table_version(
     try:
         staged = await run_in_threadpool(managed_versions.stage, ref, so, body)
     except managed_versions.VersionTakenError as exc:
-        # Another writer took the version since this one staged it: a lost race, so its retry gets the ref's next turn ([[LH-259]]).
+        # Another writer took the version meanwhile, so this writer's retry gets the branch's next turn.
         await run_in_threadpool(table.hand_turn, ref.branch, managed_versions.writer_turn(caller, exc.transaction_uuid, exc.operation))
         raise
     commit = _StagedCommit(staged=staged, table=table, so=so, segments=segments, location=location, ref=ref, canonical=canonical, caller=caller)
     judged = await _judge_the_staged_version(commit, context=context, resolver=resolver)
     if judged.declared:
-        # The finalize's pending entry declares the inputs just before it is filed (ADR 0231).
         table.declares(provenance.Declaration(database, inputs=await lineage_deps.seen_inputs(resolver, judged.declared)))
     response = await _finalize_the_judged_version(commit, judged, body=body)
     audit(
@@ -326,17 +279,15 @@ async def create_table_version(
 
 
 class _StagedCommit(BaseModel):
-    """What judging and finalizing one staged version share: the version, the table and ref it continues, and its caller."""
+    """A staged version, the table and branch it continues, and its caller."""
 
-    # `arbitrary_types_allowed` for `table`: the door's table is no pydantic type.
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     staged: managed_versions.StagedVersion
-    # The door's table is an opaque collaborator (an open dataset and its claims), not a value pydantic can judge.
     table: SkipValidation[DoorTable]
     so: StorageOptions
     segments: list[str]
-    #: The table's location as the door holds it, where the staged manifest is judged.
+    #: The location the caller was authorized for, where the staged manifest is judged.
     location: str
     ref: managed_versions.CommitRef
     canonical: str
@@ -344,7 +295,7 @@ class _StagedCommit(BaseModel):
 
 
 async def _judge_the_staged_version(commit: _StagedCommit, *, context: AuthzContext, resolver: Resolver) -> _JudgedVersion:
-    """Judge the staged version at the door's location, and record its author where it is announced."""
+    """Judge the staged version and record its author; a refusal deletes the catalog's own copies of the manifest."""
     try:
         await door_gates.require_staged_operation(
             context,
@@ -359,8 +310,7 @@ async def _judge_the_staged_version(commit: _StagedCommit, *, context: AuthzCont
         record = await run_in_threadpool(judge.read_record, commit.location)
         run = run_context.from_properties(commit.staged.properties)
         run_context.require_caller_authored(commit.staged.properties, caller=context.token.subject if context.token is not None else None)
-        # A table's first version holds no contract yet: one is set on a table that exists. A later one is judged by the
-        # contract the table holds as it is judged, read now, so a contract set before then binds it.
+        # A contract is set only on a table that exists, so a first version has none.
         held = None if commit.staged.creates else (await commit.table.read_governance()).contract
         verdict = await run_in_threadpool(
             partial(
@@ -376,7 +326,7 @@ async def _judge_the_staged_version(commit: _StagedCommit, *, context: AuthzCont
             context, resolver=resolver, ns=commit.table.namespace, segments=commit.segments, run=run, adds_data=verdict.adds_data
         )
         if commit.staged.creates:
-            # A later version may change no field's labels (`managed_versions`); the first sets them, as a create does.
+            # Only a first version may set labels; `managed_versions` refuses a later one that changes any.
             labels = await run_in_threadpool(managed_versions.staged_field_labels, commit.staged, commit.so)
             await door_gates.require_classifier_to_set_labels(
                 context, door="version/create", obj=fga_ids.table_object(commit.table.resolved.require_uuid()), label=commit.canonical, labels=labels
@@ -395,7 +345,7 @@ async def _record_the_staged_author(commit: _StagedCommit) -> bool:
     created = False
     author = commit.caller
     if author is not None:
-        # BEFORE THE FINALIZE: the reconciler signs a re-announcement only for the author the catalog recorded (ADR 0187).
+        # Before the commit, because the reconciler announces a missed commit only for an author on record (ADR 0187).
         try:
             created = await run_in_threadpool(
                 partial(
@@ -415,14 +365,14 @@ async def _record_the_staged_author(commit: _StagedCommit) -> bool:
 
 
 class _JudgedVersion(BaseModel):
-    """What judging a staged version decided: the verdict, the inputs its run declares, the run, and the author's record."""
+    """What judging a staged version decided."""
 
     model_config = ConfigDict(frozen=True)
 
     verdict: managed_versions.Verdict
     declared: dict[str, run_context.RunInput]
     run: run_context.RunContext | None
-    #: Whether this request created the author's record, which only it may forget.
+    #: Whether this request created the author's record; only the request that did may delete it.
     created: bool
 
 
@@ -432,19 +382,18 @@ async def _finalize_the_judged_version(
     *,
     body: CreateTableVersionRequest,
 ) -> CreateTableVersionResponse:
-    """Record what the judged version adds, wait for its writer's turn, and finalize it; the finalize's pending entry
-    declares the version's inputs as provenance just before it is filed."""
+    """Record the files the judged version adds, wait for the writer's turn, and commit it."""
     try:
-        # BEFORE THE FINALIZE: each file the version adds is checked again from the moment it lands ([[LH-419]]).
+        # Before the commit, so that every file is on record from the moment the version is live.
         await run_in_threadpool(commit.table.record_committed_files, judged.verdict.files)
         writer = managed_versions.writer_turn(commit.caller, commit.staged.transaction_uuid, commit.staged.operation)
-        # Waited out here, in the event loop, so a stock writer waiting holds no request thread; a turn handed to another stock
-        # writer is not waited out, since this writer races it as Lance's own backoff spreads them ([[LH-259]]).
+        # Waiting in the event loop holds no request thread. A turn kept for another client-side writer is not waited out:
+        # Lance's own backoff spreads those two apart.
         kept = await commit.table.wait_for_doors_turn_in_loop(commit.ref.branch, mine=writer.token if writer is not None else None)
         response = await run_in_threadpool(partial(managed_versions.finalize, writer=writer, kept=kept), commit.table, commit.staged, body, so=commit.so)
     except Exception:
-        # Only the request that created the record deletes it: a retry sharing the transaction relies on its twin's. A
-        # cancelled request is left out too, since its finalize may still land in the thread it runs in.
+        # A retry of the same transaction relies on the first request's record, so only its creator deletes it. A cancelled
+        # request keeps it too, because its commit may still land in the thread it runs in.
         if judged.created:
             await run_in_threadpool(managed_versions.forget_unlanded_author, commit.table, commit.staged, commit.so)
         raise
@@ -459,18 +408,14 @@ def describe_table_version(
     so: StorageOptionsDep,
     body: DescribeTableVersionRequest | None = None,
 ) -> DescribeTableVersionResponse:
-    """Describe one table version (the latest when the body names none).
+    """Describe one version of the table, the latest when the body names none.
 
-    Backed by the native dir backend, which returns a spec-correct ``TableVersion`` (with ``manifest_path``
-    / ``manifest_size`` / ``e_tag`` / ``timestamp``); ``native.call`` marshals the request to the dict the
-    binding expects. A missing version raises the backend's ``TableVersionNotFoundError`` → 404. The answer names the
-    table, so it is served only while the name still resolves to the door's location ([[LH-530]]).
+    A version or a branch the table does not have is answered 404.
     """
     req = body or DescribeTableVersionRequest()
     req.id = reconcile_body_id(parse_identifier(id), req.id)
     table.open_unchecked(so, branch=version_retention.recorded_branch(req.branch))
-    described = table.read_natively("describe_table_version", req)
-    return described
+    return cast("DescribeTableVersionResponse", table.read_natively("describe_table_version", req))  # typed by the method's name
 
 
 @spec_router.post("/{id}/version/delete", response_model_exclude_none=True)
@@ -481,18 +426,14 @@ async def batch_delete_table_versions(
     table: DoorTableDep,
     so: StorageOptionsDep,
 ) -> BatchDeleteTableVersionsResponse:
-    """Delete old versions of this table — never the current one, and never one a tag or a branch pins.
+    """Delete old versions of the table, or of the branch the body names. This cannot be undone.
 
-    ``ranges`` are the spec's ``VersionRange``: start inclusive, end exclusive, ``-1`` for "through the
-    latest". A range that reaches the current version is refused (400), the spec's ``{0, -1}`` included:
-    Lance commits by put-if-not-exists on the next number, so a deleted latest manifest is minted again
-    by the next write and a pinned ``(table, version)`` would name different rows. A version a tag or a
-    child branch pins is refused (409), naming the pin. Every range is judged before anything is
-    deleted, and ``branch`` scopes the delete to that ref's own history.
+    Requires `can_drop`; deletion protection does not prevent it. Each range starts at `start_version` and ends before
+    `end_version`, where `-1` means through the latest.
 
-    Owner tier (``can_drop``, the rung ``maintenance/run`` clears), and authorization alone governs it: this
-    reclaims history, as ``maintenance/run`` does, and deletion protection guards dropping the table, not its
-    history (ADR 0150). A version that must survive is tagged.
+    A range that reaches the current version is refused with 400, so `{0, -1}` always is. A version a tag or a branch
+    holds is refused with 409, which names the holder; tag a version to keep it. Also refused with 409 while a tag or
+    branch of the table is being written. Every range is checked before anything is deleted.
     """
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
@@ -502,9 +443,8 @@ async def batch_delete_table_versions(
 def _delete_versions(table: DoorTable, so: StorageOptions, body: BatchDeleteTableVersionsRequest) -> BatchDeleteTableVersionsResponse:
     ds = table.open_unchecked(so, branch=body.branch)
     ranges = [(r.start_version, r.end_version) for r in body.ranges]
-    # [[LH-308]] Held while Lance deletes: it reads the refs once, so a tag or branch written meanwhile could pin a
-    # version this deletes. A ref write holding it answers this request 409.
-    # [[LH-232]] Each transaction file the cleanup removes is recorded; Lance records the rest itself.
-    with table.history_held(HistoryWork.RECLAIM), stored_objects.recording_removed_transactions(branch_layout.ref_root(ds.uri, body.branch), so):
+    # Lance reads the tags and branches once, so one written during the delete could pin a version it deletes.
+    # Lance's audit records every file it removes except the transaction files, which are recorded here.
+    with table.history_held(HistoryWork.RECLAIM), stored_objects.recording_removed_transactions(store_place(branch_layout.ref_root(ds.uri, body.branch)), so):
         deleted = maintenance.delete_versions(ds, ranges=ranges, branch=body.branch)
     return BatchDeleteTableVersionsResponse(deleted_count=deleted)

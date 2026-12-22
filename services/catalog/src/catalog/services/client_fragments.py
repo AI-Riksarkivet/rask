@@ -1,26 +1,8 @@
-"""What a client-written data file must prove before ``CreateTableVersion`` finalizes a version that adds it ([[LH-211]], [[LH-471]]).
+"""The checks on each data file that a client's commit adds to a table.
 
-A stock writer stages a manifest whose fragments it described itself, and Lance's commit takes every field
-of them on trust. Measured through a client-direct append on pylance 12.0.0, each of these COMMITTED: a ``file_size_bytes`` 100 bytes too large and a 64-byte garbage file
-(every later read fails); an over-declared ``physical_rows`` (every read fails) and an under-declared one
-(rows silently dropped); ``column_indices`` past the file's columns; a ``row_id_meta`` copied from a
-committed fragment (duplicate stable row ids); a deletion file and an overlay (the overlay made the table
-unopenable, reader flags 66); a file whose footer is 2.1 or 2.3 while it declares 2.2; the same file
-listed twice (every field id in the table re-minted); ``fields`` permuted, unknown or carrying the ``-2``
-tombstone (columns swapped or read as NULL); a path that leaves ``data/``; a fragment whose blob
-sidecar is missing (every blob read fails); an external blob naming any object by absolute URI (``take_blobs``
-then served its bytes) or a missing one; the same file in two fragments; and a file the table already held
-(the row a delete removed came back). The INSERT lineage event then carried the false row count.
-
-So the JSON is a claim and the data file is the authority. Its footer carries the row count, the column
-count and the format version the writer actually wrote, and its schema names the columns
-(lance_docs/lance/format/file/index.md, "Offsets & Footer" and "Reading Strategy": one or two reads from the end of
-the file). The gates ``catalog.services.managed_versions`` runs on each data file a version adds:
-
-* :func:`refuse_a_malformed_data_file`: a bare name under ``data/``, each field id once, sizes and versions that are integers.
-* :func:`verify_against_footers`: each data file's footer agrees with what the fragment declares.
-* :func:`verify_blob_sidecars`: every sidecar a blob descriptor points into exists and is long enough, and
-  every external blob lies under one of the table's external bases and exists.
+The client describes its own files, and Lance commits that description unread. A false row count, column list or file size
+makes later reads fail, drop rows or swap columns, and a false path or blob pointer reaches objects outside the table. So
+the description is only a claim: it is compared with the file's own footer and with the objects in the store.
 """
 
 import re
@@ -42,41 +24,30 @@ from lakehouse.storage.options import StorageOptions
 
 if TYPE_CHECKING:
     import lance
-    from lance.fragment import DataFile, FragmentMetadata
+    from lance.fragment import DataFile, FragmentMetadata, LanceFragment
 
 
-#: A data file's path as ``write_fragments`` names it: one segment under ``data/``. Anything else (a
-#: ``/``, a ``..``, a percent escape) is a path the existence check and Lance may resolve differently:
-#: measured, a ``../`` path and a ``sub/`` path each passed the existence check and committed.
+#: A data file's path as Lance writes it, a bare name under `data/`. A `..`, a `/` or a percent escape could name a
+#: file elsewhere, and Lance would commit it.
 _BARE_DATA_FILE: Final = re.compile(r"[A-Za-z0-9_-]+\.lance")
 
 
-#: The descriptor ``kind`` values whose bytes live in a ``.blob`` sidecar under ``data/<data-file-stem>/``.
-#: Measured on pylance 12.0.0 with the ingest thresholds: a 1 KiB payload is kind 0 (inline in the data
-#: file), 100 KiB and 200 KiB share one kind-1 sidecar (packed), and 5 MiB gets its own kind-2 sidecar
-#: (dedicated).
+#: The blob kinds stored in a `.blob` file beside the data file: packed with others, and one to a file.
 _SIDECAR_KINDS: Final = (1, 2)
 
-#: The descriptor ``kind`` of a blob whose bytes live outside the table. Measured on pylance 12.0.0: under
-#: a registered non-root base (ingest's external base) ``write_fragments`` stores ``blob_id`` = that
-#: base's id and a ``blob_uri`` relative to it; with ``allow_external_blob_outside_bases`` it stores
-#: ``blob_id`` 0 and the absolute URI, and ``take_blobs`` on the table then returned the bytes of any
-#: object that URI names, read with the reader's credentials.
+#: The blob kind stored outside the table. Lance reads whatever object such a blob names, with the reader's own
+#: credentials.
 _EXTERNAL_KIND: Final = 3
 
-#: Inline, packed, dedicated and external. Managed kinds 4 and 5 need ``FLAG_MANAGED_BLOBS``, which the feature-flag rule
-#: refuses, and a kind no rule here judges is an error (`lance_docs/lance/format/table/blob.md` § Null Descriptors).
+#: Inline (0), the sidecar kinds and external. Kinds 4 and 5 are managed blobs, whose feature flag the catalog refuses.
 _SERVED_KINDS: Final = (0, *_SIDECAR_KINDS, _EXTERNAL_KIND)
 
-#: A ``blob_uri`` under a base: relative segments of the characters an object key under a base uses.
-#: No scheme, no leading ``/``, no ``.`` or ``..`` segment, no percent escape or backslash.
+#: An external blob's path relative to its base: no scheme, leading `/`, `.` or `..` segment, percent escape or backslash.
 _RELATIVE_BLOB_URI: Final = re.compile(r"(?!.*(?:^|/)\.{1,2}(?:/|$))[A-Za-z0-9._~@=+,!-]+(?:/[A-Za-z0-9._~@=+,!-]+)*")
 
-#: A blob-v2 field in a data file: a packed struct carrying ``lance-encoding:blob``, whose children's "names, order, types,
-#: and numeric kinds are format contracts" (`lance_docs/lance/format/table/blob.md` § Data File Schema). Their nullability
-#: is not: "Readers must also accept released schemas with nullable children" (§ Null Descriptors). pylance 15.0.0's
-#: ``LanceFileReader`` renders a footer's descriptor so, wherever the field lies, for a file pylance 14.0.3 or 15.0.0
-#: wrote (measured 2026-12-03). The descriptor is ONE physical column, so its children are not columns of their own.
+#: The children of a blob field as a data file stores it: one packed struct, which is one column of the file. The format
+#: fixes their names, order and types, but not whether they are nullable (`lance_docs/lance/format/table/blob.md`
+#: § Data File Schema).
 _BLOB_DESCRIPTOR_CHILDREN: Final = (
     ("kind", pa.uint8()),
     ("position", pa.uint64()),
@@ -85,19 +56,13 @@ _BLOB_DESCRIPTOR_CHILDREN: Final = (
     ("blob_uri", pa.string()),
 )
 
-#: Lance's wording for a footer it cannot parse, measured on pylance 12.0.0: "Invalid user input: file
-#: does not appear to be a Lance file" for garbage and a truncated tail, and "Version conflict error:
-#: Attempt to use the Lance current-format reader to read v1 metadata" for a V1 file. A read that fails
-#: any other way (the store unreachable: "HTTP error: error sending request") is the store's failure.
+#: What Lance's message holds when the file itself is unreadable: garbage or cut short, and written in format V1
+#: (pylance 12.0.0). Any other failure to read is the store's.
 _UNREADABLE_FILE_MARKERS: Final = ("invalid user input", "version conflict error")
 
 
 class _FooterMetadata(Protocol):
-    """What :func:`verify_against_footers` reads from a footer.
-
-    pylance 12.0.0's stub for ``LanceFileMetadata`` omits ``major_version`` and ``minor_version``, which
-    the runtime object carries (measured).
-    """
+    """A footer as pylance answers it. pylance's own stub leaves out the two version numbers."""
 
     @property
     def major_version(self) -> int: ...
@@ -116,7 +81,7 @@ class _FooterMetadata(Protocol):
 
 
 class _FooterVersion(BaseModel):
-    """A footer's format version in the shape ``describe_foreign_data_file_versions`` judges."""
+    """A footer's format version, under the names `describe_foreign_data_file_versions` reads."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -139,6 +104,11 @@ def _names(exc: BaseException, markers: tuple[str, ...]) -> bool:
 
 
 def refuse_a_malformed_data_file(index: int, data_file: DataFile) -> None:
+    """Refuse a data file whose description is malformed, without reading the file.
+
+    Raises:
+        InvalidInputError: The path is not a bare file name, or a field id, column index, version or size is not valid.
+    """
     path = data_file.path
     if not isinstance(path, str) or not _BARE_DATA_FILE.fullmatch(path):
         raise _refuse(index, None, f"data file path {path!r} is not a bare file name under the table's data/ directory")
@@ -159,22 +129,23 @@ def _declares_v2(data_file: DataFile) -> bool:
 
 
 def verify_against_footers(location: str, so: StorageOptions, fragments: Sequence[FragmentMetadata], *, table: lance.LanceDataset) -> None:
-    """Refuse a fragment whose data files' footers contradict what it declares.
+    """Refuse a fragment whose data files do not hold what it declares.
 
-    ``table`` is the version the fragments' declared file versions were judged against. Each file's
-    footer must report ``physical_rows`` rows, the table's format version, one column per declared field
-    with ``column_indices`` naming them in order, and a schema whose columns are, in order, exactly the
-    table's fields the declared ids name. The last is what catches a permuted ``fields``: Lance reads
-    column ``column_indices[i]`` as field ``fields[i]`` and never consults the file's own schema.
+    Each file's footer must agree on the row count, the format version and the columns, in order. Lance reads a column as
+    whichever field the fragment declares for it, and never looks at the file's own schema.
 
-    A commit whose declared versions mix V1 and V2 is left to Lance, which refuses it at commit (pinned
-    by ``test_a_V1_V2_mix_is_a_400_not_a_503``). An all-V1 commit is refused here: ``LanceFileReader``
-    cannot read a V1 footer ("Attempt to use the Lance current-format reader to read v1 metadata",
-    measured), so nothing it declares can be verified.
+    A commit that mixes formats V1 and V2 is not checked here, because Lance refuses it. One in V1 alone is refused, since
+    Lance's file reader cannot read a V1 footer.
+
+    Args:
+        location: The root of the table's branch, which holds `data/`.
+        so: The options to read the files with.
+        fragments: The fragments that are new to the table.
+        table: The version that the fragments are added to.
 
     Raises:
-        InvalidInputError: A footer contradicts its fragment, or the file is not a readable Lance file.
-        ServiceUnavailableError: A footer could not be read for a reason other than the file's content.
+        InvalidInputError: A footer contradicts its fragment, or a file is not a readable Lance file.
+        ServiceUnavailableError: The store did not answer for a footer.
     """
     table_is_v2 = table.data_storage_version.split(".", 1)[0] not in ("0", "1")
     declared = {_declares_v2(data_file) for fragment in fragments for data_file in fragment.files}
@@ -198,19 +169,12 @@ def _format_version(version: str) -> tuple[int, int]:
 
 
 def _read_footers(location: str, so: StorageOptions, paths: Sequence[str]) -> list[_FooterMetadata | Exception]:
-    """Each file's footer, read concurrently: one or two ranged reads from the end of each file.
-
-    One reader per file, each built from the same options. Measured on pylance 13.0.0 over a moto server, 2026-11-17: a
-    shared ``LanceFileSession`` reads 8 footers in 33 ms against 30 ms for a reader each, and 64 in 222 to 236 ms against
-    218 to 223 ms, so a reader each costs no more ([[LH-402]]).
-    """
+    """Read each file's footer, eight at a time, and answer the exception of one that could not be read."""
     root = location.rstrip("/") + "/data/"
     options = so.in_clear() or None
 
     def _read(path: str) -> _FooterMetadata | Exception:
-        # What the reader raises, measured on pylance 14.0.3: ``OSError`` for a file that is not a Lance file, one too
-        # short or cut in half, and a store that did not answer; ``ValueError`` for a file that is absent. Anything else
-        # is a defect and propagates.
+        # pylance 14.0.3 raises `ValueError` for an absent file, and `OSError` for an unreadable one or a silent store.
         try:
             return cast(_FooterMetadata, LanceFileReader(root + path, storage_options=options).metadata())
         except (OSError, ValueError) as exc:
@@ -259,31 +223,28 @@ def _is_blob_descriptor(field: pa.Field) -> bool:
 
 
 def _footer_matches(column: pa.Field, declared: pa.Field) -> bool:
-    """Whether a footer column is the table's field, each blob-v2 field beneath it read as the descriptor the file stores.
+    """Whether a footer's column is the table's field `declared`.
 
-    A data file stores a blob field as its descriptor, wherever the field lies (`lance_docs/lance/format/table/blob.md`
-    § Data File Schema), so a subtree holding one is compared by shape and every other type exactly.
+    A file stores a blob field as a descriptor, at any depth, so a type that holds one is compared part by part.
     """
     if blobs.is_blob_field(declared):
         return _is_blob_descriptor(column)
     if not blobs.holds_blob(declared):
-        return column.type.equals(declared.type)
+        return bool(column.type.equals(declared.type))
     found, wanted = column.type, declared.type
     if pa.types.is_struct(wanted):
-        return (
+        return bool(
             pa.types.is_struct(found)
             and found.num_fields == wanted.num_fields
             and all(found.field(i).name == wanted.field(i).name and _footer_matches(found.field(i), wanted.field(i)) for i in range(wanted.num_fields))
         )
     if pa.types.is_list(wanted):
-        return pa.types.is_list(found) and _footer_matches(found.value_field, wanted.value_field)
-    return pa.types.is_large_list(wanted) and pa.types.is_large_list(found) and _footer_matches(found.value_field, wanted.value_field)
+        return bool(pa.types.is_list(found)) and _footer_matches(found.value_field, wanted.value_field)
+    return bool(pa.types.is_large_list(wanted) and pa.types.is_large_list(found)) and _footer_matches(found.value_field, wanted.value_field)
 
 
 def _fields_the_footer_names(index: int, path: str, schema: pa.Schema, *, table: lance.LanceDataset) -> list[int]:
-    """The field ids, in column order, of the table fields this footer's columns are, by the table's
-    :class:`_ColumnRule`. A column the table lacks, or whose type differs from the table's, matches no field.
-    """
+    """The ids of the table's fields that the footer's columns are, in order; refuses a column the table does not have."""
     rule = _COLUMN_RULES.get(_format_version(table.data_storage_version), _LEAVES_ONLY)
     by_name = {field.name(): field for field in table.lance_schema.fields()}
     expected: list[int] = []
@@ -316,22 +277,18 @@ class _LanceField(Protocol):
 
 
 class _ColumnRule(BaseModel):
-    """Which field ids a data file of one format version lists, Lance's per-version rule.
+    """Which field ids a data file of one format version lists.
 
-    Measured on pylance 12.0.0 with struct, list, fixed-size-list, nested-struct and map columns: a 2.0 file lists every
-    field depth-first, parents included; 2.1 and 2.2 list only leaves, and a blob-v2 column as the one id of its
-    descriptor. A struct Lance packs is one column: "Only leaf fields and packed structs have column indices"
-    (`lance_docs/lance/format/table/index.md` § Data Files). Measured on pylance 13.0.0, a 2.0 file packs a struct
-    carrying any ``packed`` value and a 2.1 or 2.2 file only one whose value Lance reads as true.
+    A 2.0 file lists every field, parents first. A later one lists only the leaves, where a packed struct counts as a leaf
+    (`lance_docs/lance/format/table/index.md` § Data Files).
     """
 
     model_config = ConfigDict(frozen=True)
 
-    #: A 2.0 file: every field listed, parents included, and a struct carrying any ``packed`` value packed.
     at_2_0: bool
 
     def packs(self, declared: pa.Field) -> bool:
-        """Whether a file under this rule holds the struct ``declared`` as one packed column."""
+        """Whether the file holds the struct `declared` as one column. A 2.0 file does for any `packed` value (13.0.0)."""
         return encoding.packs_at_2_0(declared) if self.at_2_0 else encoding.packs(declared)
 
 
@@ -340,7 +297,7 @@ _COLUMN_RULES: Final = frozendict({(2, 0): _ColumnRule(at_2_0=True)})
 
 
 def _column_ids(field: _LanceField, declared: pa.Field, *, rule: _ColumnRule) -> list[int]:
-    """A blob-v2 field is one column, its descriptor's, wherever it lies (`lance_docs/lance/format/table/blob.md` § Data File Schema)."""
+    """The field ids a data file lists for `field`. A blob field is one column, at any depth."""
     children = field.children()
     if not children or blobs.is_blob_field(declared) or rule.packs(declared):
         return [field.id()]
@@ -350,15 +307,16 @@ def _column_ids(field: _LanceField, declared: pa.Field, *, rule: _ColumnRule) ->
 
 
 def blob_columns(table: lance.LanceDataset) -> list[str]:
-    """The table's columns that are or hold a blob-v2 field: when there are any, the commit door verifies every descriptor in them."""
+    """The names of the table's columns that are, or hold, a blob field."""
     return [field.name for field in table.schema if blobs.holds_blob(field)]
 
 
 class _Descriptor(BaseModel):
-    """One non-null blob descriptor a judged fragment stores, where it lies, and the field whose data file holds it."""
+    """One non-null blob descriptor."""
 
     model_config = ConfigDict(frozen=True)
 
+    #: The row and column it was read from, for an error message.
     where: str
     fragment_id: int
     field_id: int
@@ -378,61 +336,57 @@ def verify_blob_sidecars(
     object_sizes: Callable[[Sequence[str]], list[int | None]],
     sidecar_sizes: Callable[[Sequence[str]], list[int | None]],
 ) -> None:
-    """Refuse a version whose added data files hold blob descriptors pointing at bytes that are missing, short, or not the
-    table's.
+    """Refuse a version whose new data files hold a blob whose bytes are missing, too short or outside the table.
 
-    ``added_files`` is every data file the version adds, with the fragment holding it: a new fragment's, and one a
-    ``Merge`` or a ``DataReplacement`` adds to a fragment the table holds (measured on pylance 13.0.0: a file so added that
-    names another bucket's object as an external blob commits, and ``take_blobs`` then reads that object's bytes). Every
-    descriptor an added file stores is judged, and none another file of the fragment stores, which was judged when it
-    landed.
+    An external blob is read with the credentials of whoever reads the table, so one that names a foreign object would leak
+    it. It must lie under one of `external_bases`.
 
-    ``detached`` is a detached commit of the version: Lance reads blob descriptors only through a dataset,
-    and ``LanceFileReader`` cannot project a blob-v2 column on pylance 12.0.0 (it reads ``struct<>`` with no rows, or
-    refuses the projection, measured). Every descriptor is judged, wherever its field lies beneath a Struct, List or
-    LargeList (`lance_docs/lance/format/table/blob.md` § Table Schema).
-
-    A sidecar is ``<data file stem>/<encoded blob_id>.blob`` beside the data file that holds the descriptor's field
-    (§ Sidecar Resolution; a new fragment's files are all under the ref's ``data/``, any other was refused before this
-    runs), and ``sidecar_sizes`` answers each, by that path under ``data/``, in one batch. Each must hold the furthest
-    byte any descriptor names in it. Its size is read rather than its bytes through ``take_blobs``, which refuses a
-    blob beneath a List (measured on pylance 13.0.0).
-
-    An external blob must name, by ``blob_id``, a base the table registered that is one of ``external_bases``, with a
-    ``blob_uri`` relative to it, and its object must exist and hold the slice it names; ``object_sizes`` answers every
-    such object in one batch (``None`` for one that is absent). ``external_bases`` is the catalog's record of the
-    external blob bases the create authorized for this table ([[LH-209]]), never the manifest's list or the configured
-    allowlist: a holder of the table's write credential can add any base to the manifest, and a base inside an
-    allowlisted prefix can still cover another tenant's objects.
+    Args:
+        detached: A detached commit of the version. Lance reads blob descriptors only through a dataset.
+        added_files: Every data file the version adds, with its fragment. A `Merge` or a `DataReplacement` can add one to
+            a fragment the table already holds, and it needs the check as much as a new fragment's file.
+        columns: The columns that hold blobs.
+        external_bases: The bases the catalog recorded for this table. Never take them from the manifest, which anyone with
+            the table's write credential can change, nor from the configured prefixes, which other tenants share.
+        object_sizes: Answers the size of each object by its URI, `None` for one that is absent.
+        sidecar_sizes: Answers the size of each `.blob` file by its path under `data/`, `None` for one that is absent.
 
     Raises:
-        InvalidInputError: A sidecar is missing or shorter than a descriptor says, or an external blob is outside the
-            table's external bases or missing.
-        ServiceUnavailableError: The descriptors or a sidecar's size could not be read for a reason other than their content.
+        InvalidInputError: A blob's bytes are missing or too short, or an external blob is outside `external_bases`.
+        ServiceUnavailableError: The store did not answer for the descriptors or a sidecar's size.
     """
     added = {data_file.path for _, data_file in added_files}
     holding = {metadata.id for metadata, _ in added_files}
     fragments = [fragment for fragment in detached.get_fragments() if fragment.fragment_id in holding]
+    files = {fragment.fragment_id: fragment.metadata.files for fragment in fragments}
+    bases = _external_bases(detached, external_bases)
+    # One batch at a time, because each descriptor takes over a kilobyte as a model and a commit may hold any number.
+    furthest: dict[str, tuple[int, _Descriptor]] = {}
+    for scanned in _scanned_descriptors(detached, fragments, columns):
+        descriptors = [blob for blob in _descriptors(scanned, detached, columns) if (owner := _stored_by(blob, files)) is None or owner.path in added]
+        _verify_external_blobs(descriptors, bases, object_sizes)
+        _reach_sidecars(furthest, descriptors, files)
+    _verify_sidecars(furthest, sidecar_sizes)
+
+
+def _scanned_descriptors(detached: lance.LanceDataset, fragments: Sequence[LanceFragment], columns: Sequence[str]) -> Iterator[pa.RecordBatch]:
+    """The descriptors in the blob `columns` of `fragments`, with each row's address, a batch at a time."""
     try:
-        scanned = detached.scanner(columns=list(columns), fragments=fragments, with_row_address=True).to_table()
+        yield from detached.scanner(columns=list(columns), fragments=list(fragments), with_row_address=True).to_batches()
     except OSError as exc:
         if _names(exc, _UNREADABLE_FILE_MARKERS):
             raise InvalidInputError(f"commit refused: the appended fragments' blob descriptors are unreadable: {exc}. Nothing was committed") from exc
         raise ServiceUnavailableError(
             f"cannot read the appended fragments' blob descriptors to verify their sidecars, so nothing was committed: {exc}"
         ) from exc
-    files = {fragment.fragment_id: fragment.metadata.files for fragment in fragments}
-    descriptors = [blob for blob in _descriptors(scanned, detached, columns) if (owner := _stored_by(blob, files)) is None or owner.path in added]
-    _verify_external_blobs(descriptors, _external_bases(detached, external_bases), object_sizes)
-    _verify_sidecars(descriptors, files, sidecar_sizes)
 
 
 def _stored_by(blob: _Descriptor, files: Mapping[int, Sequence[DataFile]]) -> DataFile | None:
-    """The data file of the descriptor's fragment that holds its field, or ``None`` when none does."""
+    """The data file that holds the descriptor, or `None` when no file of its fragment holds the field."""
     return next((data_file for data_file in files[blob.fragment_id] if blob.field_id in data_file.fields), None)
 
 
-def _descriptors(scanned: pa.Table, table: lance.LanceDataset, columns: Sequence[str]) -> Iterator[_Descriptor]:
+def _descriptors(scanned: pa.RecordBatch, table: lance.LanceDataset, columns: Sequence[str]) -> Iterator[_Descriptor]:
     ids = dict(_field_ids(table.lance_schema.fields(), ()))
     for column in columns:
         declared = table.schema.field(column)
@@ -442,7 +396,7 @@ def _descriptors(scanned: pa.Table, table: lance.LanceDataset, columns: Sequence
 
 
 def _value_descriptors(value: object, declared: pa.Field, *, fragment: int, row: int, ids: dict[tuple[str, ...], int]) -> Iterator[_Descriptor]:
-    """The blob descriptors one scanned ``value`` of the ``declared`` column holds; a kind not judged here is a 400."""
+    """The blob descriptors in one value of the column `declared`; refuses a kind outside `_SERVED_KINDS`."""
     for path, names, blob in blobs.blob_descriptors(value, declared):
         where = f"fragment {fragment} row {row} of blob column {path!r}"
         if blob.get("kind") not in _SERVED_KINDS:
@@ -458,7 +412,7 @@ def _value_descriptors(value: object, declared: pa.Field, *, fragment: int, row:
 
 
 def _field_ids(fields: Sequence[_LanceField], parent: tuple[str, ...]) -> Iterator[tuple[tuple[str, ...], int]]:
-    """``(field names from the column down, field id)`` for every field of a Lance schema."""
+    """Every field at any depth, as its names from the column down and its id."""
     for field in fields:
         names = (*parent, field.name())
         yield names, field.id()
@@ -466,11 +420,7 @@ def _field_ids(fields: Sequence[_LanceField], parent: tuple[str, ...]) -> Iterat
 
 
 def _external_bases(table: lance.LanceDataset, recorded: Sequence[base_registry.RecordedBase]) -> dict[int, str]:
-    """``{base id: base URI}`` of the table's registered non-root bases its record holds as external blob bases, by path and store.
-
-    ``base_paths()`` is the library's own answer for the manifest's bases, as
-    ``lakehouse.lancekit.features.manifest_base_path_refs`` reads it.
-    """
+    """The table's bases that `recorded` also holds as external blob bases, as base id to URI."""
     allowed = {(entry.path, entry.store) for entry in recorded if entry.role is base_registry.BaseRole.EXTERNAL_BLOB and not entry.is_dataset_root}
     declared = table.base_paths()
     return {base_id: base.path for base_id, base in declared.items() if not base.is_dataset_root and (normalise(base.path), store_of(base.path)) in allowed}
@@ -502,11 +452,8 @@ def _verify_external_blobs(descriptors: Sequence[_Descriptor], bases: dict[int, 
             )
 
 
-def _verify_sidecars(
-    descriptors: Sequence[_Descriptor], files: Mapping[int, Sequence[DataFile]], sidecar_sizes: Callable[[Sequence[str]], list[int | None]]
-) -> None:
-    """Every sidecar a descriptor names exists and reaches the furthest byte any descriptor names in it."""
-    furthest: dict[str, tuple[int, _Descriptor]] = {}
+def _reach_sidecars(furthest: dict[str, tuple[int, _Descriptor]], descriptors: Sequence[_Descriptor], files: Mapping[int, Sequence[DataFile]]) -> None:
+    """Record in `furthest` the end of the last byte `descriptors` name in each sidecar, with the descriptor that names it."""
     for blob in descriptors:
         if blob.kind not in _SIDECAR_KINDS or not blob.size:
             continue
@@ -516,6 +463,10 @@ def _verify_sidecars(
         sidecar, end = f"{owner.path.removesuffix('.lance')}/{format(blob.blob_id, '032b')[::-1]}.blob", blob.position + blob.size
         if sidecar not in furthest or end > furthest[sidecar][0]:
             furthest[sidecar] = (end, blob)
+
+
+def _verify_sidecars(furthest: Mapping[str, tuple[int, _Descriptor]], sidecar_sizes: Callable[[Sequence[str]], list[int | None]]) -> None:
+    """Refuse a sidecar that is missing or ends before the last byte that a descriptor names in it."""
     if not furthest:
         return
     try:

@@ -1,14 +1,7 @@
-"""The catalog's doors as maintenance asks them: the maintain tier, answered over each table's own location, the maintainer
-doors, answered by a real catalog app ([[LH-575]]), and the trash doors, answered as the catalog's own act on a trashed
-object's row ([[XC-084]]).
+"""The catalog doors maintenance calls, answered over `respx` for a test of maintenance.
 
-Maintenance signs every write with its table's vend ([[LH-219]]), and the trash is the catalog's to end record by record.
-The answers here are shaped as the catalog's are (`mode`, `credentials.storage_options`, `location`; a release's and an
-end's counts), with the moto store's pair as the credential: moto enforces no session policy, so what a vend's policy
-narrows is the catalog's own tests' claim, and what a test using these holds is maintenance acting on a vend for exactly
-its table or record. The vend names the address a client off the cluster reaches the store at, which maintenance
-replaces with its own, as it does the real door's ([[LH-489]]). Each stands in for a door rather than making a claim
-about it: a pass that asks nothing leaves its route uncalled, and every other request goes where it was sent.
+Every vended credential is moto's own key pair, and moto enforces no session policy, so nothing here shows what a vend
+allows. A route may go uncalled, and every other request goes where it was sent.
 """
 
 import json
@@ -30,7 +23,7 @@ from tests.vend_answers import vended
 
 #: Where maintenance is told the catalog's door is (`MAINTENANCE_CATALOG_URL`).
 CATALOG_URL = "http://catalog.test"
-#: What the vend carries: the moto store's pair, which it takes for any request, and a store address off the cluster.
+#: moto's key pair, and the store address a client outside the cluster uses, which maintenance must replace with its own.
 VENDED = {"aws_access_key_id": "test", "aws_secret_access_key": "test", "aws_endpoint": "http://store.vended.example"}
 #: The maintain-tier door's path, the table's id named: `/management/v1/table/{id}/credentials?tier=maintain`.
 MAINTAIN_TIER_DOOR = rf"^{CATALOG_URL}/management/v1/table/(?P<table>[^/]+)/credentials"
@@ -39,7 +32,7 @@ MAINTAINER_DOOR = rf"^{CATALOG_URL}/management/v1/table/(?P<table>[^/]+)/mainten
 
 
 def described_by(catalog: httpx.Client | httpx2.Client) -> Callable[[str], str]:
-    """The location the catalog ``catalog`` reaches (a `TestClient` or a client of a live one) describes a table at, by its id."""
+    """A callable that asks `catalog` for a table's location by the table's id."""
 
     def _location(table: str) -> str:
         described = catalog.post(f"/v1/table/{quote(table, safe='$')}/describe", json={})
@@ -50,8 +43,7 @@ def described_by(catalog: httpx.Client | httpx2.Client) -> Callable[[str], str]:
 
 
 def _forwarded_to(catalog: TestClient) -> Callable[..., httpx.Response]:
-    """A route's side effect sending the request maintenance made to the real catalog app ``catalog``, its path and query
-    as sent, and answering with what the app answered."""
+    """A route's side effect that forwards the request to the real app `catalog` and returns its answer."""
 
     def _forward(request: httpx.Request, **_named: str) -> httpx.Response:
         answered = catalog.request(request.method, request.url.raw_path.decode("ascii"), content=request.content, headers={"Content-Type": "application/json"})
@@ -64,11 +56,9 @@ def _forwarded_to(catalog: TestClient) -> Callable[..., httpx.Response]:
 
 @contextmanager
 def maintain_tier_door(location_of: Callable[[str], str], *, catalog: TestClient | None = None) -> Generator[respx.MockRouter]:
-    """Answer each maintain-tier vend maintenance asks `CATALOG_URL` for, over the location ``location_of`` gives the table.
+    """Answer each maintain-tier vend at `CATALOG_URL`, for the location `location_of` gives the table.
 
-    With ``catalog``, the real catalog app answers maintenance's maintainer door too (the route named ``maintainer``):
-    the disarm is that app's own commit (`catalog.services.maintenance_commits`), so its path, query, body and answer
-    are the app's, never a copy of them here ([[LH-575]]).
+    With `catalog`, the maintainer door (the route named `maintainer`) is forwarded to that real app, which commits.
     """
 
     def _vend(_request: httpx.Request, table: str) -> httpx.Response:
@@ -85,7 +75,7 @@ def maintain_tier_door(location_of: Callable[[str], str], *, catalog: TestClient
 
 #: A trash door's path, its record's kind and uuid named: `/management/v1/trash/{kind}/{uuid}[/<act>]`.
 _TRASH_DOOR = rf"^{CATALOG_URL}/management/v1/trash/(?P<kind>table|namespace)/(?P<uuid>[^/?]+)"
-#: The reclaim session's answer: the vend's pair, which deletes the record's bytes on moto.
+#: The reclaim session's answer, moto's key pair.
 _RECLAIM_SESSION = vended(VENDED)
 
 
@@ -99,16 +89,15 @@ def _no_record(kind: TrashKind, uuid: str) -> httpx.Response:
 
 
 def _changed(database_url: str, change: LiteralString, *, kind: str, uuid: str, **values: str) -> tuple[object, ...] | None:
-    """Run ``change``, one statement on the trashed ``kind`` object ``uuid`` names that returns its row, as the server's
-    superuser; ``None`` when the trash holds no such object."""
+    """Run the statement `change` on one trashed object's row and return the row, or None when the trash holds none."""
     statement = f"{change} WHERE object_uuid = %(uuid)s AND kind = %(kind)s AND dropped_at IS NOT NULL RETURNING refusals"  # noqa: S608 — every caller's own text
     with psycopg.connect(database_url, autocommit=True) as connection:
         return connection.execute(statement, {"uuid": uuid, "kind": _kind(kind), **values}).fetchone()
 
 
 def end_door(database_url: str) -> Callable[[httpx.Request, str, str], httpx.Response]:
-    """The end door `trash_doors` answers with: it deletes the object's row, as the catalog's
-    `DELETE /management/v1/trash/{kind}/{uuid}` does once it judges the object's place empty."""
+    """The end door `trash_doors` answers with. It deletes the object's row without judging, as the catalog does, whether
+    the object's place is empty."""
 
     def _end(_request: httpx.Request, kind: str, uuid: str) -> httpx.Response:
         if _changed(database_url, f"DELETE FROM {SCHEMA}.governed_objects", kind=kind, uuid=uuid) is None:
@@ -120,14 +109,11 @@ def end_door(database_url: str) -> Callable[[httpx.Request, str, str], httpx.Res
 
 @contextmanager
 def trash_doors(database_url: str) -> Generator[respx.MockRouter]:
-    """Answer each trash door maintenance asks `CATALOG_URL`, acting on the trash the catalog's database at
-    ``database_url`` holds as the catalog's doors act, with no catalog running: the reclaim session is the vend's pair, a
-    release stamps the object's row (no grant is revoked: these suites run with authorization off), an end deletes it and
-    a refusal's note counts on it; a uuid no trashed object holds is answered 404, as the catalog answers it.
+    """Answer each trash door with no catalog running, acting on the rows of the catalog's database at `database_url`.
 
-    Whether the catalog would act (its judgement) is its own tests' claim
-    (`tests/integration/test_a_write_vend_reaches_only_what_its_rung_may_change.py`). The routes are named
-    (`credentials`, `release`, `end`, `refusals`), so a test can answer one otherwise.
+    A release stamps the object's row and revokes no grant, an end deletes the row, and a refusal is counted on it. An
+    unknown uuid is a 404. Nothing judges whether the catalog would have refused. The routes are named `credentials`,
+    `release`, `end` and `refusals`, so a test can answer one otherwise.
     """
     objects = f"UPDATE {SCHEMA}.governed_objects"
 
@@ -154,10 +140,10 @@ def trash_doors(database_url: str) -> Generator[respx.MockRouter]:
 
 @contextmanager
 def catalog_doors(catalog: TestClient) -> Generator[respx.MockRouter]:
-    """Answer each trash, grant, clone-ending and idempotency-record door maintenance asks `CATALOG_URL` with the real
-    catalog app ``catalog``, so its judgement and its acts are the catalog's own, but for the reclaim session's credential,
-    which is the vend's pair (the app's own vendor vends nothing direct here: what its policy narrows is
-    `tests/integration/test_a_write_vend_reaches_only_what_its_rung_may_change.py`'s claim)."""
+    """Forward each trash, grant, clone-ending and idempotency-record door to the real app `catalog`.
+
+    The reclaim session's credential is the exception: moto's key pair, because the app vends none here.
+    """
 
     _forward = _forwarded_to(catalog)
 

@@ -1,11 +1,7 @@
-"""[[LH-493]] An erasure is an obligation: the catalog records it, a bring-your-own job rewrites, the catalog verifies.
+"""An erasure is an obligation: the catalog records it, the user's own job rewrites the data, and the catalog verifies it.
 
-ADR 0163. The erasure door commits no data; the job deletes, compacts and rebuilds on its own compute; the
-verification door judges what the job left on bytes and releases the obligation only when nothing it owes remains.
-Driven through the erasure doors on a real pylance ``dir`` backend with the obligations on a local control root. The
-job is the conftest's ``ErasureJob``, pylance straight on the table's files: the claims here are what the catalog
-records and verifies. A stock client's commits through ``version/create`` are
-``test_a_stock_client_commits_every_operation_through_version_create.py``'s claim.
+The verification judges the bytes the job left, and releases the obligation only when nothing it owes remains.
+The job here runs pylance straight on the table's files.
 """
 
 import json
@@ -54,15 +50,12 @@ class _Clock:
 
 
 def _control(root: str | Path) -> Path:
-    """The control root beside the data root ``root``, which the catalog's settings name in ``_catalog``."""
+    """The control root beside the data root `root`."""
     return Path(root).parent / "control"
 
 
 def _create(ns: LanceNamespace, root: str, table_id: list[str], catalog_pool: Database) -> None:
-    """``table_id`` through the catalog's create path at ``root``: the subject beside bob in one fragment, ``pii`` BTREE-indexed.
-
-    The create takes the table's claim on the control root, which mints the uuid every record kept for it is keyed by.
-    """
+    """Create `table_id` at `root`: the subject beside bob in one fragment, with a BTREE index on `pii`."""
     registry = ControlRoot(control_root=str(_control(root)), storage_options={})
     create_table(
         ns,
@@ -87,7 +80,7 @@ def _subjects(root: Path, catalog_pool: Database) -> LanceNamespace:
 
 @contextmanager
 def _catalog(ns: LanceNamespace, control: Path, clock: _Clock, *, lane: ControlEmitterDouble | None = None) -> Generator[TestClient]:
-    """The erasure doors, the owner ``dex~olivia`` signed in, authorization off; ``lane`` takes the control events."""
+    """The erasure doors, the owner `dex~olivia` signed in, authorization off; `lane` takes the control events."""
     application = erasure_doors(ns, catalog_settings(LANCE_CONTROL_ROOT=str(control)))
     application.dependency_overrides[authenticate] = lambda: person("olivia")
     application.dependency_overrides[get_clock] = lambda: clock
@@ -114,7 +107,7 @@ def _view(client: TestClient, obligation_id: str) -> dict[str, Any]:
 
 
 def test_the_door_records_an_obligation_and_commits_nothing(tmp_path: Path, catalog_pool: Database, catalog_database: PostgresDatabase) -> None:
-    """The door is the requester's act; every rewrite is the job's. Its record keeps no trace of the subject."""
+    """The record must hold no trace of the subject it is about."""
     ns = _subjects(tmp_path / "data", catalog_pool=catalog_pool)
     location = open_by_name(ns, StorageOptions(), _TABLE_ID).uri
     history = [entry["version"] for entry in lance.dataset(location).versions()]
@@ -142,8 +135,8 @@ def test_the_door_records_an_obligation_and_commits_nothing(tmp_path: Path, cata
 def test_a_job_that_skips_a_surface_leaves_the_obligation_open_naming_it(
     tmp_path: Path, erasure_job: Any, steps: tuple[str, ...], named: str, catalog_pool: Database
 ) -> None:  # noqa: ANN401 — conftest.ErasureJob
-    """Each step the job owes is judged on the head's bytes, never taken on the job's word: an index it rebuilt is a
-    segment committed since the obligation was recorded, whose provenance is the job's own claim, so it proves nothing."""
+    """Each step is judged on the bytes at the head. An index segment committed since the obligation was recorded proves
+    nothing, since only the job says what it was built from."""
     ns = _subjects(tmp_path / "data", catalog_pool=catalog_pool)
     location = open_by_name(ns, StorageOptions(), _TABLE_ID).uri
     with _catalog(ns, tmp_path / "control", _Clock()) as client:
@@ -170,7 +163,7 @@ def _another_predicate(client: TestClient, ns: LanceNamespace, erasure_job: Any,
 
 def _another_tables(client: TestClient, ns: LanceNamespace, erasure_job: Any, catalog_pool: Database) -> tuple[str, _Refused]:  # noqa: ANN401 — conftest.ErasureJob
     """An obligation is verified on the table it was recorded on, whatever table the caller may maintain."""
-    root = open_by_name(ns, StorageOptions(), _TABLE_ID).uri.rsplit("/", 1)[0]  # the root `subjects` was declared under
+    root = open_by_name(ns, StorageOptions(), _TABLE_ID).uri.rsplit("/", 1)[0]  # the root `subjects` was created under
     _create(ns, root, ["lance_catalog", "db", "others"], catalog_pool=catalog_pool)
     obligation = _record(client, "lance_catalog$db$others")["obligation_id"]
     return obligation, lambda: _verify(client, obligation)
@@ -212,8 +205,7 @@ def test_a_verification_the_obligation_does_not_admit_is_refused_and_changes_not
 
 
 def test_each_tag_the_verification_drops_is_announced_on_the_control_lane(tmp_path: Path, erasure_job: Any, catalog_pool: Database) -> None:  # noqa: ANN401 — conftest.ErasureJob
-    """[[LH-332]] Once every head is clean the verification drops each tag pinning the subject, and announces each one as
-    the tag door announces a deletion: untargeted, naming the tag and the ref it pinned, beside the obligation."""
+    """A tag pins an old version that still holds the subject, so the verification drops it once every head is clean."""
     ns = _subjects(tmp_path / "data", catalog_pool=catalog_pool)
     location = open_by_name(ns, StorageOptions(), _TABLE_ID).uri
     lance.dataset(location).tags.create("trained", 2)
@@ -239,8 +231,8 @@ def test_each_tag_the_verification_drops_is_announced_on_the_control_lane(tmp_pa
 
 
 def test_an_obligation_following_one_the_catalog_never_recorded_is_refused_and_nothing_is_recorded(tmp_path: Path, catalog_pool: Database) -> None:
-    """[[LH-332]] An obligation following no recorded one would leave the source's obligation open for ever while its
-    requester reads this table as followed, so the door refuses it before it disarms or records anything."""
+    """An obligation may say it follows one on a source table. Following an unknown one would leave the source's open for ever
+    while its requester believes this table is covered."""
     ns = _subjects(tmp_path / "data", catalog_pool=catalog_pool)
     with _catalog(ns, tmp_path / "control", _Clock()) as client:
         response = client.post("/management/v1/table/lance_catalog$db$subjects/erasure", json={"predicate": PREDICATE, "follows": "0" * 32})
@@ -251,9 +243,11 @@ def test_an_obligation_following_one_the_catalog_never_recorded_is_refused_and_n
 
 @pytest.fixture
 def derived_estate(governed_catalog: Any) -> tuple[Any, str, str]:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """alice's ``lance_catalog$db$source`` and ``lance_catalog$db$derived``, the second written by a run declaring the first among its
-    inputs, and her obligation on the first; bob maintains ``lance_catalog$db$source`` and holds nothing on ``lance_catalog$db$derived``.
-    Answers the catalog, the obligation's id and ``lance_catalog$db$derived``'s uuid."""
+    """alice's tables `source` and `derived`, the second written by a run that declared the first as input, and her obligation
+    on `source`. bob maintains `source` and holds nothing on `derived`.
+
+    Returns the catalog, the obligation's id and the uuid of `derived`.
+    """
     alice, client = governed_catalog.bearer("alice"), governed_catalog.client
     assert governed_catalog.create_in_the_estate("alice", "db").status_code == 200
     body = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
@@ -275,7 +269,7 @@ def _derived(surfaces: list[dict[str, Any]]) -> set[tuple[str, str]]:
 
 
 def _verified(catalog: Any, obligation: str, reader: str) -> set[tuple[str, str]]:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """The derived surfaces the verification shows ``reader``, in its report and in the obligation it answers."""
+    """The derived surfaces the verification shows `reader`, in its report and in the obligation it answers."""
     answer = catalog.client.post(
         f"/management/v1/table/lance_catalog$db$source/erasure/{obligation}/verify", json={"predicate": "id = 99"}, headers=catalog.bearer(reader)
     )
@@ -284,7 +278,7 @@ def _verified(catalog: Any, obligation: str, reader: str) -> set[tuple[str, str]
 
 
 def _listed(catalog: Any, obligation: str, reader: str) -> set[tuple[str, str]]:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """The derived surfaces the listing shows ``reader`` of the obligation."""
+    """The derived surfaces the listing shows `reader`."""
     listed = catalog.client.get("/management/v1/erasures", headers=catalog.bearer(reader)).json()["obligations"]
     (view,) = [entry for entry in listed if entry["obligation_id"] == obligation]
     return _derived(view["open_surfaces"])
@@ -305,10 +299,8 @@ def test_a_derived_table_is_named_only_to_a_reader_who_may_see_it(
     reader: str,
     named: bool,
 ) -> None:
-    """[[LH-332]] A derived table holds the obligation open whoever reads it, and its uuid reaches only a reader holding
-    ``can_get_metadata`` on it, as the downstream door shows a table: a maintainer of the source who may not see it
-    learns that a table they may not see keeps the obligation open, and nothing about which. The listing shows what the
-    last verification left open, so its case has alice verify first."""
+    """A maintainer of the source who may not see the derived table learns that some table keeps the obligation open, and
+    nothing about which. The listing shows what the last verification left open, so in its case alice verifies first."""
     catalog, obligation, derived = derived_estate
     if verified_by_alice:
         _verified(catalog, obligation, "alice")
@@ -319,14 +311,15 @@ def test_a_derived_table_is_named_only_to_a_reader_who_may_see_it(
 
 
 def test_an_obligation_open_past_its_deadline_is_listed_overdue_and_nothing_acts_on_it(tmp_path: Path, catalog_pool: Database) -> None:
-    """A missed deadline is visible on the obligation; the catalog never does the job's work itself."""
     ns = _subjects(tmp_path / "data", catalog_pool=catalog_pool)
     location = open_by_name(ns, StorageOptions(), _TABLE_ID).uri
     clock = _Clock()
     with _catalog(ns, tmp_path / "control", clock) as client:
         _record(client)
-        clock.now += timedelta(days=31)
-        listed = client.get("/management/v1/erasures").json()["obligations"]
+        listed = []
+        for days in (29, 2):
+            clock.now += timedelta(days=days)
+            listed += client.get("/management/v1/erasures").json()["obligations"]
 
-    assert [(entry["state"], entry["overdue"]) for entry in listed] == [("open", True)]
+    assert [(entry["state"], entry["overdue"]) for entry in listed] == [("open", False), ("open", True)]
     assert lance.dataset(location).count_rows(filter=PREDICATE) == 1

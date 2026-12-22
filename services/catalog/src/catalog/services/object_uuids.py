@@ -1,14 +1,4 @@
-"""The uuids an event names a table or namespace by beside its name (ADR 0173 §10, [[LH-522]]).
-
-A table's uuid is in its location's claim, a namespace's in its own ``rask.uuid`` property (ADR 0173 §6). An event is
-announced after the door's act, so the table is read through the location that act touched whenever the door knows
-it: a rename or a re-create landing between the act and the announcement moves the name and leaves the location, so
-the event still names the table it was about. Best-effort, as the announcement is: a uuid that cannot be read is
-``None``, and the event carries the name alone.
-
-A door or a walk that acts on a namespace by name is held to the uuid it identified it by
-(:func:`require_standing_as_identified`), which refuses rather than answer best-effort.
-"""
+"""Reads the uuid of a table, from the row that holds its location, and of a namespace, from its `rask.uuid` property."""
 
 import logging
 from functools import partial
@@ -18,6 +8,7 @@ from lance_namespace import (
     ConcurrentModificationError,
     DescribeNamespaceRequest,
     DescribeTableRequest,
+    DescribeTableResponse,
     ErrorCode,
     LanceNamespace,
     LanceNamespaceError,
@@ -36,10 +27,9 @@ log = logging.getLogger(__name__)
 
 
 class UnidentifiedObjectError(LanceNamespaceError):
-    """A table or namespace that records no uuid, so no grant and no record kept for it can be read (ADR 0173 §6, §8).
+    """A table or namespace that records no uuid, so no grant and no record kept for it can be read.
 
-    Raised as one of its two kinds, each answering its own spec code; a caller that treats both alike catches this one. A
-    listing leaves such an object out rather than fail for every caller. ``location`` is the table's, where its claim is.
+    Raise one of the two subclasses, each of which answers its own spec code.
     """
 
     kind: ClassVar[Literal["table", "namespace"]]
@@ -51,11 +41,9 @@ class UnidentifiedObjectError(LanceNamespaceError):
 
 
 class UnidentifiedTableError(UnidentifiedObjectError):
-    """A table whose location no row holds: the spec's 19 ``InvalidTableState`` (409) at every door that acts on it.
+    """A table whose location no row holds: the spec's code 19, `InvalidTableState` (409).
 
-    The state is one the catalog knows and names a way out of, not a fault of the server: a schema revision that removed
-    the catalog's records leaves such a table (ADR 0230 §13), and its deregister by the estate admin ([[LH-534]]) or a
-    cascade of its namespace or warehouse ends it.
+    The estate admin's deregister, or a cascade of its namespace or warehouse, removes such a table.
     """
 
     code = ErrorCode.INVALID_TABLE_STATE
@@ -63,15 +51,14 @@ class UnidentifiedTableError(UnidentifiedObjectError):
 
 
 class UnidentifiedNamespaceError(UnidentifiedObjectError):
-    """A namespace with no ``rask.uuid``: the spec's 18 ``Internal`` (500). Both create doors stamp the uuid and no door
-    removes it, so such a namespace breaks an invariant the catalog keeps, and nothing in the catalog names a way out."""
+    """A namespace with no `rask.uuid`: the spec's code 18, `Internal` (500), since every create stamps one."""
 
     code = ErrorCode.INTERNAL
     kind = "namespace"
 
 
 def namespace_properties(ns: LanceNamespace, segments: list[str]) -> dict[str, str] | None:
-    """The properties of the namespace ``segments`` names, or ``None`` when no namespace has that name."""
+    """The properties of the namespace `segments`, or `None` when there is none of that name."""
     try:
         described = native.call(ns, "describe_namespace", DescribeNamespaceRequest(id=segments))
     except NamespaceNotFoundError:
@@ -80,10 +67,10 @@ def namespace_properties(ns: LanceNamespace, segments: list[str]) -> dict[str, s
 
 
 def recorded_namespace_uuid(properties: dict[str, str], segments: list[str]) -> str:
-    """The uuid the namespace ``segments`` records in its ``properties``.
+    """The uuid in the `properties` of the namespace `segments`.
 
     Raises:
-        UnidentifiedNamespaceError: The namespace carries no uuid, which no door leaves.
+        UnidentifiedNamespaceError: The namespace carries no uuid.
     """
     uuid = uuid_of(properties)
     if uuid is None:
@@ -93,21 +80,21 @@ def recorded_namespace_uuid(properties: dict[str, str], segments: list[str]) -> 
 
 
 def resolve_namespace_uuid(ns: LanceNamespace, segments: list[str]) -> str | None:
-    """The uuid of the namespace ``segments`` names, or ``None`` when no namespace has that name.
+    """The uuid of the namespace `segments`, or `None` when there is none of that name.
 
     Raises:
-        UnidentifiedNamespaceError: The namespace carries no uuid, which no door leaves.
+        UnidentifiedNamespaceError: The namespace carries no uuid.
     """
     properties = namespace_properties(ns, segments)
     return None if properties is None else recorded_namespace_uuid(properties, segments)
 
 
 def require_namespace_uuid(ns: LanceNamespace, segments: list[str]) -> str:
-    """The uuid of the namespace ``segments`` names, for a door that reads or writes a record kept for it (ADR 0173 §8).
+    """The uuid of the namespace `segments`.
 
     Raises:
         NamespaceNotFoundError: No such namespace.
-        UnidentifiedNamespaceError: The namespace carries no uuid, which no door leaves.
+        UnidentifiedNamespaceError: The namespace carries no uuid.
     """
     uuid = resolve_namespace_uuid(ns, segments)
     if uuid is None:
@@ -116,13 +103,17 @@ def require_namespace_uuid(ns: LanceNamespace, segments: list[str]) -> str:
 
 
 def table_uuid(ns: LanceNamespace, database: Database, segments: list[str], *, location: str | None = None) -> str | None:
-    """The uuid of the table whose row holds ``location``, else the location ``segments`` names now; ``None`` when
-    neither reads. Blocking. A door that ends a table names its uuid itself, which no row holds after the ending."""
+    """The uuid an event names a table by, or `None` when it cannot be read. Never raises for a failed read. Blocking.
+
+    Pass the `location` the door acted on when it is known: a rename or a new create may have moved the name since. Read
+    the uuid before ending a table, since no row holds it afterwards.
+    """
     try:
         if location is None:
-            location = native.call(ns, "describe_table", DescribeTableRequest(id=segments, check_declared=True)).location or None
+            described = DescribeTableResponse.model_validate(native.call(ns, "describe_table", DescribeTableRequest(id=segments, check_declared=True)))
+            location = described.location or None
         held = database.read_blocking(partial(table_rows.at_path, location=location)) if location else None
-    except BaseException as exc:  # noqa: BLE001 — an event is announced without what it cannot read, a native panic too
+    except BaseException as exc:  # a native panic is a `BaseException`
         if not is_fault(exc):
             raise
         log.info("event_table_uuid_unread", extra={"table": segments, "error": str(exc)[:300]})
@@ -131,11 +122,15 @@ def table_uuid(ns: LanceNamespace, database: Database, segments: list[str], *, l
 
 
 def require_standing_as_identified(segments: list[str], *, identified: str, standing: str | None) -> None:
-    """Refuse unless the uuid its caller has just read for the namespace ``segments`` (``standing``) is the one it was
-    identified by: for a door acting on a namespace by name, and a walk that describes each namespace before it drops it.
+    """Refuse a namespace whose name now belongs to another one than the request identified.
+
+    Args:
+        segments: The namespace's name.
+        identified: The uuid the request was authorized against.
+        standing: The uuid just read under the name.
 
     Raises:
-        ConcurrentModificationError: ``standing`` is not ``identified``.
+        ConcurrentModificationError: `standing` is not `identified`.
     """
     if standing != identified:
         name = fga_ids.canonical_object_id(segments)

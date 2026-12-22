@@ -1,13 +1,7 @@
-"""A catalog starts against its own schema and against a newer one whose floor it knows, and refuses a schema behind its
-own revision or ahead of it with a floor above its head, saying why in one line (ADR 0230 §11): behind, its code needs
-what a pending revision makes; ahead past the floor, a newer release contracted what this image relies on. Maintenance's
-init step (``catalog.schema wait``, as maintenance's base role) holds the same rule: it starts at the revision the
-database holds, and refuses a schema ahead past the floor at once.
+"""A catalog pod refuses to start against a database schema its code is not right for, and says why in one line.
 
-The database is the test's own, migrated as the release migrates it; each case stages the other side through the
-server's superuser, as a release that never ran its migration, or a newer one that did, leaves it. The newer release's
-revision and floor are ids this image does not carry, so the image judges them as an image at an older head judges a
-schema its successors migrated: by its own chain alone.
+A schema may be ahead of the image. It records a floor, the oldest image revision it still serves, and the image starts
+when it knows that floor. Maintenance's init step (`catalog.schema wait`) keeps the same rule.
 """
 
 import asyncio
@@ -23,11 +17,11 @@ from catalog.core.schema import SchemaMismatchError, SchemaSettings, wait
 from tests.postgres_server import PostgresDatabase
 
 
-#: A newer release's revision, the floor it records completed by each case: ids this image does not carry.
+#: Makes the schema a newer release's, at a revision this image does not know. Each case adds the floor.
 _NEWER_RELEASE: Final = "UPDATE rask.alembic_version SET version_num = '9999'; UPDATE rask.schema_floor SET serves_from = "
-_BEHIND: Final = "the catalog's database schema is at revision none and this image needs 0040: the migration Job has not applied it"
+_BEHIND: Final = "the catalog's database schema is at revision none and this image needs 0045: the migration Job has not applied it"
 _PAST_THE_FLOOR: Final = (
-    "the catalog's database schema is at revision 9999, which this image does not know (its newest is 0040), and serves "
+    "the catalog's database schema is at revision 9999, which this image does not know (its newest is 0045), and serves "
     "images from revision 9998 on: a newer release migrated this database past what this image is right for; run a "
     "release at least as new as that revision"
 )
@@ -56,10 +50,10 @@ def catalog_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Non
     ("entry", "staging", "outcome"),
     [
         pytest.param("catalog", "DROP SCHEMA rask CASCADE", _BEHIND, id="catalog-behind"),
-        pytest.param("catalog", _NEWER_RELEASE + "'0040'", "started", id="catalog-ahead-with-the-floor-at-its-head"),
+        pytest.param("catalog", _NEWER_RELEASE + "'0045'", "started", id="catalog-ahead-with-the-floor-at-its-head"),
         pytest.param("catalog", _NEWER_RELEASE + "'9998'", _PAST_THE_FLOOR, id="catalog-ahead-with-the-floor-above-its-head"),
         pytest.param("maintenance-init", "DROP SCHEMA rask CASCADE", _BEHIND, id="maintenance-init-behind"),
-        pytest.param("maintenance-init", _NEWER_RELEASE + "'0040'", "started at 9999", id="maintenance-init-ahead-with-the-floor-at-its-head"),
+        pytest.param("maintenance-init", _NEWER_RELEASE + "'0045'", "started at 9999", id="maintenance-init-ahead-with-the-floor-at-its-head"),
         pytest.param("maintenance-init", _NEWER_RELEASE + "'9998'", _PAST_THE_FLOOR, id="maintenance-init-ahead-with-the-floor-above-its-head"),
     ],
 )
@@ -75,7 +69,7 @@ def test_a_catalog_starts_only_against_a_schema_it_is_right_for(
     with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
         superuser.execute(staging)
     if entry == "maintenance-init":
-        # Maintenance's own credential and base role, and a wait a schema still behind outlasts at once.
+        # The step waits for a schema that is behind, so the wait is cut short.
         request.getfixturevalue("maintenance_worker_database")
         monkeypatch.setenv("RASK_DATABASE_SCHEMA_WAIT_SECONDS", "0.1")
 
@@ -83,7 +77,7 @@ def test_a_catalog_starts_only_against_a_schema_it_is_right_for(
 
 
 def _start_the_catalog() -> str:
-    """``started`` once the catalog's start has run to its end and it has stopped again, or the line it refused with."""
+    """`started` when the catalog came up, or the line it refused with."""
     from catalog.main import app
 
     try:
@@ -94,7 +88,7 @@ def _start_the_catalog() -> str:
 
 
 def _wait_for_the_schema() -> str:
-    """``started at <revision>`` when the init step returns, or the line it refused with."""
+    """`started at <revision>` when the init step returns, or the line it refused with."""
     try:
         return f"started at {asyncio.run(wait(SchemaSettings()))}"
     except SchemaMismatchError as refused:

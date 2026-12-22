@@ -1,19 +1,15 @@
-"""OpenFGA stores held in memory, which the real catalog app asks through the real `lakehouse.governed.fga_reads` and `fga_writes` functions.
-
-Neither is for a test whose claim is who may act, or which tuples a door leaves behind: that test asks a real OpenFGA
-(the root conftest's ``openfga_store``, `tests/integration/governed_catalog.py`). ``Grants`` answers each check from an
-explicit grant set, for a test that counts what a door asks or whose claim is what lineage records. ``TupleStore`` holds
-what the doors write and allows every check, for a test whose claim is neither.
-"""
+"""In-memory stand-ins for an OpenFGA store. They evaluate no model, so a claim about who may act, or which tuples a door
+leaves, needs the real one (`openfga_store`)."""
 
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from openfga_sdk.client.models import ClientBatchCheckRequest, ClientBatchCheckResponse, ClientCheckRequest, ClientTuple, ClientWriteRequest
 from openfga_sdk.client.models.batch_check_single_response import ClientBatchCheckSingleResponse
+from openfga_sdk.client.models.list_objects_request import ClientListObjectsRequest
 from openfga_sdk.client.models.list_users_request import ClientListUsersRequest
 from openfga_sdk.exceptions import ApiException
-from openfga_sdk.models import CheckResponse, ListUsersResponse, ReadRequestTupleKey, ReadResponse, Tuple, TupleKey
+from openfga_sdk.models import CheckResponse, ListObjectsResponse, ListUsersResponse, ReadRequestTupleKey, ReadResponse, Tuple, TupleKey
 from openfga_sdk.models.error_code import ErrorCode
 from openfga_sdk.models.validation_error_message_response import ValidationErrorMessageResponse
 
@@ -32,7 +28,7 @@ type Options = dict[str, int | str | dict[str, int | str]] | None
 
 
 class Grants:
-    """An OpenFGA store held in memory that allows exactly the checks in ``allowed``."""
+    """A store that allows exactly the checks in `allowed`."""
 
     def __init__(self) -> None:
         self.allowed: set[Triple] = set()
@@ -54,6 +50,11 @@ class Grants:
             ]
         )
 
+    async def list_objects(self, body: ClientListObjectsRequest, options: Options = None) -> ListObjectsResponse:
+        del options
+        held = sorted(obj for user, relation, obj in self.allowed if (user, relation) == (body.user, body.relation))
+        return ListObjectsResponse(objects=[obj for obj in held if obj.startswith(f"{body.type}:")])
+
     async def read(self, body: ReadRequestTupleKey, options: Options = None) -> ReadResponse:
         del body, options
         return ReadResponse(tuples=[], continuation_token="")
@@ -65,12 +66,12 @@ class Grants:
         return None
 
     def grant(self, user: str, *checks: tuple[str, str]) -> None:
-        """Allow ``user`` (a person's name or a principal key, as :func:`principal_key` reads it) each ``(relation, object)`` in ``checks``."""
+        """Allow `user`, a name `principal_key` reads, each `(relation, object)` in `checks`."""
         self.allowed |= {(user_object(principal_key(user)), relation, obj) for relation, obj in checks}
 
 
 class TupleStore:
-    """An OpenFGA store held in memory that keeps every tuple the doors write and allows every check."""
+    """A store that keeps every tuple the doors write and allows every check."""
 
     def __init__(self) -> None:
         self.tuples: set[Triple] = set()
@@ -91,7 +92,7 @@ class TupleStore:
         )
 
     async def read(self, body: ReadRequestTupleKey, options: Options = None) -> ReadResponse:
-        """The tuples on ``body.object``, or every tuple held when the read names no object, as OpenFGA reads a whole store."""
+        """The tuples on `body.object`, or every tuple when the read names no object, as OpenFGA answers."""
         del options
         held = [
             Tuple(key=TupleKey(user=u, relation=r, object=o), timestamp=datetime.now(UTC))
@@ -101,7 +102,7 @@ class TupleStore:
         return ReadResponse(tuples=held, continuation_token="")
 
     async def write(self, body: ClientWriteRequest, options: Options = None) -> None:
-        """Hold what is written; refuse a delete of a tuple not held, as OpenFGA does, which a revoke reads as gone."""
+        """Keep what is written, and refuse to delete a tuple not held, as OpenFGA does."""
         del options
         doomed = {(t.user, t.relation, t.object) for t in body.deletes or []}
         if doomed - self.tuples:
@@ -109,8 +110,13 @@ class TupleStore:
         self.tuples |= {(t.user, t.relation, t.object) for t in body.writes or []}
         self.tuples -= doomed
 
+    async def list_objects(self, body: ClientListObjectsRequest, options: Options = None) -> ListObjectsResponse:
+        """Every object of the type a tuple is held on, since every check is allowed."""
+        del options
+        return ListObjectsResponse(objects=sorted({obj for _, _, obj in self.tuples if obj.startswith(f"{body.type}:")}))
+
     async def list_users(self, body: ClientListUsersRequest, options: Options = None) -> ListUsersResponse:
-        """The project door's display of its admins, which it degrades to nobody without; no claim reads it here."""
+        """Nobody. The project door asks this to list its admins."""
         del body, options
         return ListUsersResponse(users=[])
 
@@ -129,19 +135,12 @@ def _absent_delete() -> ApiException:
 
 
 def principal_key(who: str) -> str:
-    """The principal ``who`` names: a principal key as written, and a bare name the person ``dex~<name>``.
-
-    `dex` is the idp id the dev Dex's password connector maps to, so ``"alice"`` is the person that connector reports as
-    `alice`.
-    """
+    """`who` when it is already a principal key; a bare name becomes the person `dex~<name>`."""
     return who if is_principal(who) else Principal(idp_id="dex", subject=who).key
 
 
 def act_as(client: TestClient, who: str) -> None:
-    """Make every later request on ``client`` authenticate as the person ``who`` names (see :func:`principal_key`).
-
-    The app's verifier is a mock; it answers the `PersonPrincipal` a verified Dex token for that person would prove.
-    """
+    """Make every later request on `client` authenticate as the person `who` names, through a mock verifier."""
     principal = Principal.parse(principal_key(who))
     claims = IDToken(iss="i", sub=principal.subject, aud="lance", exp=1, iat=1)
     app_of(client).state.oidc.verify.return_value = PersonPrincipal(principal=principal, claims=claims)

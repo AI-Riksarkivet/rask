@@ -1,17 +1,7 @@
-"""Credential vending — hand an authorized client scoped ``storage_options`` for DIRECT object I/O.
+"""The endpoint that vends short-lived storage credentials for one table, for a client that reads and writes the store itself.
 
-Track B: instead of every byte flowing through the catalog (Mode B, the server-mediated Arrow-IPC path),
-an authorized caller can request short-TTL, per-table, tier-scoped credentials and read/write the Lance
-data on object storage itself (pylance, the LanceDB SDK, any stock Lance client). The vendor plug is chosen at boot
-(``LANCE_VENDING_MODE``): ``web_identity`` (the catalog's own token exchanged for a session narrowed by a
-per-table session policy, ADR 0170) or ``mode_b`` (vends nothing → the client uses the data endpoints).
-
-Authz: the router-level :func:`catalog.api.authz.route_guard.authorize` decides before this door runs. A read-tier
-vend needs ``can_read_data``, and a maintainer holding no reader rung is refused it ([[LH-560]]); a writing tier is a
-write, so the write judge asks the rung that tier opens (``rungs.VEND_TIER_RUNGS``, ADR 0160): ``can_vend_maintain`` at the
-maintain tier. Each tier's session
-policy then grants at the object store only what that rung may change (``vending.build_session_policy``,
-[[LH-202]]).
+The router asks the permission of the requested tier before this endpoint runs, and the store then allows the credential
+only what that tier may change (ADR 0170).
 """
 
 import logging
@@ -22,7 +12,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import InvalidTableStateError, TableBranchNotFoundError
 
-from catalog.api.dependencies import DatabaseDep, DoorTableDep, Resolver, ResolverDep, SettingsDep, VendorDep
+from catalog.api.dependencies import DatabaseDep, DoorTableDep, ResolverDep, SettingsDep, VendorDep
 from catalog.api.security import CurrentSubject, CurrentToken
 from catalog.core.vending import (
     Tier,
@@ -45,39 +35,19 @@ from lakehouse.records import maintenance_policies
 log = logging.getLogger(__name__)
 
 
-#: THE MANAGEMENT SURFACE ([[LH-021]]). These are rask's own operations, not Lance namespace ones —
-#: a spec client discovering them on `/v1/table` meets verbs the document never defines. They mount at
-#: `/management/v1` and inherit the same three rungs from `api/v1/router.py`.
 management_router = APIRouter(prefix="/management/v1/table", tags=["credentials"])
 
 
-async def _ancestor_uuids(resolver: Resolver, segments: list[str]) -> list[str]:
-    """The uuids of the namespaces the table ``segments`` names lies in, outermost first; a name no namespace holds keeps
-    no policy, and a namespace whose uuid cannot be read is refused by the resolver (``UnidentifiedObjectError``)."""
-    uuids: list[str] = []
-    for depth in range(1, len(segments)):
-        if (namespace_uuid := await resolver.namespace_uuid(segments[:depth])) is not None:
-            uuids.append(namespace_uuid)
-    return uuids
-
-
-async def require_reclaimable_history(request: Request, table: DoorTableDep, resolver: ResolverDep, *, settings: SettingsDep, database: DatabaseDep) -> None:
-    """Refuse the maintain tier for a table whose maintenance policy keeps its whole history ([[XC-084]]).
-
-    That tier deletes and puts anywhere in the table, and a session policy cannot refuse a put over an existing manifest,
-    so its holder could delete or rewrite the history the policy keeps. The pass has nothing to write there: it reclaims
-    nothing on a held table, and the commit-path cleanup a held table may be armed with fires only inside a commit, which
-    every catalog door disarms before it makes (``lakehouse.lancekit.auto_cleanup``). The policy is resolved as maintenance
-    resolves it (``maintenance_policies.governing_policy``): the table's own row, else its nearest namespace's, else the
-    row of the project whose warehouse holds the table's bucket. A database that did not answer is the outage it is.
+async def require_reclaimable_history(request: Request, table: DoorTableDep, resolver: ResolverDep, *, database: DatabaseDep) -> None:
+    """Refuse the maintain tier for a table whose maintenance policy keeps its whole history, which the tier could delete.
 
     Raises:
         InvalidTableStateError: The table's policy keeps its whole history (code 19).
-        ServiceUnavailableError: The store or the catalog's database did not answer, so whether the table is held is unknown.
+        ServiceUnavailableError: The policy could not be read.
     """
     if requested_tier(request.query_params) != "maintain":
         return
-    namespace_uuids = await _ancestor_uuids(resolver, table.resolved.segments)
+    namespace_uuids = await resolver.ancestor_uuids(table.resolved.segments)
     async with database.reading() as session:
         policy = await maintenance_policies.governing_policy(
             session, table_uuid=table.resolved.require_uuid(), namespace_uuids=namespace_uuids, location=table.location
@@ -89,7 +59,7 @@ async def require_reclaimable_history(request: Request, table: DoorTableDep, res
 @management_router.post("/{id}/credentials", response_model_exclude_none=True, dependencies=[Depends(require_reclaimable_history)])
 async def vend_credentials(
     *,
-    id: str,
+    id: str,  # noqa: ARG001
     table: DoorTableDep,
     settings: SettingsDep,
     token: CurrentToken,
@@ -98,94 +68,64 @@ async def vend_credentials(
     tier: Annotated[
         Tier,
         Query(
-            description="`read` (can_read_data), `write` (can_write_data: read the table, put data, transaction, deletion and index files and a staged manifest for CreateTableVersion to finalize) or `maintain` (can_vend_maintain, the maintenance identity's alone: get and delete the whole prefix but its refs, and put nothing)."
+            description="What the credential may do. `read` reads the table and needs `can_read_data`. `write` also puts data, "
+            "transaction, deletion and index files and a staged manifest, which the `CreateTableVersion` operation then "
+            "commits, and needs `can_write_data`. `maintain` reads every file of the table and deletes any of them, "
+            "the branches' files included, but not the entries under `_refs/` that define its tags and branches. It puts "
+            "nothing, and needs `can_vend_maintain`."
         ),
     ] = "read",
-    # [[LH-055]] WHICH branch this credential is for. Naming one narrows the grant rather than widening
-    # it — a writer's puts land under that branch's own `<table>/tree/<branch>/`, a maintainer's deletes stay in that
-    # branch's file directories, and main drops to read — which is the isolation the LanceDB blog's
-    # branching post (https://www.lancedb.com/blog/branching-and-shallow-clone) says the `tree/` layout exists to give:
-    # "Storage-level access controls can enforce read-only on the main dataset and write-only on the branch directory".
-    # Absent = main, exactly as before.
     branch: Annotated[
         str,
         Query(
-            description="The branch this credential is for. Naming one NARROWS the grant to that branch's own `<table>/tree/<branch>/`, and main drops to read-only: the write tier puts what a commit stages there (data, transaction, deletion and index files and a staged manifest), the maintain tier gets and deletes under its `_versions`, `_transactions`, `_deletions`, `_indices` and `data`. Omit for main."
+            description="The branch the credential is for. Writes and deletes are then limited to that branch's own files under "
+            "`<table>/tree/<branch>/`, and the rest of the table is read-only. Omit for main."
         ),
     ] = "",
 ) -> CredentialResponse:
-    """Vend scoped ``storage_options`` for direct object-store access to this table at ``tier``.
+    """Vend a short-lived storage credential for one table.
 
-    The credential is a session the catalog's own token is exchanged for, named at the store for the verified caller
-    it is vended to; the caller's own token never leaves the catalog.
+    Requires the permission of the tier asked for. With `mode` `direct`, the answer holds storage options limited to
+    the table's files, the table's `location`, and the version a writer's commit follows. With `mode` `server_mediated`
+    it holds no credential: read and write the table through its data endpoints. That is the answer for a table with a
+    classified column, except in the `maintain` tier, for one that keeps files where no credential can be given, and in
+    an estate that vends none.
 
-    It is scoped to the location the door resolved, never to the name, and answered only while that location still
-    holds the table authorized: a credential for a location is a grant on whatever table holds it ([[LH-530]]). The
-    maintain tier is refused 409 (code 19) for a table whose maintenance policy keeps its whole history.
+    Refused with 404 when the branch does not exist; when the table does not, with 404 for the `read` tier and with 403
+    for the others, as without the permission; with 409 when the table was replaced while the call ran, when it refers
+    to a storage location the catalog has not approved for it, and for the `maintain` tier when its maintenance policy
+    keeps the whole history (code 19); and with 503 when the store does not issue the credential.
     """
     location = table.location
-    # `main` is the table itself, which no branch list names; the credential for it is main's.
+    # `main` is the table itself, which no branch list names.
     branch = recorded_branch(branch) or ""
     try:
-        # The client-direct write target + optimistic-commit base version (a declared-only/new table reads as 0).
-        # A tiny manifest read under the catalog's own credential to learn the version — not the byte-proxy (no data bytes move).
-        # THE BRANCH MUST BE ONE THE TABLE HAS ([[LH-056]]), checked before anything is minted. `branch` is
-        # caller-chosen and `build_session_policy` guards only `*`, `?` and `..` — the format allows `/`
-        # inside a branch name, so a shape rule cannot answer this and a lookup has to. Unchecked, the grant
-        # is a 900 s write credential for a prefix no manifest references: storage charged to a table for
-        # objects nothing will read, under a name somebody may create later. Creating a branch needs no
-        # credential, so there is no flow that must vend for one before it exists.
+        # Checked before anything is issued: a credential for a branch that does not exist could write files that no
+        # manifest refers to, under a name somebody may create later.
         if branch and not await run_in_threadpool(table_has_branch, location, settings.storage_options(), branch):
             raise TableBranchNotFoundError(f"branch {branch!r} not found on this table")
         facts = await run_in_threadpool(partial(dataset_facts, location, settings.storage_options(), branch=branch))
-        # [[LH-279]] A BASE NOTHING SANCTIONED REFUSES THE VEND, before the classification answer below can
-        # route it anywhere: a writer can plant any root in its manifest, and a credential granting READ on
-        # it — or a server-mediated read through it — hands over another table's bytes. 409, not a fallback.
+        # A writer can put any path in its manifest as a base, and reading through it would hand over another table's bytes,
+        # so an unapproved base is refused before either answer below.
         bases = await run_in_threadpool(require_vendable_bases, location, facts, table.judge)
     except Exception:
         await run_in_threadpool(table.require_held)
         raise
     await run_in_threadpool(table.require_held)
-    # THE MAINTAIN TIER IS ANSWERED DIRECT WHATEVER THE TABLE HOLDS ([[LH-219]]). It opens to the maintenance identity
-    # alone (`can_vend_maintain`), whose own session reads every byte of the estate, and the cleanup it signs is
-    # root-scoped, so neither server-mediated answer below guards anything there; and maintenance signs a rewrite with this
-    # vend or not at all, so a classified table answered server-mediated would never have a version reclaimed.
+    # The maintenance identity already reads every byte of the estate, and could reclaim nothing without a credential, so
+    # neither server-mediated answer below applies to it.
     to_a_client = tier != "maintain"
-    # [[LH-058]] A CLASSIFIED COLUMN MAKES A TABLE UNVENDABLE RAW, and it is a property of the TABLE
-    # rather than of the caller — the same shape as the unsanctioned base below, for a reason that was
-    # measured rather than chosen.
-    #
-    # A vended credential's unit is an OBJECT; Lance's field-to-file mapping is write-order dependent.
-    # Measured on pylance 2026-09-22: two columns written together share ONE data file (`field ids:
-    # [0, 1]`), while a column added later gets its own. So whether a classified column's bytes are
-    # separable at all is an accident of the table's write history, and NO session policy can express
-    # "this prefix except that column". The row's open choice was "refuse or narrow"; narrowing is not
-    # expressible, which settles it.
-    #
-    # `server_mediated`, never a 403: the Arrow-IPC data endpoints CAN project, so this routes the
-    # caller to the one path where a column-level rule can ever be applied instead of denying a read
-    # they may well be entitled to. That is the door's existing answer for "a direct credential would
-    # be wrong here", and reusing it keeps one behaviour rather than two.
-    #
-    # WHAT THIS DOES NOT YET DO, stated so it is not mistaken for more: the server-mediated path does
-    # not mask either. This stops the raw bytes leaving under a 900 s credential the caller holds,
-    # which is the precondition for masking rather than masking itself.
+    # A credential covers whole files, and Lance may write a classified column into the same file as others, so no policy can
+    # leave the column out. The data endpoints do not mask it either; they only keep the files from leaving.
     if to_a_client and facts.classified:
         log.info("vend_server_mediated_classified_columns", extra={"location": location, "columns": list(facts.classified)})
         return CredentialResponse(mode="server_mediated", file_format=facts.file_format)
-    # #3-B ⊥ #2, NARROWED to the bases the policy would actually miss ([[LH-057]]). Every base here is
-    # already one the catalog sanctioned (above); what remains is whether the session policy can ADDRESS
-    # it — `build_session_policy` grants each allowlisted base a `ListBase<n>`/`BaseObjects<n>` pair, so the
-    # client reaches its own bytes. A sanctioned base the policy cannot grant is reachable only through
-    # the catalog's own credential, which is what the server-mediated answer routes the caller to.
+    # Every base here is approved, but the credential can cover only those under the table or on the operator's list.
     if to_a_client and (missed := unsanctioned_bases(location, bases.bases, settings.multibase_data_base_list)):
         log.info("vend_server_mediated_unreachable_bases", extra={"location": location, "bases": list(missed)})
         return CredentialResponse(mode="server_mediated", file_format=facts.file_format)
-    # A vend is a grant on the table its uuid identifies, so a table no uuid identifies is refused before anything is
-    # minted ([[LH-534]]).
+    # Refuses a table without a uuid before anything is issued.
     table_uuid = table.resolved.require_uuid()
-    # The blocking STS exchange runs in the threadpool; a refused or unreachable exchange answers 503
-    # (`vend_or_refuse`), never a bare 500.
     vended = await run_in_threadpool(
         partial(
             vend_or_refuse,
@@ -198,11 +138,10 @@ async def vend_credentials(
             branch=branch,
         )
     )
-    # The secret and the session token leave the catalog in this body and nowhere else ([[LH-072]]), built before the
-    # issuance is recorded: a vend whose options the builder refuses was never handed over.
+    # The secret leaves the catalog in this answer only, so it is built before the audit record says it was issued.
     creds = None if vended is None else VendedCredentials(storage_options=vended.as_storage_options().in_clear(), expires_at_millis=vended.expires_at_millis)
     mode = "server_mediated" if creds is None else "direct"
-    if mode == "direct":  # #41 audit the actual issuance of direct object-store credentials (who, what, tier)
+    if mode == "direct":
         obj = fga_ids.table_object(table_uuid)
         audit(
             AuditAction.VEND_CREDENTIALS,

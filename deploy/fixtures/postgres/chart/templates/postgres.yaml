@@ -6,8 +6,7 @@ metadata:
   labels: {{- toYaml $labels | nindent 4 }}
 automountServiceAccountToken: false
 ---
-# The server's password, read from the dev store through rask's SecretStore: the same `postgres` secret rask's own
-# ExternalSecret builds OpenFGA's connection string from, so the two cannot disagree.
+# rask builds OpenFGA's connection string from the same `postgres` secret.
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:

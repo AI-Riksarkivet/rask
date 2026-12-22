@@ -1,28 +1,8 @@
-"""No manifest this chart's OWN templates render may carry a null-valued key — in ANY overlay CI deploys.
+"""No manifest this chart's own templates render carries a null-valued key, in any overlay CI deploys.
 
-A bare `key:` whose only content sits behind a guard is YAML null, not an empty mapping or list, and
-the difference is invisible until an API server reads it. Measured 2026-09-24, two of them were live
-at once in objects of a custom resource the chart then rendered, and each took out a whole stack on the
-server-side apply:
-
-    spec.secrets.scopes[0].deniedSecrets: Invalid value: "null": must be of type array: "null"
-
-    auth: Invalid value: "null": auth in body must be of type object: "null"
-
-The first was a list computed as `all - mine` for an app that owned every identity, the second a block
-whose one line sat behind a guard that was off. Both rendered, both linted clean, and every gate
-that reads the PARSED value saw "absent" — which is what they meant, to everything but the CRD.
-
-ONE OVERLAY IS NOT COVERAGE, and that is the other half of the lesson. The first cut of this gate
-rendered the local-development overlay, found the two `deniedSecrets` and reported the class clean.
-`e2e-ray` then failed on `lance-statestore` — its overlay sets `openbao.enabled=false`, which the
-local one does not, and the null only exists there. So the overlays are READ OUT OF the stack
-scripts CI runs rather than restated here: a script that changes its values changes what this gate
-renders, in the same edit.
-
-SCOPED TO `rask/templates/` via Helm's own `# Source:` comment. The vendored subcharts render nulls
-of their own (nats' PDB annotations, greptimedb's serviceaccount command, perses' test-pod
-imagePullPolicy); those belong to upstream and the next `helm dependency update` overwrites any edit.
+A bare `key:` whose content sits behind a guard renders as null, which lints clean and which an API server may refuse
+where it expects a list or a mapping. The overlays are read out of the scripts CI deploys with, since a null may exist
+under only one of them. A subchart's documents are upstream's and are left out.
 """
 
 import pathlib
@@ -40,21 +20,18 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 #: Documents from `rask/templates/...`; a subchart renders under `rask/charts/...`.
 _OWN_SOURCE = re.compile(r"^# Source: rask/templates/(\S+)", re.MULTILINE)
 
-#: The stack scripts whose `helm upgrade` overlay CI deploys. Read, not restated.
+#: The scripts whose helm flags CI deploys with.
 _STACK_SCRIPTS = ("stack_values.sh",)
 
-#: A shell variable inside a `--set` value. Substituted rather than skipped: dropping the flag would
-#: quietly shrink the overlay, and the gate is about SHAPE, so any syntactically valid value serves. The value is
-#: principal-shaped (`<idp-id>~<subject>`) because `auth.bootstrapAdmin` takes one and the render refuses a bare name.
+#: A shell variable inside a `--set` value. Its stand-in is shaped `<idp-id>~<subject>`, since the render refuses any
+#: other `auth.bootstrapAdmin`.
 _SHELL_VAR = re.compile(r"\$\{?\w+\}?")
 
 
 def _overlay_from(script: pathlib.Path) -> tuple[str, ...]:
     """The `--set` / `--set-string` / `--set-json` flags this stack script hands helm."""
     args: list[str] = []
-    # A double-quoted shell value may contain BACKSLASH-ESCAPED quotes — `--set-json
-    # "k=[\\"$A\\",\\"$B\\"]"` is how the stack scripts pass a JSON list. A naive `"[^"]*"` stops at the
-    # first of them and hands helm `[\\`, which fails the render and reads as a chart bug.
+    # The scripts pass a JSON list as a double-quoted value holding escaped quotes, which `"[^"]*"` would cut short.
     pattern = r"""--(set|set-string|set-json)\s+("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+)"""
     for flag, raw in re.findall(pattern, script.read_text(encoding="utf-8")):
         value = raw[1:-1] if raw[:1] in "\"'" else raw

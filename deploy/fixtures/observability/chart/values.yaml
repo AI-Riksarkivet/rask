@@ -1,61 +1,47 @@
-# NOT FOR PRODUCTION (deploy/fixtures/README.md). The observability chain a platform team runs for rask's services to
-# export to: an OTLP gateway (the Collector), GreptimeDB, Perses, vmalert and Alertmanager, in the `observability`
-# namespace.
+# NOT FOR PRODUCTION (deploy/fixtures/README.md).
 
-# The platform's OTLP gateway: rask's services export to it (rask `observability.export.endpoint`,
-# `http://otel-collector.observability:4318`), each presenting its own ServiceAccount token. docs/collector.yaml.md.
+# The OTLP gateway rask's `observability.export.endpoint` names (docs/collector.yaml.md).
 collector:
-  # -- Render the Collector (Service `otel-collector`): OTLP/HTTP on 4318 for tokens of `identity.audience`, OTLP/gRPC on 4317 for the platform's own traces (OpenFGA's).
+  # -- Render the Collector (Service `otel-collector`): OTLP/HTTP on 4318 for tokens of `identity.audience`, and OTLP/gRPC on 4317, unauthenticated, for OpenFGA's traces.
   enabled: true
   # -- The Collector image (contrib distribution: the oidc extension, filelog, k8sattributes, prometheus).
   image: otel/opentelemetry-collector-contrib:0.157.0
-  # -- The image of the init container that reads the cluster's ServiceAccount signing keys before the Collector starts.
+  # -- Image of the init container that reads the cluster's ServiceAccount signing keys.
   keysImage: curlimages/curl:8.10.1
   identity:
     # -- The cluster's ServiceAccount issuer (`kubectl get --raw /.well-known/openid-configuration`): every export's token must name it.
     issuer: https://kubernetes.default.svc.cluster.local
     # -- The audience every export's token must carry (rask `observability.identity.audience`).
     audience: rask-otlp
-    # -- Regular expression of the token subjects whose `lance.audit` records reach the audit table: the lakehouse's own ServiceAccounts. Any ServiceAccount can ask for a token of the audience, so the audience alone admits telemetry and never the governance trail.
+    # -- Regular expression of the token subjects whose `lance.audit` records reach the audit table. Any ServiceAccount can ask for a token of the audience, so the audience alone must not admit one.
     auditSubjects: "^system:serviceaccount:default:rask-sa-(catalog|maintenance)$"
   # -- CPU and memory for the Collector; the memory limit sits above its 400 MiB memory_limiter.
   resources:
     requests: { cpu: 300m, memory: 512Mi }
     limits: { cpu: "1", memory: 512Mi }
 
-# The store the Collector writes and its readers query (rask `query`).
 store:
   # -- GreptimeDB HTTP port: /v1/otlp (ingest), /v1/prometheus (PromQL), /v1/sql, /health.
   port: 4000
   # -- GreptimeDB database every signal lands in (the Collector's export header `x-greptime-db-name`); the retention Job alters it.
   dbName: public
-  # Retention for logs/traces/metrics: a database-level TTL set by the post-install/post-upgrade Job
-  # (templates/retention-job.yaml), so every table (opentelemetry_logs, opentelemetry_traces, the metrics
-  # physical table) inherits it. Empty = no TTL (unbounded growth).
-  # -- Database-level TTL for logs, traces and metrics (e.g. 14d); empty = no TTL.
+  # -- Database-level TTL for logs, traces and metrics (e.g. 14d); empty keeps them for ever.
   retention: "14d"
-  # THE GOVERNANCE TRAIL IS NOT TELEMETRY: measured 2026-09-18 on the live store, 8,590,872 `lance.audit` rows
-  # sat inside `opentelemetry_logs` beside 114,938,016 telemetry rows under one `ttl = '14days'`. The Collector
-  # routes them by their `lance.audit` scope to their own table (`x-greptime-log-table-name`, verified against GreptimeDB v1.1.1) and the
-  # retention Job gives that table its own TTL, which overrides the database's (read back by SHOW CREATE TABLE).
-  # -- GreptimeDB table the Collector routes `lance.audit` records to (`x-greptime-log-table-name`).
+  # -- GreptimeDB table the Collector routes `lance.audit` records to, so they can outlive the telemetry.
   auditTable: lance_audit
   # -- Separate TTL for the audit table, overriding the database TTL; empty leaves audit records on `retention`.
   auditRetention: "400d"
 
-# rask's dashboards-as-code (templates/dashboards.yaml), which Perses mounts at /etc/perses/dashboards.
 dashboards:
-  # -- Name of the dashboards ConfigMap; `perses.volumes` mounts it by this name.
+  # -- Name of the dashboards ConfigMap; `perses.volumes` must name the same one.
   configMap: perses-dashboards
 
-# vmalert evaluates rask's alerting rules (deploy/alerting/rules.yml, passed with --set-file by
-# scripts/fixtures.sh) against GreptimeDB's PromQL endpoint and routes firing alerts through Alertmanager.
 alerting:
-  # -- The Prometheus rule file vmalert loads; required, set from deploy/alerting/rules.yml.
+  # -- The rule file vmalert loads; required. scripts/fixtures.sh passes deploy/alerting/rules.yml with --set-file.
   rules: ""
-  # -- Container image for vmalert, the rule evaluator.
+  # -- Image of vmalert, which evaluates the rules.
   vmalertImage: victoriametrics/vmalert:v1.106.1
-  # -- Container image for Alertmanager, which groups and routes firing alerts.
+  # -- Image of Alertmanager, which groups and routes firing alerts.
   alertmanagerImage: prom/alertmanager:v0.28.0
   # -- How often vmalert evaluates the rules (vmalert `-evaluationInterval`).
   evaluationInterval: "1m"
@@ -69,23 +55,10 @@ alerting:
 greptimedb-standalone:
   # -- Subchart passthrough: the store's Service is `greptimedb` (port 4000), the name deploy/values-local.yaml's export endpoint and Perses use.
   fullnameOverride: greptimedb
-  # The ONLY seam this subchart offers for engine tuning: its templates/configmap.yaml renders
-  # `config.toml: {{ .Values.configToml | indent 4 }}` and then APPENDS the storage and logging blocks.
-  # GreptimeDB's stock defaults are sized for a dedicated large machine: measured 2026-08-23, the live
-  # `GET :4000/config` read "unlimited" for query.memory_pool_size, scan_memory_limit and
-  # experimental_compaction_memory_limit while ~4.3GiB of 8GiB was committed to caches plus the write
-  # buffer, and the pod was OOMKilled 13 times in 7h27m (the growth was 4,099 new Ray series in one step).
-  #
-  # BOUNDING IS NOT SHRINKING: with these set, an oversized scan fails ITS OWN QUERY
-  # (`scan_memory_on_exhausted = "fail"`, the default) instead of taking the process down with every log,
-  # metric and trace it holds; the gateway Collector queues and retries a rejected write.
-  #
-  # SIZING against the 8Gi limit below. Worst case sums to ~6.3GiB:
-  #   caches ~1.31GiB + write-buffer reject 1GiB + query 2GiB + scan 1GiB + compaction 1GiB.
-  # The concurrency knobs are cut for the same reason: stock is num_workers 32 / 16 compactions /
-  # 32 flushes / 64 purges and `parallelism = 0` (= every core), sized off the NODE's cores on a
-  # container whose CPU request is 100m. Each is a per-unit multiplier on the allocators above.
-  # These are a bound, not a profile (`/debug/prof/mem`, POST, would say which subsystem allocates).
+  # GreptimeDB sets no limit on query, scan or compaction memory by default, and takes its worker counts from the node's
+  # cores, so a burst gets the pod killed for memory. With these limits an oversized scan fails its own query. The worst case
+  # must stay under the 8Gi limit below: caches 1.3 GiB + write buffer 1 GiB + query 2 GiB + scan 1 GiB + compaction 1 GiB
+  # is 6.3 GiB. The subchart appends its storage and logging blocks to this file.
   # -- Subchart passthrough: GreptimeDB engine config.toml, bounding query, scan, compaction and cache memory and worker counts to fit the 8Gi limit.
   configToml: |
     mode = 'standalone'
@@ -115,11 +88,7 @@ greptimedb-standalone:
     range_result_cache_size = "128MiB"
     prefilter_result_cache_size = "64MiB"
     manifest_cache_size = "128MiB"
-  # Sized highest of the fixture: a database ingesting the whole fleet's OTLP, whose footprint grows
-  # with how busy the estate is. Measured 2026-08-16: idle ~619Mi, and a 2Gi limit OOMKilled under the
-  # spikes this workload is for (mito compaction, parquet metadata preload, OTLP ingest bursts). 8Gi is
-  # room above those spikes with the engine bounded (`configToml`), not a measured working set.
-  # -- Subchart passthrough: CPU and memory requests/limits for GreptimeDB (8Gi memory limit).
+  # -- Subchart passthrough: CPU and memory requests/limits for GreptimeDB. A 2Gi memory limit is too low under compaction and ingest bursts.
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { memory: 8Gi }
@@ -128,7 +97,6 @@ greptimedb-standalone:
     enabled: true
     size: 20Gi
 
-# Perses subchart — rask's dashboards-as-code over GreptimeDB's Prometheus-compatible API.
 perses:
   # -- Subchart passthrough: the Perses Service is `perses` (port 8080).
   fullnameOverride: perses
@@ -136,17 +104,12 @@ perses:
   resources:
     requests: { cpu: 25m, memory: 64Mi }
     limits: { memory: 256Mi }
-  # Perses bundles its datasource/panel plugins and extracts them into
-  # /etc/perses/plugins at startup, but the container runs readOnlyRootFilesystem
-  # so that path isn't writable → "datasource schemas are not loaded" and the
-  # GreptimeDB datasource fails to provision. Give it a writable emptyDir there
-  # (keeps readOnlyRootFilesystem: true).
-  # -- Subchart passthrough: a writable emptyDir for Perses plugins and the `perses-dashboards` ConfigMap of dashboards-as-code.
+  # Perses unpacks its plugins into /etc/perses/plugins at startup, and its root filesystem is read-only. Without the emptyDir
+  # the datasource fails with "datasource schemas are not loaded".
+  # -- Subchart passthrough: a writable emptyDir for the plugins, and the dashboards ConfigMap.
   volumes:
     - name: perses-plugins
       emptyDir: {}
-    # Dashboards-as-code: the perses-dashboards ConfigMap (templates/dashboards.yaml)
-    # holds the rask Project + its Dashboards.
     - name: perses-dashboards
       configMap:
         name: perses-dashboards
@@ -156,16 +119,7 @@ perses:
       mountPath: /etc/perses/plugins
     - name: perses-dashboards
       mountPath: /etc/perses/dashboards
-  # Provision a GreptimeDB datasource via the chart's datasources values key
-  # (renders a ConfigMap mounted at /etc/perses/datasources). GreptimeDB exposes
-  # a Prometheus-compatible query API at :4000/v1/prometheus.
-  #
-  # Use PROXY mode, not directUrl: with directUrl the *browser* queries the URL,
-  # but greptimedb is an in-cluster DNS name unreachable from a
-  # laptop hitting Perses over `kubectl port-forward` → "failed to fetch". Proxy
-  # mode routes queries through the Perses server (which can resolve it), so the
-  # browser only ever talks to Perses.
-  # -- Subchart passthrough: the default GreptimeDB Prometheus datasource, queried through the Perses server in proxy mode.
+  # -- Subchart passthrough: the default GreptimeDB datasource. With `directUrl` in place of `proxy` the browser would query it, which cannot resolve an in-cluster name.
   datasources:
     - kind: GlobalDatasource
       metadata:
@@ -179,10 +133,7 @@ perses:
               kind: HTTPProxy
               spec:
                 url: "http://greptimedb:4000/v1/prometheus"
-  # Add /etc/perses/datasources to provisioning.folders so Perses scans the
-  # datasource ConfigMap mounted there (the chart mounts datasources: at that
-  # path but the default server config only lists /etc/perses/provisioning).
-  # -- Subchart passthrough: Perses provisioning folders (provisioning, datasources, dashboards) and how often they are rescanned.
+  # -- Subchart passthrough: the folders Perses provisions from, and how often it rescans them. Its default lists only the first, though the subchart mounts `datasources` at the second.
   config:
     provisioning:
       folders:

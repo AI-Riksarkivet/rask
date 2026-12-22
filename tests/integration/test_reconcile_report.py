@@ -1,13 +1,7 @@
-"""The cross-store reconciler — REPORT ONLY (unit).
+"""Maintenance's drift report: where the catalog's records, the grants, the names and the store disagree.
 
-The estate is built with the CATALOG's own registry writers against a local filesystem control root
-(``file://{tmp_path}``, exactly as ``services/catalog/tests/test_warehouses.py`` does), so these tests prove the
-reconciler reads what the catalog actually writes rather than a copy of the layout that could drift.
-OpenFGA and S3 are faked at the seam the reconciler uses: the catalog's grant census, which maintenance reads in place of
-OpenFGA ([[XC-084]]), and ``list_buckets``.
-
-REPORT ONLY is asserted MECHANICALLY, not by comment: :func:`test_a_full_run_leaves_every_store_byte_identical`
-snapshots the control root before and after a run and drives it with stores whose write paths raise.
+It only reports. The purge of expired trash deletes nothing unless the report is clean, so a part of the estate that was
+not looked at must be said, and never counted as clean. The grants and the list of buckets are faked here.
 """
 
 import hashlib
@@ -25,6 +19,7 @@ import psycopg
 import pyarrow as pa
 import pytest
 from lance_namespace import CreateNamespaceRequest, CreateTableRequest, LanceNamespace, ServiceUnavailableError, connect
+from psycopg import sql
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from catalog.services import warehouses as wh_svc
@@ -42,35 +37,30 @@ from tests.postgres_server import PostgresDatabase
 
 _PRIMARY_BUCKET = "lance-catalog"
 
-#: When every bucket a case does not make mid-sweep was made: long before any create a sweep could overlap.
+#: When a bucket was made, unless the test makes it during the report. A young bucket may belong to a warehouse in the
+#: making, so the report does not judge it.
 _MADE_LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
 
-#: The estate's own warehouse: the first segment of every name its own root holds.
+#: The estate's own warehouse, with which every name at the estate's own root begins.
 ESTATE = "lance_catalog"
 
-#: The categories whose answer comes (wholly or partly) from OpenFGA — so an FGA outage must degrade
-#: EXACTLY these and nothing else. Kept as one named set rather than repeated literals: a new
-#: authz-derived category that forgets to degrade is the failure this pins, and a hand-copied literal
-#: in two tests is how that gets "fixed" by editing the expectation instead of the code.
+#: The categories that cannot be judged without the grants. A new category that reads the grants belongs here.
 _FGA_DERIVED_CATEGORIES = {
     "ghost_projects",
     "ghost_warehouses",
     "ghost_tables",
     "ghost_namespaces",
     "unreferenced_projects",
+    "untenanted_warehouses",
     "ungoverned_tables",
 }
 
 
-# --------------------------------------------------------------------------- #
-# fixtures: a real registry on a file:// control root + faked FGA/S3 stores
-# --------------------------------------------------------------------------- #
-
-
 class _FakeGrants:
-    """The catalog's grant census as the reconciler reads it (``GET /management/v1/grants/census``), built from tuples
-    keyed by full object (``"project:acme"`` to its (user, relation) pairs) and counted as the catalog counts them:
-    bookkeeping relations are no grant. It can fail, the answer the report must survive without lying. The deployment's own objects are not in it, since the catalog counts without them.
+    """The catalog's count of the grants on each object, which the report reads.
+
+    `tuples` maps an object such as `project:acme` to its (user, relation) pairs. As in the catalog, a relation that is
+    only bookkeeping is not counted as a grant.
     """
 
     def __init__(self, tuples: dict[str, list[tuple[str, str]]] | None = None, *, error: Exception | None = None) -> None:
@@ -80,7 +70,8 @@ class _FakeGrants:
     def census(self) -> fga_reads.GrantCensus:
         if self.error is not None:
             raise self.error
-        counted = fga_reads.GrantCensus()
+        tenanted = {name.partition(":")[2] for name, pairs in self.tuples.items() if name.startswith("warehouse:") and "project" in dict(pairs).values()}
+        counted = fga_reads.GrantCensus(tenanted_warehouses=tenanted)
         for name, pairs in sorted(self.tuples.items()):
             kind, _, key = name.partition(":")
             for _user, relation in pairs:
@@ -91,8 +82,7 @@ class _FakeGrants:
 
 
 class _FakeS3:
-    """The bucket-listing half of an S3 client. Every write verb raises: a report that touches object
-    storage is a defect, and this makes it a FAILURE rather than a silent success."""
+    """An S3 client that can only list buckets. Any other call fails the test."""
 
     def __init__(self, buckets: list[str], *, error: Exception | None = None, truncated: bool = False, made_now: frozenset[str] = frozenset()) -> None:
         self.buckets = buckets
@@ -119,8 +109,7 @@ def _settings(store_url: str) -> MaintenanceSettings:
 
 
 class _Stores(BaseModel):
-    """What an estate is kept in besides its local roots: the catalog's database, which maintenance reads the project and
-    warehouse registries from on its own pool, and the object store each warehouse's bucket is on."""
+    """The database and the object store of an estate."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
@@ -135,7 +124,7 @@ def stores(opened_maintenance_pool: OpenedPool, postgres_database: PostgresDatab
 
 
 class _Estate:
-    """A consistent estate: one project, one warehouse holding one namespace, and the tuples for both."""
+    """An estate without drift: a project, a warehouse with one namespace, and the grants on the project and warehouse."""
 
     def __init__(self, tmp_path: Path, stores: _Stores) -> None:
         self.stores = stores
@@ -144,9 +133,8 @@ class _Estate:
         self.namespace_root = f"file://{tmp_path / 'data'}"
         self.data = tmp_path / "data"
         self.data.mkdir(parents=True, exist_ok=True)
-        # The warehouse's names are served from its bucket's root, on a store the reconciler's credentials open: the
-        # reconciler scans every warehouse's root for top-level rows, so a root nothing backs reports an unreadable root
-        # that says nothing about the estate under test. A bucket of its own, since moto's backends are process-global.
+        # The report reads the root of every warehouse, so the bucket must exist. Its name is random because moto keeps
+        # its buckets for the whole process.
         self.bucket = f"bkt-a-{token_hex(4)}"
         boto3.client("s3", endpoint_url=stores.store_url, aws_access_key_id="unit", aws_secret_access_key="unit", region_name="us-east-1").create_bucket(
             Bucket=self.bucket
@@ -154,7 +142,6 @@ class _Estate:
         self.warehouse_root = f"s3://{self.bucket}"
         seeding.put_project(stores.database_url, {"id": "acme", "created_by": "alice"})
         seeding.put_warehouse(stores.database_url, {"id": "wh-a", "bucket": self.bucket, "project": "acme"})
-        # Each catalog holds its warehouse's own row, the estate's under its own id, and every name beneath begins with it.
         wh_svc.ensure_catalog_row(self.catalog(str(self.data)), ESTATE)
         warehouse = self.catalog(self.warehouse_root)
         wh_svc.ensure_catalog_row(warehouse, "wh-a")
@@ -167,21 +154,24 @@ class _Estate:
         )
         self.s3 = _FakeS3([_PRIMARY_BUCKET, self.bucket])
 
+    def warehouse(self, warehouse_id: str, **fields: object) -> None:
+        """Another warehouse of the project `acme`, with its bucket made and its own row in its catalog."""
+        bucket = f"{warehouse_id}-{token_hex(4)}"
+        boto3.client("s3", endpoint_url=self.stores.store_url, aws_access_key_id="unit", aws_secret_access_key="unit", region_name="us-east-1").create_bucket(
+            Bucket=bucket
+        )
+        self.s3.buckets.append(bucket)
+        seeding.put_warehouse(self.stores.database_url, {"id": warehouse_id, "bucket": bucket, "project": "acme", **fields})
+        wh_svc.ensure_catalog_row(self.catalog(f"s3://{bucket}"), warehouse_id)
+
     def catalog(self, root: str) -> LanceNamespace:
-        """The directory catalog at ``root``, opened with the store options maintenance holds."""
         return connect("dir", {"root": root, **{f"storage.{key}": value for key, value in self.settings.storage_options().in_clear().items()}})
 
     def top_level_row(self, root: str, name: str, *, dataset: bool = False) -> None:
-        """Record a top-level namespace row ``name`` on ``root`` through the CATALOG'S OWN BACKEND —
-        ``lance_namespace.connect("dir", …)``, the impl the chart runs (``LANCE_REST_IMPL=dir``).
+        """Creates a namespace at `root` that does not begin with the root's warehouse, which no door of the catalog does.
 
-        Not ``mkdir``. A namespace is NOT a directory on this impl: ``create_namespace`` writes a row in
-        ``__manifest`` and touches nothing else, while a table lands flat at the root as
-        ``<uuid>_<ns>$<table>/``. A fixture that hand-builds directories would let a reconciler that
-        scans prefixes pass here and find nothing at all on a real estate — the exact failure this file
-        is supposed to gate. No door makes such a row, since every name begins with its root's warehouse: it is the
-        drift `unreachable_namespaces` reports. With ``dataset`` a real top-level TABLE is created instead, which is the
-        thing a prefix scan mistakes for a namespace.
+        Lance keeps a namespace as a row in `__manifest` and makes no directory for it. With `dataset`, a table is created
+        instead, and that does make a directory.
         """
         ns = self.catalog(root)
         if not dataset:
@@ -190,7 +180,7 @@ class _Estate:
         ns.create_table(CreateTableRequest(id=[name]), encode_arrow_stream(pa.table({"a": pa.array([1])})))
 
     def run(self, grants: GrantCensusReader | None = None, *, omit_grants: bool = False) -> mod.ReconcileReport:
-        """One drift report over the estate, on the loop maintenance's pool runs on, as the worker runs the audit's."""
+        """Returns one drift report over the estate."""
         census = None if omit_grants else (grants or self.fga.census)
         return self.stores.maintenance.run(
             mod.reconcile,
@@ -202,36 +192,24 @@ class _Estate:
         ).report
 
 
-# --------------------------------------------------------------------------- #
-# the baseline: a consistent estate has nothing to say
-# --------------------------------------------------------------------------- #
+def test_a_fully_consistent_estate_reports_no_drift(stores: _Stores, tmp_path: Path) -> None:
+    """Each category must appear as counted, unavailable or skipped, so that one nobody checked cannot pass for clean.
 
-
-def test_a_fully_consistent_estate_reports_no_drift(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every store agrees → every category is CHECKED and empty. The counts carry all six names, so
-    "clean" is provable rather than inferred from a report that simply said nothing."""
+    This run reads no files in the store, so the two categories that need them are skipped.
+    """
     report = _Estate(tmp_path, stores).run()
     assert report.total == 0
-    # The real invariant is that no category goes MISSING: each is counted, unavailable, or skipped.
-    # The storage walk's two categories are skipped on a run that walks no storage (the hourly audit), and a
-    # category silently absent from all three lists is the failure this guards.
     accounted = set(report.counts) | {u.category for u in report.unavailable} | {s.category for s in report.skipped}
     assert accounted == set(mod.CATEGORIES), f"unaccounted categories: {set(mod.CATEGORIES) - accounted}"
     assert report.unavailable == []
     assert sorted(s.category for s in report.skipped) == ["absent_datasets", "unregistered_datasets"]
     assert report.incomplete == []
-    # Clean in every category it checked, and still no licence to purge: it listed no bucket.
+    # The purge still has to wait for a report that did read the store.
     assert "walked no storage" in (report_is_clean(report) or "")
 
 
-# --------------------------------------------------------------------------- #
-# 1 + 2 — ghost tenants: authz for something the registry never heard of
-# --------------------------------------------------------------------------- #
-
-
-def test_ghost_warehouses_fires_on_a_warehouse_no_record_names(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A warehouse holding grants that no registry record names is a ghost. The deployment's own default warehouse and
-    the estate root hold grants and no record BY DESIGN, and the catalog's census counts without them."""
+def test_ghost_warehouses_fires_on_a_warehouse_no_record_names(stores: _Stores, tmp_path: Path) -> None:
+    """Somebody still holds a grant on a warehouse that is gone."""
     estate = _Estate(tmp_path, stores)
     estate.fga.tuples["warehouse:wh-vanished"] = [("user:alice", "owner")]
 
@@ -240,47 +218,57 @@ def test_ghost_warehouses_fires_on_a_warehouse_no_record_names(stores: _Stores, 
     assert [g.fga_object for g in report.ghost_warehouses] == ["warehouse:wh-vanished"]
 
 
-# --------------------------------------------------------------------------- #
-# 3 — unreferenced projects: a tenant nobody can administer, hence nobody can delete
-# --------------------------------------------------------------------------- #
-
-
-def test_unreferenced_projects_fires_on_a_record_with_no_tuples(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The mirror image of a ghost, and just as undeletable: the record exists, so every door 404s no
-    one — but no tuple grants anyone `can_administer`, so the delete door can never be passed either.
-
-    Its admin revision ([[LH-434]]) is bookkeeping and grants no one anything, so it does not count."""
+def test_unreferenced_projects_fires_on_a_record_with_no_tuples(stores: _Stores, tmp_path: Path) -> None:
+    """Nobody administers the project, so nobody can delete it either. Its `admin_revision` gives nobody a right."""
     estate = _Estate(tmp_path, stores)
     seeding.put_project(estate.stores.database_url, {"id": "orphaned", "created_by": "gone"})
     estate.fga.tuples["project:orphaned"] = [("revision:3", "admin_revision")]
     report = estate.run()
     assert [p.id for p in report.unreferenced_projects] == ["orphaned"]
-    assert [p.id for p in mod._unreferenced_projects({"acme"}, {"acme": 1})] == []  # ...and silent when tuples exist
 
 
-# --------------------------------------------------------------------------- #
-# 4 — unreachable namespaces: a top-level row its root's warehouses do not name
-# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    ("names_the_edges", "found", "unavailable"),
+    [
+        pytest.param(True, [("wh-a", "acme")], [], id="the-census-names-the-edges"),
+        pytest.param(False, [], ["untenanted_warehouses"], id="a-catalog-whose-census-does-not-name-them"),
+    ],
+)
+def test_a_warehouse_that_lost_only_its_edge_to_its_project_is_named_and_stops_no_purge(
+    names_the_edges: bool, found: list[tuple[str, str]], unavailable: list[str], stores: _Stores, tmp_path: Path
+) -> None:
+    """The warehouse keeps its owner and its project its admin, so it is no ghost and the project is not unreferenced.
+
+    One whose delete is under way and one made after the census hold no edge in it either, and neither lost it.
+    """
+    estate = _Estate(tmp_path, stores)
+    estate.fga.tuples["warehouse:wh-a"] = [("user:alice", "owner")]
+    estate.fga.tuples["warehouse:wh-ending"] = [("user:alice", "owner")]
+    estate.warehouse("wh-ending", deleting_by="alice")
+
+    def census() -> fga_reads.GrantCensus:
+        counted = estate.fga.census()
+        estate.warehouse("wh-made")
+        return counted if names_the_edges else counted.model_copy(update={"tenanted_warehouses": None})
+
+    report = estate.run(census)
+
+    assert [(w.id, w.project) for w in report.untenanted_warehouses] == found
+    assert ([u.category for u in report.unavailable], report.total) == (unavailable, 0)
+    assert "walked no storage" in (report_is_clean(report) or ""), "the purge waits only for the daily scan's walk"
 
 
-def test_a_top_level_table_is_not_mistaken_for_an_unreachable_namespace(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A top-level TABLE is what the catalog lays out as a root directory, and it is no namespace row. The manifest's
-    `object_type` tells them apart; a scan keying on the directory would report every root-level table forever."""
+def test_a_top_level_table_is_not_mistaken_for_an_unreachable_namespace(stores: _Stores, tmp_path: Path) -> None:
+    """Both are rows in the same manifest, told apart by their type."""
     estate = _Estate(tmp_path, stores)
     estate.top_level_row(str(estate.data), "orders", dataset=True)
     report = estate.run()
     assert report.unreachable_namespaces == []
 
 
-# --------------------------------------------------------------------------- #
-# 5 — orphan buckets: bytes that outlived the record naming them
-# --------------------------------------------------------------------------- #
-
-
 def test_orphan_buckets_fires_on_a_bucket_no_warehouse_record_claims(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A warehouse delete removes the record; the bucket survives unless someone asked to purge it.
-    The claimed bucket, the platform's own primary bucket and a bucket the chart declares as the platform's
-    (`MAINTENANCE_S3_PLATFORM_BUCKETS`: infrastructure no warehouse record will ever claim) stay silent."""
+    """A deleted warehouse leaves its bucket behind. The catalog's own bucket and those the installation names as the
+    platform's belong to no warehouse and are not reported."""
     monkeypatch.setenv("MAINTENANCE_S3_PLATFORM_BUCKETS", "s3://extra-platform/")
     estate = _Estate(tmp_path, stores)
     estate.s3 = _FakeS3([_PRIMARY_BUCKET, estate.bucket, "extra-platform", "bkt-deleted-without-purge"])
@@ -288,16 +276,8 @@ def test_orphan_buckets_fires_on_a_bucket_no_warehouse_record_claims(stores: _St
     assert [b.bucket for b in report.orphan_buckets] == ["bkt-deleted-without-purge"]
 
 
-# --------------------------------------------------------------------------- #
-# degradation + honesty about partial scans
-# --------------------------------------------------------------------------- #
-
-
-def test_an_openfga_outage_degrades_only_the_categories_that_needed_it(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A drift report that 500s on one bad store tells you nothing about the other categories. FGA down
-    → EVERY authz-derived category reports UNAVAILABLE **with the reason**, and the storage-only ones
-    still find their drift. Stated as "the categories that read FGA" rather than a hand-kept list, so
-    adding a category cannot leave it silently unasserted."""
+def test_an_openfga_outage_degrades_only_the_categories_that_needed_it(stores: _Stores, tmp_path: Path) -> None:
+    """The other categories still find their drift."""
     estate = _Estate(tmp_path, stores)
     estate.fga.error = ServiceUnavailableError("openfga down")
     estate.top_level_row(str(estate.data), "legacy_ns")
@@ -306,20 +286,14 @@ def test_an_openfga_outage_degrades_only_the_categories_that_needed_it(stores: _
     report = estate.run()
     assert {u.category for u in report.unavailable} == _FGA_DERIVED_CATEGORIES
     assert all("ServiceUnavailableError" in u.reason for u in report.unavailable)
-    # The storage-only categories this fixture exercises. The walk's two are skipped for a reason of their
-    # own rather than an FGA one, which is why this cannot simply be `CATEGORIES - _FGA_DERIVED`. The
-    # DERIVED claim in the docstring is about the unavailable set above.
     assert set(report.counts) == {"unreachable_namespaces", "orphan_buckets", "orphaned_trash"}
     assert [n.namespace for n in report.unreachable_namespaces] == ["legacy_ns"]
     assert [b.bucket for b in report.orphan_buckets] == ["bkt-orphan"]
-    # Asserted on COUNTS, not on `total`. Since T8, `total` is the purge GATE and excludes the two
-    # doorless categories, so it is not a drift count — every category is still counted and named here.
+    # `total` leaves out the categories that do not hold up the purge, so the counts are summed.
     assert sum(report.counts.values()) == 2
 
 
-#: The categories whose answer is derived from BOTH the FGA tuple scan and the project registry. MAINT-10:
-#: one outage, one explanation. `_first` returns the first NON-EMPTY reason in argument order, so the order
-#: each category lists the pair in decides which store it blames when both are down.
+#: The categories that need both the grants and the project records. With both missing they must blame the same one.
 _TUPLES_AND_PROJECTS = {"ghost_projects", "unreferenced_projects"}
 
 
@@ -341,8 +315,7 @@ def test_categories_over_the_same_two_sources_report_the_same_reason(tuples_erro
     assert reasons == dict.fromkeys(_TUPLES_AND_PROJECTS, reason)
 
 
-def test_a_dead_bucket_listing_degrades_only_orphan_buckets(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The symmetric case from the other side: object storage forbidden, authz and the registries fine."""
+def test_a_dead_bucket_listing_degrades_only_orphan_buckets(stores: _Stores, tmp_path: Path) -> None:
     estate = _Estate(tmp_path, stores)
     estate.s3 = _FakeS3([], error=PermissionError("ListBuckets forbidden"))
     report = estate.run()
@@ -353,11 +326,8 @@ def test_a_dead_bucket_listing_degrades_only_orphan_buckets(stores: _Stores, tmp
 
 
 def test_unreadable_table_rows_degrade_only_the_categories_that_read_them(stores: _Stores, tmp_path: Path) -> None:
-    """A table's row, the trash among them, is what tells its grants apart from a ghost's ([[LH-516]], [[LH-524]]), and
-    what maps a table the manifest names to the uuid its grants are on; a namespace's row keeps a trashed namespace's
-    grants ([[LH-635]]). With the rows unreadable (here maintenance's grant on their table revoked), `ghost_tables`,
-    `ghost_namespaces` and `ungoverned_tables` report UNAVAILABLE beside `orphaned_trash` rather than naming every grant a
-    ghost for drift repair to revoke, or every table ungoverned."""
+    """Without the rows of tables and namespaces every grant on one would look like a ghost, and drift repair would revoke
+    it."""
     estate = _Estate(tmp_path, stores)
     estate.fga.tuples["table:wh-a$team_ns$dropped"] = [("user:alice", "owner")]
     with psycopg.connect(stores.database_url, autocommit=True) as superuser:
@@ -371,8 +341,7 @@ def test_unreadable_table_rows_degrade_only_the_categories_that_read_them(stores
 
 
 def test_no_scan_is_capped_silently(tmp_path: Path, stores: _Stores) -> None:
-    """A truncated scan that reads as "all clear" is worse than no scan. A paginated bucket listing lands in
-    `incomplete`, while the categories built on it still report what they DID see."""
+    """The store returned only the first page of its buckets."""
     estate = _Estate(tmp_path, stores)
     estate.s3 = _FakeS3([_PRIMARY_BUCKET, estate.bucket], truncated=True)
 
@@ -380,13 +349,11 @@ def test_no_scan_is_capped_silently(tmp_path: Path, stores: _Stores) -> None:
 
     reasons = {scan.source: scan.reason for scan in report.incomplete}
     assert "storage:buckets" in reasons and "ONE PAGE" in reasons["storage:buckets"]
-    # ...and the run is still a full report, not a failure: every category was reached.
     assert set(report.counts) == set(mod.CATEGORIES) - {"unregistered_datasets", "absent_datasets"}
 
 
-def test_a_missing_control_root_is_not_a_crash(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A control root with nothing on it yet (a fresh estate) lists as empty, not as an error — the
-    reconciler must be safe to schedule from day one."""
+def test_a_root_with_nothing_on_it_yet_is_not_a_crash(stores: _Stores, tmp_path: Path) -> None:
+    """A new installation runs the report before anybody has made a table."""
     report = stores.maintenance.run(
         mod.reconcile,
         _settings(stores.store_url),
@@ -395,53 +362,45 @@ def test_a_missing_control_root_is_not_a_crash(stores: _Stores, tmp_path: Path, 
         namespace_root=f"file://{tmp_path / 'nothing-here'}",
         bucket_client=_FakeS3([]),
     ).report
-    assert report.total == 0
-    assert report.unavailable == []
+    assert (report.total, report.unavailable, report.incomplete) == (0, [], [])
 
 
-def test_an_unwired_grant_census_is_reported_not_assumed_clean(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`grants=None` is a scan that cannot run, NOT an estate with no ghosts. Silently empty authz
-    categories would let a report certify an estate it never looked at."""
+def test_an_unwired_grant_census_is_reported_not_assumed_clean(stores: _Stores, tmp_path: Path) -> None:
+    """The report runs without any way to read the grants, so it cannot know whether there are ghosts."""
     estate = _Estate(tmp_path, stores)
     report = estate.run(omit_grants=True)
     assert {u.category for u in report.unavailable} == _FGA_DERIVED_CATEGORIES
     assert all("no grant census" in u.reason for u in report.unavailable)
 
 
-# --------------------------------------------------------------------------- #
-# the report-only guarantee, asserted mechanically
-# --------------------------------------------------------------------------- #
+def _fingerprint(estate: _Estate) -> dict[str, dict[str, str]]:
+    """Returns a hash of every file and object of the estate, and every row in the catalog's database."""
+    s3 = boto3.client("s3", endpoint_url=estate.stores.store_url, aws_access_key_id="unit", aws_secret_access_key="unit", region_name="us-east-1")
+    keys = [entry["Key"] for entry in s3.list_objects_v2(Bucket=estate.bucket)["Contents"]]
+    with psycopg.connect(estate.stores.database_url) as superuser:
+        tables = [name for (name,) in superuser.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'rask'")]
+        rows = {name: str(superuser.execute(sql.SQL("SELECT t::text FROM {} t ORDER BY 1").format(sql.Identifier("rask", name))).fetchall()) for name in tables}
+    return {
+        "data": {str(p.relative_to(estate.data)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(estate.data.rglob("*")) if p.is_file()},
+        "bucket": {key: hashlib.sha256(s3.get_object(Bucket=estate.bucket, Key=key)["Body"].read()).hexdigest() for key in keys},
+        "rows": rows,
+    }
 
 
-def _tree_fingerprint(root: Path) -> dict[str, str]:
-    """Every file under ``root`` by relative path → a hash of its bytes."""
-    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(root.rglob("*")) if p.is_file()}
-
-
-def test_a_full_run_leaves_every_store_byte_identical(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The behavioural half of the same guarantee, on a DRIFTED estate (the state a reclaimer would be
-    tempted to fix): the control root and the data root come out byte-identical, and the FGA/S3 doubles
-    raise on every write verb, so a mutation is a failure rather than an unnoticed success."""
+def test_a_full_run_leaves_every_store_byte_identical(stores: _Stores, tmp_path: Path) -> None:
+    """The estate has drift that a report could be tempted to repair."""
     estate = _Estate(tmp_path, stores)
     estate.fga.tuples["project:phantom"] = [("user:mallory", "admin")]
     estate.top_level_row(str(estate.data), "legacy_ns")
     seeding.put_project(estate.stores.database_url, {"id": "orphaned", "created_by": "gone"})
     estate.s3 = _FakeS3([_PRIMARY_BUCKET, estate.bucket, "bkt-orphan"])
 
-    before = {name: _tree_fingerprint(tmp_path / name) for name in ("control", "data")}
+    before = _fingerprint(estate)
     report = estate.run()
-    after = {name: _tree_fingerprint(tmp_path / name) for name in ("control", "data")}
+    after = _fingerprint(estate)
 
-    # COUNTS, not `total`: since T8 the total is the purge gate and omits the doorless categories, so
-    # it would understate how drifted this fixture is — and the point here is that it IS drifted.
     assert sum(report.counts.values()) == 4, "the fixture must actually BE drifted, or 'nothing changed' proves nothing"
     assert after == before
-
-
-# --- the storage walk's bucket coverage (#81 residual) ---------------------------------------------
-# A bucket provisioned by an API call after the last config edit is in no static list. A walk of the
-# configured list alone reports ZERO unregistered datasets for those buckets, and a zero in a drift
-# report is read as "checked and clean".
 
 
 def _settings_for_scan(tmp_path: Path) -> MaintenanceSettings:
@@ -457,30 +416,25 @@ def _settings_for_scan(tmp_path: Path) -> MaintenanceSettings:
 
 
 def test_a_registry_only_bucket_is_scanned(tmp_path: Path) -> None:
-    """A warehouse provisioned at runtime is in no static list — and must still be looked at."""
+    """A warehouse made through the catalog is in no configured list of buckets."""
     report = mod.ReconcileReport(checked_at=datetime.now(UTC).isoformat())
     sources = mod.Sources()
     sources.warehouse_records = [
         seeding.warehouse({"id": "acme-wh", "bucket": "acme-bucket", "project": "acme"}),
         seeding.warehouse({"id": "beta-wh", "bucket": "beta-bucket", "project": "beta"}),
-        # A quarantined tenant's bucket is still listed: reporting what lies in it rewrites nothing.
+        # A report changes nothing, so it looks into a deactivated warehouse too.
         seeding.warehouse({"id": "gone-wh", "bucket": "gone-bucket", "project": "gone", "status": "deactivated"}),
     ]
 
     buckets = mod._scannable_buckets(report, _settings_for_scan(tmp_path), sources)
 
-    assert buckets[0] == "configured-bucket"  # the configured list still leads
+    assert buckets[0] == "configured-bucket"
     assert set(buckets) == {"configured-bucket", "acme-bucket", "beta-bucket", "gone-bucket"}
     assert report.incomplete == []
 
 
 def test_an_unreadable_registry_is_reported_not_silently_narrowed(tmp_path: Path) -> None:
-    """The posture that separates a report from a sweep.
-
-    The sweep degrades to the configured list with a log line, costing one maintenance cycle. This
-    may not: buckets nobody looked at must be named, or the resulting `unregistered_datasets: 0` is a
-    zero that means "we did not look" — the one number this report must never print.
-    """
+    """Only the configured bucket can be read then, and a count of zero would seem to speak for all of them."""
     report = mod.ReconcileReport(checked_at=datetime.now(UTC).isoformat())
     sources = mod.Sources()
     sources.warehouse_records_error = "control root unreachable"
@@ -494,7 +448,7 @@ def test_an_unreadable_registry_is_reported_not_silently_narrowed(tmp_path: Path
 
 
 def test_a_registry_bucket_that_duplicates_the_configured_one_is_not_scanned_twice(tmp_path: Path) -> None:
-    """The common case on a single-bucket estate — a doubled scan would double every finding."""
+    """Every finding would be reported twice."""
     report = mod.ReconcileReport(checked_at=datetime.now(UTC).isoformat())
     sources = mod.Sources()
     sources.warehouse_records = [seeding.warehouse({"id": "w", "bucket": "configured-bucket", "project": "p"})]
@@ -502,19 +456,10 @@ def test_a_registry_bucket_that_duplicates_the_configured_one_is_not_scanned_twi
     assert mod._scannable_buckets(report, _settings_for_scan(tmp_path), sources) == ["configured-bucket"]
 
 
-# --------------------------------------------------------------------------- #
-# diff2 F3.3 — the scan opened ONE root while the estate has many
-# --------------------------------------------------------------------------- #
+def test_a_row_on_a_warehouse_root_that_names_another_warehouse_is_found(stores: _Stores, tmp_path: Path) -> None:
+    """Each warehouse keeps its names in its own bucket, so the report has to read every one and say where a name lies.
 
-
-def test_a_row_on_a_warehouse_root_that_names_another_warehouse_is_found(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every warehouse root is scanned, not the estate's alone: each tenant's names are in its OWN bucket, and a scan of
-    one root would leave every other warehouse's layer UNREPORTED. And this report is the gate `purge_expired_trash`
-    consults before deleting anything (`report_is_clean`), so a blind spot would certify an estate never looked at.
-
-    The finding carries the root it was found on, because with more than one root in play "which bucket do I go and
-    look in" is the only actionable part. A row is judged against ITS root: the estate's id is a served row on the
-    estate's root and an unreachable one on a tenant's. The warehouse's own row on its root stays silent.
+    The estate's own warehouse is in its place at the estate's root and out of place in another warehouse's bucket.
     """
     estate = _Estate(tmp_path, stores)
     estate.top_level_row(estate.warehouse_root, "stray_tenant_ns")
@@ -526,17 +471,9 @@ def test_a_row_on_a_warehouse_root_that_names_another_warehouse_is_found(stores:
     assert found == [(ESTATE, estate.warehouse_root), ("stray_tenant_ns", estate.warehouse_root)]
 
 
-def test_one_unreadable_warehouse_root_does_not_blind_the_whole_scan(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Per-root tolerance, and the alternative was measured and rejected.
-
-    Raising on the first unreadable root turns ONE unreachable tenant bucket — a deleted warehouse,
-    revoked credentials, a quarantined tenant — into a `CategoryUnavailable`, which blocks
-    `report_is_clean` and with it the purge, for the WHOLE estate. So an unreadable root is named as an
-    `IncompleteScan` (the input to distrust) while every readable root still reports, which is exactly
-    the rule the storage walk follows.
-    """
+def test_one_unreadable_warehouse_root_does_not_blind_the_whole_scan(stores: _Stores, tmp_path: Path) -> None:
+    """One warehouse with a damaged manifest must not hide what the report finds in the others."""
     estate = _Estate(tmp_path, stores)
-    # A root whose index Lance cannot open, as a bucket the store answers with what is no Lance manifest.
     gone = f"bkt-gone-{token_hex(4)}"
     store = boto3.client("s3", endpoint_url=stores.store_url, aws_access_key_id="unit", aws_secret_access_key="unit", region_name="us-east-1")
     store.create_bucket(Bucket=gone)
@@ -546,47 +483,57 @@ def test_one_unreadable_warehouse_root_does_not_blind_the_whole_scan(stores: _St
 
     report = estate.run()
 
-    # The category still REPORTS — it is not unavailable…
     assert "unreachable_namespaces" not in {u.category for u in report.unavailable}
     assert [u.namespace for u in report.unreachable_namespaces] == ["still_found"]
-    # …and the unreadable root is named rather than silently dropped.
     assert any(i.source == f"catalog:namespaces:s3://{gone}" for i in report.incomplete), f"the unreadable root was not reported: {report.incomplete}"
 
 
-def test_the_doorless_category_is_reported_but_does_not_gate_the_purge(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """T8. A category counted into `total` makes `report_is_clean` refuse, and NO endpoint in the product removes or
-    moves an unreachable namespace row.
+def _a_namespace_with_no_uuid(estate: _Estate) -> None:
+    # Such a namespace makes `ghost_namespaces` unavailable.
+    estate.catalog(str(estate.data)).create_namespace(CreateNamespaceRequest(id=["legacy_ns", "unnamed"]))
 
-    So the gate was not strict, it was unsatisfiable. MEASURED on the live estate 2026-08-16: the
-    doorless categories sat at 5 and 3 with every other category at zero, meaning `report_is_clean`
-    could never return None by any action an operator could take, and the #79 purge could not be
-    reached at all.
 
-    The gate's job is to prove the STORAGE state is understood before deleting expired trash bytes.
-    An unreachable namespace row is a fact about naming, not about which bytes exist, and cannot change which bytes
-    the purge touches.
+def _grants_and_trash_that_disagree(estate: _Estate) -> None:
+    for kind in ("table", "namespace"):
+        estate.fga.tuples[f"{kind}:{uuid4()}"] = [("user:alice", "owner")]
+    estate.catalog(estate.warehouse_root).create_table(
+        CreateTableRequest(id=["wh-a", "team_ns", "ungranted"]), encode_arrow_stream(pa.table({"a": pa.array([1])}))
+    )
+    seeding.put_trash(estate.stores.database_url, str(uuid4()), name="wh-gone$ns$t", location="s3://bkt-no-warehouse-claims/t")
 
-    Both halves are asserted, and the second is the one that matters: the category must still be
-    COUNTED and NAMED. Excluding them from the report rather than from the gate would trade an
-    unreachable purge for invisible drift.
-    """
+
+@pytest.mark.parametrize(
+    ("stage", "found", "unavailable"),
+    [
+        pytest.param(_a_namespace_with_no_uuid, set(), ["ghost_namespaces"], id="a-namespace-grants-cannot-be-judged-for"),
+        pytest.param(
+            _grants_and_trash_that_disagree,
+            {"ghost_tables", "ghost_namespaces", "ungoverned_tables", "orphaned_trash"},
+            [],
+            id="grants-and-trash-that-disagree-with-the-tables",
+        ),
+    ],
+)
+def test_a_finding_that_changes_no_purged_bytes_is_reported_but_does_not_gate_the_purge(
+    stores: _Stores, tmp_path: Path, stage: Callable[[_Estate], None], found: set[str], unavailable: list[str]
+) -> None:
+    """Drift that cannot change which bytes the purge deletes is counted and named, and the purge still runs. Some of it
+    no request can clear, so counting it against the purge would stop the purge for good."""
     estate = _Estate(tmp_path, stores)
     estate.top_level_row(str(estate.data), "legacy_ns")
-    # A namespace whose properties carry no uuid leaves `ghost_namespaces` unread, which judges grants alone.
-    estate.catalog(str(estate.data)).create_namespace(CreateNamespaceRequest(id=["legacy_ns", "unnamed"]))
+    stage(estate)
+
     report = estate.run()
 
-    assert [u.category for u in report.unavailable] == ["ghost_namespaces"], report.unavailable
-    assert report.counts["unreachable_namespaces"] == 1, "the category must still be COUNTED"
-    assert [n.namespace for n in report.unreachable_namespaces] == ["legacy_ns"], "…and still NAMED"
-    assert report.total == 0, f"a doorless category still gates the purge: counts={report.counts} total={report.total}"
+    assert [u.category for u in report.unavailable] == unavailable, report.unavailable
+    assert {category: count for category, count in report.counts.items() if count} == dict.fromkeys(found | {"unreachable_namespaces"}, 1)
+    assert [n.namespace for n in report.unreachable_namespaces] == ["legacy_ns"]
     walked = report.model_copy(update={"skipped": []})
-    assert report_is_clean(walked) is None, "a report whose only drift is doorless still blocks the purge"
+    assert (report.total, report_is_clean(walked)) == (0, None)
 
 
-def test_a_category_with_a_door_still_gates(stores: _Stores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The exclusion is a named set (`NON_GATING_CATEGORIES`), not a general relaxation. A ghost project has a door —
-    revoke its tuples — so it must still block the purge."""
+def test_a_category_with_a_door_still_gates(stores: _Stores, tmp_path: Path) -> None:
+    """Somebody can revoke the grants of a ghost project, so the purge waits until that is done."""
     estate = _Estate(tmp_path, stores)
     estate.fga.tuples["project:ghosty"] = [("user:mallory", "admin")]
     report = estate.run()
@@ -596,38 +543,32 @@ def test_a_category_with_a_door_still_gates(stores: _Stores, tmp_path: Path, mon
     assert report_is_clean(report) is not None
 
 
-# --------------------------------------------------------------------------- #
-# what the catalog's doors write while a sweep reads
-# --------------------------------------------------------------------------- #
-
-#: How long a create a case holds open waits for the report to wait for it before committing regardless: on a report
-#: that does not wait, the commit lands after the rows were read.
+#: How long an open create waits for the report to wait for it. Then it commits anyway, and the test fails.
 _HOLD_SECONDS = 10.0
 
 
 class _MidSweep:
-    """What a case's doors leave open while the report runs, ended when the test ends."""
+    """Writes to the estate while the report runs, in the order the catalog's doors write."""
 
     def __init__(self, estate: _Estate) -> None:
         self.estate = estate
         self.open: list[psycopg.Connection] = []
         self.committers: list[threading.Thread] = []
-        #: Each create committed before the report was seen waiting, which stages no race at all.
+        #: The creates that committed without the report having waited for them.
         self.committed_unwaited: list[str] = []
 
     def project_being_created(self, project_id: str) -> psycopg.Connection:
-        """The project's row in a create's open transaction, whose grant the census reads, as `create_with_grants` writes
-        them: the row, then the grant, then the commit."""
+        """Writes a project's row and its grant, and returns the row's transaction still open."""
         connection = seeding.project_being_created(self.estate.stores.database_url, {"id": project_id, "created_by": "bob"})
         self.open.append(connection)
         self.estate.fga.tuples[f"project:{project_id}"] = [("user:bob", "admin")]
         return connection
 
     def commit_once_the_report_waits(self, connection: psycopg.Connection) -> None:
-        """Commit ``connection`` from a thread of its own once the report waits for it, or record that it never did.
+        """Commits `connection` from another thread once the report waits for it, or notes that it never did.
 
-        The report's wait begins by taking a transaction id of its own, the first one after the census, and ends that
-        transaction at once: once the server has completed an id newer than this create's, the report is waiting on it.
+        The report starts its wait with a short transaction of its own, the first one after the create's. So once the
+        server has completed a transaction newer than the create's, the report is waiting.
         """
         open_id = int((connection.execute("SELECT pg_current_xact_id()::text::bigint").fetchone() or (0,))[0])
 
@@ -646,7 +587,7 @@ class _MidSweep:
         self.committers[-1].start()
 
     def table_row(self, name: str, location: str) -> str:
-        """A table's row, which its create commits before it grants the table and before the manifest names it."""
+        """Writes a table's row and returns its uuid."""
         table_uuid = str(uuid4())
         seeding.put_table(self.estate.stores.database_url, table_uuid, name=name, location=location)
         return table_uuid
@@ -725,7 +666,6 @@ def _a_bucket_made_for_a_warehouse_whose_row_stands(sweep: _MidSweep) -> Callabl
 
 
 def _named(report: mod.ReconcileReport) -> dict[str, list[str]]:
-    """Every finding a case's write could be mistaken for, and the categories and sources the report could not judge."""
     return {
         "ghost_projects": [g.id for g in report.ghost_projects],
         "unreferenced_projects": [p.id for p in report.unreferenced_projects],
@@ -773,6 +713,7 @@ _NOTHING: dict[str, list[str]] = {
                     "orphaned_trash",
                     "ungoverned_tables",
                     "unreferenced_projects",
+                    "untenanted_warehouses",
                 ],
             },
             id="a-create-that-outlives-the-wait",
@@ -782,12 +723,12 @@ _NOTHING: dict[str, list[str]] = {
 def test_a_record_written_during_a_sweep_is_never_treated_as_missing(
     stage: Callable[[_MidSweep], Callable[[], fga_reads.GrantCensus]], expected: dict[str, list[str]], stores: _Stores, tmp_path: Path
 ) -> None:
-    """Each case is a catalog door writing while the report reads, in the order the door writes. A project's or
-    warehouse's grant is written inside its row's transaction, so a census can count a grant whose row has not committed;
-    a table's row commits before its grant and its grant before its manifest names it; a warehouse's bucket is
-    provisioned before its row's transaction begins. None of them may read as a ghost, an unreferenced project, an
-    ungoverned table or an orphan bucket, and a create the report cannot wait out leaves the categories it would judge
-    unavailable, naming why, rather than judged against rows it may be missing."""
+    """The report reads one store after another, so it can see half of what a create or a delete is writing.
+
+    A project's grant is there before its row is committed, a table's grant before the manifest names the table, and a
+    warehouse's bucket before its row. None of that is drift. Where the report cannot wait for a create to finish, it
+    calls the categories unavailable.
+    """
     sweep = _MidSweep(_Estate(tmp_path, stores))
     try:
         census = stage(sweep)

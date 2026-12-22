@@ -1,10 +1,6 @@
-"""`GET /management/v1/erasures` lists an erasure obligation only to a caller holding `can_maintain` on its table ([[LH-493]]).
+"""The list of open erasures shows a caller only the tables they may maintain.
 
-An obligation names its table and the person who asked for the erasure, so the list is filtered per table as the due
-list beside it is. Who is shown what is judged against the catalog as deployed, a loopback Dex signing callers in and a
-real OpenFGA deciding on a store of the test's own where alice maintains the table named. The erasure list names and
-judges its records only as a page fills ([[LH-576]] E10b), as the due list does, which is counted with an in-memory store
-that allows exactly the grants named.
+An entry names the table and the person who asked for the erasure, so it is not for everybody.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -31,7 +27,7 @@ AUTH = {"Authorization": "Bearer t"}
 
 
 def _governed(client: TestClient, tmp_path: Path) -> tuple[Settings, Grants]:
-    """The catalog with OIDC and FGA on, its control root ``tmp_path``, and the in-memory OpenFGA store it asks."""
+    """Turn sign-in and authorization on, with an in-memory stand-in for OpenFGA that allows the grants it is given."""
     settings = governed_settings(root=str(tmp_path))
     app_of(client).dependency_overrides[request_settings] = lambda: settings
     app_of(client).state.oidc = MagicMock()
@@ -41,8 +37,7 @@ def _governed(client: TestClient, tmp_path: Path) -> tuple[Settings, Grants]:
 
 
 def _obligation(table: str, tmp_path: Path, *, deadline: datetime, database_url: str, obligation_id: str | None = None) -> str:
-    """An open obligation ``obligation_id`` (a fresh one by default) on ``table``, a table the catalog holds at a location
-    of its own; the table's uuid."""
+    """Write the row of `table` and an open erasure on it. Returns the table's uuid."""
     table_uuid, location = str(uuid4()), f"{tmp_path}/{uuid4()}"
     seeding.put_table(database_url, table_uuid, name=table, location=location)
     seeding.put_erasure_obligation(database_url, obligation_id or uuid4().hex, table_uuid=table_uuid, table_name=table, location=location, deadline=deadline)
@@ -63,13 +58,11 @@ def test_a_caller_sees_only_the_obligations_it_maintains(governed_catalog: Gover
 def test_the_pages_hold_each_obligation_once_in_order_and_each_judges_only_what_it_needs(
     real_ns_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
-    """A page is a keyset read in the order of deadline then id, so a page that ends between two obligations due at one
-    instant goes on from the second; a first page of one row judges about one record, where judging every record held
-    asked OpenFGA about all of them."""
+    """The order is the deadline, then the id. A page of one entry must not ask OpenFGA about every erasure there is."""
     client = real_ns_client
     _settings, grants = _governed(client, tmp_path)
     start = datetime.now(UTC) + timedelta(days=1)
-    # Two by two due at one instant, so the order between each pair is their ids'.
+    # Each deadline is given to two of them, so some page ends between two with the same deadline.
     uuids = [
         _obligation(f"acme$t{index}", tmp_path, deadline=start + timedelta(hours=index // 2), database_url=catalog_database.url, obligation_id=f"{index:032x}")
         for index in range(8)

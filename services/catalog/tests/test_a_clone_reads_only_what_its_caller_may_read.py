@@ -1,15 +1,10 @@
-"""A shallow clone is registered only by a caller who may tag its source (ADR 0198 §1, owner 2026-11-09).
+"""A shallow clone is registered only by a caller who may read and tag its source.
 
-A shallow clone reads its source's data files where they are, and its registration tags the version it reads on the source,
-which keeps that version through the source's cleanup and refuses the source's destroying drop. So registering one asks
-what the tag door asks on each source, ``can_create_tag`` (an owner or a tagger): a reader who could register a clone
-would pin the owner's table. The question is asked before anything is attached, so a refused caller leaves no row, mark
-or claim behind. Its refusal is one sentence whether a governed table is at the source's root or not, and names only that
-root, which the caller's own manifest holds, never the table there ([[LH-436]]).
+A clone reads its source's files in place, and registering it tags the version it reads on the source, which holds off the
+source's cleanup and its drop. A reader who could register a clone would pin the owner's table.
 
-Every decision is the real model's, on a store of this test's own: alice owns ``lance_catalog$db`` and its table ``lance_catalog$db$src``, carol is a
-modifier on ``lance_catalog$db2`` (the rung a register asks) with no grant on ``lance_catalog$db``, and bob is a modifier on ``lance_catalog$db2`` and a
-reader on ``lance_catalog$db``.
+The refusal reads the same whether or not a governed table stands at the source's root, and names only that root, which the
+caller's own manifest holds.
 """
 
 from pathlib import Path
@@ -41,9 +36,10 @@ def _source_root(clone: Path) -> str:
 
 @pytest.fixture
 def cloned(governed_catalog: Any, tmp_path: Path) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """alice's ``lance_catalog$db$src`` and a shallow clone of it at ``<root>/clone``; a dataset no table holds and a shallow clone of it
-    at ``<root>/stray``; carol a modifier on ``lance_catalog$db2``, bob a modifier on ``lance_catalog$db2`` and a reader on ``lance_catalog$db``, and dave a modifier on
-    ``lance_catalog$db2`` and a tagger of ``lance_catalog$db$src`` who reads nothing there."""
+    """alice's `db$src` with a shallow clone of it at `clone`, and a clone of an ungoverned dataset at `stray`.
+
+    carol, bob and dave may each register in `db2`. On `db`, carol holds nothing, bob reads, and dave only tags `src`.
+    """
     catalog = governed_catalog
     alice = catalog.bearer("alice")
     for namespace in ("db", "db2"):
@@ -97,9 +93,7 @@ def test_a_clone_is_registered_only_by_a_caller_who_may_read_and_tag_its_source(
 
 
 def test_registering_bytes_asks_the_modifiers_rung_where_a_create_asks_the_writers(cloned: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """[[LH-633]] A register attaches bytes that already stand, which a caller who may only add tables has no right to:
-    it asks ``can_register_table`` on the namespace, a modifier's, where a create there asks a writer's. A writer's refused
-    registration leaves nothing attached, and a modifier registers the same location."""
+    """A register attaches bytes that already stand, which a caller who may only add tables has no right to."""
     alice = cloned.bearer("alice")
     granted = cloned.client.post("/management/v1/namespace/lance_catalog$db2/access/grant", json={"user": "dex~erin", "relation": "writer"}, headers=alice)
     assert granted.status_code == 200, granted.text
@@ -122,11 +116,10 @@ def test_registering_bytes_asks_the_modifiers_rung_where_a_create_asks_the_write
 
 
 def test_a_clone_of_a_clone_is_refused_a_caller_who_holds_nothing_on_the_first_source(cloned: Any, tmp_path: Path) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """A clone of a clone reads the first source's files too, and its registration tags that source: a caller who owns
-    only the clone between them is refused on the first source, by the root their own manifest names."""
+    """A clone of a clone reads the first source's files too, and registering it tags that source."""
     alice = cloned.bearer("alice")
     assert cloned.client.post("/v1/table/lance_catalog$db2$clone/register", json={"location": "clone"}, headers=alice).status_code == 200
-    # The registration confirmed the clone's link to the table it reads through (ADR 0231).
+    # The registration confirmed the clone's link to the table it reads through.
     upstream = cloned.client.get("/management/v1/table/lance_catalog$db2$clone/upstream", headers=alice).json()
     assert ([table["name"] for table in upstream["tables"]], [link["commit"] for link in upstream["links"]]) == (["lance_catalog$db$src"], [None])
     # That link, which no declaration stands beside, is what holds an erasure of the source until the clone follows it.
@@ -150,9 +143,8 @@ def test_a_clone_of_a_clone_is_refused_a_caller_who_holds_nothing_on_the_first_s
 
 
 def test_a_refusal_names_the_nearest_source_and_not_what_that_source_reads_through(cloned: Any, tmp_path: Path) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """The sources are asked in the order the clone reads through them: a caller who may not tag the governed clone
-    between (erin, who reads it and registers into another namespace) is refused there, whatever stands at the root that
-    clone reads through, so the refusal tells them nothing of what the clone between is a clone of ([[LH-436]])."""
+    """The sources are asked in the order the clone reads through them. erin reads the clone between and may not tag it, so she
+    is refused there and learns nothing of what that clone reads through."""
     alice = cloned.bearer("alice")
     assert cloned.client.post("/v1/table/lance_catalog$db2$clone/register", json={"location": "clone"}, headers=alice).status_code == 200
     assert cloned.create_in_the_estate("alice", "db3").status_code == 200
@@ -169,8 +161,7 @@ def test_a_refusal_names_the_nearest_source_and_not_what_that_source_reads_throu
 
 
 def test_a_location_a_clone_holds_is_refused_as_held_and_not_read_for_its_source(cloned: Any, tmp_path: Path) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """A location another table holds is refused as held before the dataset there is read, so a caller who may not read the
-    clone there learns nothing of what it clones ([[LH-436]])."""
+    """A held location is refused before its dataset is read, so the caller learns nothing of what the clone there reads."""
     assert cloned.client.post("/v1/table/lance_catalog$db2$clone/register", json={"location": "clone"}, headers=cloned.bearer("alice")).status_code == 200
 
     refused = cloned.client.post("/v1/table/lance_catalog$db2$copy/register", json={"location": "clone"}, headers=cloned.bearer("carol"))

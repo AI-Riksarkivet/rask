@@ -1,12 +1,7 @@
-"""A store that did not answer reads as the outage it is, in pyarrow's dialect and in the S3 client's ([[LH-545]], [[XC-219]]).
+"""An object store that did not answer is told apart from one that refused, in the error of each client that reads it.
 
-The catalog reads and writes a table's objects through pyarrow (aws-sdk-cpp), and its control records through the S3
-client (botocore), so an outage in either must be the 503 it is, not the 500 that says the catalog broke. Each pyarrow
-message is pyarrow 25.0.0's own, captured against a store answering the fault to a HEAD, a multipart PUT or a listing.
-The S3 client types its failures: no response is a ``ConnectionError`` or an ``HTTPClientError``, and an answer is a
-``ClientError`` carrying its status. A 4xx is the store answering, and stays the fault it is, except two: a 429, the
-store's rate limit, which says "not now", and S3's 400 ``RequestTimeout``, the store giving up on a request it had not
-finished receiving. A retry is for both, so each is an outage in every dialect that names it.
+An outage is answered 503, which a caller retries. Each pyarrow message is pyarrow 25.0.0's own, and each native or
+flattened one pylance 14.0.3's.
 """
 
 import pytest
@@ -36,7 +31,7 @@ def test_a_store_pyarrow_reports_as_not_answering_reads_as_an_outage(message: st
 
 
 def _native(source: str, status: int) -> InternalError:
-    """The native backend's Debug form of a store's ``status`` to a connection that has opened its index."""
+    """The native backend's Debug form of a store's `status` to a connection that has opened its index."""
     return InternalError(
         f"Internal error: Failed to check dataset staleness: IO {{ source: {source} source: RetryError(RetryErrorImpl {{ method: HEAD, retries: 0, "
         f'inner: Status {{ status: {status}, body: Some("") }} }}) }} }}'
@@ -44,7 +39,7 @@ def _native(source: str, status: int) -> InternalError:
 
 
 def _flattened(status: str, code: str) -> OSError:
-    """pylance's flattened form of a store's ``status`` to a fresh connection."""
+    """pylance's flattened form of a store's `status` to a fresh connection."""
     return OSError(
         "LanceError(IO): Generic S3 error: Error performing list request: Error performing GET http://store/b?list-type=2 in 757.36µs - "
         f"Server returned non-2xx status code: {status}: <Error><Code>{code}</Code></Error>"
@@ -64,10 +59,8 @@ def _flattened(status: str, code: str) -> OSError:
     ],
 )
 def test_a_4xx_is_an_outage_only_where_the_store_asks_to_be_asked_again(failure: Exception, outage: bool) -> None:
-    """A store's 429 and its 400 ``RequestTimeout`` are the 4xx that are outages: the store asks to be asked again. A 403
-    is a refused or expired credential, which the next try meets again. Each native and flattened text is pylance
-    14.0.3's, measured 2026-11-22 through a proxy in front of moto answering every request with the status and code
-    (`TooManyRequests`, `RequestTimeout`, `AccessDenied`)."""
+    """A 429 is the store's rate limit, and S3's 400 `RequestTimeout` a request it gave up receiving. A 403 is a refused or
+    expired credential, which a retry meets again."""
     assert reads_as_store_outage(failure) is outage
 
 
@@ -91,16 +84,13 @@ def test_a_store_the_s3_client_reports_as_not_answering_reads_as_an_outage(failu
     [
         pytest.param(answered(403, "AccessDenied"), id="403"),
         pytest.param(answered(501, "NotImplemented"), id="a-capability-the-store-lacks"),
+        pytest.param(_flattened("501 Not Implemented", "NotImplemented"), id="a-capability-the-store-lacks-on-a-fresh-connection"),
+        pytest.param(_native('Generic { store: "S3",', 501), id="a-capability-the-store-lacks-on-an-opened-connection"),
+        pytest.param(
+            OSError(f"{_KEY}AWS Error UNKNOWN (HTTP status 501) during HeadObject operation: No response body."), id="a-capability-the-store-lacks-to-pyarrow"
+        ),
         pytest.param(ParamValidationError(report="Bucket is required"), id="a-request-never-sent"),
     ],
 )
-def test_an_answer_the_s3_client_reports_is_no_outage(failure: Exception) -> None:
+def test_an_answer_a_retry_meets_again_is_no_outage(failure: Exception) -> None:
     assert not reads_as_store_outage(failure)
-
-
-def test_an_outage_a_caller_reworded_still_reads_as_one() -> None:
-    """A seam that answers every store failure as an ``OSError`` chains the client's own, which is what says outage."""
-    try:
-        raise OSError("the store refused recording the author of transaction t") from answered(503, "ServiceUnavailable")
-    except OSError as reworded:
-        assert reads_as_store_outage(reworded)

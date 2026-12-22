@@ -1,18 +1,7 @@
-"""A warehouse naming another object store is refused, because the catalog would sign toward it with the estate's key ([[LH-205]]).
+"""A warehouse that names another object store is refused, because the catalog holds only the estate's credential.
 
-The catalog holds one credential pair, the estate's. A warehouse record may name an `endpoint`, but no
-door consumes a per-warehouse credential, so every open under such a record signed toward the named
-host with the estate's access-key id, its bucket was provisioned on the estate's store, and its vend
-ran against the estate's STS. Two claims, one test each, both through the real app:
-
-- the create door refuses any endpoint that is not the estate's (a respelling of the estate's endpoint
-  is still the estate's, and a spelling that only looks like it is not);
-- a record that already names another store, seeded straight into the control root because the create
-  door now refuses it, is refused at every door that would reach a store for it, and a plain delete still retires it.
-
-The foreign host is a real HTTP listener that records every request it receives, so "nothing signed
-toward it" is observed at the host rather than inferred. The estate is a moto S3 server, so a
-provision or purge that reached the estate's store shows up in its bucket listing.
+Opening such a warehouse would send a request signed with the estate's key to a host the estate does not own. The other
+store here is an HTTP server that records what reaches it.
 """
 
 import threading
@@ -36,7 +25,7 @@ _DENIED = b'<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Cod
 
 
 class _ForeignStore(ThreadingHTTPServer):
-    """An object store at a host the estate does not own: every request is recorded and refused."""
+    """An object store the estate does not own, which records and refuses every request."""
 
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), _Recorder)
@@ -80,7 +69,7 @@ def foreign_store() -> Iterator[_ForeignStore]:
 
 @pytest.fixture
 def catalog(tmp_path: Path, moto_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    """The real catalog app with a local control root, and the moto server as the estate's store."""
+    """The catalog on a local root, with the moto server as the estate's store."""
     (tmp_path / "default").mkdir()
     (tmp_path / "registry").mkdir()
     monkeypatch.setenv("LANCE_REST_IMPL", "dir")
@@ -173,7 +162,7 @@ def test_a_record_naming_another_store_is_refused_at_every_door(  # noqa: PLR091
     body: dict[str, str] | None,
 ) -> None:
     _seed_project(catalog_database.url)
-    # A row naming another store, which only a write past the doors leaves: every door refuses to reach it ([[LH-205]]).
+    # Written straight to the database, since the create door refuses such a warehouse.
     seeding.put_warehouse(catalog_database.url, {"id": warehouse, "project": "acme", "endpoint": foreign_store.url})
     before = _estate_buckets(moto_url)
 
@@ -184,7 +173,7 @@ def test_a_record_naming_another_store_is_refused_at_every_door(  # noqa: PLR091
     )
 
     changed = _estate_buckets(moto_url) ^ before
-    # The refusal leaves the row as it was, held by no create, so the plain delete that retires such a record proceeds.
+    # The refusal leaves the row unchanged, so a plain delete can still remove it.
     retired = catalog.delete(f"/management/v1/warehouses/{warehouse}")
     outcome = (response.status_code, response.json().get("code"), changed, foreign_store.seen, retired.status_code)
     assert outcome == (406, 0, set(), [], 200), (response.text, retired.text)

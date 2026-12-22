@@ -1,51 +1,8 @@
-"""``GET /management/v1/commit-events``: the commit feed, a pipeline's and the console's way to follow new commits (ADR 0231).
+"""The commit feed: the endpoint a client polls to follow new commits (ADR 0231).
 
-Served from the commit topic's durable stream (``LINEAGE``, the topic ``RASK_LINEAGE_TOPIC`` names), as the control poll
-serves the control topic's (``api/v1/endpoints/events.py``, ADR 0216): the caller passes back the cursor it was handed,
-which is the stream's sequence and the same on every replica, so any replica answers any cursor. A caller naming no
-``since`` is answered the newest ``limit`` messages, a new follower's baseline; ``since`` 0 reads from the oldest message
-the stream still holds, which is how a follower reads everything retained. One page is one batched read of the stream
-(`lakehouse.events.bus.Bus.read`): at most ``limit`` messages after the cursor, and the cursor moves to the last message
-read, served or not, so a filtered follower of a quiet table costs what any other follower costs. ``reset`` is the
-stream's own gap: retention removed what followed the cursor, or the stream was made again. A catalog named no bus cannot
-say where the stream stands, and answers 503 rather than a cursor that would move a follower back.
-
-**What a message must be to be served**, in this order, cheapest first: a structured CloudEvent whose ``data`` is an
-OpenLineage run or dataset event (else passed over); matching the filters, an event naming a table of the ``table``
-filter's uuid, or a table of the ``namespace`` filter's, so a follower of a quiet table pays for the read alone; signed by
-a listed signer, under the signature doors' rule the lane of every other verifying door applies
-(`lakehouse.events.door_verdict`, ``RASK_SIGNATURE_DOORS``): a refused event is passed over, and one whose signers' keys
-cannot be read yet ends the page before it, so it is served once they can be; seen by the caller, who holds
-``can_get_metadata`` on every table the event names (`lakehouse.events.lineage_events.dataset_uuids` of its outputs,
-inputs and ``dataset``), asked in one batch a page over the page's distinct tables. An event naming no table, or naming
-any dataset that carries no table uuid (an input whose name resolved to nothing when it was announced, a source outside
-the catalog), is served to nobody but the event-feed account: a dataset no uuid identifies is one no grant can be asked
-about, so a reader of the rest of the event would be shown it unjudged. Each replica keeps its verdict on a message
-(`catalog.api.commit_feed_verdicts`), so a message every follower reads is parsed and checked once a replica, and an
-unparseable or refused one is counted once a replica. The page is judged in one worker thread, off the serving loop.
-
-**What one page asks the authorizer.** A page judged per table names at most one OpenFGA batch of tables
-(`lakehouse.governed.fga_reads.CHECKS_PER_BATCH`, 50), since the seats bound how many pages run at once but not what one
-page asks of the authorizer every door shares. Measured on the dev estate 2026-12-03 (one OpenFGA replica on Postgres):
-a check cost 19 to 150 datastore queries, a page naming 150 tables took 581 ms and about 10,000 queries, and an
-unrelated listing that took 33 ms alone took 1,487 ms beside four such pages, against about 80, 160 and 285 ms beside
-one, two and four followers whose pages named at most 50. A read after a cursor ends before the first announcement that
-would make its announcements name one table more, its cursor the last message read before it, so the next page starts
-there and nothing after it is parsed or judged; the newest-messages read serves the newest announcements naming one
-batch, its cursor at the head. The first announcement a page would serve is kept however many tables it names, so a
-follower never stalls on one. The event-feed account's pages, and every page with authorization off, are bounded by
-``limit`` alone.
-
-**Who asks.** Any signed-in caller: the per-event rule is the whole decision, and a caller holding nothing is answered
-pages of no events whose cursor still moves, so it can tell how many messages pass. A caller holding
-``can_read_event_feed`` on the estate root (the estate's owner, an ``event_reader``) is one rung: it is asked once a
-request, as a question, and its "yes" serves every event that passes the rules before the last, with no per-table
-judging. With authorization off every event is served. A page that served an event or reset is audited
-(``event_stream_opened``, naming this door); an empty one is not, so a polling follower does not flood the trail.
-
-**How many at once.** A page takes one of the replica's commit feed seats once its caller is known
-(`catalog.api.load_shed.Seats`, ``LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES``) and holds it until its answer is sent; past
-them it is answered 429 with ``Retry-After``.
+The cursor is the stream's sequence, the same on every replica, so any replica answers any cursor. A page of a caller judged
+table by table names at most one OpenFGA batch of tables, because every other request shares that server: a page naming 150
+tables cost it about 10,000 database queries.
 """
 
 import logging
@@ -66,6 +23,7 @@ from catalog.api.events_relay import published_keys
 from catalog.api.load_shed import Seats
 from catalog.core.config import Settings
 from catalog.core.identifiers import parse_identifier
+from catalog.core.storable import MAX_INTEGER
 from catalog.schemas import CommitEvent, CommitEvents
 from lakehouse.events.bus import Bus, BusUnavailableError, StreamPage
 from lakehouse.events.bus_delivery import Delivery
@@ -82,16 +40,15 @@ log = logging.getLogger(__name__)
 
 management_router = APIRouter(prefix="/management/v1/commit-events", tags=["events"])
 
-#: The stream the commit topic is kept on, as the chart's stream Job declares it.
+#: The stream the commit topic is kept on, a name the chart declares too.
 STREAM: Final = "LINEAGE"
-#: The most stream messages one page reads, and how many when the caller names no limit.
 MAX_LIMIT: Final = 500
 DEFAULT_LIMIT: Final = 100
 #: The relation that reads every event, asked on the estate root.
 EVENT_FEED_RELATION: Final = "can_read_event_feed"
-#: The door's name on the audit trail, beside the control poll's.
+#: This endpoint's name in the audit trail.
 _DOOR: Final = "commit-events"
-#: Where the lifespan wires this replica's seats and its verdicts (`catalog.main`).
+#: The names on `app.state` of this replica's seats and verdicts.
 SEATS_STATE: Final = "commit_feed_seats"
 VERDICTS_STATE: Final = "commit_feed_verdicts"
 
@@ -107,28 +64,24 @@ _pages = _meter.create_counter(
 _events = _meter.create_counter(
     "catalog.commit_feed.events",
     unit="{event}",
-    description="Messages a page of the commit feed read, by outcome: served, passed over (unparseable: no structured "
-    "CloudEvent carrying an OpenLineage event; refused: its signature refused by the signature doors' rule; each of these "
-    "two counted once a replica, as it is first judged), hidden (the caller may not see every table it names) or "
-    "unidentified (it names a dataset no table uuid identifies, which only the event-feed account is served).",
+    description="Messages the commit feed read, by outcome: served; unparseable (no CloudEvent with an OpenLineage event) and "
+    "refused (its signature was refused), each counted once a replica; hidden (the caller may not see every table it names); "
+    "or unidentified (it names a dataset without a table uuid, which only a reader of the whole feed is served).",
 )
 _checks = _meter.create_counter(
     "catalog.commit_feed.signature_checks",
     unit="{check}",
-    description="Signatures of the commit topic's messages a replica checked for the commit feed: each message is checked "
-    "once a replica and judged from the verdict kept when read again, except one whose signers' keys could not be read.",
+    description="Message signatures checked for the commit feed: once a replica for each message, and again while its signers' keys cannot be read.",
 )
 _unreadable = _meter.create_counter(
     "catalog.commit_feed.unreadable",
     unit="{read}",
-    description="Pages of the commit feed answered 503 because the bus did not answer the read of the commit topic's stream: "
-    "a follower waits for its next poll, and nothing it follows is lost while the stream keeps it.",
+    description="Pages of the commit feed answered 503 because the message bus did not answer.",
 )
 
 
 def create_series() -> None:
-    """Create the commit feed's series at 0 when the catalog starts, so its alert reads a first failure as an increase: a
-    series born at 1 has no 0 before it."""
+    """Create the feed's series at 0 when the catalog starts, so an alert sees the first failure as an increase."""
     _unreadable.add(0)
     _checks.add(0)
     for outcome in ("read", "reset"):
@@ -136,13 +89,12 @@ def create_series() -> None:
 
 
 async def _seated(request: Request, context: AuthzContextDep) -> AsyncIterator[None]:
-    """Hold one of this replica's commit feed seats until the page's answer is sent, once its caller is known: a
-    request nobody signed in to is answered 401 before it could take one.
+    """Hold one of this replica's seats until the answer is sent, which a request without a signed-in caller never takes.
 
     Raises:
         ThrottlingError: Every seat is taken.
         UnauthenticatedError: Authorization is on and nobody is signed in.
-        ServiceUnavailableError: Authorization is on and unwired.
+        ServiceUnavailableError: Authorization is on and has no client.
     """
     decisions.authorization(context)
     with app_wire(request, SEATS_STATE, Seats).seated():
@@ -150,19 +102,19 @@ async def _seated(request: Request, context: AuthzContextDep) -> AsyncIterator[N
 
 
 class _Read(BaseModel):
-    """One message the page read that is an announcement: its sequence, its envelope as published, and every table it names."""
+    """One announcement the page read, with every table it names."""
 
     model_config = ConfigDict(frozen=True)
 
     seq: int
     envelope: dict[str, Any]
     tables: tuple[DatasetUuids, ...]
-    #: Whether a dataset it names carries no table uuid, so no grant can be asked about it.
+    #: Whether it names a dataset without a table uuid, about which no permission can be asked.
     unidentified: bool
 
 
 class _Filter(BaseModel):
-    """The uuid a ``table`` filter names, and the uuid a ``namespace`` filter names; ``None`` for a filter not asked."""
+    """The uuids the filters name, `None` for a filter not given."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -170,7 +122,7 @@ class _Filter(BaseModel):
     namespace: str | None = None
 
     def matches(self, read: _Read) -> bool:
-        """Whether ``read`` names a table of the filtered uuid and a table of the filtered namespace."""
+        """Whether the announcement names the table, and a table of the namespace."""
         table = self.table is None or any(named.table_uuid == self.table for named in read.tables)
         namespace = self.namespace is None or any(named.namespace_uuid == self.namespace for named in read.tables)
         return table and namespace
@@ -186,10 +138,8 @@ async def follow_commit_events(
         int | None,
         Query(
             ge=0,
-            description="The last cursor the caller stored. Omitted, the page is the newest `limit` messages; 0 reads from the oldest message the "
-            f"stream still holds. For a caller judged per table, a page after a cursor ends before the announcement that would make its "
-            f"announcements name more than {CHECKS_PER_BATCH} distinct tables, and the newest page serves the newest announcements naming at "
-            f"most {CHECKS_PER_BATCH}.",
+            le=MAX_INTEGER,
+            description="The cursor of the last page the caller read. Omit it for the newest events; 0 reads from the oldest event still kept.",
         ),
     ] = None,
     limit: Annotated[
@@ -197,24 +147,26 @@ async def follow_commit_events(
         Query(
             ge=1,
             le=MAX_LIMIT,
-            description="The most stream messages one call reads. A page judged per table reads fewer where its announcements would name more "
-            f"than {CHECKS_PER_BATCH} distinct tables; its cursor is the last message it read.",
+            description="The most messages one call reads, before the filters and permissions are applied. A page ends earlier when its events would name "
+            f"more than {CHECKS_PER_BATCH} tables.",
         ),
     ] = DEFAULT_LIMIT,
-    table: Annotated[str | None, Query(description="A table id: only events naming that table.")] = None,
-    namespace: Annotated[str | None, Query(description="A namespace id: only events naming a table in that namespace.")] = None,
+    table: Annotated[str | None, Query(description="Only events that name this table, given by its id.")] = None,
+    namespace: Annotated[
+        str | None,
+        Query(description="Only events that name a table directly in this namespace, given by its id. Tables in the namespaces beneath it are not matched."),
+    ] = None,
 ) -> CommitEvents:
-    """The announcements of commits after ``since`` the caller may see, the cursor to pass back, and whether the stream no
-    longer holds what came after ``since``.
+    """List the commits made since a cursor, on the tables the caller may see.
 
-    Raises:
-        ServiceUnavailableError: The catalog is named no bus, the bus did not answer the read, or authorization is on
-            and unwired.
-        UnauthenticatedError: Authorization is on and nobody is signed in.
-        ThrottlingError: The replica is serving as many pages as its seats allow.
-        TableNotFoundError: The ``table`` filter names no table the caller may see.
-        NamespaceNotFoundError: The ``namespace`` filter names no namespace the caller may see.
-        InvalidInputError: The ``namespace`` filter names a warehouse, whose tables lie in namespaces of their own.
+    Any signed-in caller may ask. An event is served to a caller holding `can_get_metadata` on every table it names. A caller
+    holding `can_read_event_feed` on the estate is served every event, including those that name data outside the catalog.
+    Pass `cursor` back as the next `since`, also after a page without events: it moves past the events that were left out.
+    `reset` is true when the events that followed `since` are no longer kept.
+
+    Refused with 401 when nobody is signed in; 404 when a filter names a table or namespace that does not exist or that the
+    caller may not see; 400 when `namespace` names a warehouse; 429 with `Retry-After` when too many pages are being read at
+    once; and 503 when the events or the permissions cannot be read.
     """
     reads_all = await _reads_every_event(context)
     wanted = await _filter(context, resolver, reads_all=reads_all, table=table, namespace=namespace)
@@ -245,13 +197,7 @@ async def follow_commit_events(
 
 
 async def _reads_every_event(context: AuthzContext) -> bool:
-    """Whether the caller holds the estate's event-feed relation: asked once a request, as a question, and a "no" leaves
-    every event to be judged on its tables. Every event with authorization off.
-
-    Raises:
-        ServiceUnavailableError: Authorization is on and unwired.
-        UnauthenticatedError: Authorization is on and nobody is signed in.
-    """
+    """Whether the caller is served every event, as everybody is with authorization off."""
     if (authz := decisions.authorization(context)) is None:
         return True
     root = context.settings.fga_root_object
@@ -259,13 +205,12 @@ async def _reads_every_event(context: AuthzContext) -> bool:
 
 
 async def _filter(context: AuthzContext, resolver: Resolver, *, reads_all: bool, table: str | None, namespace: str | None) -> _Filter:
-    """The uuids the filters name, each resolved once through the request's ``resolver``; a name the caller may not see
-    is refused as an absent one is.
+    """The uuids the filters name.
 
     Raises:
-        TableNotFoundError: ``table`` names no table the caller may see.
-        NamespaceNotFoundError: ``namespace`` names no namespace the caller may see.
-        InvalidInputError: ``namespace`` names a warehouse.
+        TableNotFoundError: The table does not exist or the caller may not see it.
+        NamespaceNotFoundError: The namespace does not exist or the caller may not see it.
+        InvalidInputError: `namespace` names a warehouse.
     """
     table_uuid = namespace_uuid = None
     if table is not None:
@@ -284,15 +229,13 @@ async def _filter(context: AuthzContext, resolver: Resolver, *, reads_all: bool,
 
 
 async def _sees(context: AuthzContext, obj: str, *, reads_all: bool) -> bool:
-    """Whether the caller may see ``obj``: the event-feed account sees every one, and with authorization off everyone does."""
     if reads_all or (authz := decisions.authorization(context)) is None:
         return True
     return (await authz.batch_check("can_get_metadata", [obj])).get(obj, False)
 
 
 class _Page(BaseModel):
-    """What one read of the stream gave a page: the announcements past the filters and the signature rule, the cursor
-    after the last message read, and whether the stream no longer holds what followed the caller's cursor."""
+    """One read of the stream: the announcements that passed the filters and the signature check, and where it ended."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -305,13 +248,10 @@ type _Verifier = Callable[[dict[str, Any]], Judgement]
 
 
 async def _page(request: Request, settings: Settings, bus: Bus, *, wanted: _Filter, since: int | None, limit: int, tables_at_most: int | None) -> _Page:
-    """The announcements the stream holds after ``since`` that parse, match ``wanted`` and whose signature the doors'
-    rule admits: after the newest ``limit`` messages for no ``since``, from the oldest the stream holds for 0, naming at
-    most ``tables_at_most`` distinct tables (`_judged_page`). Judged in a worker thread, since a page of 500 parses 2.3 MB
-    of JSON and may check as many signatures.
+    """Read and judge one page, in a worker thread since 500 messages are 2.3 MB of JSON and as many signatures.
 
     Raises:
-        ServiceUnavailableError: The bus did not answer the read.
+        ServiceUnavailableError: The bus did not answer.
     """
     try:
         page = await bus.read(STREAM, settings.lineage_topic, after=since or 0, limit=limit, oldest=since == 0)
@@ -325,16 +265,15 @@ async def _page(request: Request, settings: Settings, bus: Bus, *, wanted: _Filt
 
 
 def _judged_page(page: StreamPage, *, wanted: _Filter, since: int | None, verdicts: Verdicts, verify: _Verifier, tables_at_most: int | None) -> _Page:
-    """``page``'s messages judged in the stream's order, up to one whose signers' keys could not be read and, for a
-    reader judged per table (``tables_at_most`` given), up to the announcement that would make the page's announcements
-    ask about more than ``tables_at_most`` tables (`_asks`). Either ends a read after a cursor before that message, the
-    cursor on the last message read before it, so the next page starts there. The newest-messages read (no ``since``)
-    keeps its newest announcements within the bound instead, its cursor at the head. The first announcement is kept
-    however many tables it names, so a follower never stalls on one."""
+    """The page's messages judged in order, up to one that must wait or would ask about too many tables.
+
+    The cursor stops before that message, so the next page starts there. Without `since` the newest announcements within the
+    bound are kept instead.
+    """
     reads: list[_Read] = []
     asked: frozenset[str] = frozenset()
     ends_early = None if since is None else tables_at_most
-    cursor = min(since or 0, page.end)
+    cursor = page.begun_after(since or 0)
     for message in page.messages:
         judged = _judged(message, wanted=wanted, verdicts=verdicts, verify=verify)
         if judged == "again":
@@ -352,22 +291,23 @@ def _judged_page(page: StreamPage, *, wanted: _Filter, since: int | None, verdic
 
 
 def _asks(read: _Read) -> frozenset[str]:
-    """The objects the authorizer is asked about to judge ``read`` for a reader judged per table: each table it names,
-    and none for one such a reader is never served (it names a dataset no table uuid identifies)."""
+    """The objects asked about to judge `read`, none for one that is refused to such a reader without asking."""
     if read.unidentified:
         return frozenset()
     return frozenset(fga_ids.table_object(str(named.table_uuid)) for named in read.tables)
 
 
 def _asked_with(asked: frozenset[str], read: _Read, *, tables_at_most: int) -> frozenset[str] | None:
-    """The objects a page asks about once ``read`` joins announcements asking about ``asked``, or ``None`` where they
-    would be more than ``tables_at_most``; the first announcement that asks about anything always joins."""
+    """The objects a page asks about once `read` joins it, or `None` where they would be too many.
+
+    The first announcement always joins, however many tables it names, so a follower never stalls on one.
+    """
     joined = asked | _asks(read)
     return joined if not asked or len(joined) <= tables_at_most else None
 
 
 def _newest_within(reads: list[_Read], *, tables_at_most: int) -> list[_Read]:
-    """The newest of ``reads`` that together ask about at most ``tables_at_most`` objects, in the stream's order."""
+    """The newest of `reads` that together ask about at most `tables_at_most` objects, in the stream's order."""
     asked: frozenset[str] = frozenset()
     kept = 0
     for read in reversed(reads):
@@ -379,12 +319,7 @@ def _newest_within(reads: list[_Read], *, tables_at_most: int) -> list[_Read]:
 
 
 def _judged(message: Delivery, *, wanted: _Filter, verdicts: Verdicts, verify: _Verifier) -> _Read | Literal["passed", "again"]:
-    """``message`` as an announcement to serve; ``passed`` for one passed over, and ``again`` for one whose signers'
-    keys could not be read, which ends the page before it.
-
-    A verdict already kept on it is used as it is (`catalog.api.commit_feed_verdicts`); a message the filters do not
-    want is passed over before its signature is checked, so its verdict waits for a follower that wants it.
-    """
+    """The announcement to serve, `passed` for a message left out, or `again` when its signers' keys could not be read."""
     key = Verdicts.key_of(message.body)
     kept = verdicts.kept(key)
     if kept in {"unparseable", "refused"}:
@@ -411,8 +346,7 @@ def _judged(message: Delivery, *, wanted: _Filter, verdicts: Verdicts, verify: _
 
 
 def _announcement(message: Delivery) -> _Read | None:
-    """The announcement ``message`` carries, or ``None`` for one that is no structured CloudEvent whose ``data`` is an
-    OpenLineage run or dataset event."""
+    """The announcement a message carries, or `None` when it is no CloudEvent with an OpenLineage event."""
     envelope = message.envelope()
     try:
         data = CloudEvent.model_validate(envelope).data
@@ -431,10 +365,7 @@ def _announcement(message: Delivery) -> _Read | None:
 
 
 def _verifier(request: Request, settings: Settings) -> _Verifier:
-    """The signature doors' judgement on an OpenLineage event against the signers the estate lists (the catalog and
-    maintenance both announce on the commit topic), and until when an admission is believed
-    (`catalog.api.commit_feed_verdicts.judge_signature`). Blocking (a key read is a store read), so called from the page's
-    worker thread."""
+    """The check of an event's signature against the estate's signers. Blocking: it may read a key from the store."""
     keys = published_keys(request.app)
     rule = SignatureRule(mode=settings.signature_doors, signers=settings.event_signers, delegators=settings.event_delegators)
 
@@ -447,9 +378,10 @@ def _verifier(request: Request, settings: Settings) -> _Verifier:
 
 
 async def _visible(context: AuthzContext, reads: Sequence[_Read], *, reads_all: bool) -> list[_Read]:
-    """Those of ``reads`` the caller may see: every one for the event-feed account and with authorization off, else each
-    whose every table the caller holds ``can_get_metadata`` on, asked over the page's distinct tables (`_asks`), which
-    `_judged_page` bounds to one batch; an event naming no table, or a dataset no table uuid identifies, seen by nobody."""
+    """The announcements the caller may see: those whose every table it may describe, unless it reads the whole feed.
+
+    One that names no table, or a dataset without a table uuid, is left out, because no permission can be asked about it.
+    """
     if reads_all or (authz := decisions.authorization(context)) is None:
         return list(reads)
     objects = sorted({obj for read in reads for obj in _asks(read)})

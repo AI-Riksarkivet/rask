@@ -1,9 +1,4 @@
-"""A named drift finding has to say WHERE it is, not just what it is called.
-
-[[LH-094]]. `_drift_names` exists because "orphan_buckets: 12" gave an operator no way to learn which
-twelve. `_finding_identity` takes the first present field from a fixed list, so the order of that list decides what
-each category's findings are named by.
-"""
+"""The audit's report names each finding, so that an operator can go and look at it."""
 
 import pytest
 from pydantic import BaseModel
@@ -15,16 +10,14 @@ from maintenance.services.reconcile import OrphanedTrash, ReconcileReport, Unreg
 @pytest.mark.parametrize(
     ("category", "finding", "name"),
     [
-        # No `__manifest` row names this dataset, so its location is all there is to name it by ([[LH-520]]).
+        # The catalog has no record of this dataset, so there is only its location to name it by.
         pytest.param(
             "unregistered_datasets",
             UnregisteredDataset(location="s3://lance-catalog/0d9c6f3e-7b2a-4c1e-9f5d-2a8b3c4d5e6f"),
             "s3://lance-catalog/0d9c6f3e-7b2a-4c1e-9f5d-2a8b3c4d5e6f",
             id="unregistered-dataset",
         ),
-        # An orphaned trash record carries a `location` too and is named by its `id`: ranking `location`
-        # ahead of `id` would silently rename an existing category's findings in the report an operator
-        # reads every tick.
+        # A trash record has a location too, and is named by its id.
         pytest.param(
             "orphaned_trash",
             OrphanedTrash(id="tr-1", uuid="5c1e8a3f-2d74-4b96-a0e5-7f9b3c6d2e81", kind="table", location="s3://gone/t.lance"),

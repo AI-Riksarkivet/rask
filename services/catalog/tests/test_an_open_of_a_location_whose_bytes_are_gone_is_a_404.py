@@ -1,18 +1,6 @@
-"""A registered table whose bytes are gone must answer 404, never a bare 500.
+"""A registered table whose bytes are gone answers 404.
 
-Measured live: a table was registered at a bucket that no longer held the dataset, and a door that
-opens it answered
-
-    500 Internal Server Error
-    ValueError: Dataset at path medallion/silver was not found: Not found: medallion/silver/_versions
-
-The catalog's own error contract forbids that shape — every domain error is a `lance_namespace` typed
-error rendered as an RFC 9457 problem body, so a client dispatches on a code rather than parsing a
-traceback. A 500 also says the wrong thing: it reads as "the catalog is broken" when the catalog is
-fine and the REGISTRATION is stale, which sends whoever is on call to the wrong system.
-
-So the open every door makes at its resolved location (`namespace.open_resolved_dataset`) answers a location with
-nothing behind it as `TableNotFoundError`: the table the name resolved to is not there.
+pylance raises a `ValueError` for it, which would otherwise reach the client as a fault of the catalog.
 """
 
 from pathlib import Path
@@ -46,7 +34,6 @@ def ns(tmp_path: Path):  # noqa: ANN201 — LanceNamespace, runtime-only
 
 
 def test_a_registration_whose_bytes_are_gone_is_a_404(ns, catalog_pool: Database) -> None:  # noqa: ANN001
-    """The live shape: the table is registered, the location resolves, and nothing is there."""
     uri = open_by_name(ns, StorageOptions(), TABLE_ID).uri
     versions = Path(urlparse(uri).path) / "_versions"
     for f in versions.iterdir():

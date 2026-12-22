@@ -1,45 +1,38 @@
 # NOT FOR PRODUCTION (deploy/fixtures/README.md).
 
-# -- The Deployment and Service name, what rask's `lance.openbaoHost` dials for release `rask`.
+# -- The Deployment and Service name, which rask's `lance.openbaoHost` dials for release `rask`.
 name: rask-openbao
-# The pod selector, carried from the release this store first ran under (`rask`). A selector cannot change in place, so a
-# new one would mean deleting the Deployment, and the store is in memory: its replacement would start empty, with no pod
-# to carry the signing keys and the bus trust root from. Under the same selector the handover is a rolling update with
-# a surge, whose new pod carries them from the outgoing one.
+# A selector cannot change in place. A new one means deleting the Deployment, and the store is in memory: the signing keys
+# and the bus trust root go with it.
 selector:
   app.kubernetes.io/component: openbao
   app.kubernetes.io/instance: rask
-# The ServiceAccount the server reviews ESO's login tokens with (`system:auth-delegator`).
+# The server reviews login tokens as this account.
 serviceAccount: rask-sa-openbao
 image: openbao/openbao:2.2.0
 port: 8200
-# The image the mint runs: nk mints the signing pairs and the bus users, and nsc issues the users under the bus's root.
+# The seed makes keys and bus users with this image's `nk` and `nsc`.
 mintImage: natsio/nats-box:0.20.2
-# What rask's chart renders, for release `rask`: the seed's scripts and the credentials ESO generates for the store.
+# The objects rask's chart renders for release `rask`: the seed's scripts, and the roles and policies of every identity that
+# reads the store.
 seedScripts: rask-openbao-seed
-# The roles and policies of every identity that reads the store, which rask's chart renders for any store, this one or a
-# platform's.
 storeIdentities: rask-secret-store-identities
-# Each credential ESO generates for the dev stores is a Secret of its own (rask's `lance.devCredentials`), created once and
-# kept, so a credential rask adds is a new Secret and the ones the stores hold are never generated again; the seed reads
-# them as one directory.
+# The Secrets of rask's `lance.devCredentials`. ESO generates each once; list one here when rask adds it.
 devCredentials:
   - rask-dev-credential-object-store-secret-key
   - rask-dev-credential-postgres-password
   - rask-dev-credential-database-issuer-password
-# What a client declares in this store, keyed by the client's id, each written in the client's own repository and passed
-# with `-f` (`K3S_OPENBAO_EXTRA_VALUES`), so several clients' files merge and this repository names none. Everything a
-# client declares lives under its own names: Kubernetes auth roles and policies `client.<id>.<name>`, and the mounts
-# `clients/<id>/database`, `clients/<id>/kv` and `clients/<id>/transit`. The seed converges the store onto the map and
-# removes what it no longer names. A platform's store operator creates the same objects for a client in production
+# What each client declares in this store, keyed by its id and passed with `-f` from its own repository
+# (`K3S_OPENBAO_EXTRA_VALUES`). The seed creates the roles and policies `client.<id>.<name>` and the mounts
+# `clients/<id>/database`, `clients/<id>/kv` and `clients/<id>/transit`, and removes what the map no longer names
 # (docs/OPERATORS.md § 10). An entry:
 #   <id>:
 #     namespace: <the client's namespace, never this store's>
-#     roles:        # Kubernetes auth: one ServiceAccount, an audience, the client's own policies, lifetimes within `clientBounds`
+#     roles:        # Kubernetes auth logins; lifetimes within `clientBounds`
 #       <name>: {serviceAccount: <sa>, audience: <aud>, policies: [<policy>], tokenTtl: 15m, tokenMaxTtl: 1h}
-#     policies:     # paths under clients/<id>/ (read and list only, but for a transit key's operations such as clients/<id>/transit/sign/<key>: the store alone writes an engine's config, roles and keys), and the token's own lookup-self, renew-self and revoke-self
+#     policies:     # paths under clients/<id>/, read and list only except for a transit key's operations (.../transit/sign/<key>), and the token's own lookup-self, renew-self and revoke-self
 #       <name>: {"clients/<id>/database/creds/<role>": [read]}
-#     databases:    # a connection to the client's own Postgres, as an issuer the store keeps the password of
+#     databases:    # a connection to the client's own Postgres, as an issuer whose password the store keeps
 #       <name>:
 #         url: postgresql://{{username}}:{{password}}@<host>:<port>/<database>?sslmode=verify-full
 #         username: <the issuer role>
@@ -52,21 +45,18 @@ devCredentials:
 #     transitKeys:
 #       <name>: {type: ed25519, autoRotatePeriod: 720h, minDecryptionVersion: 1}
 clients: {}
-# The longest lifetimes a client may declare: a role's store token (`tokenTtl`, `tokenMaxTtl`) and a database login's
-# lease (`defaultTtl`, `maxTtl`), each `<n>s`, `<n>m` or `<n>h`.
+# The longest a client's store token and database lease may live, each `<n>s`, `<n>m` or `<n>h`.
 clientBounds:
   tokenMaxTtl: 1h
   leaseMaxTtl: 1h
-# The ConfigMap holding the clients' declarations and the converge the seed runs over them.
+# The ConfigMap of the clients' declarations.
 clientsConfig: rask-openbao-clients
-# The prefix of what copies a client's database CAs (`caFrom`), one of each per client, `<clientCas>-<id>`: the
-# ServiceAccount ESO reads the client's namespace as, the SecretStore it reads through, and the ExternalSecret and Secret
-# holding the copies, one key `<id>.<connection>.pem` each. The client's own repository grants its ServiceAccount `get`
-# on its one CA Secret (docs/OPERATORS.md § 10).
+# ESO copies each client's database CA (`caFrom`) as the ServiceAccount `<clientCas>-<id>`, which the client must grant `get`
+# on that one Secret (docs/OPERATORS.md § 10).
 clientCas: rask-openbao-client-cas
-# Where the store's server and its seed read the copies: a connection with `caFrom` names its file here as `sslrootcert`.
+# Where the server reads the copies.
 clientCasPath: /client-cas
-# How often ESO copies a client's CA again, so a CA the client rotates reaches the engine.
+# How often ESO copies a CA again.
 clientCasRefresh: 10m
 resources:
   requests: { cpu: 50m, memory: 128Mi }

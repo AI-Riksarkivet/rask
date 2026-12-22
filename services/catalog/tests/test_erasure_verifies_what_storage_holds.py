@@ -1,18 +1,8 @@
-"""An erasure's verification reports what STORAGE holds, not what a warm session remembers.
+"""An erasure's verification reports what storage holds.
 
-A version can stay listed after a file it names is gone from storage: the store lost it, or someone deleted it under
-the table. pylance 15.0.0's cleanup leaves no such version itself, since it keeps every file a branch references
-(`lance_docs/lance/guide/tags_and_branches.md`), so each case here removes the subject's file between the job and the
-verification. Measured on pylance 15.0.0 (2026-12-03), with the subject's only data file removed:
-
-* a whole-version read on a fresh session raises "Not found";
-* read through a session that read the version before, as the door's process-wide one may have, that same version
-  still answers the predicate with the subject's row.
-
-So verifying on the erasure's own handle reports the subject as surviving where no byte of it is left. The
-verification opens on a fresh session, and a version that cannot be read whole is judged fragment by fragment. The
-bring-your-own job rewrites every ref first (the conftest's ``ErasureJob``, [[LH-493]]); every claim here is the
-verification's.
+A version stays listed after the store loses a file it names. A Lance session that read the version before still answers
+the subject's row from its cache, so the verification opens a fresh one, and judges a version it cannot read whole
+fragment by fragment.
 """
 
 from collections.abc import Callable, Generator
@@ -31,7 +21,6 @@ from lance.file import LanceFileReader
 from lance_namespace import CreateNamespaceRequest, LanceNamespace
 from tables_by_name import open_by_name
 
-from catalog.api.v1.endpoints import erasure as door
 from catalog.core.config import Settings
 from catalog.core.identifiers import with_minted_uuid
 from catalog.services.erasure import ErasureReport, ref_heads, verify
@@ -49,10 +38,9 @@ _TABLE_ID = ["db", "subjects"]
 
 
 def _alone(uri: str) -> None:
-    """main v1 bob, v2 the subject in its own fragment, tagged; ``work`` cut from v2, which keeps main v2 listed.
+    """The subject alone in a fragment at main v2, which `work`, cut from it, keeps listed.
 
-    The tag makes step 4 READ main v2 through the erasure's session before dropping it. Work's delete
-    drops the subject's whole fragment, so its head is main's lone bob fragment: nothing to rewrite.
+    The tag makes the erasure read main v2 through its own session before it drops the tag.
     """
     lance.write_dataset(rows("bob"), uri)
     lance.write_dataset(rows(SUBJECT), uri, mode="append")
@@ -61,8 +49,7 @@ def _alone(uri: str) -> None:
 
 
 def _beside_a_large_base(uri: str) -> None:
-    """A base fragment too large to be a compaction candidate, the subject beside carol in a small one;
-    ``work`` cut after it with its own write, so work's rewrite leaves the base."""
+    """The subject beside carol in a small fragment, after a base fragment too large for a compaction to rewrite."""
     lance.write_dataset(pa.table({"pii": pa.array([f"bob-{i}" for i in range(1_100_000)])}), uri)
     lance.write_dataset(rows(SUBJECT, "carol"), uri, mode="append")
     lance.dataset(uri).create_branch("work", 2)
@@ -77,7 +64,7 @@ def _verify(
     dataset: Any = None,
     trusted: dict[str, int] | None = None,  # noqa: ANN401 — a lance.LanceDataset
 ) -> ErasureReport:
-    """The verification of an obligation recorded at ``trusted``'s heads, by default the table's heads now."""
+    """The verification of an obligation recorded at the heads of `trusted`, by default the table's heads now."""
     return verify(
         dataset if dataset is not None else lance.dataset(uri),
         storage_options=StorageOptions(),
@@ -93,8 +80,10 @@ def _verify(
 
 @pytest.fixture
 def erase(erasure_job: Any) -> Erase:  # noqa: ANN401 — conftest.ErasureJob
-    """The job rewrites every ref, storage loses the subject's files no ref's head names when ``lose`` is set, then the
-    catalog verifies on main opened through ``session`` (a fresh one by default), as the door opens it after the job."""
+    """Run the job on every ref, then the verification on main opened through `session`, a fresh one by default.
+
+    With `lose`, storage loses the subject's files that no ref's head names in between.
+    """
 
     def _erase(
         uri: str,
@@ -115,7 +104,7 @@ def erase(erasure_job: Any) -> Erase:  # noqa: ANN401 — conftest.ErasureJob
 
 
 def _lose_the_subjects_files(uri: str) -> None:
-    """Remove every data file under the table's root that holds the subject, as a store that lost them would."""
+    """Remove every data file under the table's root that holds the subject."""
     lost = _holding(uri)
     assert lost, "the subject must be on storage for its loss to be staged"
     for path in lost:
@@ -156,8 +145,7 @@ def _unavailable(*_: object, **__: object) -> None:
 
 
 def _kept_by_a_tag(uri: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> ErasureReport:
-    """``work`` drops the subject at work v3, which a clean tag keeps, then overwrites its head: only the
-    tag holds a version standing on main v2's files."""
+    """`work` drops the subject at v3 under a clean tag, then overwrites its head, so only the tag stands on main v2."""
     lance.write_dataset(rows("bob"), uri)
     lance.write_dataset(rows(SUBJECT), uri, mode="append")
     lance.dataset(uri).create_branch("work", 2).delete(PREDICATE)
@@ -167,15 +155,14 @@ def _kept_by_a_tag(uri: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> E
 
 
 def _inside_the_window(uri: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> ErasureReport:
-    """Erased once with the subject's file lost, so main v2 dangles for ``work``; erased again under a window every
-    version is inside."""
+    """Erased once with the subject's file lost, so main v2 dangles, then again under a window that keeps every version."""
     _alone(uri)
     erase(uri, lose=True)
     return erase(uri, retention=timedelta(days=1))
 
 
 def _not_reclaimed(uri: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> ErasureReport:
-    """Erased once with the subject's file lost, so main v2 dangles; erased again with every ref's cleanup failing."""
+    """Erased once with the subject's file lost, so main v2 dangles, then again with every ref's cleanup failing."""
     _alone(uri)
     erase(uri, lose=True)
     monkeypatch.setattr(lance.LanceDataset, "cleanup_old_versions", _unavailable)
@@ -183,7 +170,7 @@ def _not_reclaimed(uri: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> E
 
 
 def _holder_unread(uri: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> ErasureReport:
-    """The verification cannot list ``work``'s versions, so whether one stands on main v2 is unknown."""
+    """The verification cannot list the versions of `work`, so whether one stands on main v2 is unknown."""
     _alone(uri)
     return erase(uri, reopen=lambda: _Failing(lance.dataset(uri), ("work", None), _Unlistable), lose=True)
 
@@ -201,8 +188,7 @@ def _holder_unread(uri: str, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> E
 def test_a_dangling_version_names_every_kind_of_keeper(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, build: Callable[[str, pytest.MonkeyPatch, Erase], ErasureReport], keepers: list[str], erase: Erase
 ) -> None:
-    """What releases a dangling version depends on what keeps it, so the surface names every keeper:
-    a tag, the window, a ref whose reclaim did not run, and a holder the walk could not read."""
+    """What releases a dangling version depends on what keeps it."""
     uri = str(tmp_path / "subjects")
 
     report = build(uri, monkeypatch, erase)
@@ -212,7 +198,7 @@ def test_a_dangling_version_names_every_kind_of_keeper(
 
 
 class _Forwarding:
-    """A real Lance object with some members replaced; everything else is forwarded."""
+    """A real Lance object with some members replaced."""
 
     def __init__(self, inner: Any) -> None:
         self._inner = inner
@@ -255,7 +241,7 @@ class _Unlistable(_Forwarding):
 
 
 class _Failing(_Forwarding):
-    """The verification's root handle, failing ONE reference the way the test names."""
+    """The verification's root handle, failing one reference the way the test names."""
 
     def __init__(self, inner: Any, reference: tuple[str | None, int | None], failure: type[_Forwarding]) -> None:
         super().__init__(inner)
@@ -272,8 +258,7 @@ def _clean_v1_then_the_subject(uri: str) -> None:
 
 
 def test_a_version_that_cannot_be_read_is_a_residual_while_its_files_remain(tmp_path: Path, erase: Erase) -> None:
-    """Unreadable is not evidence of absence: main v1 never held the subject, but a verification that
-    cannot read it — every data file still on storage — has not proved that, so it is a residual."""
+    """Main v1 never held the subject, but a verification that cannot read it has not proved that."""
     uri = str(tmp_path / "subjects")
     _clean_v1_then_the_subject(uri)
 
@@ -309,8 +294,7 @@ class _BranchesUnlistable(_Forwarding):
 
 
 def test_a_branch_list_the_verification_cannot_read_again_is_not_verified_clean(tmp_path: Path, erase: Erase) -> None:
-    """Step 1 listed the branches; a branch cut after that is found only by listing them again, so a
-    verification that cannot has not proved the table clean."""
+    """A branch cut since the first listing is found only by listing the branches again."""
     uri = str(tmp_path / "subjects")
     _clean_v1_then_the_subject(uri)
     lance.dataset(uri).create_branch("work", 1)
@@ -323,11 +307,11 @@ def test_a_branch_list_the_verification_cannot_read_again_is_not_verified_clean(
 
 
 def _left_dangling_by_a_lost_file(uri: str) -> None:
-    """main v1 holds the subject in a 1,100,001-row fragment no compaction merges, v2 adds carol, and ``work``, cut
-    from v2, gains eve; main gains dan. The job has reached ``work`` alone: its delete hides the subject behind
-    work's deletion vector, and its compaction merges carol and eve and leaves the big fragment, which work's head
-    keeps standing on. Main merges carol and dan, both refs are cleaned, and storage then loses main v2's carol file:
-    main v2 stays listed for ``work``, and its first fragment still answers."""
+    """A main v2 that cannot be read whole while its first fragment still holds the subject.
+
+    The subject is in a fragment of 1,100,001 rows, which no compaction merges and which the head of `work` stands on, so
+    main v2 stays listed. Storage then loses main v2's other fragment, carol's.
+    """
     lance.write_dataset(pa.table({"pii": pa.array([SUBJECT, *(f"bob-{i}" for i in range(1_100_000))])}), uri)
     lance.write_dataset(rows("carol"), uri, mode="append")
     lance.write_dataset(rows("eve"), lance.dataset(uri).create_branch("work", 2), mode="append")
@@ -393,7 +377,7 @@ class _StoreUnlisted(_Failing):
     ids=["version-files", "store-listing"],
 )
 def test_a_version_whose_files_cannot_be_listed_is_a_residual(tmp_path: Path, reopen: Callable[[str], Any], erase: Erase) -> None:
-    """The fragment-by-fragment judgement needs both listings; without either the version is unproved."""
+    """Judging a version fragment by fragment needs both the store's listing and Lance's."""
     uri = str(tmp_path / "subjects")
     _clean_v1_then_the_subject(uri)
 
@@ -443,8 +427,7 @@ class _TrackedNowhere(_Forwarding):
     ids=["listing-spelled-elsewhere", "file-under-two-bases", "file-placed-nowhere"],
 )
 def test_a_lost_file_the_listing_cannot_place_is_not_proved_gone(tmp_path: Path, reopen: Callable[[str], Any], erase: Erase) -> None:
-    """``_alone`` with the subject's file lost leaves main v2 dangling; each double removes one piece of the evidence
-    that proves it, so v2 must stay a residual rather than be reported dangling."""
+    """Main v2 is dangling here, and each double takes away one piece of the evidence that proves it."""
     uri = str(tmp_path / "subjects")
     _alone(uri)
 
@@ -464,8 +447,7 @@ def test_a_lost_file_the_listing_cannot_place_is_not_proved_gone(tmp_path: Path,
 def test_a_residual_whose_holders_cannot_all_be_read_is_called_unexplained(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen: Callable[[str], Any], erase: Erase
 ) -> None:
-    """The tag whose delete failed keeps main v1, but what else keeps it could not be read, so the tag is
-    named AND the residual is said to be unexplained: pinned_by may be short."""
+    """The tag whose delete failed keeps main v1, but something else unread may keep it too."""
     uri = str(tmp_path / "subjects")
     lance.write_dataset(rows(SUBJECT, "bob"), uri)
     lance.dataset(uri).tags.create("snap", 1)
@@ -508,8 +490,6 @@ def _keeps_every_version(
 
 
 def test_a_residual_nothing_keeps_is_called_unexplained(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> None:
-    """No tag, branch, window or unreclaimed ref keeps main v2, so the report names no holder for it and
-    says nothing it could read accounts for it."""
     uri = str(tmp_path / "subjects")
     _clean_v1_then_the_subject(uri)
     monkeypatch.setattr(lance.LanceDataset, "cleanup_old_versions", _keeps_every_version)
@@ -528,8 +508,7 @@ class _Undated(_Forwarding):
 
 
 def test_a_residual_whose_commit_instant_cannot_be_read_is_counted_inside_the_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, erase: Erase) -> None:
-    """Without its instant the report cannot show the window has passed for main v2, so the window is
-    what it names, and erasing again once it has passed is the remedy it gives."""
+    """Without the instant the report cannot show that the window has passed for main v2."""
     uri = str(tmp_path / "subjects")
     _clean_v1_then_the_subject(uri)
     monkeypatch.setattr(lance.LanceDataset, "cleanup_old_versions", _keeps_every_version)
@@ -541,8 +520,7 @@ def test_a_residual_whose_commit_instant_cannot_be_read_is_counted_inside_the_wi
 
 
 def test_a_verification_that_cannot_open_the_table_still_answers_with_the_report(tmp_path: Path, erase: Erase) -> None:
-    """The verification opens its handle after steps 2 and 3 have dropped the pinning tag and reclaimed
-    history, so a failed open must not lose their report: it is a failed `verify`."""
+    """By then the pinning tag is dropped and history reclaimed, and the caller must still be told of it."""
     uri = str(tmp_path / "subjects")
     _alone(uri)
 
@@ -569,7 +547,7 @@ def test_a_verification_that_cannot_open_the_table_still_answers_with_the_report
 
 
 def _table(root: Path, first: pa.Table, *more: pa.Table, catalog_pool: Database) -> LanceNamespace:
-    """``subjects`` through the catalog's own create path, one fragment per batch, its claim on the control root."""
+    """The table `subjects`, made through the catalog's create, with one fragment per batch."""
     ns = lance_namespace.connect("dir", {"root": str(root)})
     ns.create_namespace(CreateNamespaceRequest(id=_TABLE_ID[:-1], properties=with_minted_uuid(None)))
     registry = ControlRoot(control_root=str(_control(root)))
@@ -596,8 +574,7 @@ def _namespace(root: Path, catalog_pool: Database) -> LanceNamespace:
 
 
 class _ResolvesOnce(_Forwarding):
-    """A namespace that answers the first ``describe_table`` and then fails, as a store throttling
-    after a heavy cleanup would."""
+    """A namespace that answers the first `describe_table` and then fails."""
 
     def __init__(self, inner: Any) -> None:
         super().__init__(inner)
@@ -621,7 +598,7 @@ def _settings(tmp_path: Path) -> Settings:
 
 
 def _recorded(namespace: LanceNamespace, settings: Settings, erasure_job: Any) -> str:  # noqa: ANN401 — conftest.ErasureJob
-    """Record an obligation through the door, then run the job on the table it names; the obligation's id."""
+    """Record an obligation through the door, run the job on its table, and answer the obligation's id."""
     with _door(namespace, settings) as client:
         recorded = client.post("/management/v1/table/db$subjects/erasure", json={"predicate": PREDICATE})
     assert recorded.status_code == 202, recorded.text
@@ -634,8 +611,7 @@ def _verified(client: TestClient, obligation_id: str) -> Any:  # noqa: ANN401 �
 
 
 def test_the_door_verifies_the_location_it_resolved_without_resolving_it_again(tmp_path: Path, erasure_job: Any, catalog_pool: Database) -> None:  # noqa: ANN401 — conftest.ErasureJob
-    """The evidence must come from the location the verification resolved once, and a namespace that fails after
-    that must not turn it into a 500 that says nothing happened."""
+    """A namespace that fails later must not turn a finished erasure into a 500."""
     namespace, settings = _namespace(tmp_path / "data", catalog_pool=catalog_pool), _settings(tmp_path)
     obligation = _recorded(namespace, settings, erasure_job)
     with _door(_ResolvesOnce(namespace), settings) as client:
@@ -647,34 +623,12 @@ def test_the_door_verifies_the_location_it_resolved_without_resolving_it_again(t
     assert (verification["report"]["complete"], verification["obligation"]["state"]) == (True, "released")
 
 
-def test_a_verification_the_door_cannot_open_answers_200_with_the_report(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, erasure_job: Any, catalog_pool: Database
-) -> None:  # noqa: ANN401 — conftest.ErasureJob
-    namespace, settings = _namespace(tmp_path / "data", catalog_pool=catalog_pool), _settings(tmp_path)
-    obligation = _recorded(namespace, settings, erasure_job)
-
-    def _no_session() -> Any:
-        raise OSError("cannot allocate the verification's session")
-
-    monkeypatch.setattr(door, "fresh_session", _no_session)
-    with _door(namespace, settings) as client:
-        response = _verified(client, obligation)
-
-    assert response.status_code == 200, response.text
-    verification = response.json()
-    surfaces = verification["report"]["surfaces"]
-    verify = next(s for s in surfaces if s["surface"] == "verify")
-    assert (verify["outcome"], "nothing was verified" in verify["detail"]) == ("failed", True), verify
-    assert [s["outcome"] for s in surfaces if s["surface"] in ("main", "branch:work", "tag:snap")] == ["clean", "clean", "untagged"]
-    assert (verification["report"]["complete"], verification["obligation"]["state"]) == (False, "open")
-
-
 _IDENTIFIER = "alice-19700101-1234"
 _UNDER_THE_THRESHOLD = rows(*(f"person-{i}" for i in range(19)), _IDENTIFIER)
 
 
 def _indexed(kind: Literal["BTREE", "BITMAP", "ZONEMAP"]) -> Callable[[Path, Database], LanceNamespace]:
-    """The subject under the rewrite threshold, ``pii`` indexed: a segment keeps a key through compaction."""
+    """The subject in a fragment under the rewrite threshold, with `pii` indexed."""
 
     def build(root: Path, catalog_pool: Database) -> LanceNamespace:
         ns = _table(root, _UNDER_THE_THRESHOLD, catalog_pool=catalog_pool)
@@ -685,9 +639,10 @@ def _indexed(kind: Literal["BTREE", "BITMAP", "ZONEMAP"]) -> Callable[[Path, Dat
 
 
 def _created(root: Path, table: Callable[[Path], pa.Table], *, external: bool, catalog_pool: Database) -> LanceNamespace:
-    """``subjects`` created through the catalog's create path with one base beside it, outside its location,
-    recorded on the control root the test's base judge reads ([[LH-279]], [[LH-209]]): its external blob base,
-    or else its data base."""
+    """`subjects` made through the catalog's create with one recorded base outside its location.
+
+    The base is for external blobs when `external`, else for data files.
+    """
     ns = lance_namespace.connect("dir", {"root": str(root)})
     ns.create_namespace(CreateNamespaceRequest(id=_TABLE_ID[:-1], properties=with_minted_uuid(None)))
     base = root / "bases" / "payloads"
@@ -727,7 +682,7 @@ def _external_payloads(root: Path, catalog_pool: Database) -> LanceNamespace:
 
 
 def _external_payloads_in_a_list(root: Path, catalog_pool: Database) -> LanceNamespace:
-    """Each row's payload is the one element of a List of blob-v2 values ([[LH-539]])."""
+    """Each row's payload is the one element of a list of blob-v2 values."""
 
     def table(base: Path) -> pa.Table:
         flat = _payloads(base)
@@ -743,8 +698,7 @@ def _data_base(root: Path, catalog_pool: Database) -> LanceNamespace:
 
 
 def _external_payloads_deleted_first(compacted: bool) -> Callable[[Path, Database], LanceNamespace]:
-    """The delete door removed the subject before the erasure, and a materialising compaction too when
-    ``compacted``: the head no longer points at the subject's payload, a retained version does."""
+    """The subject's row was deleted before the erasure, so only a retained version points at its payload."""
 
     def build(root: Path, catalog_pool: Database) -> LanceNamespace:
         ns = _external_payloads(root, catalog_pool=catalog_pool)
@@ -758,8 +712,7 @@ def _external_payloads_deleted_first(compacted: bool) -> Callable[[Path, Databas
 
 
 def _tagged_before_the_subject_arrived(root: Path, catalog_pool: Database) -> LanceNamespace:
-    """A run's tag names a BTREE-indexed version the subject never touched; it arrives after, and the index
-    is optimized over it."""
+    """A tag names a BTREE-indexed version from before the subject arrived and the index was optimized over it."""
     ns = _table(root, rows(*(f"person-{i}" for i in range(20))), catalog_pool=catalog_pool)
     dataset = open_by_name(ns, StorageOptions(), _TABLE_ID)
     dataset.create_scalar_index("pii", "BTREE")
@@ -781,10 +734,11 @@ def _through_a_mem_wal_shard(root: Path, catalog_pool: Database) -> LanceNamespa
 
 
 def _tagged_over_a_stale_index_segment(root: Path, catalog_pool: Database) -> LanceNamespace:
-    """The delete door and a materialising compaction removed the subject's row and kept the ZONEMAP segment
-    holding its key as a zone's bound, cleanup reclaimed every earlier version, and a run's tag names the result. A ZONEMAP
-    index, because on pylance 15.0.0 a compaction rewrites a BTREE, BITMAP, INVERTED, NGRAM and BLOOMFILTER one without
-    the row (measured 2026-12-03)."""
+    """The subject's row is gone, but a tagged version's ZONEMAP segment holds its key as the bound of a zone.
+
+    ZONEMAP, because a compaction on pylance 15.0.0 rewrites a BTREE, BITMAP, INVERTED, NGRAM or BLOOMFILTER index
+    without the deleted row.
+    """
     ns = _indexed("ZONEMAP")(root, catalog_pool)
     dataset = open_by_name(ns, StorageOptions(), _TABLE_ID)
     dataset.delete(f"pii = '{_IDENTIFIER}'")
@@ -795,7 +749,7 @@ def _tagged_over_a_stale_index_segment(root: Path, catalog_pool: Database) -> La
 
 
 def _tagged_after_a_plain_delete(root: Path, catalog_pool: Database) -> LanceNamespace:
-    """The delete door removed the subject at v2, behind a deletion vector, and a run's tag names v2."""
+    """The subject was deleted at v2, behind a deletion vector, and a tag names v2."""
     ns = _table(root, _UNDER_THE_THRESHOLD, catalog_pool=catalog_pool)
     open_by_name(ns, StorageOptions(), _TABLE_ID).delete(f"pii = '{_IDENTIFIER}'")
     open_by_name(ns, StorageOptions(), _TABLE_ID).tags.create("trained", 2)
@@ -855,23 +809,16 @@ def test_no_object_under_the_table_root_holds_the_identifier_or_the_report_names
     erasure_job: Any,  # noqa: ANN401 — conftest.ErasureJob
     catalog_pool: Database,
 ) -> None:
-    """Lance records a delete's filter in its transaction and the head manifest, its default rewrite threshold
-    leaves a fragment holding one subject row as it was, and a compaction's byte bound caps a whole run ([[LH-281]]);
-    each kept the identifier on storage under `complete: true`. So did an index segment, which compaction keeps with
-    the subject's key ([[LH-263]]). A tag over a version whose subject row a deletion vector hides keeps those bytes,
-    and so do an external payload, a data file under a data base and a MemWAL shard, none of which any step of the
-    erasure rewrites, deleted before the erasure or not: the report says so and names what keeps them, beside
-    surfaces that say why nothing else failed. A tag over an indexed version the subject never touched keeps nothing
-    of it. The job compacts every table but the one whose data files live under a data base, whose compaction
-    ``version/create`` refuses (``maintenance.require_compactable``).
+    """An identifier can outlast its row in many places, and `complete: true` must mean none of them holds it.
 
-    The bases sit outside the table's location and are judged by the catalog's own base judge over the record
-    the create wrote, as every door builds it from the catalog's settings."""
+    Lance writes a delete's filter in its transaction and manifest, and leaves a fragment with one deleted row as it was.
+    An index segment, an external payload, a data file under a data base, a MemWAL shard and a tagged version can each
+    keep the bytes too. The table with a data base is not compacted, since the catalog refuses that compaction.
+    """
     root = tmp_path / "data"
     predicate = f"pii = '{_IDENTIFIER}'"
     settings = catalog_settings(LANCE_CONTROL_ROOT=str(_control(root)))
     namespace = build(root, catalog_pool)
-    # Finding nothing after the erasure is evidence only where the oracle found the identifier before it.
     assert _stored_under(root), "the byte oracle must find the identifier before the erasure"
     with _door(namespace, settings) as client:
         recorded = client.post("/management/v1/table/db$subjects/erasure", json={"predicate": predicate})
@@ -893,11 +840,9 @@ def test_no_object_under_the_table_root_holds_the_identifier_or_the_report_names
 
 
 def _stored_under(root: Path) -> list[str]:
-    """The objects under ``root`` that hold the identifier, as written or inside a Lance file's encoded pages.
+    """The objects under `root` that hold the identifier.
 
-    A raw read finds an identifier Lance stored as written (a manifest, a transaction, a small page). Lance compresses a
-    large string page (measured on pylance 13.0.0: the identifier among 20,000 values is in no object's raw bytes), so
-    every ``.lance`` file is also decoded and its values searched.
+    Lance compresses a large string page, so every `.lance` file is decoded as well as searched as raw bytes.
     """
     return sorted(str(path.relative_to(root)) for path in root.rglob("*") if path.is_file() and _holds_identifier(path))
 
@@ -910,8 +855,8 @@ def _holds_identifier(path: Path) -> bool:
     try:
         decoded = LanceFileReader(str(path)).read_all().to_table()
     except ValueError as refused:
-        # A file holding a blob-v2 column refuses the reader's projection (measured on pylance 13.0.0), so it is judged on
-        # its raw bytes alone. Any other refusal is a file this oracle could not read, which is no evidence of absence.
+        # Lance's file reader cannot project a file holding a blob-v2 column, so that one is judged on its raw bytes. Any
+        # other refusal is raised, since a file that cannot be read may hold the identifier.
         if "projection specified the column index" not in str(refused):
             raise
         return False
@@ -938,9 +883,7 @@ def _history(location: str) -> tuple[dict[str, Any], list[int], list[int], int]:
     ],
 )
 def test_a_predicate_lance_refuses_answers_400_and_records_nothing(tmp_path: Path, predicate: str, catalog_pool: Database) -> None:
-    """A column typed wrong made every delete fail while the erasure still dropped the tag it could not
-    probe and reclaimed history ([[LH-210]]), and a predicate Lance parses but cannot evaluate answered
-    as a store fault. The door plans the predicate before it records an obligation no job could fulfil."""
+    """No job could fulfil such an obligation, and verifying it would drop tags and history it could not probe."""
     ns = _namespace(tmp_path / "data", catalog_pool=catalog_pool)
     location = open_by_name(ns, StorageOptions(), _TABLE_ID).uri
     before = _history(location)

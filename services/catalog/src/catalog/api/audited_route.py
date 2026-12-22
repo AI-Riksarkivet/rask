@@ -1,9 +1,7 @@
-"""The door a request came through, named on every audit record it makes (``audit.route``).
+"""The route a request came through, named on every audit record it makes (`audit.route`).
 
-A verdict names the relation it decided, and one relation is asked by several doors (``can_drop`` by a table's drop, its
-undrop, its retention policy and its garbage collection), so the relation alone does not tell a drop from a retention
-change. The door is the request's method and the template of the route it matched, which is the catalog's own text:
-never the path it was sent, which carries the caller's names.
+Several routes ask one relation, so the relation alone does not say what was attempted. The record carries the route's
+template, since the path as sent holds the caller's names.
 """
 
 from fastapi import Request
@@ -16,11 +14,11 @@ __all__ = ["name_the_door"]
 
 
 async def name_the_door(request: Request) -> None:
-    """Name the request's door on every record the rest of it makes (`lakehouse.governed.audit.serving_route`).
+    """Name the request's route on every audit record made after this.
 
-    The router's first dependency, so every record its rungs make names the door too, its verdicts among them; its
-    authentication is judged before it is routed, before its body is read, and names none. A coroutine, so it runs in the
-    request's own task, whose context the door's handler and every thread it hands work to copy.
+    Must stay the router's first dependency, or an authorization verdict names no route. Must stay a coroutine: the
+    name is a context variable, and only the request's own task passes its context on to the handler. Authentication
+    runs before routing, so its record names none.
     """
     route = request.scope.get("route")
     if isinstance(route, APIRoute):

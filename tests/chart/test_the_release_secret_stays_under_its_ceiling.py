@@ -1,36 +1,7 @@
-"""The rendered manifest stays inside a budget, because Helm's release Secret has a HARD 1 MiB cap.
+"""The rendered manifest stays inside a budget: Helm keeps each release in one Secret, and Kubernetes refuses one past 1 MiB.
 
-[[XC-054]] AND IT STOPPED BEING THEORETICAL. Measured 2026-09-21: `make k3s-up` failed outright with
-`Secret "sh.helm.release.v1.rask.v194" is invalid: data: Too long: may not be more than 1048576 bytes`,
-and revision 193 decoded to **1,041,774 bytes of 1,048,576 — 99.35%, 6,802 bytes of headroom**. Every
-`helm upgrade` was refused, by anyone, for any change. The estate was undeployable and the next commit
-was always going to be the one that did it.
-
-THE CAP IS NOT NEGOTIABLE. Helm stores each release in a Kubernetes Secret; Kubernetes stores Secrets
-in etcd and refuses any object past 1 MiB. There is no chart value, no flag and no storage backend
-setting that raises it — only making the release smaller works.
-
-WHY THE MANIFEST IS THE RIGHT THING TO GATE. Decoding the live release object:
-
-    manifest (rendered YAML)   2,414,246   62%
-    chart (source)             1,454,216   37%
-    hooks                         57,638    1%
-
-The manifest dominates, and it is the half this repo grows every time a template gains prose — because
-Helm COPIES a `#` comment into the rendered output, where a `{{/* */}}` comment is stripped. That is
-also why the fix cost no rationale: converting the spelling removed 38,540 gzipped bytes and left every
-word in the template file. `.helmignore` records the SAME failure at revision 34 on 2026-08-18, fixed
-then by moving 1.19 MB of CNPG CRDs out; it regrew in a month, which is why a measurement without a
-gate was not enough.
-
-THE BUDGET IS THE MEASUREMENT PLUS ROOM TO WORK, not a number chosen to pass. After the conversion the
-manifest gzips to 263,848 bytes and the live release holds 43,858 bytes of headroom. The cap below is
-set ~14% above the current figure: large enough that ordinary work never trips it, small enough that
-the ~66 KB of drift that consumed the last margin cannot happen unnoticed.
-
-WHAT THIS CANNOT SEE, stated rather than implied: the Secret also holds the chart source and the
-hooks, and this gate measures only the manifest. A chart that doubled its non-template files would
-slip past. The manifest is where this estate's growth has actually happened, twice.
+Every upgrade is then refused, and no setting raises the limit. Helm copies a `#` comment of a template into the manifest
+and strips a `{{/* */}}` one. The Secret also holds the chart's source and its hooks, which this does not measure.
 """
 
 import gzip
@@ -38,23 +9,16 @@ import gzip
 from tests.chart.chart_render import DEFAULT_ARGS, render_text
 
 
-#: Gzipped bytes the rendered default-overlay manifest may occupy. Measured 2026-09-21 at 263,848.
-MANIFEST_GZIP_BUDGET = 300_000
+#: Gzipped bytes the default render's manifest may take, about 18% above its size (25,378).
+MANIFEST_GZIP_BUDGET = 30_000
 
 
 def _manifest() -> str:
-    """Helm's RAW output — never re-serialized from parsed documents.
-
-    `yaml.safe_load` drops comments, so a manifest rebuilt from parsed docs carries none and both
-    budgets below would measure a document that is not what Helm stores. Measured 2026-09-21: the first
-    version of this file did exactly that and passed with three un-converted templates restored, which
-    is a gate that cannot fail.
-    """
+    """Helm's raw output: one rebuilt from parsed documents would have lost the comments Helm stores."""
     return render_text(*DEFAULT_ARGS)
 
 
 def test_the_rendered_manifest_fits_its_gzip_budget() -> None:
-    """The compressed size is what actually consumes the Secret, so it is what the budget is set on."""
     size = len(gzip.compress(_manifest().encode(), 9))
 
     assert size <= MANIFEST_GZIP_BUDGET, (

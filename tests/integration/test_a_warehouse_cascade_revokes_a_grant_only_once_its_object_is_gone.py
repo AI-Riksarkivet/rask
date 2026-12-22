@@ -1,47 +1,40 @@
-"""[[LH-495]] A warehouse cascade revokes a grant only once its object is gone, and a re-issue finishes what a failure left.
+"""Deleting a warehouse with everything in it removes each object first and its grants after.
 
-A cascade that revokes before it removes strands live data. A namespace drop on the `dir` backend is Restrict, so a
-namespace still holding a table refuses it, and every table under it has by then lost the grants its owner reads it
-through. Measured on the live estate 2026-10-15: `lh467-8ba7d771-bronze$t`, still in its namespace, answered 403
-`can_get_metadata required` to the estate admin who owns it through that namespace, and the reconciler reported it in
-`ungoverned_tables`. The same reconcile reported 17 `ghost_tables`, each a scratch tenant's table that a recoverable
-drop had detached: the grants that drop keeps for an undrop (#75) outlived the trash record the warehouse delete
-clears with the warehouse.
-
-ONE TENANT ON MOTO: the catalog as deployed, its warehouse bucket provisioned through the create door, its namespaces and
-tables created as `acme-wh$...` names through the namespace doors on real pylance, a loopback Dex signing alice in and a
-real OpenFGA on a store of the test's own holding what the doors seed and revoke. alice administers the estate, so she
-makes the project and administers it, and owns everything in its warehouse through its parent edges. A table's tuples are
-what its owner reads it through. Where OpenFGA stops answering part-way, the client the catalog holds is wrapped to refuse
-the chosen revokes, every other call reaching the store.
+Were the grants to go first, a failure would leave data in place that nobody can reach. When something fails part-way,
+sending the same delete again finishes it.
 """
 
 import json
 import logging
+import threading
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import timedelta
+from types import ModuleType
 from typing import Any
 
 import boto3
 import httpx2
 import lance
+import psycopg
 import pytest
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
-from lance_namespace import ConcurrentModificationError, LanceNamespace, TableNotFoundError
+from lance_namespace import ConcurrentModificationError, LanceNamespace, NamespaceNotEmptyError, TableNotFoundError
 from openfga_sdk import OpenFgaClient
 from openfga_sdk.client.models import ClientWriteRequest
 
 from catalog.api import owed_steps
 from catalog.api.dependencies import get_control_emitter
+from catalog.api.owed_steps import OwedStepsTick
 from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import get_settings
-from catalog.services import clone_ending_records, request_lease
+from catalog.services import clone_ending_records, request_lease, table_claims
 from catalog.services.owed_lineage import BusEmitter, LineageWiring
 from catalog.services.owed_publisher import OwedPublisher
 from catalog.services.request_lease import LEASE
+from catalog.services.tables import rename
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.governed.fga_ids import user_object
@@ -54,6 +47,7 @@ from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.app_state import app_of
 from tests.bus_double import BusDouble
+from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import ROWS, GovernedCatalog, StoreTuples
 from tests.integration.openfga_grants import principal_key
@@ -65,9 +59,10 @@ WAREHOUSE = "acme-wh"
 
 
 class _Outage:
-    """The catalog's OpenFGA client, refusing the revokes of ``down`` after the first ``spared``, as an OpenFGA that
-    stopped answering does; every other call reaches the real store, which :attr:`tuples` reads back as an auditor
-    does."""
+    """The catalog's OpenFGA client, which refuses the revokes of `down` after the first `spared`.
+
+    Every other call reaches the real store, which `tuples` reads.
+    """
 
     def __init__(self, client: OpenFgaClient, store: Any) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
         self._held = StoreTuples(store)
@@ -80,7 +75,7 @@ class _Outage:
 
     @property
     def real(self) -> OpenFgaClient:
-        """The client every call this outage spares reaches."""
+        """The client that no outage stands in front of."""
         return self._client
 
     @property
@@ -91,7 +86,7 @@ class _Outage:
         return self._held.naming(objects)
 
     def stop_after_one(self, obj: str) -> None:
-        """Refuse every revoke naming ``obj`` after the first, as an OpenFGA that stops answering part-way through them."""
+        """Refuse every revoke that names `obj` after the first."""
         self.down, self.spared = obj, 1
 
     async def write(self, body: ClientWriteRequest, options: dict[str, Any] | None = None) -> Any:  # noqa: ANN401 — the SDK's own answer
@@ -103,7 +98,7 @@ class _Outage:
 
 
 class _Tenant:
-    """Project ``acme`` and its warehouse on a bucket of its own, driven by the project's admin."""
+    """Project `acme` with a warehouse on a bucket of its own, driven by the project's admin."""
 
     def __init__(  # noqa: PLR0913 — the catalog's collaborators this tenant drives and reads
         self,
@@ -126,10 +121,10 @@ class _Tenant:
         self.warehouse = WAREHOUSE
         self.bucket = bucket
         self.monkeypatch = monkeypatch
-        #: The uuid each table's policy is kept under, as the policy door answered it (ADR 0173 §8).
+        #: The uuid each table's policy is kept under, as the policy door answered it.
         self.policy_uuids: dict[str, str] = {}
-        #: The FGA object each ``<kind>:<name>`` this tenant made is governed as (ADR 0173 §8): its warehouse by id,
-        #: every table and namespace by the uuid it was minted.
+        #: The OpenFGA object of each `<kind>:<name>` this tenant made. A warehouse goes by its id, a table or namespace
+        #: by its uuid.
         self.objects: dict[str, str] = {f"warehouse:{WAREHOUSE}": f"warehouse:{WAREHOUSE}"}
 
     def _minted(self, kind: str, name: str) -> None:
@@ -138,7 +133,7 @@ class _Tenant:
         self.objects[f"{kind}:{name}"] = f"{kind}:{answer.json()['properties'][UUID_PROPERTY]}"
 
     def fga(self, named: list[str]) -> list[str]:
-        """The FGA objects ``named`` (each ``<kind>:<name>``) are governed as."""
+        """The OpenFGA objects of `named`, each a `<kind>:<name>`."""
         return [self.objects[name] for name in named]
 
     def create_namespace(self, namespace: str) -> None:
@@ -164,46 +159,49 @@ class _Tenant:
         return self.client.delete(f"/management/v1/warehouses/{self.warehouse}", params={"cascade": "true", "purge_bucket": "true"})
 
     def trashed(self, objects: list[tuple[TrashKind, str]]) -> list[tuple[TrashKind, str]]:
-        """Those of ``(kind, id)`` the trash still holds a record dropped under that name for."""
+        """Those of `objects` that are still in the trash under that name."""
         held = {(row["kind"], row["dropped_as"]) for row in seeding.trashed(self.database.url)}
         return [each for each in objects if each in held]
 
     def trash_locations(self, tables: list[str]) -> list[str]:
-        """Where each of ``tables``' trash records says its bytes are."""
+        """Where the trash says the bytes of each of `tables` are."""
         held = [row for row in seeding.trashed(self.database.url) if row["kind"] == "table"]
         return [row["location"] for table in tables for row in held if row["dropped_as"] == table]
 
     def base_recorded(self, locations: list[str]) -> list[str]:
-        """Those of ``locations`` the catalog's database still keeps a base record for."""
+        """Those of `locations` the catalog's database still keeps a base record for."""
         return [location for location in locations if base_registry.read_base_record(app_of(self.client).state.database, location) is not None]
 
     def has_policy(self, table: str) -> bool:
-        """Whether the policy :meth:`set_policy` set on ``table`` still stands, read under the uuid it is kept by."""
+        """Whether the policy `set_policy` gave `table` still stands."""
         return seeding.read_policy(self.database.url, "table", self.policy_uuids[table]) is not None
 
     def present(self, objects: list[str]) -> list[str]:
-        """Those of ``objects`` the catalog still serves, each asked through its own door."""
+        """Those of `objects` the catalog still serves."""
         served: list[str] = []
         for obj in objects:
             kind, _, name = obj.partition(":")
             answer = self.client.get(f"/management/v1/warehouses/{name}") if kind == "warehouse" else self.client.post(f"/v1/{kind}/{name}/exists", json={})
-            # alice owns everything the warehouse holds, so a refusal means the name holds no object: an absent name is
-            # answered 404 only under a parent namespace that still holds one, whose read rung vouches for asking.
+            # alice owns everything in the warehouse, so a 403 also means the name is gone. The catalog answers 404 only
+            # where the parent namespace still exists and she may read it.
             absent = (404,) if kind == "warehouse" else (404, 403)
             assert answer.status_code in (200, *absent), f"{obj}: {answer.status_code} {answer.text}"
             if answer.status_code == 200:
                 served.append(obj)
         return served
 
+    def bearer(self, person: str) -> dict[str, str]:
+        """The headers of a request signed in as `person`."""
+        return {"Authorization": f"Bearer {self._dex.mint(person, connector=GovernedCatalog.CONNECTOR, audience='lance-catalog')}"}
+
     def sees_the_warehouse(self, person: str) -> bool:
-        """Whether ``person`` is answered the warehouse's own describe, the read `can_get_metadata` on it opens."""
-        bearer = f"Bearer {self._dex.mint(person, connector=GovernedCatalog.CONNECTOR, audience='lance-catalog')}"
-        answer = self.client.post(f"/v1/namespace/{self.warehouse}/describe", json={}, headers={"Authorization": bearer})
+        """Whether `person` may describe the warehouse."""
+        answer = self.client.post(f"/v1/namespace/{self.warehouse}/describe", json={}, headers=self.bearer(person))
         assert answer.status_code in {200, 403, 404}, answer.text
         return answer.status_code == 200
 
     def announced_drops(self) -> list[str]:
-        """The tables lineage was told stopped existing, in the order it was told."""
+        """The tables announced as dropped, in order."""
         return [str(event["dataset"]["name"]) for event in self.bus.events if _lifecycle(event) == "DROP"]
 
     def bucket_exists(self) -> bool:
@@ -221,8 +219,8 @@ def _lifecycle(event: dict[str, Any]) -> str | None:
 
 @pytest.fixture
 def tenant(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, dex_issuer: Any, catalog_database: PostgresDatabase) -> Iterator[_Tenant]:  # noqa: ANN401 — the root conftest's fixtures
-    """The catalog as deployed on a control bucket of its own, as alice, the estate's admin."""
-    control = f"lh495-{uuid.uuid4().hex[:10]}"
+    """A tenant on a catalog of its own, with alice the estate's admin and so the owner of all it holds."""
+    control = f"control-{uuid.uuid4().hex[:10]}"
     bucket = f"{control}-wh"
     s3: S3Client = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
     s3.create_bucket(Bucket=control)
@@ -250,7 +248,7 @@ def tenant(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, d
     from catalog.main import app
 
     bus = BusDouble()
-    # The estate's admin, and its reclaimer, which the clone-ending doors ask.
+    # The doors that finish a clone's ending ask for the reclaimer.
     alice = f"user:{GovernedCatalog.IDP}~alice"
     openfga_store.write((alice, "admin", "estate:rask"), (alice, "reclaimer", "estate:rask"))
     bearer = {"Authorization": f"Bearer {dex_issuer.mint('alice', connector=GovernedCatalog.CONNECTOR, audience='lance-catalog')}"}
@@ -258,7 +256,7 @@ def tenant(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, d
     with TestClient(app, headers=bearer) as client:
         store = _Outage(app.state.fga, openfga_store)
         monkeypatch.setattr(app.state, "fga", store)
-        # Each announcement is a row the door publishes once it is owed.
+        # The emitter writes each event as a row in the catalog's database before it publishes it.
         publisher = OwedPublisher(bus, app.state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1")
         emitter = BusEmitter(publisher, LineageWiring(job_namespace="lance-catalog", dataset_namespace="lance-namespace://localhost/api/catalog"))
         monkeypatch.setattr(app.state, "lineage_emitter", emitter, raising=False)
@@ -275,15 +273,10 @@ def tenant(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, d
 
 
 def test_a_cascade_removes_every_table_and_namespace_then_revokes_their_grants(tenant: _Tenant) -> None:
-    """Tables under a namespace of the warehouse and under a nested one are detached, each location free again, and so is the
-    namespace subtree. The warehouse's own trash ends with it: a table a recoverable drop detached, a namespace a
-    recoverable cascade dropped with its table, and a trashed table whose namespace was dropped since each lose the grants,
-    policy and records their undrop needed, a table's base record among them. The count the door reports is what the store
-    lost.
+    """The trash of the warehouse goes too, with the grants, policies and records an undrop would have needed.
 
-    A table no row identifies (a schema revision that removed the catalog's records left it, ADR 0230 §13) holds no grant,
-    trash or provenance the catalog could end, so the cascade detaches it and its bytes go with the purge. Measured live
-    2026-12-12: the purge of an adopted bucket whose ``__manifest`` still listed two such tables answered 500."""
+    A table listed in the store that the catalog has no row for is removed as well: there is nothing else to end for it.
+    """
     tenant.create_namespace("acme-wh$raw")
     for table in ("acme-wh$raw$a", "acme-wh$raw$b", "acme-wh$raw$unidentified"):
         tenant.create_table(table)
@@ -343,8 +336,7 @@ def test_a_cascade_removes_every_table_and_namespace_then_revokes_their_grants(t
     assert body["tuples_revoked"] == held - len(tenant.store.tuples), "the door reported a count the store did not lose"
     assert sorted(tenant.announced_drops()) == ["acme-wh$raw$a", "acme-wh$raw$b", "acme-wh$raw$inner$c"]
     assert not tenant.bucket_exists()
-    # The table no row identifies is detached, announced by name as its deregister announces it, and its base record goes
-    # with the bucket's purge.
+    # The table without a row is announced by its name, and its base record goes when the bucket is purged.
     assert "acme-wh$raw$unidentified" in body["tables_removed"]
     assert [(event.object_id, event.object_name) for event in control.events if event.action == "table_deregistered"] == [
         ("table:acme-wh$raw$unidentified", "acme-wh$raw$unidentified")
@@ -382,16 +374,12 @@ def test_a_cascade_that_fails_part_way_says_what_landed_keeps_the_rest_governed_
     fail: Callable[[_Tenant], None],
     openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
 ) -> None:
-    """OpenFGA stops answering part-way through one object's grants, among a namespace's objects or among the
-    trash the warehouse ends, or after the cascade's first delete, the cut of a removed namespace's edge on the
-    warehouse; or the backend does not answer one
-    table's detach, which leaves its row and the claim the cascade held it by: the 503 names exactly what is gone and
-    counts what the store lost, every object the catalog still serves keeps every grant but the edges to what is gone, a
-    grant on a removed namespace lends no sight of the warehouse, and the same call issued again finishes the delete,
-    ending the records the catalog kept for what it removed. The trash holds a nested namespace a recoverable cascade
-    detached, which names no location: its name, which begins with the warehouse's, is what ties it to this warehouse, so
-    the re-issue finds it by name; a namespace the first attempt removed is found by its ``parent`` edge on the
-    warehouse, the last tuple a revoke deletes."""
+    """OpenFGA or the backend stops answering in the middle of the delete.
+
+    The 503 names what is gone. Everything still served keeps its grants, and a grant on a removed namespace no longer
+    shows the warehouse. The second call must also find what the first one left: a trashed namespace has no location and
+    is found by its name, and a removed one by its `parent` edge on the warehouse, the last tuple a revoke deletes.
+    """
     for namespace in ("acme-wh$raw", "acme-wh$cleaned"):
         tenant.create_namespace(namespace)
     assert tenant.client.post("/management/v1/namespace/acme-wh$raw/policy/set", json={"retention_days": 7}).status_code == 200
@@ -419,8 +407,7 @@ def test_a_cascade_that_fails_part_way_says_what_landed_keeps_the_rest_governed_
     served = tenant.present(governed)
     gone = [obj for obj in governed if obj not in served]
     ended = [f"{kind}:{name}" for kind, name in trash_held if (kind, name) not in tenant.trashed(trash_held)]
-    # The edge a removed object left on its parent goes with that object's revoke, whenever it lands, a trashed object's
-    # as its trash ends: every other tuple on a served object stays.
+    # Only the edges to removed objects may be missing from the objects still served.
     removed = set(tenant.fga([*gone, *ended]))
     untouched = {obj: {t for t in before[obj] if not set(t) & removed} for obj in tenant.fga(served)}
     now = {obj: {t for t in held if not set(t) & removed} for obj, held in tenant.store.naming(tenant.fga(served)).items()}
@@ -431,10 +418,10 @@ def test_a_cascade_that_fails_part_way_says_what_landed_keeps_the_rest_governed_
     assert (report["partial"], sorted(said_gone)) == (True, sorted(gone)), "the 503 named other than what is gone"
     assert sorted(report["trash_ended"]) == sorted(ended), "the 503 named other than the trash it ended"
     assert report["tuples_revoked"] == held - len(tenant.store.tuples), "the 503 reported a count the store did not lose"
-    # The row is what the door is addressed by, so it stands until the delete that ends it has removed everything else.
+    # The delete finds the warehouse by its row, so the row must stay until everything else is gone.
     assert seeding.read_warehouse(tenant.database.url, tenant.warehouse) is not None, "the partial delete ended the warehouse's row"
-    # The cascade cuts a namespace's edge on the warehouse first, so a grant on one it has begun to remove lends no sight
-    # of the warehouse while that grant waits for the re-issue's revoke (the cut-then-stop case leaves bob's grant held).
+    # The namespace's edge on the warehouse is cut first, so bob's grant on the namespace no longer shows him the
+    # warehouse, even while the grant itself still waits to be revoked.
     edge = (tenant.objects["namespace:acme-wh$cleaned"], "child", f"warehouse:{tenant.warehouse}")
     assert tenant.sees_the_warehouse("bob") == (edge in tenant.store.tuples), "a grant on a namespace the cascade began to remove lends sight of its warehouse"
     tenant.store.down = None
@@ -448,18 +435,68 @@ def test_a_cascade_that_fails_part_way_says_what_landed_keeps_the_rest_governed_
     assert seeding.read_policy(tenant.database.url, "namespace", raw) is None, "the re-issue left a record the catalog kept for a namespace it removed"
 
 
-def test_a_cascade_refused_before_anything_landed_answers_its_refusal(tenant: _Tenant) -> None:
-    """A cascade refused at its first table, on whose row a rename in flight owes its step, has removed nothing: the
-    refusal is its answer, never a partial delete that counts nothing and asks for a re-issue ([[LH-572]])."""
-    tenant.create_namespace("acme-wh$raw")
+def _a_rename_that_stops_at(tenant: _Tenant, module: ModuleType, function: str, *, into: str = "raw") -> str:
+    """Rename a new table `acme-wh$raw$a` to `b` in a request that stops at `function`, and return the table's uuid."""
+    for namespace in sorted({"raw", into}):
+        tenant.create_namespace(f"acme-wh${namespace}")
     tenant.create_table("acme-wh$raw$a")
-    table_uuid = tenant.client.post("/v1/table/acme-wh$raw$a/describe", json={}).json()["properties"][UUID_PROPERTY]
-    seeding.owe_table_step(tenant.database.url, table_uuid, step="rename", by="a-rename-in-flight")
+    table_uuid = tenant.objects["table:acme-wh$raw$a"].removeprefix("table:")
+
+    def _stops(*_args: object, **_kwargs: object) -> None:
+        raise DatabaseUnansweredError("the catalog's database did not answer")
+
+    with pytest.MonkeyPatch.context() as stopping:
+        stopping.setattr(module, function, _stops)
+        stopped = tenant.client.post("/v1/table/acme-wh$raw$a/rename", json={"new_namespace_id": [WAREHOUSE, into], "new_table_name": "b"})
+    assert (stopped.status_code, seeding.owed_tables(tenant.database.url)) == (503, [table_uuid]), stopped.text
+    return table_uuid
+
+
+def _the_catalogs_timer_settles(tenant: _Tenant, table_uuid: str) -> OwedStepsTick:
+    """Run the catalog's timer once, after the lease of the request that left the step on the table."""
+    seeding.age_table_step(tenant.database.url, table_uuid, by=2 * LEASE)
+    assert tenant.client.portal is not None
+    app = app_of(tenant.client)
+    # The timer needs the app's own OpenFGA client, not the wrapper the doors go through.
+    tenant.monkeypatch.setattr(app.state, "fga", tenant.store.real)
+    return tenant.client.portal.call(owed_steps.tick, Tick(app, get_settings()))
+
+
+def test_a_cascade_refused_over_an_unfinished_rename_goes_through_once_the_catalog_finished_the_rename(tenant: _Tenant) -> None:
+    """The first table is being renamed, so the delete is refused there. Nothing is gone, so the answer must not say that
+    part of the warehouse was deleted.
+
+    A delete that stopped half way leaves its mark on the warehouse. The catalog must finish the rename all the same: the
+    delete sent again is refused for as long as the rename is owed. It waits only while a request runs the delete.
+    """
+    table_uuid = _a_rename_that_stops_at(tenant, table_claims, "settle")
 
     refused = tenant.delete_warehouse()
 
     assert (refused.status_code, refused.headers["content-type"], refused.json().get("code")) == (409, "application/problem+json", 14), refused.text
-    assert tenant.present(["namespace:acme-wh$raw", "table:acme-wh$raw$a"]) == ["namespace:acme-wh$raw", "table:acme-wh$raw$a"]
+    assert tenant.present(["namespace:acme-wh$raw", "table:acme-wh$raw$b"]) == ["namespace:acme-wh$raw", "table:acme-wh$raw$b"]
+    with psycopg.connect(tenant.database.url, autocommit=True) as connection:
+        connection.execute("UPDATE rask.warehouses SET deleting_by = 'user:another', deleting_attempt = 'another', deleting_since = now()")
+        waited = _the_catalogs_timer_settles(tenant, table_uuid)
+        connection.execute("UPDATE rask.warehouses SET deleting_attempt = NULL, deleting_since = NULL")
+    assert waited.settled == 0, "the rename was finished in a warehouse while a request was deleting it"
+    settled = _the_catalogs_timer_settles(tenant, table_uuid)
+    row = seeding.read_table(tenant.database.url, table_uuid)
+    assert row is not None and (settled.settled, row.name, row.owed_step) == (1, "acme-wh$raw$b", None), settled
+    ended = tenant.delete_warehouse()
+    assert (ended.status_code, seeding.read_table(tenant.database.url, table_uuid)) == (200, None), ended.text
+
+
+def test_a_table_left_without_a_name_ends_after_its_warehouse(tenant: _Tenant) -> None:
+    """A rename into another namespace stops when the old name is gone and the new one is not registered yet. No namespace
+    lists the table then, so the delete of the warehouse does not find it and only the catalog's timer can end it."""
+    table_uuid = _a_rename_that_stops_at(tenant, rename, "_register_destination", into="served")
+
+    ended = tenant.delete_warehouse()
+    settled = _the_catalogs_timer_settles(tenant, table_uuid)
+
+    left = (seeding.read_table(tenant.database.url, table_uuid), tenant.store.naming([f"table:{table_uuid}"]))
+    assert (ended.status_code, settled.settled, *left) == (200, 1, None, {}), ended.text
 
 
 def _a_store_that_will_not_delete_a_tag(source_location: str, tag: str, *, storage_options: StorageOptions) -> bool:
@@ -467,8 +504,10 @@ def _a_store_that_will_not_delete_a_tag(source_location: str, tag: str, *, stora
 
 
 def _registered_clone(tenant: _Tenant, moto_url: str) -> tuple[lance.LanceDataset, str, dict[str, str]]:
-    """``raw$src`` in the warehouse and a shallow clone of it registered as ``raw$cleaned``: the source, the clone's
-    location and the store key."""
+    """Create `raw$src` and register a shallow clone of it as `raw$cleaned`.
+
+    Returns the source, the clone's location and the store key.
+    """
     tenant.create_namespace("acme-wh$raw")
     tenant.create_table("acme-wh$raw$src")
     key = {"aws_endpoint": moto_url, "aws_access_key_id": "test", "aws_secret_access_key": "test", "aws_region": "us-east-1", "aws_allow_http": "true"}
@@ -482,12 +521,12 @@ def _registered_clone(tenant: _Tenant, moto_url: str) -> tuple[lance.LanceDatase
 def test_a_cascade_that_cannot_delete_a_clones_tag_keeps_the_clones_location_until_the_finish(
     tenant: _Tenant, moto_url: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A cascade keeping its bucket ends what the catalog promised a clone before it frees the clone's location, as the
-    deregister door does (ADR 0198 §1): a tag the store will not delete leaves the clone's row holding the location, its
-    deregister owed, so no clone registered there next takes it while the old tag stands. Once the lease a request runs
-    for is out, the catalog's timer settles the deregister: it releases the tag and ends the row. The ending the cascade
-    filed first is then finished by the catalog's finish door, as maintenance's audit asks it, which finds the holds
-    released and records on the audit trail which clone it ended, and the warehouse is then purged with its source."""
+    """A tag on its source keeps the files a clone reads. While the store will not delete that tag, the clone's location
+    must stay taken, or the next clone registered there would inherit the tag.
+
+    The catalog's timer releases the tag and the row once the request's lease is out. The finish door then records which
+    clone ended, and the warehouse can be purged.
+    """
     source, clone, key = _registered_clone(tenant, moto_url)
     clone_uuid = str(tenant.client.post("/v1/table/acme-wh$raw$cleaned/describe", json={}).json()["properties"][UUID_PROPERTY])
     sources = base_registry.clone_source_locations(base_registry.read_base_record(app_of(tenant.client).state.database, clone))
@@ -503,15 +542,10 @@ def test_a_cascade_that_cannot_delete_a_clones_tag_keeps_the_clones_location_unt
         "the clone's location was freed with its tag still standing"
     )
     tenant.monkeypatch.setattr(clone_sources, "delete_tag", real_delete)
-    seeding.age_table_step(tenant.database.url, clone_uuid, by=2 * LEASE)
-    assert tenant.client.portal is not None
-    app = app_of(tenant.client)
-    # The catalog's timer is handed the OpenFGA client the app wired, which the outage stands in front of for the doors.
-    tenant.monkeypatch.setattr(app.state, "fga", tenant.store.real)
-    settled = tenant.client.portal.call(owed_steps.tick, Tick(app, get_settings()))
+    settled = _the_catalogs_timer_settles(tenant, clone_uuid)
     released = [tag for tag in lance.dataset(source.uri, storage_options=key).tags.list() if tag.startswith(clone_sources.TAG_PREFIX)]
     assert (settled.settled, released, seeding.table_at(tenant.database.url, clone)) == (1, [], None), settled
-    # The ending was filed a moment ago; a finish acts on it only once the door that filed it can no longer be at work.
+    # The finish leaves a new ending alone, since the door that filed it may still be at work, so this one is aged.
     tenant.monkeypatch.setattr(request_lease, "LEASE", timedelta(0))
     (listed,) = tenant.client.get("/management/v1/clone-endings").json()["endings"]
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
@@ -524,9 +558,8 @@ def test_a_cascade_that_cannot_delete_a_clones_tag_keeps_the_clones_location_unt
 
 
 def test_a_purging_cascade_whose_clone_ending_cannot_be_filed_deletes_nothing(tenant: _Tenant, moto_url: str) -> None:
-    """A purging cascade files a clone's ending in the transaction of its mark on the clone's row, before it deletes
-    anything: a filing the database does not answer answers 503 with the mark rolled back, the clone's row in place and its
-    data directories never reached, so a re-issue finds the table whole."""
+    """The database does not answer when the end of the clone is recorded. That comes before any delete, so the table is
+    whole when the call is sent again."""
     _registered_clone(tenant, moto_url)
     reached: list[str] = []
     real_directories = data_directories.delete_table_directories
@@ -591,13 +624,12 @@ def _a_backend_that_removes_the_row_and_answers_not_found(tenant: _Tenant) -> No
 def test_a_purging_cascade_that_fails_on_a_clone_removes_its_ending_only_if_it_never_reached_the_row(
     tenant: _Tenant, moto_url: str, failing: Callable[[_Tenant], None], answered: tuple[int, int | None, int], ending_stands: bool
 ) -> None:
-    """A purging cascade deletes a clone's data directories after filing its ending and before touching its row: a delete
-    that fails leaves the row, and with it the clone's holds, its own, so the cascade removes the ending it filed. A native
-    deregister that was attempted leaves the ending, whatever it answered (a failure with the row in place, or
-    TableNotFound once another request removed it): no read tells the cascade whether the row it then finds is still the
-    clone's, and the finish judges it. Once the warehouse is gone its grants are too, so alice sees nothing above the
-    clone's name and a describe of it is refused 403 rather than answered 404, and the clone's row is gone with it. A
-    cascade that failed keeps the clone's row, the step it owed put back or left to the catalog's timer."""
+    """A failure while the clone's files are deleted leaves the clone in place, so the recorded ending is taken back.
+
+    Once the backend was asked to deregister the clone, the ending stays whatever the answer was: another request may
+    have taken the name since, and only the finish door can tell. A describe of the clone answers 403 once the warehouse
+    is gone, since alice's grants went with it.
+    """
     _, clone, _ = _registered_clone(tenant, moto_url)
     failing(tenant)
 
@@ -610,24 +642,23 @@ def test_a_purging_cascade_that_fails_on_a_clone_removes_its_ending_only_if_it_n
     assert (held.name if held is not None else None) == ("acme-wh$raw$cleaned" if ended.status_code == 503 else None), f"the clone's location is left as {held}"
 
 
-def test_a_cascade_holds_the_table_it_is_detaching_and_ends_none_renamed_out_before_its_turn(tenant: _Tenant) -> None:
-    """A warehouse cascade holds each table's claim fenced while it detaches it, as the deregister door does ([[LH-586]]).
-    As the first row is about to go, both tables of a namespace are renamed into another namespace of the
-    warehouse: the one being detached refuses, and the other, whose turn has not come, moves. The cascade ends only
-    what it detached, so the moved table keeps every grant under its new name. It now stands in a namespace the cascade
-    listed as empty, so the call answers what landed, for a re-issue to finish."""
+def test_a_warehouse_delete_refuses_every_rename_beneath_it_and_ends_each_table_it_listed(tenant: _Tenant) -> None:
+    """Two tables are renamed into another namespace while the first of them is being removed.
+
+    That one is held by its removal. The other would arrive in a namespace the delete may already have dropped, so it is
+    put back under its name, where the delete finds it.
+    """
     for namespace in ("acme-wh$raw", "acme-wh$served"):
         tenant.create_namespace(namespace)
     for table in ("acme-wh$raw$a", "acme-wh$raw$t"):
         tenant.create_table(table)
     tables = {name: tenant.objects[f"table:acme-wh$raw${name}"] for name in ("a", "t")}
-    held = {name: tenant.store.naming([obj])[obj] for name, obj in tables.items()}
     real_call = native.call
     renamed: dict[str, tuple[int, int | None]] = {}
     pending = [True]
 
     def _call(ns: LanceNamespace, operation: str, *args: object) -> object:
-        # One shot, and disarmed before a rival sends anything: its own request reaches the backend through this too.
+        # Disarmed first, because the rival's own request comes through here too.
         if operation == "deregister_table" and pending:
             pending.clear()
             for name in tables:
@@ -639,14 +670,139 @@ def test_a_cascade_holds_the_table_it_is_detaching_and_ends_none_renamed_out_bef
 
     ended = tenant.client.delete(f"/management/v1/warehouses/{tenant.warehouse}", params={"cascade": "true"})
 
-    assert sorted(renamed.values(), key=str) == [(200, None), (409, ConcurrentModificationError.code)], renamed
-    (moved,) = [name for name, answer in renamed.items() if answer[0] == 200]
-    (taken,) = [name for name in tables if name != moved]
-    raw, served = tenant.objects["namespace:acme-wh$raw"], tenant.objects["namespace:acme-wh$served"]
-    whole_in_served = {tuple(served if part == raw else part for part in triple) for triple in held[moved]}
+    assert renamed == dict.fromkeys(tables, (409, ConcurrentModificationError.code))
     assert (
-        (ended.status_code, ended.json().get("code")),
+        ended.status_code,
         tenant.present([f"table:{namespace}${name}" for namespace in ("acme-wh$raw", "acme-wh$served") for name in tables]),
-        tenant.store.naming([tables[moved]]),
-        tenant.store.naming([tables[taken]]),
-    ) == ((503, 17), [f"table:acme-wh$served${moved}"], {tables[moved]: whole_in_served}, {}), ended.text
+        tenant.store.naming(list(tables.values())),
+    ) == (200, [], {}), ended.text
+
+
+@pytest.mark.parametrize(
+    ("started_before", "created"),
+    [
+        pytest.param(False, 200, id="its-own-mark-goes"),
+        pytest.param(True, 409, id="the-mark-of-an-earlier-delete-stays"),
+    ],
+)
+def test_a_refused_warehouse_delete_takes_back_only_the_mark_it_set(tenant: _Tenant, started_before: bool, created: int) -> None:
+    """A table whose namespace is gone is in no listing, so only the delete's first step finds it and is refused.
+
+    A delete that started earlier may have removed something, so its mark must keep refusing creates.
+    """
+    tenant.create_namespace("acme-wh$raw")
+    tenant.create_table("acme-wh$raw$t")
+    root = tenant.client.get(f"/management/v1/warehouses/{WAREHOUSE}").json()["root_uri"].rstrip("/")
+    lance.dataset(f"{root}/__manifest", storage_options=get_settings().storage_options().in_clear()).delete("object_id = 'acme-wh$raw'")
+    if started_before:
+        with psycopg.connect(tenant.database.url, autocommit=True) as connection:
+            connection.execute("UPDATE rask.warehouses SET deleting_by = 'user:earlier' WHERE id = %s", (WAREHOUSE,))
+
+    refused = tenant.client.delete(f"/management/v1/warehouses/{WAREHOUSE}")
+
+    held = refused.json()
+    assert (refused.status_code, held["code"], held.get("holds")) == (409, NamespaceNotEmptyError.code, ["acme-wh$raw$t"]), refused.text
+    answer = tenant.client.post("/v1/namespace/acme-wh$next/create", json={})
+    assert answer.status_code == created, answer.text
+
+
+class _ParkedDrop:
+    """The plain drop of one namespace, held between its fence and the backend's own drop until `go` is set.
+
+    A modifier of the namespace sends it, because the warehouse's owner may drop a namespace the trash still needs.
+    """
+
+    def __init__(self, tenant: _Tenant, namespace: str) -> None:
+        granted = tenant.client.post(f"/management/v1/namespace/{namespace}/access/grant", json={"user": "dex~mona", "relation": "modifier"})
+        assert granted.status_code == 200, granted.text
+        self.parked, self.go = threading.Event(), threading.Event()
+        self.answers: list[httpx2.Response] = []
+        self._tenant, self._namespace = tenant, namespace
+        self._thread = threading.Thread(target=self._send)
+        real_call = native.call
+
+        def _call(ns: LanceNamespace, operation: str, *args: Any) -> object:  # noqa: ANN401 — the backend's requests
+            if operation == "drop_namespace" and args[0].id == namespace.split("$") and not self.parked.is_set():
+                self.parked.set()
+                assert self.go.wait(60)
+            return real_call(ns, operation, *args)
+
+        tenant.monkeypatch.setattr(native, "call", _call)
+
+    def _send(self) -> None:
+        self.answers.append(self._tenant.client.post(f"/v1/namespace/{self._namespace}/drop", json={}, headers=self._tenant.bearer("mona")))
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def finish(self) -> int:
+        """Let the drop go on, and answer its status."""
+        self.go.set()
+        self._thread.join(60)
+        return self.answers[0].status_code
+
+
+def _nested(tenant: _Tenant) -> list[str]:
+    """A namespace, one in it and a table in that, each as `<kind>:<name>`."""
+    tenant.create_namespace("acme-wh$p")
+    tenant.create_namespace("acme-wh$p$c")
+    tenant.create_table("acme-wh$p$c$t")
+    return ["namespace:acme-wh$p", "namespace:acme-wh$p$c", "table:acme-wh$p$c$t"]
+
+
+@pytest.mark.parametrize(
+    ("dropped", "body", "fenced"),
+    [
+        pytest.param("namespace/acme-wh$p", {"behavior": "Cascade"}, "acme-wh$p$c", id="a-cascade-over-the-namespace-being-dropped"),
+        pytest.param("namespace/acme-wh$p$c", {"behavior": "Cascade"}, "acme-wh$p", id="a-cascade-beneath-it"),
+        pytest.param("table/acme-wh$p$c$t", {}, "acme-wh$p$c", id="a-table-in-it"),
+    ],
+)
+def test_nothing_goes_into_the_trash_out_of_a_namespace_another_request_is_dropping(tenant: _Tenant, dropped: str, body: dict[str, str], fenced: str) -> None:
+    held = _nested(tenant)
+    plain = _ParkedDrop(tenant, fenced)
+    plain.start()
+    assert plain.parked.wait(60)
+
+    recoverable = tenant.client.post(f"/v1/{dropped}/drop", json=body)
+
+    status = plain.finish()
+    refused = (recoverable.status_code, recoverable.json().get("code"), seeding.trashed(tenant.database.url))
+    assert refused == (409, ConcurrentModificationError.code, []), recoverable.text
+    assert (status, tenant.present(held)) == (409, held)
+
+
+@pytest.fixture
+def _several_connections(catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RASK_DATABASE_POOL_SIZE", "4")
+
+
+@pytest.mark.usefixtures("_several_connections")
+@pytest.mark.parametrize(
+    ("dropped", "body", "above"),
+    [
+        pytest.param("table/acme-wh$p$c$t", {}, "acme-wh$p$c", id="a-table"),
+        pytest.param("namespace/acme-wh$p$c", {"behavior": "Cascade"}, "acme-wh$p", id="a-cascade"),
+    ],
+)
+def test_a_namespace_is_not_dropped_while_something_beneath_it_is_going_into_the_trash(tenant: _Tenant, dropped: str, body: dict[str, str], above: str) -> None:
+    """Were both answered 200, the trash would keep an object whose namespace is gone, which no undrop can restore."""
+    held = _nested(tenant)
+    plain = _ParkedDrop(tenant, above)
+    kept: list[httpx2.Response] = []
+    recoverable = threading.Thread(target=lambda: kept.append(tenant.client.post(f"/v1/{dropped}/drop", json=body)))
+
+    with psycopg.connect(tenant.database.url) as holder:
+        # The table's row is the last one either drop marks, so its transaction stays open past its look at the fences.
+        table_uuid = tenant.objects["table:acme-wh$p$c$t"].partition(":")[2]
+        holder.execute("SELECT 1 FROM rask.governed_objects WHERE object_uuid = %s FOR UPDATE", (table_uuid,))
+        recoverable.start()
+        until_waiting_on_a_lock(tenant.database, 1)
+        plain.start()
+        until_waiting_on_a_lock(tenant.database, 2, unless=plain.parked.is_set)
+    recoverable.join(60)
+    status = plain.finish()
+
+    assert (kept[0].status_code, status) == (200, 409), (kept[0].text, plain.answers[0].text)
+    undropped = tenant.client.post(f"/management/v1/{dropped}/undrop", json={})
+    assert (undropped.status_code, tenant.present(held)) == (200, held), undropped.text

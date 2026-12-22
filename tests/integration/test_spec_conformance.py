@@ -1,15 +1,7 @@
-"""Conformance: every lance-namespace spec operation has a served catalog route (todo P1 #9).
+"""The catalog serves the Lance Namespace spec's operations under `/v1`, and nothing of its own there.
 
-Locks the catalog as a FAITHFUL REST surface over the spec — a spec op never wired, or a route renamed
-away from the spec, turns this red. Routes are read from ``app.openapi()`` (NOT ``app.routes``): starlette
-1.3's lazy ``include_router`` keeps included routes off ``app.routes``, so ``openapi()`` is the authoritative
-served set. The app may serve MORE than the spec (the ``/credentials`` vending extension + health probes) —
-we assert only that the spec is a SUBSET of what's served, on (method, structural-path).
-
-THE OTHER DIRECTION ([[LH-021]], LH-476): every route under ``/v1`` must be a spec operation, because a
-spec client meets it there; rask's own routes live under ``/management/v1``, apart from the spec's. The spec side
-of that check is
-``lakehouse.problems.spec_routes.SPEC_ROUTES``, committed because no image carries ``lance_docs/``.
+Its own doors are under `/management/v1`. The routes are read from the OpenAPI document, because starlette does not list
+the routes of an included router on `app.routes`.
 """
 
 import re
@@ -28,7 +20,7 @@ _METHODS = frozenset({"get", "put", "post", "delete", "patch"})
 
 
 def _ops(paths: dict[str, Any]) -> set[tuple[str, str]]:
-    """(METHOD, structural-path) per operation — path-param NAMES collapsed so ``{id}`` matches ``{x}``."""
+    """The method and path of each operation, with every path parameter written `{}` whatever its name."""
     out: set[tuple[str, str]] = set()
     for path, item in paths.items():
         structural = re.sub(r"\{[^}]+\}", "{}", path)
@@ -40,15 +32,8 @@ def _spec() -> dict[str, Any]:
     return yaml.safe_load(_SPEC.read_text())
 
 
-def test_every_spec_operation_is_served(client: TestClient) -> None:
-    spec_ops = _ops(_spec().get("paths", {}))
-    served = _ops(app_of(client).openapi().get("paths", {}))
-    missing = spec_ops - served
-    assert not missing, f"spec operations with NO served route: {sorted(missing)}"
-
-
 def _error_statuses(paths: dict[str, Any]) -> dict[tuple[str, str], frozenset[str]]:
-    """(METHOD, structural path) -> the 4xx and 5xx statuses each operation declares."""
+    """The 4xx and 5xx statuses each operation declares, by its method and path."""
     return {
         (method.upper(), re.sub(r"\{[^}]+\}", "{}", path)): frozenset(str(status) for status in operation.get("responses", {}) if str(status)[0] in "45")
         for path, item in paths.items()
@@ -58,16 +43,13 @@ def _error_statuses(paths: dict[str, Any]) -> dict[tuple[str, str], frozenset[st
 
 
 def test_every_spec_operation_publishes_the_error_statuses_the_spec_lists(client: TestClient) -> None:
-    """The catalog's OpenAPI declares on each spec operation exactly the error statuses ``spec.yaml`` lists for it
-    (``lakehouse.problems.spec_routes.SPEC_ERROR_STATUSES``, committed because no image carries ``lance_docs/``) and the 406 any of
-    them may answer, the spec's status for code 0 (ADR 0020 row 11)."""
+    """Each operation also lists 406, the spec's status for an unsupported request, which any of them may answer."""
     listed = _error_statuses(_spec().get("paths", {}))
     served = _error_statuses(app_of(client).openapi().get("paths", {}))
 
     assert {operation: served.get(operation) for operation in listed} == {operation: statuses | {"406"} for operation, statuses in listed.items()}
 
 
-#: The spec owns the whole of ``/v1``. rask's own surface is ``/management/v1``, and the probes sit at the root.
 _SPEC_PREFIX = "/v1/"
 
 
@@ -76,11 +58,6 @@ def _on_the_spec_surface(routes: set[tuple[str, str]]) -> set[tuple[str, str]]:
 
 
 def test_the_v1_surface_holds_only_spec_operations(client: TestClient) -> None:
-    """Every route the catalog serves under ``/v1`` is a spec operation; rask-only routes are served only under ``/management/v1``.
-
-    `client.app` is typed as the ASGI protocol, which has no `openapi`; the cast says what the fixture
-    actually builds rather than silencing the checker.
-    """
     served = _ops(app_of(client).openapi().get("paths", {}))
     intruders = _on_the_spec_surface(served) - SPEC_ROUTES
 
@@ -92,13 +69,12 @@ def test_the_v1_surface_holds_only_spec_operations(client: TestClient) -> None:
 
 
 _PROBLEM_BODY = {"application/problem+json": {"schema": {"$ref": "#/components/schemas/ProblemDetails"}}}
-#: The probes answer 503 with their own model: a probe's body is the process's answer, not an error's.
+#: The probes answer 503 with a body of their own.
 _PROBES = frozenset({"/livez", "/readyz"})
 
 
 def _undeclared_problems(schema: dict[str, Any]) -> list[str]:
-    """Each operation whose published errors do not name the problem body: a 4xx or 5xx carrying another body (but a
-    probe's 503), no ``default`` for the statuses the operation does not list, or no 503 saying when to retry."""
+    """Each operation with an error of another body, no `default` for the errors it does not list, or no `Retry-After` on 503."""
     offenders: list[str] = []
     for path, item in schema.get("paths", {}).items():
         for method, operation in item.items():
@@ -121,9 +97,6 @@ def _undeclared_problems(schema: dict[str, Any]) -> list[str]:
 
 
 def test_every_error_the_catalogs_document_publishes_is_the_problem_body(client: TestClient) -> None:
-    """Every door of the catalog answers a failure in the one body (`install_problem_handlers`), so the published document
-    says so: a rask-only door's 400 is the problem body with its ``errors``, every operation's ``default`` names it, and
-    every door's 503, the outage a retry may clear, names the ``Retry-After`` it carries."""
     document = app_of(client).openapi()
 
     assert _undeclared_problems(document)[:3] == []

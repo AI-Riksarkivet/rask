@@ -1,27 +1,9 @@
-"""An operator-mode NATS cluster with test-only keys, the signer that grants each pod a session, and the clients the
-bus-auth proof drives through it.
+"""A real NATS cluster with authentication on, the signer that lets pods in, and clients to drive through it.
 
-The rig behind `test_nats_admits_each_client_only_to_its_own_subjects.py` ([[XC-078]], [[XC-199]]) and the maintenance
-worker's queue module. It mints, with `nsc`, an operator, a SYS account, an APP account with JetStream and an AUTH
-account, and runs the NATS fixture's three `nats-server`s in operator mode with a MEMORY resolver, clustered as the
-estate runs them, TLS on the client port from a CA of the run's own, and the AUTH account's bearer sentinel as the
-servers' `default_sentinel` (docs/architecture/bus-credentials-findings.md § 4).
+A session user is a service: its pod presents its ServiceAccount token, and the signer grants it a session that ends
+after a while and allows only that user's subjects. A static user has a NATS key of its own in a creds file.
 
-A bus user is a SESSION USER or a STATIC USER (`bus_users`). A session user is a row of the permission table the chart
-renders for the signer (the ConfigMap `<release>-nats-permissions`); its pod holds no bus credential: it presents only
-its ServiceAccount token, and the signer, two `bus-signer` processes on the AUTH account's callout, checks it with a
-TokenReview the rig answers (`Reviewer`) and grants a session signed by that user's scoped signing key on APP, whose
-scope is the user's row; the session ends after the table's `sessionSeconds`. A static user (the development store's,
-nats-box's, and the rig's own observers) is an APP user nsc mints, its JWT and seed in a creds file, as the dev seed
-mints it. Every binary is the one the estate deploys: `.dagger/nats_auth.go` copies the NATS ones out of the images
-the chart and the NATS fixture deploy, builds the signer from the dockerfile its fixture image is built from, and names
-each source in `images.json`, which the test compares with the render.
-
-The keys are generated in the run's temp directory and nothing here prints a seed or a token: a `Credential` holds its
-seed privately, a `Session` its token as a secret, and the signer logs a decision, never a token. Seeds reach disk
-only under the rig's own directories (nsc's keystore and creds, the signers' keys); a pod's directory holds its token
-and the bus's CA and nothing else (`Pod`). The broker's trace log carries each static client's CONNECT, which holds
-its user JWT and a signature over that run's nonce, and each session's CONNECT with its token redacted.
+Print no seed or token. The brokers' trace logs hold the static users' JWTs, so quote no trace line in a failure.
 """
 
 import asyncio
@@ -63,9 +45,9 @@ if TYPE_CHECKING:
     from nats.aio.client import Client as NatsClient
 
 
-#: Where the lane put the binaries (`nsc`, `nats-server`, `bus-signer`, `job/nats`, `box/nats`) and `images.json`.
+#: The directory with the binaries (`nsc`, `nats-server`, `bus-signer`, `job/nats`, `box/nats`) and `images.json`.
 TOOLS_ENV = "RASK_NATS_AUTH_TOOLS"
-#: The values file holding the permission table under `nats.auth.users`; the chart's own when unset.
+#: The values file that holds the users under `nats.auth.users`; the chart's own when unset.
 VALUES_ENV = "RASK_NATS_AUTH_VALUES"
 
 _OPERATOR = "rask-test"
@@ -74,8 +56,8 @@ _AUTH = "AUTH"
 _CREDS_JWT = re.compile(r"-----BEGIN NATS USER JWT-----\s+(\S+)\s+------END NATS USER JWT------")
 _CREDS_SEED = re.compile(r"-----BEGIN USER NKEY SEED-----\s+(\S+)\s+------END USER NKEY SEED------")
 _JWT = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+")
-#: Who a client is in the broker's log: a static user by its public key (`jwt:U…`), a session by the name the signer
-#: wrote into the user it issued (`user:<name>`, nats-server 2.15.2 `auth_callout.go:332`), whose key is per connection.
+#: Who a client is in the broker's log: a static user by its public key (`jwt:U…`), and a session by its user's name
+#: (`user:<name>`), since its key is new for each connection.
 _WHO = r'"[^"]*/(?:jwt:(U[A-Z2-7]+)|user:([^"]+))"'
 #: `[TRC] <addr> - cid:7 - "<lang:version:name>" - "<account>/APP/<who>" - <<- [PUB <subject> ...]`: a client's own op.
 _CLIENT_OP = re.compile(rf'cid:(\d+) - (?:"([^"]*)" - )?{_WHO} - <<- \[(PUB|HPUB|SUB) (\S+)')
@@ -86,40 +68,37 @@ _VIOLATION = re.compile(rf'\[ERR\] .*?cid:(\d+) - (?:"([^"]*)" - )?{_WHO} - (Pub
 #: A signer's subscription to the servers' authorization requests, as the broker traces it.
 _SIGNER_SUBSCRIBED = "<<- [SUB $SYS.REQ.USER.AUTH bus-signer"
 
-#: The namespace `tests.chart.chart_render.render` renders into (`helm template` with none given), which a ServiceAccount
-#: of the rig's own is in, beside the release's.
+#: The namespace `helm template` renders into when it is given none.
 NAMESPACE: Final = "default"
-#: What the lane renders the chart with besides the values file: the CA the bus's certificate chains to, named as the
-#: NATS fixture names its own (`deploy/values-local.yaml`), so every pod and the stream Job are given a CA file.
+#: Names a CA for the bus, so that the chart gives every pod and the stream Job a CA file.
 RENDER_ARGS: Final = ("--set", "nats.ca.configMap=rask-nats-ca")
 
 
 def service_account(name: str) -> str:
-    """The subject a TokenReview names a ServiceAccount of the release's namespace by."""
+    """The username Kubernetes gives a ServiceAccount of the release's namespace."""
     return f"system:serviceaccount:{NAMESPACE}:{name}"
 
 
 class Tools(BaseModel):
-    """The lane's binaries, and the source each came from."""
+    """The binaries the rig runs, and the image each came from."""
 
     model_config = ConfigDict(frozen=True)
 
     nsc: Path
     nats_server: Path
-    #: The stand-in signer, built from `deploy/fixtures/nats/callout` as its fixture image is.
     signer: Path
-    #: The nats CLI of the stream Job's image; the Job's script calls it as `nats`, so it sits alone in its directory.
+    #: The stream Job's nats CLI, alone in its directory, which goes on the Job's PATH.
     job_cli: Path
-    #: The nats CLI of the nats-box image, the one an operator reads the broker with.
+    #: The nats CLI of the nats-box image, which an operator uses.
     box_cli: Path
     images: dict[str, str]
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> Self:
-        """Read the tool directory `.dagger/nats_auth.go` assembled.
+        """Read the directory that `RASK_NATS_AUTH_TOOLS` names.
 
         Raises:
-            LookupError: `RASK_NATS_AUTH_TOOLS` is unset or a binary is missing; the lane provides them.
+            LookupError: The variable is unset, or a binary is missing.
         """
         root = environ.get(TOOLS_ENV)
         if not root:
@@ -140,7 +119,7 @@ class Tools(BaseModel):
 
 
 class Permissions(BaseModel):
-    """One user's row of the chart's permission table."""
+    """The subjects one user may publish and subscribe to."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -149,15 +128,14 @@ class Permissions(BaseModel):
 
     @property
     def inbox(self) -> str:
-        """The prefix the replies to this user's own connection arrive under: the inbox its subscribe grant gives it
-        alone (``_INBOX_<user>``) where it has one, else the shared ``_INBOX``."""
+        """The prefix this user's replies arrive under: its own `_INBOX_<user>`, or `_INBOX` if it has none."""
         inboxes = {subject.removesuffix(".>") for subject in self.subscribe if subject.startswith("_INBOX") and subject.endswith(".>")}
         (inbox,) = inboxes - {"_INBOX"} or inboxes
         return inbox
 
 
 class SessionUser(BaseModel):
-    """One session user's row of the permission table the signer reads."""
+    """One session user in the table the signer reads."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
@@ -170,10 +148,11 @@ class SessionUser(BaseModel):
 
 
 class PermissionTable(BaseModel):
-    """`permissions.json`: the audience a pod's token names, how long a session lasts, and each session user."""
+    """The signer's `permissions.json`."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
+    #: The audience a pod's token must be issued for.
     audience: str
     session_seconds: int = Field(alias="sessionSeconds")
     users: dict[str, SessionUser]
@@ -183,11 +162,10 @@ class PermissionTable(BaseModel):
 
 
 def bus_users(docs: tuple[dict[str, Any], ...]) -> tuple[PermissionTable, dict[str, Permissions]]:
-    """The render's bus users: the permission table its signer reads (`<release>-nats-permissions`, `permissions.json`,
-    as it stands), and the rows of its static users, which the dev seed issues as nsc users.
+    """The rendered chart's permission table for session users, and the permissions of its static users.
 
     Raises:
-        LookupError: The render holds no permission table.
+        LookupError: The chart rendered no permission table.
     """
     table = bus_sessions(docs)
     if not table:
@@ -197,11 +175,10 @@ def bus_users(docs: tuple[dict[str, Any], ...]) -> tuple[PermissionTable, dict[s
 
 
 def _stream_job_environment(docs: tuple[dict[str, Any], ...], token: Path, ca: Path, home: Path) -> dict[str, str]:
-    """The environment the render gives the stream Job's container, its files as the rig holds them: the token the kubelet
-    projects for the bus's audience, and the CA its ConfigMap mounts, at the paths the render gives a service's pod.
+    """The environment the chart gives the stream Job, with the paths of its files replaced by the rig's own.
 
     Raises:
-        LookupError: The Job names a file the rig cannot stand in for.
+        LookupError: The Job names a file the rig does not have.
     """
     job = next(env_of(c) for workload, _, c in containers(docs) if workload.startswith("Job/") and "-nats-stream-r" in workload)
     service = next(env_of(c) for _, _, c in containers(docs) if "RASK_BUS_TOKEN_FILE" in env_of(c))
@@ -220,7 +197,7 @@ def _stream_job_environment(docs: tuple[dict[str, Any], ...], token: Path, ca: P
 
 
 class Credential(BaseModel):
-    """One static user's JWT and NKEY seed, as nsc wrote them into the user's creds file."""
+    """One static user's JWT and seed, from its creds file."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -246,16 +223,16 @@ class Credential(BaseModel):
         return self.jwt.encode()
 
     def sign_nonce(self, nonce: str) -> bytes:
-        """nats-py's `signature_cb`: the server's nonce signed with the user's seed, as nats-py's own creds path does."""
+        """nats-py's `signature_cb`: the server's nonce signed with the user's seed."""
         return base64.b64encode(SigningKey.from_seed(self._seed).sign(nonce.encode()))
 
     def options(self) -> dict[str, Any]:
-        """What nats-py presents for this user."""
+        """The arguments to `nats.connect` for this user."""
         return {"user_jwt_cb": self.jwt_bytes, "signature_cb": self.sign_nonce}
 
 
 class Session(BaseModel):
-    """A session user's pod as a bare client presents itself: its token, under its bus user's name."""
+    """What a session user's client connects with: its pod's token."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -263,7 +240,7 @@ class Session(BaseModel):
     token: SecretStr
 
     def options(self) -> dict[str, Any]:
-        """What nats-py presents for this user; its connection's name is the user it asks the signer for."""
+        """The arguments to `nats.connect` for this user. The connection's name tells the signer which user it asks to be."""
         return {"token": self.token.get_secret_value(), "name": self.user}
 
 
@@ -271,7 +248,7 @@ type Presenting = Credential | Session
 
 
 class Pki(BaseModel):
-    """The run's own CA and the certificate every server, and the relay standing in for one, serves the client port with."""
+    """The run's own CA, and the one certificate that every server and every `Link` serves."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -281,8 +258,10 @@ class Pki(BaseModel):
 
     @classmethod
     def make(cls, home: Path) -> Self:
-        """A CA and a certificate for 127.0.0.1 it signs, written under ``home``. Python 3.13's default context refuses a
-        CA without key usage or an issuer link, so both carry them (measured 2026-11-15)."""
+        """Write a CA and a certificate for 127.0.0.1 under `home`.
+
+        Since Python 3.13 the default TLS context refuses a CA without key usage or an issuer link, so both carry them.
+        """
         home.mkdir(parents=True)
         now = datetime.datetime.now(datetime.UTC)
         ca_key, server_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
@@ -329,18 +308,13 @@ class Pki(BaseModel):
 
 
 def _account_key() -> tuple[str, str]:
-    """A fresh account nkey: its seed and its public key."""
+    """The seed and the public key of a new account key."""
     seed = nkeys.encode_seed(os.urandom(32), nkeys.PREFIX_BYTE_ACCOUNT)
     return seed.decode(), nkeys.from_seed(bytearray(seed)).public_key.decode()
 
 
 class Mint(BaseModel):
-    """The trust root the servers and the signers are given, as nsc keeps it in ``home``.
-
-    All of it is public but the keystore and the signer's files: the resolver config (every account JWT), the sentinel
-    (a bearer user JWT that may do nothing), each static user's creds, and each session user's scoped signing key, whose
-    seed only the signers read.
-    """
+    """The keys and accounts that the servers and the signers are given, which nsc keeps in `home`."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -348,32 +322,33 @@ class Mint(BaseModel):
     home: Path
     resolver_conf: str
     credentials: dict[str, Credential]
-    #: The SYS account's user, which pushes an account's new JWT to the servers.
+    #: The user that pushes an account's new JWT to the servers.
     system: Credential
-    #: The AUTH account's callout user, the signers' own connection.
+    #: The creds file the signers connect with.
     callout: Path
-    #: The AUTH account signing key's seed file, which signs each callout response.
+    #: The seed file the signers sign their answers to the servers with.
     issuer_seed: Path
-    #: A directory of one scoped-key seed file per session user, named after the user.
+    #: A directory with one seed file per session user, named after the user.
     keys: Path
+    #: The JWT of a user that may do nothing, which the servers assume for a client that presents none.
     sentinel: str
     app_account: str
     auth_account: str
-    #: Each session user's scoped signing key on APP, by its public key.
+    #: The public key of each session user's signing key. A session signed with it may do only what that key's scope allows.
     scoped: dict[str, str]
 
     def user_of(self, who: str) -> str:
-        """The user the broker's log names ``who`` for: a session by its name, a static user by its public key."""
+        """The user that the broker's log calls `who`."""
         if who.startswith("user:"):
             return who.removeprefix("user:")
         return next((c.user for c in self.credentials.values() if c.public_key == who), who)
 
     def who(self, user: str) -> str:
-        """How the broker's log names ``user``'s connections (:meth:`user_of`'s inverse)."""
+        """What the broker's log calls `user`; the inverse of `user_of`."""
         return self.credentials[user].public_key if user in self.credentials else f"user:{user}"
 
     def scope(self, user: str, was: Permissions, permissions: Permissions) -> None:
-        """Change ``user``'s scoped key's scope from ``was`` to ``permissions`` in place: the same key, another scope.
+        """Change what `user`'s signing key allows from `was` to `permissions`, keeping the key.
 
         Raises:
             RuntimeError: nsc refused the edit.
@@ -384,7 +359,7 @@ class Mint(BaseModel):
         _nsc(self.nsc, self.home, "edit", "signing-key", "--account", _ACCOUNT, "--sk", self.scoped[user], "--role", user, *_grants(permissions))
 
     def withdraw(self, user: str) -> None:
-        """Remove ``user``'s scoped key from APP.
+        """Remove `user`'s signing key from the APP account.
 
         Raises:
             RuntimeError: nsc refused the edit.
@@ -392,7 +367,7 @@ class Mint(BaseModel):
         _nsc(self.nsc, self.home, "edit", "account", "--name", _ACCOUNT, "--rm-sk", self.scoped[user])
 
     def app_jwt(self) -> str:
-        """APP's account JWT as nsc holds it now."""
+        """The APP account's current JWT."""
         found = _JWT.search(_nsc(self.nsc, self.home, "describe", "account", _ACCOUNT, "--raw"))
         if found is None:
             raise RuntimeError("nsc describes APP without its JWT")
@@ -400,12 +375,10 @@ class Mint(BaseModel):
 
 
 def mint(nsc: Path, static: dict[str, Permissions], sessions: dict[str, Permissions], home: Path, keys: Path) -> Mint:
-    """Operator + SYS (`--sys`); APP with JetStream inside the chart's 1Gi store, one user per static row and one scoped
-    signing key per session user (role: the user's name, scope: its row); AUTH with the callout user, the bearer sentinel
-    denied every subject, one signing key for the callout's answers, and its callout naming APP as the account it binds.
+    """Make the accounts and keys: APP, which every bus user belongs to, and AUTH, which the signers answer for.
 
     Raises:
-        RuntimeError: an nsc command failed; its stderr carries no seed.
+        RuntimeError: An nsc command failed. Its message holds no seed.
     """
     _nsc(nsc, home, "add", "operator", "--name", _OPERATOR, "--sys")
     _nsc(nsc, home, "add", "account", "--name", _ACCOUNT)
@@ -465,34 +438,25 @@ def _nsc(nsc: Path, home: Path, *args: str) -> str:
     return done.stdout
 
 
-#: The NATS fixture's cluster size (`deploy/fixtures/nats/chart/values.yaml`, `config.cluster.replicas`), and so the
-#: copies of each stream the chart declares at its default `nats.streamReplicas`.
+#: The NATS fixture's cluster size, which is also the number of copies the chart asks for of each stream.
 _NODES = 3
 
-#: How much of a server's log a failure quotes, traces left out: enough for the startup lines and a fatal error, or a
-#: crash's stack, which a server writes last.
 _LOG_END_LINES = 30
 
-#: How long Kubernetes waits before each run of a failed Job's pod after the first, for the runs the lane gives the
-#: stream Job inside the chart's `backoffLimit` of 20: its back-off starts at 10 s and doubles (Kubernetes Jobs, § Pod
-#: backoff failure policy). The Job relies on that wait when the bus refuses it for a while: a route that comes back
-#: leaves the JetStream metadata leader without its peer's config and stats until that peer's next STATSZ, sent every
-#: 10 s, and a stream copied to every server is refused 10005 ("peer offline") until then (nats-server 2.15.2
-#: `route.go` and `selectPeerGroup`; measured 2026-11-25: refused for 10.1 s after a stopped follower's route came back).
+#: How long Kubernetes waits before a failed Job's second and third run. The stream Job needs a wait of this length:
+#: after a server's route to the others comes back, a stream copied to every server is refused ("peer offline") for up to
+#: 10 s (nats-server 2.15.2).
 JOB_BACKOFF: Final = (10.0, 20.0)
 
 
 class Broker:
-    """The NATS fixture's bus: `_NODES` `nats-server`s in operator mode (MEMORY resolver, JetStream on, every client op
-    traced, TLS on the client port, the AUTH account's sentinel for a client that presents no JWT), routed into one
-    cluster, so each stream the chart declares keeps a copy on every server, as it does live.
+    """A cluster of NATS servers, so that each stream has a copy on every server, as when deployed.
 
-    A copied stream refuses some puts unlike one server: a put expecting its subject to hold nothing is refused with 10164
-    while another put for that subject is still being agreed, and with 10071 once that one is stored, where one server
-    answers 10071 to both (measured on nats-server 2.15.2, 2026-11-09: 40 of 40 racing puts). Every client connects to the
-    first server, and the cluster advertises no other (`no_advertise`), so a client stays on the connection the test gave
-    it and a `Link` in front of that server cuts it. The routes run on loopback in the clear and without the fixture's
-    route credential, which this rig does not prove.
+    Do not reduce it to one server. A put that expects its subject to be empty is refused with 10164 while another put
+    for that subject is still being copied, and with 10071 afterwards. One server only ever answers 10071.
+
+    Every client connects to the first server, and `no_advertise` hides the others from it, so a `Link` in front of that
+    server can cut it off. The traffic between the servers is neither encrypted nor authenticated here.
     """
 
     def __init__(self, server: Path, mint: Mint, pki: Pki, workdir: Path) -> None:
@@ -504,12 +468,11 @@ class Broker:
         self.url = f"tls://127.0.0.1:{self.port}"
 
     def start(self, timeout: float = 30.0) -> None:
-        """Start every server, and return once each knows the cluster's JetStream metadata leader, from when a stream can
-        be declared (measured: about 6 s after start).
+        """Start every server, and return once each knows the JetStream metadata leader, when streams can be declared.
 
         Raises:
-            RuntimeError: A server exited first. The message names it, its exit code and the end of its log.
-            TimeoutError: A server knew no leader within `timeout` seconds. The message names it and the end of its log.
+            RuntimeError: A server exited first.
+            TimeoutError: A server knew no leader within `timeout` seconds.
         """
         self._dir.mkdir(parents=True)
         routes = ", ".join(f"nats://127.0.0.1:{route}" for route in self._routes)
@@ -550,8 +513,11 @@ class Broker:
                 process.wait()
 
     async def push(self, account: str, jwt: str, within: float = 10.0) -> list[str]:
-        """Push ``account``'s new JWT to every server as the SYS account's user (`$SYS.REQ.ACCOUNT.<id>.CLAIMS.UPDATE`,
-        which each server's resolver answers); the servers that did not take it, by name or as how many went unheard."""
+        """Give every server `account`'s new JWT.
+
+        Returns:
+            A line for each server that refused it, and one for how many did not answer.
+        """
         client = await nats.connect(self.url, tls=self.pki.trust(), name="rig-system", allow_reconnect=False, connect_timeout=5, **self._mint.system.options())
         try:
             inbox = client.new_inbox()
@@ -576,19 +542,17 @@ class Broker:
         return refused + ([f"{unheard} servers did not answer"] if unheard else [])
 
     def log_text(self) -> str:
-        """Every server's log, the first's first: a client's calls and refusals are logged by the server it is on."""
+        """Every server's log, one after the other. It holds traces with JWTs, so do not print it."""
         return "".join(self._log(node) for node in range(_NODES))
 
     def log_ends(self) -> str:
-        """Each server's state and the end of its own log, traces left out: a finding that the bus refused a stream or a
-        consumer carries what its servers said as it did (a metadata leader that moved, a route that closed)."""
+        """Each server's state and the end of its log without the traces, for a failure's message."""
         return self._log_ends(list(range(_NODES)))
 
     def _node_dir(self, node: int) -> Path:
         return self._dir / f"node-{node}"
 
     def _log_ends(self, nodes: list[int]) -> str:
-        """Each server's name, its exit code or that it runs, and the end of its own log with the traces left out."""
         ends = []
         for node in nodes:
             code = self._processes[node].poll()
@@ -603,13 +567,14 @@ class Broker:
 
 
 class Reviewer:
-    """The Kubernetes TokenReview API as the signers call it: it authenticates a token it issued, for the audience the
-    table names, as the ServiceAccount it issued it to, and refuses every other token and a caller without its own
-    bearer. It counts each review by the ServiceAccount it named, and never keeps a token it was not asked to issue."""
+    """A stand-in for Kubernetes' TokenReview API, which the signers ask whose token they were shown.
+
+    It accepts only tokens it issued itself, for the bus's audience, and counts the ones it accepted.
+    """
 
     def __init__(self, audience: str, home: Path) -> None:
         self.audience = audience
-        #: The signers' own bearer for the review (`--token-review-token`), as a pod's ServiceAccount token would be.
+        #: The token the signers themselves must present to ask for a review.
         self.bearer_file = home / "reviewer-bearer"
         home.mkdir(parents=True, exist_ok=True)
         self.bearer_file.write_text(secrets.token_urlsafe(32))
@@ -625,24 +590,24 @@ class Reviewer:
         return f"http://127.0.0.1:{self._server.server_address[1]}/apis/authentication.k8s.io/v1/tokenreviews"
 
     def issue(self, service_account: str) -> str:
-        """A new token of ``service_account``'s, for the bus's audience."""
+        """A new token for `service_account`."""
         token = secrets.token_urlsafe(32)
         with self._lock:
             self._issued[token] = service_account
         return token
 
     def tokens(self) -> list[str]:
-        """Every token this reviewer issued, for a check that none is written where it must not be."""
+        """Every token issued so far."""
         with self._lock:
             return list(self._issued)
 
     def reviewed(self, service_account: str) -> int:
-        """How many reviews authenticated ``service_account``."""
+        """How many reviews accepted a token of `service_account`."""
         with self._lock:
             return sum(1 for token in self._reviewed if self._issued[token] == service_account)
 
     def reviews_of(self, token: str) -> int:
-        """How many reviews authenticated ``token``."""
+        """How many reviews accepted `token`."""
         with self._lock:
             return self._reviewed.count(token)
 
@@ -673,8 +638,7 @@ class Reviewer:
         threading.Thread(target=self._server.serve_forever, name="token-review", daemon=True).start()
 
     def review(self, spec: Mapping[str, Any]) -> dict[str, Any]:
-        """A TokenReview's status for ``spec``: authenticated as the token's ServiceAccount, for the audience asked,
-        only when this reviewer issued the token and the audience asked is the bus's."""
+        """The `status` of a TokenReview with this `spec`."""
         with self._lock:
             token = str(spec.get("token", ""))
             account = self._issued.get(token)
@@ -690,7 +654,7 @@ class Reviewer:
 
 
 class Decision(BaseModel):
-    """One line a signer logged: a session granted or refused, the bus user asked for and the ServiceAccount reviewed."""
+    """One line a signer logged when it granted or refused a session."""
 
     model_config = ConfigDict(frozen=True, extra="ignore")
 
@@ -701,9 +665,10 @@ class Decision(BaseModel):
 
 
 class Signers:
-    """The stand-in signer as its fixture runs it: two `bus-signer` processes in one queue group on the AUTH account's
-    callout, reading the rig's permission table (re-read when it changes) and each session user's scoped key, and asking
-    the rig's `Reviewer` about each token."""
+    """The `bus-signer` processes that decide for the servers whether a pod gets a session.
+
+    They share the requests, read the permission table again whenever it changes, and ask the `Reviewer` about each token.
+    """
 
     def __init__(self, binary: Path, mint: Mint, broker: Broker, reviewer: Reviewer, table: PermissionTable, home: Path, count: int = 2) -> None:
         self._binary, self._mint, self._broker, self._reviewer, self._home, self._count = binary, mint, broker, reviewer, home, count
@@ -714,7 +679,7 @@ class Signers:
         self.table = table
 
     def write(self, table: PermissionTable) -> None:
-        """Replace the table the signers read, whole: a reader never sees one half written."""
+        """Replace the signers' table in one step, so that they never read half of one."""
         staged = self.table_file.with_suffix(".staged")
         staged.write_text(table.as_json())
         os.replace(staged, self.table_file)
@@ -724,8 +689,8 @@ class Signers:
         """Start the signers, and return once each has subscribed to the servers' authorization requests.
 
         Raises:
-            RuntimeError: A signer exited first; the message carries the end of its log.
-            TimeoutError: Not every signer subscribed within ``timeout`` seconds.
+            RuntimeError: A signer exited first.
+            TimeoutError: Not every signer subscribed within `timeout` seconds.
         """
         before = self._broker.log_text().count(_SIGNER_SUBSCRIBED)
         accounts = {"auth": self._mint.auth_account, "app": self._mint.app_account}
@@ -766,13 +731,12 @@ class Signers:
         return "".join(path.read_text(errors="replace") for path in sorted(self._home.glob("signer-*.log")))
 
     def decisions(self) -> list[Decision]:
-        """Every decision the signers logged, in each signer's order."""
+        """Every decision the signers logged, one signer after the other."""
         return [Decision.model_validate_json(line) for line in self.log_text().splitlines() if line.startswith('{"event":')]
 
 
 class Pod(BaseModel):
-    """What a session user's pod is given for the bus, and all it is given: a directory holding the token the kubelet
-    projects for the bus's audience, and the CA the bus's certificate chains to."""
+    """All that a session user's pod is given for the bus: a directory with its token and the bus's CA."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -788,7 +752,7 @@ class Pod(BaseModel):
         return self.home / "ca.crt"
 
     def env(self, url: str, session_seconds: int) -> dict[str, str]:
-        """The environment the chart renders for the pod's bus connection (`lance.busEnv`)."""
+        """The environment variables the chart gives a pod for its bus connection."""
         return {
             "RASK_BUS_URL": url,
             "RASK_BUS_USER": self.user,
@@ -801,17 +765,15 @@ class Pod(BaseModel):
         return BusSettings.model_validate(self.env(url, session_seconds))
 
     def presenting(self, session_seconds: int) -> dict[str, str]:
-        """What the maintenance worker's queue connection reads of the chart's bus environment: its token, the CA and the
-        session's length (its bus is `MAINTENANCE_NATS_URL`, and its user the queue's own)."""
+        """The part of `env` that maintenance's queue reads. It takes its bus from `MAINTENANCE_NATS_URL`."""
         return {name: value for name, value in self.env("", session_seconds).items() if name not in ("RASK_BUS_URL", "RASK_BUS_USER")}
 
 
 class Rig:
-    """The bus, its trust root, its signers and the reviewer they ask, for one module; and the pods and clients a test
-    connects through them.
+    """The servers, the signers and the reviewer together, and the pods and clients that connect to them.
 
-    ``sessions`` and ``static`` are the users minted besides the render's: the rig's own observers and probes, each named
-    so no table user's call set carries the test's own calls.
+    `sessions` and `static` are extra users for the test itself. Watch and probe as one of those, so that the calls of the
+    chart's own users are only their services' own.
     """
 
     def __init__(
@@ -840,7 +802,7 @@ class Rig:
         self._pods = 0
 
     def start(self) -> None:
-        """Start the servers, the reviewer and the signers; whatever started is stopped again if a later one fails."""
+        """Start everything, or stop what did start if one part fails."""
         try:
             self.broker.start()
             self.reviewer.start()
@@ -861,8 +823,7 @@ class Rig:
         return self.broker.url
 
     def pod(self, user: str, *, account: str | None = None) -> Pod:
-        """A new pod of ``user``'s: a directory of its own holding a token the reviewer issued to ``account`` (``user``'s
-        ServiceAccount by default) and the bus's CA."""
+        """A new pod of `user`, with a token issued to `account`, by default the user's own ServiceAccount."""
         self._pods += 1
         pod = Pod(user=user, home=self.home / "pods" / f"{user}-{self._pods}")
         pod.home.mkdir(parents=True)
@@ -871,7 +832,7 @@ class Rig:
         return pod
 
     def presenting(self, user: str) -> Presenting:
-        """What a bare client connecting as ``user`` presents: a static user's creds, or a token of a session user's."""
+        """What a client connects with as `user`: a static user's creds, or a new token."""
         if user in self.mint.credentials:
             return self.mint.credentials[user]
         return Session(user=user, token=SecretStr(self.reviewer.issue(self.table.users[user].service_account)))
@@ -880,15 +841,14 @@ class Rig:
         return self.table.users[user].permissions() if user in self.table.users else self.static[user]
 
     async def client(self, user: str, *, name: str | None = None, inbox: str | None = None, answer_within: float = 3.0, url: str | None = None) -> Client:
-        """A bare nats-py connection as ``user``, its replies under ``inbox`` (its row's own by default). A session user's
-        connection is named after it, as the signer requires; a static one's ``name``, or the user's."""
+        """Connect as `user`. `name` counts only for a static user, since the signer needs the user's own name."""
         presenting = self.presenting(user)
         named = user if isinstance(presenting, Session) else name or user
         return await Client.connect(url or self.url, presenting, named, inbox or self.permissions(user).inbox, answer_within, trust=self.pki.trust())
 
     @contextlib.contextmanager
     def sessions_of(self, seconds: int) -> Generator[None]:
-        """Have the signers grant sessions of ``seconds`` while the block runs, and the table's own length after."""
+        """Make new sessions last `seconds` while the block runs."""
         was = self.table
         self.signers.write(was.model_copy(update={"session_seconds": seconds}))
         try:
@@ -897,18 +857,18 @@ class Rig:
             self.signers.write(was)
 
     async def scope(self, user: str, permissions: Permissions) -> list[str]:
-        """Change ``user``'s scoped key's scope in place and push APP's JWT; the servers that did not take it."""
+        """Change what `user`'s sessions may do, and tell the servers. Returns a line per server that did not take it."""
         await asyncio.to_thread(self.mint.scope, user, self.permissions(user), permissions)
         self.table = self.table.model_copy(update={"users": {**self.table.users, user: self.table.users[user].model_copy(update=permissions.model_dump())}})
         return await self.broker.push(self.mint.app_account, await asyncio.to_thread(self.mint.app_jwt))
 
     async def withdraw(self, user: str) -> list[str]:
-        """Remove ``user``'s scoped key from APP and push APP's JWT; the servers that did not take it."""
+        """Remove `user`'s signing key, and tell the servers. Returns a line per server that did not take it."""
         await asyncio.to_thread(self.mint.withdraw, user)
         return await self.broker.push(self.mint.app_account, await asyncio.to_thread(self.mint.app_jwt))
 
     def run_cli(self, args: list[str], user: str, home: Path, timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
-        """One nats-box CLI command as the static user ``user``, over TLS verified against the rig's CA."""
+        """Run one nats CLI command as the static user `user`."""
         credential = self.mint.credentials[user]
         return subprocess.run(  # noqa: S603
             [str(self.tools.box_cli), "--server", self.url, "--tlsca", str(self.pki.ca), "--creds", str(credential.creds_file), *args],
@@ -920,10 +880,7 @@ class Rig:
         )
 
     def run_stream_job(self, script: str, home: Path, timeout: float = 90.0) -> subprocess.CompletedProcess[str]:
-        """The stream Job's rendered script (:func:`stream_job_script`) as its pod runs it, bus user `admin`: the Job's
-        own nats CLI on PATH, no creds file anywhere, and the environment the render gives the Job, its token file a token
-        the reviewer issued to the Job's ServiceAccount and its CA file the bus's CA.
-        """
+        """Run the stream Job's `script` as its pod would, with the chart's environment and a token but no creds file."""
         pod = self.pod("admin")
         return subprocess.run(  # noqa: S603
             ["/bin/sh", "-c", script],
@@ -936,13 +893,13 @@ class Rig:
         )
 
     def run_stream_job_until_done(self, script: str, home: Path, timeout: float) -> list[subprocess.CompletedProcess[str]]:
-        """The stream Job's runs as Kubernetes makes them: one, and after each that fails a wait (`JOB_BACKOFF`) and the
-        next, until one exits 0 or the last has failed. Each phase of the Job is idempotent, so a run finishes what the one
-        before began: creating a stream copied to three servers can outlast the CLI's request deadline on a loaded host
-        (measured 2026-11-09). Returns every run, the last last.
+        """Run the stream Job's `script` until it succeeds or has run three times, waiting between runs as Kubernetes does.
+
+        One failure is no error: on a loaded host, creating a stream with three copies can outlast the CLI's deadline.
+        Returns every run in order.
 
         Raises:
-            subprocess.TimeoutExpired: A run did not finish within ``timeout`` seconds.
+            subprocess.TimeoutExpired: A run did not finish within `timeout` seconds.
         """
         runs: list[subprocess.CompletedProcess[str]] = []
         for wait in (0.0, *JOB_BACKOFF):
@@ -954,26 +911,15 @@ class Rig:
 
 
 class Link:
-    """A TCP relay between one client and the broker that the test can cut, as a network fault or the restart of the
-    server a client is attached to looks to the server that holds its consumer: the connection drops, the server stays
-    up, and the client's interest is gone until it reconnects.
+    """A relay between one client and the broker that can cut the connection, or lose or delay what the client sends.
 
-    It ends TLS on both sides with the rig's own CA, so the client still verifies the bus's certificate and the relay
-    reads the protocol in between. Each side's handshake comes before the broker's greeting, as the seam's does.
-
-    It can also lose one subject's traffic while the rest flows (:meth:`drop`): a `PUB` or `HPUB` the client sends on a
-    subject a dropped pattern matches never reaches the broker, as a message the network lost, so a request on it goes
-    unanswered while the connection, and every other subject, stays up. Only the client's publishes are read for it: the
-    protocol frames each one as a line naming its subject and payload size, then the payload.
-
-    Or it can slow the client's side of the path (:meth:`lag`), as a slow route to the server holding a stream's leader
-    does: every frame the client sends, a pull and the unsubscribe that gives it up alike, reaches the broker that many
-    seconds after it was sent, in order, while what the broker sends comes back at once."""
+    It ends TLS on both sides with the rig's own certificate, so that it can read the NATS protocol in between.
+    """
 
     def __init__(self, target_port: int, pki: Pki) -> None:
         self._target_port = target_port
         self._pki = pki
-        #: The port the relay listens on, the one it was given on its first start, kept across a cut.
+        #: The port the relay listens on, the same one after a cut.
         self.port: int | None = None
         self._server: asyncio.Server | None = None
         self._writers: set[asyncio.StreamWriter] = set()
@@ -988,7 +934,7 @@ class Link:
 
     @property
     def down(self) -> bool:
-        """Whether the cut stands: no new connection is taken, and every relayed one has closed."""
+        """Whether the relay takes no new connection and every relayed one has closed."""
         return self._server is None and not self._writers
 
     async def start(self) -> None:
@@ -1002,15 +948,15 @@ class Link:
         await self.start()
 
     def drop(self, pattern: str) -> None:
-        """Lose every publish the client sends on a subject `pattern` matches (NATS wildcards), until :meth:`flow`."""
+        """Lose every publish the client sends on a subject that matches `pattern`, until `flow`."""
         self._dropped.add(pattern)
 
     def lag(self, seconds: float) -> None:
-        """Deliver every frame the client sends `seconds` after it was sent, until :meth:`flow`."""
+        """Deliver everything the client sends `seconds` late, until `flow`. What the broker sends is not delayed."""
         self._lag = seconds
 
     def flow(self) -> None:
-        """Pass every publish on again, at once."""
+        """End every `drop` and `lag`."""
         self._dropped.clear()
         self._lag = 0.0
 
@@ -1041,7 +987,7 @@ class Link:
             return
 
         loop = asyncio.get_running_loop()
-        # The client's frames, each with when it was read, so a lag delays every frame by the same span rather than adding up.
+        # Each frame carries the time it was read, so that the delays of a lag do not add up.
         sent: asyncio.Queue[tuple[float, bytes]] = asyncio.Queue()
 
         async def read_client() -> None:
@@ -1079,8 +1025,10 @@ class Link:
         await asyncio.gather(read_client(), to_broker(), to_client())
 
     async def _client_frame(self, reader: asyncio.StreamReader) -> bytes:
-        """The client's next frame as it goes on to the broker: a protocol line, with its payload for a publish, or nothing
-        for a publish a dropped pattern matches (and the next frame in its place). Empty once the client has closed."""
+        """The client's next protocol line, with its payload if it is a publish; empty once the client has closed.
+
+        A publish that `drop` matches is skipped.
+        """
         while line := await reader.readline():
             words = line.split()
             if not words or words[0].upper() not in (b"PUB", b"HPUB"):
@@ -1091,15 +1039,17 @@ class Link:
         return b""
 
 
-#: The longest protocol line the relay reads: a client's CONNECT carries its user JWT.
+#: The longest protocol line the relay reads. A client's CONNECT holds its whole JWT.
 _LINE_LIMIT = 1 << 20
-#: How long the relay gives the broker's greeting and both handshakes.
+#: How long both TLS handshakes may take together.
 _HANDSHAKE_SECONDS = 10.0
 
 
 def matches(pattern: str, subject: str) -> bool:
-    """Whether ``subject`` matches the NATS subject ``pattern``: ``*`` is one token, a final ``>`` one or more. A
-    ``subject`` that is itself a pattern (a subscription's) matches token for token."""
+    """Whether `subject` matches the NATS subject `pattern`, where `*` is one token and a final `>` one or more.
+
+    `subject` may be the pattern of a subscription, whose wildcards then count as ordinary tokens.
+    """
     wanted, tokens = pattern.split("."), subject.split(".")
     for index, token in enumerate(wanted):
         if token == ">":
@@ -1110,7 +1060,7 @@ def matches(pattern: str, subject: str) -> bool:
 
 
 class Violation(BaseModel):
-    """One permission refusal the broker logged, its user as the log names it (`Mint.user_of` reads it)."""
+    """One publish or subscription the broker refused. `Mint.user_of` turns `user_key` into the user."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -1125,7 +1075,7 @@ def violations(log: str) -> list[Violation]:
 
 
 class Call(BaseModel):
-    """One operation a client sent the broker: a publish (`PUB`, `HPUB`) or a subscription (`SUB`), on its subject."""
+    """One publish or subscription a client sent."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -1134,7 +1084,7 @@ class Call(BaseModel):
 
 
 def client_calls(log: str) -> dict[str, set[Call]]:
-    """Every publish and subscription each authenticated user sent, keyed as the log names the user (`Mint.who`)."""
+    """Every publish and subscription each user sent, keyed by what the log calls the user (`Mint.who`)."""
     seen: dict[str, set[Call]] = {}
     for m in _CLIENT_OP.finditer(log):
         seen.setdefault(m[3] or f"user:{m[4]}", set()).add(Call(kind="subscribe" if m[5] == "SUB" else "publish", subject=m[6]))
@@ -1142,13 +1092,13 @@ def client_calls(log: str) -> dict[str, set[Call]]:
 
 
 def unused_grants(permissions: Permissions, calls: set[Call]) -> list[str]:
-    """Each of ``permissions``' grants that none of ``calls`` falls under: a row broader than what its user does."""
+    """Each grant in `permissions` that none of `calls` needed."""
     unused = [f"publish {grant}" for grant in permissions.publish if not any(c.kind == "publish" and matches(grant, c.subject) for c in calls)]
     return unused + [f"subscribe {grant}" for grant in permissions.subscribe if not any(c.kind == "subscribe" and matches(grant, c.subject) for c in calls)]
 
 
 async def ignore_refusal(_: Exception) -> None:
-    """nats-py's `error_cb`: the broker's log, read once it stops, is what judges every refusal."""
+    """nats-py's `error_cb`. Refusals are read from the broker's log instead."""
 
 
 class Client:
@@ -1161,13 +1111,12 @@ class Client:
 
     @classmethod
     async def connect(cls, url: str, presenting: Presenting, name: str, inbox: str = "_INBOX", answer_within: float = 3.0, *, trust: ssl.SSLContext) -> Self:
-        """Connect as ``presenting``'s user over TLS verified by ``trust``, its replies arriving under ``inbox``: the
-        prefix its subscribe grant admits.
+        """Connect as the user of `presenting`.
 
-        ``answer_within`` is how long each of its requests waits. A refused request is never answered, so a probe that
-        expects refusals waits briefly; a client every call of which is granted waits as long as the service's own JetStream
-        calls do (`maintenance.services.queue`'s 10 s), since on the cluster a stream's leader answers one route away, and
-        a lane sharing its host with another missed 3 s (measured 2026-11-09).
+        Args:
+            inbox: The prefix replies arrive under, which the user must be allowed to subscribe to.
+            answer_within: How many seconds each request waits. A refused request is never answered, so keep it short where
+                refusals are expected. Where every request is allowed, 3 seconds can be too short on a busy host.
         """
         nc = await nats.connect(
             url,
@@ -1184,15 +1133,13 @@ class Client:
     async def settle(self) -> None:
         """Return once the server has processed everything this client sent.
 
-        TWO round trips: nats-py 2.15 writes a flush's PING ahead of publishes still in its buffer, so the first PONG
-        can come back before the server reads them; the second PING leaves after them. Measured: with one flush,
-        about half of a burst of refused publishes were answered after it returned.
+        One flush is not enough: nats-py 2.15 sends its PING ahead of publishes that are still in its buffer.
         """
         await self.nc.flush()
         await self.nc.flush()
 
     async def request(self, subject: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        """A JetStream API request; None when no answer came (a refused request is never answered)."""
+        """The answer to a JetStream API request; `None` when none came, as when the request is refused."""
         try:
             reply = await self.nc.request(subject, json.dumps(body or {}).encode(), timeout=self._answer_within)
         except TimeoutError, NoRespondersError:
@@ -1204,12 +1151,12 @@ class Client:
 
 
 def stream_job_script(docs: tuple[dict[str, Any], ...], url: str, *, retire: bool = False) -> str:
-    """The script the chart's stream Job runs, as the render writes it, dialling ``url`` in place of the bus it names:
-    the declare phase (`<release>-nats-stream-r<rev>`) or, with ``retire``, the retire phase
-    (`<release>-nats-stream-retire-r<rev>`).
+    """The rendered script of the Job that declares the chart's streams, with `url` as its bus.
+
+    With `retire`, the script of the Job that afterwards removes what the chart no longer declares.
 
     Raises:
-        LookupError: The render holds no such Job, or its script names no bus.
+        LookupError: The chart rendered no such Job, or its script names no bus.
     """
     phase = re.compile(r"-nats-stream-retire-r\d+$" if retire else r"-nats-stream-r\d+$")
     jobs = [d for d in docs if d.get("kind") == "Job" and phase.search(d["metadata"]["name"])]
@@ -1222,12 +1169,12 @@ def stream_job_script(docs: tuple[dict[str, Any], ...], url: str, *, retire: boo
     return script.replace(rendered.group(1), url)
 
 
-#: An NKEY seed of any kind (user, account, operator), as nsc and nkeys write one.
+#: The seed of a user, account or operator key.
 SEED: Final = re.compile(r"\bS[UAO][A-Z2-7]{56}\b")
 
 
 def nats_user_jwts(text: str) -> list[str]:
-    """Each NATS user JWT in ``text`` (a JWT whose claims say `nats.type: user`), by its subject."""
+    """The subject of each NATS user JWT in `text`."""
     found = []
     for candidate in _JWT.findall(text):
         payload = candidate.split(".")[1]
@@ -1241,8 +1188,10 @@ def nats_user_jwts(text: str) -> list[str]:
 
 
 def secrets_in(paths: list[Path], environments: Mapping[str, Mapping[str, str]], tokens: list[str]) -> list[str]:
-    """Every NKEY seed and NATS user JWT under ``paths`` (each file read whole) or in ``environments`` (by process), and
-    every bus token in ``environments``: what no process holding only its pod's token may hold."""
+    """A line for each seed or user JWT in the files under `paths` or in the environments of processes.
+
+    A token counts only in an environment, since a pod's own token file must hold one.
+    """
     findings = []
     for root in paths:
         for path in [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file()):

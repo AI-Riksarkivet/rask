@@ -1,9 +1,6 @@
-"""XC-104: `bytes_after_cast` bounds what the insert coercion's cast allocates, without running it.
+"""`bytes_after_cast` bounds what an insert's cast to the table's types allocates, without running it.
 
-The coercion refuses rows whose cast to the table's types would be over the catalog's body cap, sized by
-this estimate before the cast runs. An estimate below what the cast allocates is a way past the cap; one
-far above it refuses an honest insert. So each realistic cast is held to both sides here, and the rare
-ones (a number written as text, a list view that references one range from many rows) to the first.
+The estimate is held to the body cap. One that is too low is a way past the cap, and one far too high refuses a small insert.
 """
 
 from typing import TYPE_CHECKING

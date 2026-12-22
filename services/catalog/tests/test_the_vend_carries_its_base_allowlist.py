@@ -1,10 +1,4 @@
-"""A vendor built with no allowlist drops a foreign base from the session policy it renders.
-
-That the deployed allowlist reaches the lifespan-built vendor, and a table's own directory beneath it is
-granted, is driven through the credentials door by
-`test_a_vend_for_one_table_grants_no_sibling_on_its_data_base.py`. The rule itself is covered by
-`test_a_declared_base_cannot_reach_a_table_the_caller_never_opened.py`.
-"""
+"""A vendor built with no allowlist drops a foreign base from the session policy it renders."""
 
 import json
 from datetime import UTC, datetime
@@ -20,7 +14,7 @@ from lakehouse.storage.store_session import IssuedSession, WebIdentity
 
 TABLE = "s3://lakehouse/acme-wh/mine$t"
 FOREIGN = "s3://data-bases/acme"
-#: One table's own directory beneath the sanctioned base — what a create registers ([[LH-252]]).
+#: One table's own directory beneath the base, as a create registers it.
 TABLE_DIRECTORY = f"{FOREIGN}/t-1"
 
 
@@ -42,7 +36,6 @@ def _base_resources(policy: dict[str, Any]) -> list[str]:
 
 
 def test_a_vendor_with_no_allowlist_drops_the_same_base() -> None:
-    """If the allowlist were ignored entirely and every base granted, this would fail."""
     sink: dict[str, Any] = {}
     identity = WebIdentity(token_file=Path("projected-token"), endpoint=None, region="us-east-1", role_arn="arn:aws:iam::000000000000:role/lance-vend")
     vendor = WebIdentityVendor(identity=identity, exchange=_capturing_exchange(sink))

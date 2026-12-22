@@ -1,15 +1,6 @@
-"""The manifest feature-flag detector (#64), against REAL Lance datasets on the local filesystem.
+"""Which Lance tables maintenance refuses, by the feature flags and the base paths their manifests carry.
 
-Two things are being pinned, and they fail differently on purpose:
-
-* **the field numbers.** ``reader_feature_flags``/``writer_feature_flags`` are read out of the
-  Manifest protobuf by hand, because pylance exposes neither. If a future pylance reshuffles the
-  manifest, ``test_feature_flags_read_the_documented_values`` fails LOUDLY here — rather than the
-  detector silently reading some other field and either refusing a healthy estate or waving a
-  shallow clone through.
-* **the whitelist.** ``SUPPORTED`` is what makes the gate a gate. A test suite that only asserted
-  "flag 16 is refused" would still pass if someone widened the mask and the refusal came from
-  somewhere else, so the mask itself is asserted as a value.
+pylance shows neither flag field, so the code reads them from the manifest's bytes by field number.
 """
 
 import pathlib
@@ -30,18 +21,10 @@ def _table(n: int = 20) -> pa.Table:
     return pa.table({"id": pa.array(range(n), pa.int64()), "v": pa.array([f"v{i}" for i in range(n)])})
 
 
-# --------------------------------------------------------------------------- #
-# the parse
-# --------------------------------------------------------------------------- #
-
-
 def test_feature_flags_read_the_documented_values(tmp_path: pathlib.Path) -> None:
-    """The four flag states a healthy estate actually produces, against the spec's own table
-    (`lance_docs/lance/format/table/versioning.md`: deletion files = 1, stable row ids = 2).
+    """If a new pylance moves the manifest's fields, this fails before maintenance judges a table by the wrong bytes.
 
-    Both fields are asserted, not just the reader's: the maintenance pass is a WRITER, and the spec
-    says a writer checks `writer_feature_flags`. Reading only field 9 would look identical on every
-    dataset here and be wrong on the one that mattered.
+    The values are those of `lance_docs/lance/format/table/versioning.md`, for the reader's field and the writer's.
     """
     plain = str(tmp_path / "plain.lance")
     lance.write_dataset(_table(), plain)
@@ -62,21 +45,7 @@ def test_feature_flags_read_the_documented_values(tmp_path: pathlib.Path) -> Non
 
 
 def test_every_flag_upstream_defines_is_named_in_a_refusal(tmp_path: pathlib.Path) -> None:
-    """A refusal must say WHICH feature it declined, and this module exists for that.
-
-    Its own words: an operator "can act on `disable_transaction_file`, not on a bare bit". `_named`
-    renders an unlisted bit as `256 (unknown)`, so a flag upstream has defined and this table has not is
-    a refusal nobody can act on — the module's stated purpose, failing exactly one bit past where it was
-    last checked.
-
-    The vendored `lance_docs/lance/format/table/versioning.md` allocates `2^0` through `2^22` and says "Bits at
-    positions 23 and above are unknown", five flags ahead of pylance 14.0.3 (`lance_docs/PROVENANCE.md` § "These docs
-    run ahead of the installed pylance"). The newest it allocates is named as the oldest is.
-
-    NAMING IS NOT SUPPORTING, which is why this asserts both halves: 256 must be named AND must still
-    refuse. A dataset mixing exact V2 file versions is one whose layout a rewrite has not been checked
-    against.
-    """
+    """An operator cannot act on a refusal that says `256 (unknown)`. A flag that has a name here is still refused."""
     assert features.FLAG_MIXED_DATA_FILE_VERSIONS == 1 << 8
     assert not features.SUPPORTED & features.FLAG_MIXED_DATA_FILE_VERSIONS, "naming a flag must never admit it"
     assert not features.SUPPORTED_FOR_GC & features.FLAG_MIXED_DATA_FILE_VERSIONS
@@ -85,6 +54,9 @@ def test_every_flag_upstream_defines_is_named_in_a_refusal(tmp_path: pathlib.Pat
     assert refusal is not None, "an unsupported flag must refuse"
     assert "unknown" not in refusal, f"the refusal names no feature, so an operator cannot act on it: {refusal}"
     assert "mixed" in refusal.lower(), f"the refusal should name the feature upstream calls it: {refusal}"
+
+    refusals = {bit: features.describe_unsupported_flags(1 << bit, 1 << bit) for bit in range(23)}
+    assert [bit for bit, said in refusals.items() if said is not None and "unknown" in said] == []
 
     newest = features.describe_unsupported_flags(0, 1 << 22)
     assert newest is not None and "btree key layout" in newest and "unknown" not in newest, newest
@@ -99,11 +71,8 @@ def test_every_flag_upstream_defines_is_named_in_a_refusal(tmp_path: pathlib.Pat
     ],
 )
 def test_a_manifest_manages_its_blobs_by_either_bit_of_its_flag(reader: int, writer: int, manages: bool) -> None:
-    """Committing ``lance.blob.managed = "true"`` sets ``FLAG_MANAGED_BLOBS = 16384`` (``1 << 14``) in both fields, and a
-    manifest setting one alone is invalid (`lance_docs/lance/format/table/blob.md` § Capability and Compatibility), so
-    either bit makes base reclaim, which judges a file live only by the fragments that name it, delete nothing
-    ([[LH-575]]). No pylance this estate runs writes the flag, and 13.0.0 refuses to open a table carrying its reader bit,
-    so the judgement is pinned here rather than on a table."""
+    """A table that manages its blobs holds files no fragment names, so a reclaim that goes by the fragments must delete
+    nothing. Lance sets both bits, and a manifest with one alone is invalid, so one is enough to refuse."""
     assert features.manages_blobs(reader, writer) is manages
 
 
@@ -122,20 +91,12 @@ def test_a_manifest_manages_its_blobs_by_either_bit_of_its_flag(reader: int, wri
     ],
 )
 def test_an_open_is_read_as_refused_over_its_flags_only_on_lances_own_refusal(raised: Exception, flags: int | None) -> None:
-    """pylance 14.0.3 refuses to open a manifest whose reader flags it does not support with the first case's text, measured
-    on a dataset whose manifest's reader flags were set to 127 in place; any other error is reported as itself, whatever
-    its text names."""
+    """The first case is pylance 14.0.3's text for a manifest whose reader flags it does not support."""
     assert (features.flags_from_open_error(raised), features.unsupported_features_from_open_error(raised) is None) == (flags, flags is None)
 
 
-# --------------------------------------------------------------------------- #
-# flag 16 — base_paths. Genuinely unsafe in compaction today.
-# --------------------------------------------------------------------------- #
-
-
 def test_a_shallow_clone_sets_the_base_paths_flag(tmp_path: pathlib.Path) -> None:
-    """A clone is metadata-only — it has NO `data/` directory at all, and resolves every file through
-    the manifest's `base_paths` to the source root."""
+    """A shallow clone holds no data of its own: its manifest's `base_paths` lead to the source's files."""
     source = str(tmp_path / "src.lance")
     ds = lance.write_dataset(_table(), source)
     clone = str(tmp_path / "clone.lance")
@@ -150,11 +111,6 @@ def test_a_shallow_clone_sets_the_base_paths_flag(tmp_path: pathlib.Path) -> Non
     assert "16" in reason and "base_paths" in reason, f"the refusal must NAME the flag, got: {reason}"
 
 
-# --------------------------------------------------------------------------- #
-# flag 64 — data overlays. Refused by pylance's OWN open, which we must classify.
-# --------------------------------------------------------------------------- #
-
-
 @pytest.mark.parametrize(
     "manifest",
     [
@@ -167,14 +123,12 @@ def test_a_shallow_clone_sets_the_base_paths_flag(tmp_path: pathlib.Path) -> Non
     ],
 )
 def test_a_manifest_that_does_not_parse_is_refused_by_every_flag_gate(manifest: bytes) -> None:
-    """A manifest read up to where its parse stops answers no flags for what lies beyond, and ``(0, 0)`` passes every
-    gate: the flags are refused whole, so every gate, which reads them here, refuses with them."""
+    """Read only up to the damage, a manifest would seem to carry no flags, and every check would let the table through."""
 
     class _Manifest:
         def serialized_manifest(self) -> bytes:
             return manifest
 
-    # A `ManifestCarrier`, structurally: the one private attribute the detector reads is all it declares.
     class _Dataset:
         _ds = _Manifest()
 
@@ -182,25 +136,11 @@ def test_a_manifest_that_does_not_parse_is_refused_by_every_flag_gate(manifest: 
         features.manifest_feature_flags(_Dataset())
 
 
-# --------------------------------------------------------------------------- #
-# flag 16, the OTHER half: an external blob BASE is not a shallow clone.
-# --------------------------------------------------------------------------- #
-
-
 def test_the_manifest_says_which_kind_of_base_a_dataset_declares(tmp_path: pathlib.Path) -> None:
-    """`BasePath.is_dataset_root` — the discriminator, measured off real manifest bytes.
+    """Flag 16 says that a table has bases, and not what they are.
 
-    Flag 16 means "this dataset spans bases" and says nothing about WHAT the bases are, which is why
-    one bit could not carry both answers. Two shapes set it and they are not the same object:
-
-      * a SHALLOW CLONE's base is another DATASET's root, and every one of the clone's data files
-        resolves through it — compacting the clone materialises that dataset's bytes into its own root;
-      * an INGEST bronze table's base is a plain object-store prefix where the external blobs already
-        live (`ingest/lander.py::create_empty` registers exactly one through `initial_bases`), and the
-        dataset's own data files sit under its own root like any other table's.
-
-    Measured on pylance 10.0.0, submessage bytes: the clone's carries field 3 (`is_dataset_root`) set
-    to 1, the external base's omits it (proto3 drops a false) and carries a `name` instead.
+    A shallow clone's base is another table's root, which holds the clone's data. An external blob base is a prefix where
+    blobs already lie, and the table's own data stays under its own root.
     """
     source = str(tmp_path / "src.lance")
     src = lance.write_dataset(_table(), source)
@@ -209,7 +149,7 @@ def test_the_manifest_says_which_kind_of_base_a_dataset_declares(tmp_path: pathl
 
     external = tmp_path / "external"
     external.mkdir()
-    based = str(tmp_path / "bronze.lance")
+    based = str(tmp_path / "blobs.lance")
     lance.write_dataset(_table(), based, initial_bases=[DatasetBasePath(str(external), "external")])
 
     clone_refs = features.manifest_base_path_refs(lance.dataset(clone))
@@ -220,24 +160,11 @@ def test_the_manifest_says_which_kind_of_base_a_dataset_declares(tmp_path: pathl
 
 
 def test_compaction_is_permitted_on_an_external_blob_base_and_still_refused_on_a_clone(tmp_path: pathlib.Path) -> None:
-    """The cost refusal must land on the case it was measured on, and on no other.
-
-    The blanket flag-16 exclusion was justified by ONE measurement — a pristine clone going
-    1,072 -> 108,199 bytes against a 119,693-byte base, because compaction materialises the shared
-    data into the clone's own root. That reasoning does not reach a dataset whose base is an external
-    blob prefix: its data files were always its own, so compaction merges its own fragments and copies
-    nothing. Measured on pylance 10.0.0 for the blob case: 4 fragments -> 1, 9,445 -> 14,366 bytes,
-    the base directory byte-identical, 20/20 payloads still resolving.
-
-    With the two folded together, every ingest bronze table and every medallion tier — the rows with
-    the most fragments in the estate — accumulated fragments forever while the sweep reported success.
-
-    Driven through the SHIPPED gatherer with the SHIPPED object-store probe, so the two halves cannot
-    agree in a test and disagree in the sweep.
-    """
+    """Compacting a clone would copy its source's data into it. A table of external blobs owns its data files, and refused as
+    the clone is, it would gather fragments for ever."""
     external = tmp_path / "external"
     external.mkdir()
-    based = str(tmp_path / "bronze.lance")
+    based = str(tmp_path / "blobs.lance")
     lance.write_dataset(_table(), based, initial_bases=[DatasetBasePath(str(external), "external")])
     ds = lance.dataset(based)
     assert features.manifest_feature_flags(ds) == (16, 16), "fixture must really set flag 16"
@@ -259,12 +186,9 @@ def test_compaction_is_permitted_on_an_external_blob_base_and_still_refused_on_a
 
 
 def test_data_living_under_a_base_refuses_even_when_the_base_is_no_dataset_root(tmp_path: pathlib.Path) -> None:
-    """The third reading, and the shape neither of the other two can see.
+    """`write_dataset(..., target_bases=["alt"])` writes the table's data under a base that is no table's root.
 
-    `write_dataset(..., target_bases=["alt"])` lands this dataset's own data files under a registered
-    base which is not declared a dataset root and has no `_versions/` — and compacting pulls them home
-    (measured on pylance 10.0.0: local root 3,540 -> 5,991 bytes, the base's three files orphaned).
-    `DataFile.base_id` is the only signal that says so.
+    Compacting would copy those files into the table and leave the base's behind. Only each file's `base_id` shows it.
     """
     alt = tmp_path / "altbase"
     alt.mkdir()
@@ -282,8 +206,7 @@ def test_data_living_under_a_base_refuses_even_when_the_base_is_no_dataset_root(
 
 
 def test_the_bases_data_files_resolve_through_are_named(tmp_path: pathlib.Path) -> None:
-    """WHICH base, not only whether: a branch's inherited files resolve through the table's own root, and
-    `target_bases` lands a dataset's files under a declared prefix (both measured on pylance 12.0.0)."""
+    """A branch reads the files it inherited through the table's root, and `target_bases` puts files under a declared prefix."""
     alt = tmp_path / "altbase"
     alt.mkdir()
     uri = str(tmp_path / "targeted.lance")
@@ -330,44 +253,37 @@ def test_a_base_that_cannot_be_mapped_is_unknown_not_empty() -> None:
 
 
 def test_every_unreadable_reading_keeps_the_flag_16_refusal() -> None:
-    """The whitelist is loud on purpose, so the allowance only applies where the evidence is present.
-
-    Four ways to not know, and every one of them refuses. The asymmetry is deliberate and stated at
-    the gate: a wrong refusal costs disk and a counted line in the sweep summary; a wrong permit costs
-    a clone its whole reason to exist.
-    """
+    """A wrong refusal costs some disk. A wrong permit fills a shallow clone with a copy of its source's data."""
     external = features.BaseEvidence(path="/x/external", probed_dataset_root=False)
 
-    # (1) no evidence gathered at all.
+    # No evidence was gathered.
     assert features.describe_compaction_unsupported_flags(16, 16, None) is not None
-    # (2) flag 16 set, yet no BasePath the walker could parse — a renumbered field, a wire type it stops on.
+    # The flag is set, and no base path could be read from the manifest.
     assert features.describe_compaction_unsupported_flags(16, 16, features.CompactionBases(bases=[], data_resolves_through_a_base=False)) is not None
-    # (3) the object store could not answer for a base.
+    # The object store could not answer for a base.
     unprobed = features.CompactionBases(bases=[features.BaseEvidence(path="/x/external", probed_dataset_root=None)], data_resolves_through_a_base=False)
     assert features.describe_compaction_unsupported_flags(16, 16, unprobed) is not None
-    # (4) the fragments could not be read, so whether our data lives under the base is unknown.
+    # The fragments could not be read, so the table's data may lie under the base.
     unread = features.CompactionBases(bases=[external], data_resolves_through_a_base=None)
     assert features.describe_compaction_unsupported_flags(16, 16, unread) is not None
 
-    # A mixed manifest is a clone as far as this gate is concerned: one dataset-root base is enough.
+    # One base that is a table's root is enough.
     mixed = features.CompactionBases(
         bases=[external, features.BaseEvidence(path="/x/src.lance", declares_dataset_root=True, probed_dataset_root=True)],
         data_resolves_through_a_base=False,
     )
     assert features.describe_compaction_unsupported_flags(16, 16, mixed) is not None
-    # And an unrelated unknown flag is never waved through by the base-path allowance.
+    # Harmless bases do not excuse another unsupported flag.
     clean = features.CompactionBases(bases=[external], data_resolves_through_a_base=False)
     assert features.describe_compaction_unsupported_flags(16 | 64, 16 | 64, clean) is not None
     assert features.describe_compaction_unsupported_flags(16, 16, clean) is None, "the permitted case must still be permitted"
 
 
 def test_a_gatherer_whose_probe_raises_records_the_unknown_rather_than_raising(tmp_path: pathlib.Path) -> None:
-    """`gather_compaction_bases` runs inside `compact_one`'s pass, where a raise would be reported as a
-    per-dataset ERROR — "something failed" — rather than as the REFUSAL it is. It records `None`, and
-    the gate turns that into a refusal that names the base it could not read."""
+    """An error raised here would be reported as a failed pass. The operator should read which base could not be read."""
     external = tmp_path / "external"
     external.mkdir()
-    based = str(tmp_path / "bronze.lance")
+    based = str(tmp_path / "blobs.lance")
     lance.write_dataset(_table(), based, initial_bases=[DatasetBasePath(str(external), "external")])
     ds = lance.dataset(based)
 
@@ -382,17 +298,9 @@ def test_a_gatherer_whose_probe_raises_records_the_unknown_rather_than_raising(t
 
 
 def test_a_base_is_probed_in_the_datasets_own_store_never_the_local_filesystem() -> None:
-    """The respelling between the manifest and the probe, and why leaving it out fails OPEN.
+    """On S3 a manifest names a base without its scheme, as `/bucket/ns/src.lance`.
 
-    A Lance manifest states a base as the object store reads it: on S3 that is the schemeless
-    `/bucket/ns/src.lance`, while the sweep holds `s3://bucket/ns/t.lance` — the two spellings
-    `base_refs.normalise` exists to reconcile for COMPARISON. A probe cannot use that one, it has to
-    hand a resolver something resolvable. Handed the schemeless form, `pyarrow.fs` reads it as a LOCAL
-    absolute path, finds nothing there, and answers "not a dataset root" — which for a real shallow
-    clone is a wrong PERMIT, the one direction this gate must never take.
-
-    A base in a store the dataset does not live in RAISES, and `gather_compaction_bases` turns that
-    into `probed_dataset_root=None` — unknown reaching the gate as unknown.
+    pyarrow reads that as a local path and finds nothing there, so a shallow clone would pass for a table without one.
     """
     assert same_store_uri("s3://bucket/ns/t.lance", "/bucket/ns/src.lance") == "s3://bucket/ns/src.lance"
     assert same_store_uri("s3://bucket/ns/t.lance", "s3://bucket/ns/src.lance") == "s3://bucket/ns/src.lance"
@@ -405,13 +313,7 @@ def test_a_base_is_probed_in_the_datasets_own_store_never_the_local_filesystem()
 
 
 def test_a_base_in_another_store_is_unknown_and_therefore_refused(tmp_path: pathlib.Path) -> None:
-    """The end of that path, through the shipped binding: a base the probe cannot answer for is
-    recorded as None and the gate turns None into a refusal — never into a permit.
-
-    Offline on purpose. The unreconcilable spelling raises inside `dataset_root_probe` before any
-    filesystem is touched, which is the behaviour that matters: no store is consulted about a path
-    that does not belong to it.
-    """
+    """No store is asked about a path that does not belong to it."""
     probe = dataset_root_probe("s3://bucket/ns/t.lance", StorageOptions())
     with pytest.raises(ValueError):
         probe("gs://elsewhere/blobs")
@@ -422,8 +324,9 @@ def test_a_base_in_another_store_is_unknown_and_therefore_refused(tmp_path: path
     )
     refusal = features.describe_compaction_unsupported_flags(16, 16, unreadable)
     assert refusal is not None and "gs://elsewhere/blobs" in refusal, f"the refusal must name the base it could not read: {refusal}"
+    assert "could not be read" in refusal and "permitted" not in refusal, refusal
 
-    # And the probe DOES answer, offline, for a base that really is in the dataset's own store.
+    # A base in the table's own store is answered.
     source = str(tmp_path / "src.lance")
     lance.write_dataset(_table(), source)
     assert dataset_root_probe(str(tmp_path / "clone.lance"), StorageOptions())(source) is True
@@ -431,19 +334,8 @@ def test_a_base_in_another_store_is_unknown_and_therefore_refused(tmp_path: path
 
 
 def test_a_base_the_credential_may_not_read_says_so_rather_than_blaming_the_store() -> None:
-    """A denied probe and an unreadable one refuse alike, and must not READ alike.
-
-    MEASURED LIVE 2026-09-08 (§ H12): a sweep tick vended a table-scoped STS write credential — the
-    right mechanism — then probed a base outside that table's prefix. ACCESS_DENIED, `probed=None`,
-    refuse. 69 of the tick's 220 protected-base refusals were that, one per distinct dataset, and the
-    refusal an operator read said the base "could not be read in object storage", which sends them to
-    look at a store that is working. Under the ROOT credential that same path answers plainly: not a
-    dataset root.
-
-    The refusal itself is UNCHANGED and deliberately so — `_base_paths_compaction_refusal` fails closed,
-    and a denied probe is no more evidence about the base than an unreadable one. What changes is that
-    the reason names the scope, because that is where the operator's fix is.
-    """
+    """A pass's credential covers its own table, so a base outside it is denied while the store works. The operator should
+    look at the credential's scope and not at the store."""
     denied = features.CompactionBases(
         bases=[features.BaseEvidence(path="s3://lance-catalog/models", probed_dataset_root=None, probe_denied=True)],
         data_resolves_through_a_base=False,
@@ -455,14 +347,10 @@ def test_a_base_the_credential_may_not_read_says_so_rather_than_blaming_the_stor
     assert "permitted" in refusal, f"the refusal must name the SCOPE, not the store: {refusal}"
 
 
-def test_an_ordinary_unreadable_base_still_blames_the_store() -> None:
-    """The other side, and what keeps the test above from being a rename: a probe that failed for any
-    reason OTHER than permission must keep saying so, or the distinction buys nothing."""
-    unreadable = features.CompactionBases(
-        bases=[features.BaseEvidence(path="gs://elsewhere/blobs", probed_dataset_root=None)],
-        data_resolves_through_a_base=False,
-    )
-    refusal = features.describe_compaction_unsupported_flags(16, 16, unreadable)
+def test_the_reclaim_gate_admits_base_paths_and_no_flag_beside_it() -> None:
+    """A table with a second base may have its old versions removed, though its files may not be rewritten."""
+    flags = [1 << bit for bit in range(32)]
+    rewritten = [flag for flag in flags if features.describe_unsupported_flags(flag, flag) is None]
+    reclaimed = [flag for flag in flags if features.describe_gc_unsupported_flags(flag, flag) is None]
 
-    assert refusal is not None and "could not be read" in refusal
-    assert "permitted" not in refusal, f"an ordinary read failure must not be reported as a permission problem: {refusal}"
+    assert sorted(set(reclaimed) ^ set(rewritten)) == [features.FLAG_BASE_PATHS]

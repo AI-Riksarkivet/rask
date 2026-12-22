@@ -1,11 +1,7 @@
-"""Maintenance gives up on a store that never answers within the bounds its settings set.
+"""With Lance's own defaults, one open against a store that stopped answering lasts more than five minutes.
 
-Every open, listing, manifest read and delete maintenance makes carries `MaintenanceSettings.store_timeouts`, so a store
-that has stopped answering fails the pass, which is tried again later, rather than holding a worker replica for as long
-as its pass bound allows. Measured on pylance 12.0.0 with object_store's defaults (`lakehouse.storage.objectfs.StoreTimeouts`):
-one open against a store that accepts and never answers outlasted a 300 s harness. Lance honours the request bound only
-under the key `timeout` and ignores `request_timeout` without a word, so the claim is how long the open takes, not
-which keys the options hold.
+Maintenance sets shorter timeouts, so the pass fails and is tried again later. Lance silently ignores an option it does
+not know, such as `request_timeout`, so the test times a real open.
 """
 
 import socket
@@ -19,8 +15,7 @@ from pydantic import SecretStr
 from maintenance.core.config import MaintenanceSettings
 
 
-#: Lance re-issues a failed listing six times per open (`StoreTimeouts`), so under the bounds below an open gives up in
-#: seconds; this is the most it may take.
+#: The most an open may take. Lance sends a failed listing six times per open, so it takes a few times the bounds below.
 _DEADLINE_S = 20.0
 
 

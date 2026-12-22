@@ -1,15 +1,11 @@
-"""A create replayed with the same `Idempotency-Key` answers once and executes once.
+"""A request sent again under the same `Idempotency-Key` gets the first answer and changes nothing more.
 
-§ Q17-32. A retrying client replays a write door's failure, and a replay of `POST /v1/table/{id}/create`
-that carries no key re-enters `create_governed_table`: under `mode=Overwrite` that DROPS AND REWRITES the
-dataset, strips and re-seeds the ACL, and emits a second `table_created`; under `mode=Create` it answers
-AlreadyExists, so a fully successful create surfaces as a 409 nobody can tell from a name collision.
-
-THE KEY IS OPTIONAL AND THE FIRST TEST HERE IS THAT IT STAYS SO. The Lance Namespace spec defines no
-such header and a stock client must work with no rask SDK, so a door that required it would fail
-conformance on 54 routed operations — a worse defect than the one being fixed.
+Without a key a repeated Overwrite writes the table again, and a repeat of a create, drop or rename that succeeded is
+answered as a failure. The key is optional, because the Lance Namespace spec has no such header and a stock client must
+work without it.
 """
 
+import logging
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pyarrow as pa
@@ -17,6 +13,8 @@ import pyarrow.ipc as ipc
 import pytest
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.governed.audit import AUDIT_LOGGER
+from tests.callers import person
 
 
 if TYPE_CHECKING:
@@ -38,12 +36,9 @@ def _version(client: TestClient, tid: str) -> int:
 
 
 def _keyed_doors(app: Any) -> tuple[set[str], set[str]]:
-    """`(doors declaring Idempotency-Key, doors REQUIRING it)`, each as `METHOD path`, read off the generated OpenAPI.
+    """The doors that declare `Idempotency-Key` and the doors that require it, each as `METHOD path`.
 
-    NOT off `app.routes`: the catalog mounts its versioned routers, so a walk over that finds ONE
-    APIRoute and a roster gate built on it would pass by finding nothing — which is precisely the
-    failure a roster gate exists to prevent. `app.openapi()` is the same document a stock Lance client
-    reads, which also makes this the right surface for a claim about spec conformance.
+    Read from the OpenAPI document, since `app.routes` holds the mounted routers as wrappers and shows almost no door.
     """
     spec = app.openapi()
     declared: set[str] = set()
@@ -60,7 +55,6 @@ def _keyed_doors(app: Any) -> tuple[set[str], set[str]]:
 
 class TestAReplayIsAnsweredNotReExecuted:
     def test_the_same_key_returns_the_first_answer_and_leaves_the_table_alone(self, real_ns_client: TestClient) -> None:
-        """The defect this closes: the second call must not re-enter the create path at all."""
         assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
         headers = {**ARROW_STREAM, "Idempotency-Key": "6a1c9d5e-0f3b-4c2a-8e7d-1b2c3d4e5f60"}
 
@@ -73,16 +67,13 @@ class TestAReplayIsAnsweredNotReExecuted:
         assert second.json() == first.json(), "a replay must answer with the first attempt's response"
         assert _versions(real_ns_client, "lance_catalog$db$keyed") == after_first, "the replay re-executed the create"
 
-        # A REPLAY CARRYING DIFFERENT BYTES. The key says "this is the same request": honouring the body would let a
-        # retry silently overwrite the table with something else, and answering the first create would tell the caller
-        # its rows are there when they are not.
+        # The same key with other rows. The first create's answer would tell the caller that these rows are stored.
         other = real_ns_client.post("/v1/table/lance_catalog$db$keyed/create?mode=Overwrite", content=_rows(99), headers=headers)
 
         assert (other.status_code, other.json().get("code")) == (400, 13), other.text
         assert _versions(real_ns_client, "lance_catalog$db$keyed") == after_first, "the refused replay re-executed the create"
 
     def test_a_different_key_is_a_different_request(self, real_ns_client: TestClient) -> None:
-        """Convergence must not become deduplication of unrelated calls."""
         assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
         first = real_ns_client.post(
             "/v1/table/lance_catalog$db$two/create", content=_rows(), headers={**ARROW_STREAM, "Idempotency-Key": "6a1c9d5e-0f3b-4c2a-8e7d-1b2c3d4e5f61"}
@@ -103,28 +94,14 @@ class TestAReplayIsAnsweredNotReExecuted:
 class TestTheHeaderIsConstrainedAtTheDoor:
     @pytest.mark.parametrize("bad", ["..", "retry-1"])
     def test_a_key_that_is_not_a_uuid_is_refused(self, real_ns_client: TestClient, bad: str) -> None:
-        """It becomes part of an object key, so it is a UUID, a segment no spelling turns into a path. Refused at the
-        header AND at the seam: the door's refusal is the better error, and the seam's `ValueError` is what protects
-        a second caller of the module. `..` once reached the seam and answered 500.
-
-        400 because `CreateTable` is a SPEC operation: the vendored spec has no 422 and maps
-        `InvalidInput` to 400. It also makes this door answer one way — `TestTheKeyIsScopedToItsEndpoint`
-        above already expects 400 for a CROSSED key, so a malformed one answering 422 had the same door
-        giving two statuses for two flavours of the same invalid input.
-        """
+        """Answered 400, since the Lance Namespace spec has no 422."""
         response = real_ns_client.post("/v1/table/lance_catalog$db$y/create", content=_rows(), headers={**ARROW_STREAM, "Idempotency-Key": bad})
 
         assert (response.status_code, response.json().get("code")) == (400, 13), response.text
 
 
 class TestTheDestructiveDoorsConvergeToo:
-    """`drop` and `rename` carry the same amplifier as `create` and a worse consequence.
-
-    A replayed drop re-enters a door that DELETES BYTES (or files a second trash record for an object
-    already gone). A replayed rename re-enters one that retires the source id and re-registers the
-    destination — and the second pass finds no source, so a rename that SUCCEEDED reports as a failure
-    the caller cannot distinguish from a name that never existed.
-    """
+    """Run again, a drop or a rename finds nothing under the name and reports its own success as a failure."""
 
     def test_a_replayed_drop_answers_once_and_the_second_call_does_not_re_enter(self, real_ns_client: TestClient) -> None:
         assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
@@ -134,17 +111,14 @@ class TestTheDestructiveDoorsConvergeToo:
         first = real_ns_client.post("/v1/table/lance_catalog$db$doomed/drop", headers=headers)
         assert first.status_code == 200, first.text
 
-        # Without convergence this re-enters the door and answers NotFound — a successful drop
-        # reported as a failure, which is the create door's 409 problem wearing another status.
+        # Run again, the drop would answer that the table was not found.
         second = real_ns_client.post("/v1/table/lance_catalog$db$doomed/drop", headers=headers)
 
         assert second.status_code == 200, second.text
         assert second.json() == first.json()
 
     def test_a_replayed_cascade_drop_of_a_namespace_answers_once_and_does_not_re_enter(self, real_ns_client: TestClient) -> None:
-        """A cascade removes every table beneath the namespace, so its replay finds no namespace: the drop that
-        succeeded would answer NamespaceNotFound, and one racing a namespace created since under the name would cascade
-        through that one."""
+        """Run again, the cascade would remove everything in a namespace created under the name since."""
         assert real_ns_client.post("/v1/namespace/lance_catalog$doomed/create", json={}).status_code == 200
         assert real_ns_client.post("/v1/table/lance_catalog$doomed$t/create", content=_rows(), headers=ARROW_STREAM).status_code == 200
         headers = {"Idempotency-Key": "6a1c9d5e-0f3b-4c2a-8e7d-1b2c3d4e5f6b"}
@@ -172,24 +146,21 @@ class TestTheDestructiveDoorsConvergeToo:
         assert real_ns_client.post("/v1/table/lance_catalog$db$after/describe", json={}).status_code == 200, "the destination must still be there"
 
     def test_each_door_owns_its_key_namespace(self, real_ns_client: TestClient) -> None:
-        """One key across create and drop is the cross-endpoint refusal, not a replay — proven here at
-        the doors rather than only at the seam, because the endpoint string is what binds them and a
-        typo in one would silently merge two operations' keys."""
+        """A drop and a deregister send the same empty request on the same name. Under one key the deregister must not be
+        answered with the drop's success."""
+        table, keyed = "/v1/table/lance_catalog$db$shared", {"Idempotency-Key": "6a1c9d5e-0f3b-4c2a-8e7d-1b2c3d4e5f65"}
         assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
-        assert (
-            real_ns_client.post(
-                "/v1/table/lance_catalog$db$shared/create", content=_rows(), headers={**ARROW_STREAM, "Idempotency-Key": "6a1c9d5e-0f3b-4c2a-8e7d-1b2c3d4e5f65"}
-            ).status_code
-            == 200
-        )
+        assert real_ns_client.post(f"{table}/create", content=_rows(), headers=ARROW_STREAM).status_code == 200
+        assert real_ns_client.post(f"{table}/drop", headers=keyed).status_code == 200
+        assert real_ns_client.post(f"{table}/create", content=_rows(), headers=ARROW_STREAM).status_code == 200
 
-        crossed = real_ns_client.post("/v1/table/lance_catalog$db$shared/drop", headers={"Idempotency-Key": "6a1c9d5e-0f3b-4c2a-8e7d-1b2c3d4e5f65"})
+        crossed = real_ns_client.post(f"{table}/deregister", headers=keyed)
 
-        assert crossed.status_code == 400, crossed.text
+        assert (crossed.status_code, crossed.json().get("code")) == (400, 13), crossed.text
+        assert real_ns_client.post(f"{table}/describe", json={}).status_code == 200, "the refused deregister must leave the table"
 
     def test_a_key_reused_on_another_table_is_refused_and_the_table_is_left(self, real_ns_client: TestClient) -> None:
-        """[[LH-576]] A key binds the canonical id of the object its door acts on as well as the door: answered with the
-        first table's drop, a second drop under the key would report success and leave the second table standing."""
+        """Answered with the first table's drop, the caller would believe the second table is gone."""
         assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
         for table in ("lance_catalog$db$one", "lance_catalog$db$other"):
             assert real_ns_client.post(f"/v1/table/{table}/create", content=_rows(), headers=ARROW_STREAM).status_code == 200
@@ -207,23 +178,21 @@ def _frame(ids: list[int], xs: list[int]) -> bytes:
 
 
 def _table_rows(client: TestClient, tid: str) -> dict[str, list[int]]:
-    """The table's rows, by column, ordered by ``id``."""
+    """The table's rows, by column, ordered by `id`."""
     response = client.post(f"/v1/table/{tid}/query", json={"k": 100, "vector": {}})
     assert response.status_code == 200, response.text
     return dict(ipc.open_file(pa.py_buffer(response.content)).read_all().sort_by("id").to_pydict())
 
 
 class _TableWrite(NamedTuple):
-    """One write door a blind retry would apply again: the request it is sent, another request of the door on the same
-    table and ref (other bytes), the first request's bytes with other parameters, and what it answers on the seed table."""
+    """A write a retry would apply twice: the request, one with other bytes, one with other parameters, and the answer."""
 
     path: str
     json: dict[str, Any] | None
     content: bytes | None
     other: dict[str, Any] | bytes
-    #: ``(path, headers, JSON bytes)``: the first request's Arrow bytes on another path or with other headers, or, for a
-    #: door whose parameters all ride its JSON body (update, delete), the same document spelt with other spacing, which
-    #: the rule judges another request as well.
+    #: Path, headers and JSON bytes. An update and a delete have all their parameters in the body, so theirs is the same
+    #: document with other spacing, which also counts as another request.
     reworded: tuple[str, dict[str, str], bytes | None]
     answer: dict[str, int]
 
@@ -241,15 +210,13 @@ class _TableWrite(NamedTuple):
         return client.post(f"/v1/table/{tid}/{path}", content=document, headers={"content-type": "application/json", **extra, **headers})
 
 
-#: A run the spec Context names: the insert stamps it into its commit, so the same rows under another run are another
-#: request.
+#: The run an insert is made in. The same rows under another run are another request.
 _RUN = {"x-rask-run-id": "6a1c9d5e-0f3b-4c2a-8e7d-1b2c3d4e5f70", "x-rask-job-namespace": "pipelines", "x-rask-job": "nightly"}
 
 _MERGE = "merge_insert?on=id&when_matched_update_all=true&when_not_matched_by_source_delete=true"
 
-#: Each door applied twice to the seed rows ``id`` 1-3, ``x`` 0, with a writer's row landing in between, ends elsewhere than
-#: applied once: the append lands its row again, ``x + 1`` adds again, the merge's delete-not-matched-by-source and the
-#: delete each take the writer's row.
+#: Each write is chosen so that applying it twice, with another writer's row in between, leaves other rows than applying it
+#: once: the row is appended again, `x + 1` adds again, and the merge and the delete remove the other writer's row.
 _TABLE_WRITES = {
     "insert": _TableWrite(
         "insert?mode=append",
@@ -295,11 +262,7 @@ def _seeded(client: TestClient, *names: str) -> None:
 
 @pytest.mark.parametrize("door", list(_TABLE_WRITES))
 class TestARetriedTableWriteCommitsOnce:
-    """[[LH-577]], XC-219. A caller that gave up on a slow write, which may have committed, sends it again. Every door
-    whose write a blind retry applies again takes the key: under one key the same request answers the first's response
-    and commits nothing, though another writer committed in between; the key sent with another request (other bytes, or
-    the same bytes with other parameters) or on another table is refused; a resend with no key, or under a fresh key, is
-    applied again."""
+    """A caller gave up on a slow write, which may have committed, and sends it again. Another writer has committed since."""
 
     @pytest.mark.parametrize("resend", list(_RESENDS))
     def test_a_resend_under_its_key_answers_the_first_and_commits_nothing(self, real_ns_client: TestClient, door: str, resend: str) -> None:
@@ -360,14 +323,26 @@ class TestARetriedTableWriteCommitsOnce:
 
     @pytest.mark.parametrize("resent", ["same-request", "other-request"])
     def test_a_write_whose_answer_was_lost_is_found_in_its_commit(
-        self, real_ns_client: TestClient, door: str, resent: str, monkeypatch: pytest.MonkeyPatch
+        self, real_ns_client: TestClient, door: str, resent: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """The answer of a write can be lost after it committed (its pod ended, or a fault after the commit). The fault ends
-        the attempt's hold on its key at once, so a resend takes the key over without waiting. Run again, the write would
-        apply twice: the commit carries the key and the answer, so the takeover finds them there and answers with them. A
-        takeover sent with another request is refused by the row the lost attempt left, which keeps that attempt's digest."""
-        from catalog.api import idempotency as keyed_doors
+        """The write committed and its answer was lost. The commit carries the key and the answer, so the resend is answered
+        from it, and another request under the key is still refused.
 
+        Only the resend leaves an audit record of a replay, or the trail would read as a second write."""
+        from catalog.api import idempotency as keyed_doors
+        from catalog.api.security import authenticate
+        from catalog.main import app
+
+        def replays() -> list[tuple[str, str, str, str]]:
+            trail = [vars(record) for record in caplog.records if record.name == AUDIT_LOGGER]
+            return [
+                (record["audit.outcome"], record["audit.subject"], record["audit.resource"], record["audit.table"])
+                for record in trail
+                if record["audit.action"] == "idempotent_replay"
+            ]
+
+        app.dependency_overrides[authenticate] = lambda: person("alice")
+        caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
         write = _TABLE_WRITES[door]
         tid = "lance_catalog$db$lost"
         _seeded(real_ns_client, "lost")
@@ -381,9 +356,11 @@ class TestARetriedTableWriteCommitsOnce:
             during.setattr(keyed_doors.Converge, "remember", lost)
             with pytest.raises(RuntimeError, match="the pod ended"):
                 write.send(real_ns_client, tid, keyed)
-        landed = _table_rows(real_ns_client, tid)
+        landed, by_the_write = _table_rows(real_ns_client, tid), replays()
         again = write.send(real_ns_client, tid, keyed, other=resent == "other-request")
 
+        replayed = [] if resent == "other-request" else [("success", "dex~alice", f"table:{tid}", tid)]
+        assert (by_the_write, replays()) == ([], replayed)
         if resent == "other-request":
             assert (again.status_code, again.json().get("code")) == (400, 13), again.text
         else:
@@ -391,30 +368,11 @@ class TestARetriedTableWriteCommitsOnce:
         assert (_table_rows(real_ns_client, tid), _version(real_ns_client, tid)) == (landed, before + 1), f"the {door} ran again"
 
 
-class TestARetriedAppendNamesItsMode:
-    def test_the_key_names_one_append_on_one_ref(self, real_ns_client: TestClient) -> None:
-        """The same key on another mode or another ref is another operation, refused rather than answered with this one."""
-        assert real_ns_client.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
-        assert real_ns_client.post("/v1/table/lance_catalog$db$moded/create", content=_rows(3), headers=ARROW_STREAM).status_code == 200
-        keyed = {**ARROW_STREAM, "Idempotency-Key": "6a1c9d5e-0f3b-4c2a-8e7d-1b2c3d4e5f6a"}
-        assert real_ns_client.post("/v1/table/lance_catalog$db$moded/insert?mode=append", content=_rows(2), headers=keyed).status_code == 200
-
-        crossed = real_ns_client.post("/v1/table/lance_catalog$db$moded/insert?mode=overwrite", content=_rows(1), headers=keyed)
-
-        assert (crossed.status_code, crossed.json().get("code")) == (400, 13), crossed.text
-        assert real_ns_client.post("/v1/table/lance_catalog$db$moded/count_rows", json={}).text == "5"
-
-
 class TestEveryDoorARetryWouldApplyAgainConverges:
-    """The roster of the rule `catalog.api.idempotency` states: every door that mints or retires an object, and every
-    table write.
+    """The doors that take the key are those that make or end an object and those that write rows.
 
-    Held as an exact set: each door the rule names declares the key, and no other door does, since the rule gives every
-    other door a retry that is refused or converges. The set is kept by hand, so a door added later that the rule would
-    name fails nothing here until it is written into the set.
-
-    A project's and a warehouse's create are not on it: a re-POST converges on the record, carrying the first one's
-    identity forward.
+    The set is kept by hand: a new door that should take the key and does not fails nothing here. The creates of a project
+    and of a warehouse take none, because repeating one finds the record already there.
     """
 
     def test_the_doors_the_rule_names_and_no_other_declare_the_key(self, real_ns_client: TestClient) -> None:
@@ -437,6 +395,7 @@ class TestEveryDoorARetryWouldApplyAgainConverges:
             "DELETE /management/v1/warehouses/{warehouse_id}",
             "DELETE /management/v1/projects/{project_id}",
         }
-        keyed, _ = _keyed_doors(real_ns_client.app)
+        keyed, required = _keyed_doors(real_ns_client.app)
 
+        assert required == set(), "a stock client sends no key, so a door that requires one refuses it"
         assert keyed == want, f"take no key: {sorted(want - keyed)}; take a key the rule gives them no reason to: {sorted(keyed - want)}"

@@ -1,13 +1,7 @@
-"""A table whose data files mix Lance file versions must reach its own series, not only the refusal count.
+"""A table whose data files are at different Lance file versions is counted in a metric of its own.
 
-pylance 12 commits an append whose files are at another version than the table's and stamps reader
-flag 256, which no operation removes. pylance 11 and lancedb 0.34 (lance core 8) cannot open such a
-table. The sweep refuses it on `manifest_flags` like any other unsupported flag, and measured
-2026-09-24 45.3-46.5% of every sweep is already refused, so one more refusal moves no alert.
-
-The sweep opens every planned dataset each tick, which makes it the one place a mix is visible
-estate-wide. So expiry reads the table's version and the flag before any gate returns, and each dataset's
-pass records them, with a per-tick zero so the series exists before the first mix.
+An append at another version sets reader flag 256, which nothing removes, and older clients cannot open the table. Among all
+the refused tables, one more would raise no alert.
 """
 
 import logging
@@ -31,7 +25,7 @@ def _ids(start: int, stop: int) -> pa.Table:
 
 
 def _table(root: Path, name: str, *, append_version: Literal["2.2"] | None) -> str:
-    """A 2.1 + stable-row-id table of four fragments, plus one append at ``append_version``."""
+    """A table of four fragments at 2.1 with stable row ids, and one append at `append_version`."""
     uri = str(root / name)
     lance.write_dataset(_ids(0, 8), uri, data_storage_version="2.1", enable_stable_row_ids=True, max_rows_per_file=2)
     lance.write_dataset(_ids(8, 10), uri, mode="append", data_storage_version=append_version)
@@ -67,7 +61,7 @@ def _settings() -> MaintenanceSettings:
 
 @pytest.mark.parametrize(("flags", "mixed"), [(258, True), (64, False)])
 def test_a_pod_that_cannot_open_the_table_still_counts_the_mix(monkeypatch: pytest.MonkeyPatch, flags: int, mixed: bool) -> None:
-    """A pylance-11 pod refuses to open a flag-256 table; the flags it names are the only evidence it has."""
+    """pylance 11 refuses to open a table with flag 256, and its error names the flags."""
 
     def _refuse(*_a: object, **_k: object) -> None:
         raise ValueError(f"Not supported: This dataset cannot be read by this version of Lance. Flags: {flags}")
@@ -89,7 +83,6 @@ def test_each_dataset_records_whether_its_table_is_mixed(
     fixture: str,
     expected: int,
 ) -> None:
-    """The per-dataset call site, driven through the real pass onto a real table."""
     uri: str = request.getfixturevalue(fixture)
 
     maintain_one(uri, _settings())
@@ -100,7 +93,6 @@ def test_each_dataset_records_whether_its_table_is_mixed(
 def test_a_pod_that_cannot_open_the_table_counts_the_mix_on_the_vend_denied_path(
     monkeypatch: pytest.MonkeyPatch, maintain_one: Callable[..., DatasetResult], mixed_added: list[tuple[int, dict[str, Any] | None]]
 ) -> None:
-    """pylance 11 refuses the open over flag 256; the probe reads the flags from that refusal."""
 
     def _refuse(*_a: object, **_k: object) -> object:
         raise ValueError("Not supported: This dataset cannot be read by this version of Lance. Please upgrade Lance to read this dataset.\n Flags: 258")
@@ -117,7 +109,7 @@ def test_a_pod_that_cannot_open_the_table_counts_the_mix_on_the_vend_denied_path
 
 
 def test_the_outcome_record_carries_the_census_fields(mixed_table: str, maintain_one: Callable[..., DatasetResult], caplog: pytest.LogCaptureFixture) -> None:
-    """The per-dataset line is the census: it names each table's version and whether it mixes."""
+    """The metric says that there is a mixed table. The log line of its pass says which."""
     with caplog.at_level(logging.INFO, logger="maintenance.services.table_pass"):
         maintain_one(mixed_table, _settings())
 

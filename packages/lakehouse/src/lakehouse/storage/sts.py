@@ -1,51 +1,55 @@
-"""STS clients for the token exchange — the estate's second boto3 client family.
+"""The STS client that a ServiceAccount token is exchanged through."""
 
-STS is not S3, and this module shares two things with :mod:`lakehouse.storage.client`: the one session every client is
-built from, and the rule that puts it here: every ``boto3`` client is built in ``lakehouse.storage`` alone (ruff's TID251 refuses a ``boto3`` import
-anywhere else), so every AWS-protocol client the estate builds gets an explicit timeout and retry policy rather than botocore's defaults. Those
-defaults carry NO connect or read timeout, and an STS exchange sits on the synchronous path of a
-data-plane request — an endpoint that accepts the connection and never answers would hang the worker
-instead of failing the vend.
-"""
+from http import HTTPStatus
+from typing import TYPE_CHECKING, Any
+from xml.etree import ElementTree as ET
 
-from typing import TYPE_CHECKING
+from botocore import UNSIGNED
+from botocore.config import Config
 
-from lakehouse.storage.client import aws_session
+from lakehouse.storage.client import S3EnvSettings, aws_session, tls_verification
+from lakehouse.storage.errors import StoreUnansweredError
 
 
 if TYPE_CHECKING:
     from mypy_boto3_sts.client import STSClient
 
 
-def sts_client(*, region: str, endpoint: str | None = None) -> STSClient:
-    """Build an unsigned boto3 STS client for AWS or an S3-compatible store's STS endpoint (RustFS/Ceph).
+def _withhold_an_unreadable_answer(*, response_dict: dict[str, Any], **_: object) -> None:
+    """Keep an answer that is no XML from botocore's parser, and have botocore retry one of 500 or more on its status.
 
-    ``endpoint`` ``None`` leaves botocore to resolve the regional AWS endpoint; a self-hosted store
-    passes its own. ``region`` is required rather than env-resolved because the caller exchanging a
-    token always knows which store it is exchanging at, and a wrong region is a failure that reports
-    itself as a credential problem.
+    The parser's error quotes the answer, which may hold the credential, and a trace records that error before any caller
+    can catch it.
 
-    UNSIGNED, because the one call the estate makes is ``AssumeRoleWithWebIdentity`` (ADR 0170): the
-    projected ServiceAccount token in the request body is the credential, and the caller holds no key
-    to sign with. A signed client would look for a key in botocore's default chain and fail with
-    ``NoCredentialsError`` in a pod that holds none. An unsigned client resolves no credential at all (botocore 1.43.58,
-    ``Session.create_client``), and it is built from :func:`~lakehouse.storage.client.aws_session`, so no profile the
-    environment names can refuse to build it.
+    Raises:
+        StoreUnansweredError: The answer is no XML, under a status below 500.
     """
-    from botocore import UNSIGNED
-    from botocore.config import Config
+    try:
+        # Parsed as botocore parses it, so that the two never disagree.
+        ET.fromstring(response_dict["body"], parser=ET.XMLParser(encoding="utf-8"))  # noqa: S314 — botocore parses the same bytes with this parser next
+    except ET.ParseError:
+        status = response_dict["status_code"]
+        if status < HTTPStatus.INTERNAL_SERVER_ERROR:
+            raise StoreUnansweredError(f"STS answered {status} with a body that is no XML") from None
+        response_dict["body"] = b""
 
-    # `standard` rather than the S3 client's `adaptive`: adaptive adds client-side rate limiting sized
-    # for object-store throttling, which an STS exchange neither provokes nor benefits from. The
-    # timeouts are tight because the call is one small round trip on a request's critical path and a
-    # vended credential's TTL (900s) leaves no value in waiting minutes for one.
+
+def sts_client(*, region: str, endpoint: str | None = None) -> STSClient:
+    """Build an STS client for `endpoint`, or for AWS's own in `region` when it is `None`.
+
+    It is unsigned, because the token in the request is the credential. A signed client would look for a key in botocore's
+    default chain and fail with `NoCredentialsError` where there is none.
+    """
+    # The timeouts are short because the exchange is one small round trip that a request may wait for.
     cfg = Config(
         connect_timeout=5,
         read_timeout=15,
         retries={"max_attempts": 3, "mode": "standard"},
         signature_version=UNSIGNED,
     )
-    return aws_session().client("sts", region_name=region, endpoint_url=endpoint, config=cfg)
+    client = aws_session().client("sts", region_name=region, endpoint_url=endpoint, config=cfg, verify=tls_verification(S3EnvSettings()))
+    client.meta.events.register("before-parse.sts", _withhold_an_unreadable_answer)
+    return client
 
 
 __all__ = ["sts_client"]

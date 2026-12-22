@@ -1,10 +1,6 @@
-"""A problem body may carry EXTENSION MEMBERS, and none of them may redefine a member the body's builder owns.
+"""An error may add members of its own to the problem body, and none of them may replace a standard one.
 
-RFC 9457 §3.2 lets a problem detail object carry members beyond the ones it standardises, and tells consumers to ignore
-ones they do not recognise. A partly applied operation needs them: its 5xx `detail` is redacted, so what landed of the
-caller's own objects can only travel as extensions. The members the builder owns, RFC 9457's, the spec's `code` and
-`error`, and the `instance` a span puts there, are what every client parses, and an extension that could overwrite one
-would turn a convenience into a way to lie about the status or un-redact the detail.
+An operation that was partly applied says there what landed, since the detail of a 5xx is withheld (RFC 9457 §3.2).
 """
 
 import logging
@@ -18,8 +14,7 @@ from lakehouse.process.correlation import FRAMEWORK_TELEMETRY_OFF
 
 
 def test_a_lance_error_extension_cannot_name_a_reserved_member() -> None:
-    """A partly applied operation's extension members reach the wire, and none of them may redefine a member the spec
-    or RFC 9457 reserves, `instance` included while no span is active to put one there."""
+    """An extension named `detail` could show what was withheld. `instance` is reserved even when no trace puts one there."""
     app = FastAPI(telemetry=FRAMEWORK_TELEMETRY_OFF)
     install_problem_handlers(app, logging.getLogger("test"))
 

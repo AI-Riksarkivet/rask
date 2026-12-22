@@ -24,10 +24,8 @@ from tests.moto_iam import iam_enforced
 from tests.postgres_server import PostgresDatabase
 
 
-# THIS DIRECTORY, IMPORTABLE, so a plain helper module beside the suite (`tables_by_name`) resolves for a single file as
-# for the whole directory: under `--import-mode=importlib` nothing else puts it on the path, and a conftest is loaded
-# before collection begins. The repository root too, so a helper the root suites keep (`tests/integration/store_requests`)
-# resolves under the one name those suites import it by, `tests.integration.store_requests`, whatever was collected first.
+# `--import-mode=importlib` puts neither directory on the path: this one holds the suite's helper modules, and the root
+# makes `tests.integration.store_requests` resolve under the one name the root suites import it by.
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(1, str(Path(__file__).parents[3]))
 
@@ -37,7 +35,7 @@ ACCOUNT = "123456789012"
 
 @pytest.fixture(autouse=True)
 def _catalog_database(catalog_database: PostgresDatabase) -> PostgresDatabase:
-    """Every catalog app this suite builds opens a database of the test's own (`tests.postgres_fixtures.catalog_database`)."""
+    """Every catalog app this suite builds opens a database of the test's own."""
     return catalog_database
 
 
@@ -56,7 +54,7 @@ class TwoStores(BaseModel):
     second_bucket: str
     #: Allowed the estate bucket alone.
     estate: Key
-    #: May call IAM once enforcement is on, which the users' own keys may not: issues and revokes their keys.
+    #: May call IAM once enforcement is on, which the users' own keys may not.
     admin: Key
 
     def iam(self) -> Any:  # noqa: ANN401 — a boto3 IAM client
@@ -71,7 +69,7 @@ class TwoStores(BaseModel):
 
     @property
     def second_base(self) -> str:
-        """An approved data base in the second bucket, which the catalog's role reaches as it reaches the estate's."""
+        """An approved data base in the second bucket."""
         return f"s3://{self.second_bucket}/data"
 
     @property
@@ -80,7 +78,7 @@ class TwoStores(BaseModel):
         return f"s3://{self.estate_bucket}/shared-data"
 
     def role_on(self, *buckets: str) -> str:
-        """A new role allowed ``buckets``, the one a catalog's token is exchanged for; per call, so no session is another's."""
+        """A new role allowed `buckets`, for a catalog's token to be exchanged for; one per call, so no session is shared."""
         name = f"catalog-{uuid.uuid4().hex[:12]}"
         iam = self.iam()
         iam.create_role(RoleName=name, AssumeRolePolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": []}))
@@ -122,13 +120,10 @@ def _admin(iam: Any, user: str) -> Key:  # noqa: ANN401 — a boto3 IAM client
 
 @pytest.fixture(scope="module")
 def two_stores() -> Iterator[TwoStores]:
-    """Two buckets under two identities, so a read under the wrong key is REFUSED rather than served.
+    """Two buckets under two identities with IAM enforced, so a read under the wrong key is refused.
 
-    IAM is enforced once the users exist (:func:`tests.moto_iam.iam_enforced`, which says what moto checks then). The
-    access key id decides whose policy answers, which is the identity the claims below are about.
-
-    Names are per instance because moto's backends are process-global: a second server in the same
-    worker (another module, or this one set up again under xdist) sees the first one's users and buckets.
+    Names are per instance because moto's backends are process-global: a second server in the same worker sees the first
+    one's users and buckets.
     """
     suffix = uuid.uuid4().hex[:10]
     server = ThreadedMotoServer(port=0)
@@ -154,13 +149,13 @@ def two_stores() -> Iterator[TwoStores]:
 
 @pytest.fixture
 def second_base(two_stores: TwoStores) -> str:
-    """The data base ``two_store_catalog`` approves and references to the second store's key."""
+    """The data base `two_store_catalog` approves in the second bucket."""
     return two_stores.second_base
 
 
 @pytest.fixture
 def plain_base(two_stores: TwoStores) -> str:
-    """The approved data base ``two_store_catalog`` reads with the estate's own key."""
+    """The data base `two_store_catalog` approves in the estate bucket."""
     return two_stores.plain_base
 
 
@@ -168,10 +163,9 @@ def plain_base(two_stores: TwoStores) -> str:
 def two_store_catalog(two_stores: TwoStores, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     """The real catalog app on a session under a role allowed both buckets, with a data base approved in each.
 
-    The catalog's projected token is exchanged on moto's STS for a session under that role, as the deployed catalog's is
-    for the canned policy its subject names (ADR 0170): a data base is its tables' storage, reached under the catalog's
-    own identity ([[LH-286]]). Vending is ``web_identity``, so the lifespan builds the deployed ``WebIdentityVendor`` with
-    the deployed allowlist; a test that vends replaces only its ``_exchange``, the call that would reach the store.
+    The catalog's projected token is exchanged on moto's STS for that role's session. The lifespan builds the deployed
+    `WebIdentityVendor` with the deployed allowlist; a test that vends replaces only its `_exchange`, the call that would
+    reach the store.
     """
     token = tmp_path / "projected-rask-object-store-token"
     token.write_text("projected-for-rask-object-store")
@@ -205,13 +199,11 @@ def two_store_catalog(two_stores: TwoStores, tmp_path: Path, monkeypatch: pytest
 
 
 class ErasureJob:
-    """A bring-your-own erasure job's three steps, pylance straight on a local table's files ([[LH-493]], ADR 0163).
+    """A bring-your-own erasure job's three steps, run by pylance straight on a local table's files.
 
-    What the catalog's verification judges: on each ref, the subject's rows deleted by row id ([[LH-281]]: the history
-    then records ids, never the identifier), every fragment that held them compacted with deletions materialised, and
-    every user index dropped, since no segment the job commits is taken as proof; the job rebuilds its indexes once the
-    obligation is released. The commit path a deployed job takes, through ``version/create``, is the stock-client
-    suite's claim; this one is the verification's.
+    On each ref it deletes the subject's rows by row id, so the history records ids and never the identifier, compacts
+    every fragment that held them with deletions materialised, and drops every user index, since the verification takes no
+    index segment as proof. A deployed job commits through `version/create` instead.
     """
 
     def __init__(self, uri: str, predicate: str) -> None:
@@ -236,7 +228,7 @@ class ErasureJob:
             self.head(ref).drop_index(name)
 
     def rebuild_indices(self, ref: str | None = None) -> None:
-        """What the job does after the release, and what no verification takes as proof before it."""
+        """What the job does once the obligation is released; before that, a rebuilt index is no proof."""
         head = self.head(ref)
         for index in head.describe_indices():
             if not str(index.name).startswith("__"):
@@ -256,13 +248,13 @@ class ErasureJob:
 
 @pytest.fixture
 def erasure_job() -> type[ErasureJob]:
-    """The job's stand-in, constructed per table: ``erasure_job(uri, predicate).run()``."""
+    """The job's stand-in, one per table: `erasure_job(uri, predicate).run()`."""
     return ErasureJob
 
 
 @pytest.fixture
 def erasure_predicate() -> str:
-    """The predicate ``erase`` erases by: the erasure rig's subject, unless a module overrides it."""
+    """The predicate `erase` erases by; a module may override it."""
     from erasure_rig import PREDICATE
 
     return PREDICATE
@@ -290,16 +282,17 @@ def governed_catalog(  # noqa: PLR0913 — the root conftest's fixtures
     moto_url: str,
     catalog_database: PostgresDatabase,
 ) -> Iterator[GovernedCatalog]:
-    """The catalog on a real ``dir`` namespace, signed-in callers only, each decision OpenFGA's on a store of this test's own;
-    a tenant warehouse is served from its bucket on a moto server (`GovernedCatalog.serve_warehouse`)."""
+    """The catalog on a real `dir` namespace, signed-in callers only, authorized by a real OpenFGA on a store of the test's own.
+
+    `GovernedCatalog.serve_warehouse` serves a tenant warehouse from a bucket on a moto server.
+    """
     with governed_catalog_app(openfga_store, dex_issuer, tmp_path, monkeypatch, database_url=catalog_database.url, LANCE_S3_ENDPOINT=moto_url) as catalog:
         yield catalog
 
 
 @pytest.fixture
 def administered(governed_catalog: GovernedCatalog) -> tuple[GovernedCatalog, ControlEmitterDouble]:
-    """The governed catalog with ``root`` its estate admin, as the catalog's declaration grants it, and every control event
-    it announces kept by a double rather than published."""
+    """The governed catalog with `root` its estate admin, and a double that keeps every control event it announces."""
     recorder = ControlEmitterDouble()
     app = governed_catalog.client.app
     assert isinstance(app, FastAPI)

@@ -1,16 +1,7 @@
-"""A bucket at its quota refuses a write in the words the lakehouse reads as a full store, on a real RustFS (ADR 0234).
+"""The lakehouse recognises RustFS's refusal of a write past a bucket's quota as a full store.
 
-A warehouse's byte quota is the platform store's: the lakehouse counts no bytes and sets no quota. What it owes a client
-is the answer: a write through the catalog's own doors that the store refuses at its quota is 507, never the 500 of a
-crash (`lakehouse.problems.ns_errors.store_full`). That answer is chosen by reading the failure's text
-(`lakehouse.storage.outage.reads_as_store_full`), so the words are the store's to change with any release, and moto
-enforces no quota. This lane holds them to what RustFS says.
-
-A store that has not yet measured the bucket refuses every write to it 503 ("Bucket quota check temporarily
-unavailable, please retry": RustFS fails closed until its scanner has the bucket's usage, measured 2026-12-07 on a store
-booted seconds before). That is an outage, which the lakehouse answers 503 for, and this test waits it out first.
-
-Run by `dagger call rustfs-provisioning` (`make rustfs-provisioning`) against the throwaway RustFS it binds.
+The catalog answers such a write 507 by reading the text of the store's error, which a RustFS release may change. Run by
+`make rustfs-provisioning`.
 """
 
 import json
@@ -38,7 +29,7 @@ _USAGE_WAIT_SECONDS = 240
 
 
 def _wait_for_the_quota_check(root, bucket: str) -> None:  # noqa: ANN001 — boto3's client type is generated at runtime
-    """Return once the store admits a small object to ``bucket``, having refused it 503 while its usage was unmeasured."""
+    """Return once the store admits a small object: RustFS refuses every write 503 until it has measured a new bucket."""
     deadline = time.monotonic() + _USAGE_WAIT_SECONDS
     while True:
         try:
@@ -60,7 +51,7 @@ def test_a_write_past_a_buckets_hard_quota_is_refused_and_reads_as_a_full_store_
     _wait_for_the_quota_check(root, bucket)
     keys = S3KeyPair(access_key_id=rustfs_store.root_access_key, secret_access_key=SecretStr(rustfs_store.root_secret()))
     options = lance_storage_options(rustfs_store.endpoint, keys, "us-east-1").in_clear()
-    # Random bytes, so the data file Lance writes is as large as its rows: four times the quota.
+    # Random bytes do not compress, so the data file is four times the quota.
     rows = pa.table({"payload": pa.array([os.urandom(_QUOTA_BYTES) for _ in range(4)])})
 
     with pytest.raises(OSError, match="Bucket quota exceeded") as refused:

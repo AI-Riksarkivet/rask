@@ -1,24 +1,17 @@
-"""XC-104: a caller's Arrow body cannot declare more than its bytes carry, nor inflate past the door's body cap.
+"""A caller's Arrow body cannot declare more than its bytes carry, nor inflate past the door's body cap.
 
-A type that stores data per value costs at least one bit for each, so an honest body carries at most
-eight values per inflated byte at each field. A type that stores nothing per value (null, an empty
-struct, `fixed_size_binary(0)`, a batch with no columns) lets the metadata declare a count no byte
-backs: 224 bytes of `pa.nulls` declare a million rows, and a `to_pylist` of 30 million grew the process
-by 5,978 MB (pyarrow 25.0.0). The bound reads only counts, never a field's type, so one zero-cost type
-stands for all of them below. A file's footer can name one batch any number of times. A
-compressed buffer is inflated as it is read, past the body cap that counted the bytes sent: a 51 KB zstd
-body grew the reader by 1,603 MB. Compression itself stays accepted, because lancedb's remote client
-LZ4-compresses every create and insert and Lance's own namespace backend reads it.
+A stored value costs at least one bit, so a body carries at most eight values per inflated byte. Nulls and columnless
+batches store nothing per value: 224 bytes can declare a million rows, and reading them grows the process by gigabytes.
+Compressed bodies stay accepted, because lancedb's remote client compresses every create and insert.
 """
 
 import struct
-from collections.abc import Callable
-from typing import Final, cast
+from typing import cast
 
 import pyarrow as pa
 import pytest
 
-from lakehouse.arrow_ipc import ArrowBodyError, ArrowBodyTooLargeError, ArrowFraming, decode_arrow_body
+from lakehouse.arrow_ipc import ArrowBodyError, ArrowBodyTooLargeError, decode_arrow_body
 from tests.measured_pools import measured_pool
 
 
@@ -30,14 +23,6 @@ def _stream(table: pa.Table, compression: str | None = None) -> bytes:
     sink = pa.BufferOutputStream()
     with pa.ipc.new_stream(sink, table.schema, options=pa.ipc.IpcWriteOptions(compression=compression)) as writer:
         writer.write_table(table)
-    return sink.getvalue().to_pybytes()
-
-
-def _file(table: pa.Table, compression: str | None = None) -> bytes:
-    sink = pa.BufferOutputStream()
-    with pa.ipc.new_file(sink, table.schema, options=pa.ipc.IpcWriteOptions(compression=compression)) as writer:
-        for batch in table.to_batches():
-            writer.write_batch(batch)
     return sink.getvalue().to_pybytes()
 
 
@@ -54,30 +39,6 @@ def _rewritten(body: bytes, old: int, new: int) -> bytes:
     return body.replace(struct.pack("<q", old), struct.pack("<q", new))
 
 
-def _a_footer_naming_one_batch_again(times: int, rows: int) -> bytes:
-    """A file of one `rows`-row int8 batch and `times` one-row batches, whose footer names the big one `times` more times."""
-    batches = [pa.record_batch({"v": pa.array([1] * rows, pa.int8())})] + [pa.record_batch({"v": pa.array([2], pa.int8())})] * times
-    body = bytearray(_file(pa.Table.from_batches(batches)))
-    footer_end = len(body) - 10
-    footer_start = footer_end - struct.unpack_from("<i", body, footer_end)[0]
-    found = []
-    for at in range(footer_start, footer_end - 23):
-        offset, metadata, length = struct.unpack_from("<qi4xq", body, at)
-        if (
-            0 < offset < footer_start
-            and body[offset : offset + 4] == b"\xff\xff\xff\xff"
-            and 0 < metadata < 4096
-            and offset + metadata + length <= footer_start
-        ):
-            found.append((at, offset, metadata, length))
-    record_blocks = found[-(times + 1) :]
-    assert len(record_blocks) == times + 1, "the footer's record-batch blocks were not all found"
-    _, *big = max(record_blocks, key=lambda block: block[3])
-    for at, *_ in record_blocks:
-        struct.pack_into("<qi4xq", body, at, *big)
-    return body.take_bytes()
-
-
 DECLARING_MORE = [
     pytest.param(_stream(_no_columns(10**6)), id="a-batch-with-no-columns"),
     pytest.param(_one_column(pa.LargeListArray.from_arrays(pa.array([0, 10**6], pa.int64()), pa.nulls(10**6))), id="one-row-listing-a-million-nulls"),
@@ -89,19 +50,13 @@ DECLARING_MORE = [
 @pytest.mark.parametrize("body", DECLARING_MORE)
 def test_a_body_declaring_more_values_than_its_bytes_carry_is_refused(body: bytes) -> None:
     with pytest.raises(ArrowBodyError, match="can carry at most"):
-        decode_arrow_body(body, max_bytes=_LIMIT, framing="stream")
-
-
-def test_a_file_whose_footer_names_one_batch_again_is_refused() -> None:
-    """The file reader decodes what the footer names, so a block named 101 times is 101 batches from one's bytes."""
-    with pytest.raises(ArrowBodyError, match="can carry at most"):
-        decode_arrow_body(_a_footer_naming_one_batch_again(100, 10**5), max_bytes=_LIMIT, framing="file")
+        decode_arrow_body(body, max_bytes=_LIMIT)
 
 
 def test_a_batch_declaring_a_negative_length_is_refused() -> None:
     """Read as zero rows, a negative length would cancel another batch's count in the sum the bound is taken over."""
     with pytest.raises(ArrowBodyError, match="negative"):
-        decode_arrow_body(_rewritten(_stream(_no_columns(12345)), 12345, -1), max_bytes=_LIMIT, framing="stream")
+        decode_arrow_body(_rewritten(_stream(_no_columns(12345)), 12345, -1), max_bytes=_LIMIT)
 
 
 _TEXT = pa.table({"s": ["x" * 100_000] * 10})
@@ -109,9 +64,25 @@ _LIMIT_BELOW_INFLATED = _TEXT.nbytes // 2
 
 
 def test_an_uncompressed_body_over_the_limit_is_refused() -> None:
-    """The door's own middleware counts the bytes sent too; the decoder holds the limit wherever it is called."""
     with pytest.raises(ArrowBodyTooLargeError, match=r"over the .*-byte limit"):
-        decode_arrow_body(_stream(_TEXT), max_bytes=_LIMIT_BELOW_INFLATED, framing="stream")
+        decode_arrow_body(_stream(_TEXT), max_bytes=_LIMIT_BELOW_INFLATED)
+
+
+def test_columns_sharing_one_buffer_are_held_to_what_they_declare_together() -> None:
+    """Each column is within the bound alone: 50 of them name one 80 KB buffer, and a writer stores 4 MB."""
+    columns, size = 50, 80_000
+    honest = _stream(pa.table({f"c{i}": pa.array([i] * (size // 8), pa.int64()) for i in range(columns)}))
+    end = len(honest) - len(b"\xff\xff\xff\xff\0\0\0\0")
+    body = honest[: end - (columns - 1) * size] + honest[end:]
+    body = _rewritten(body, columns * size, size)
+    for column in range(1, columns):
+        # A column's validity buffer, which holds nothing, then its values.
+        body = body.replace(struct.pack("<4q", column * size, 0, column * size, size), struct.pack("<4q", 0, 0, 0, size))
+
+    assert decode_arrow_body(body, max_bytes=columns * size).nbytes == columns * size
+
+    with pytest.raises(ArrowBodyTooLargeError, match=f"buffers hold at least {columns * size:,} bytes"):
+        decode_arrow_body(body, max_bytes=columns * size - 1)
 
 
 def test_a_compressed_buffer_declaring_a_negative_length_is_refused() -> None:
@@ -120,7 +91,7 @@ def test_a_compressed_buffer_declaring_a_negative_length_is_refused() -> None:
     prefix = body.rindex(struct.pack("<q", 1003))  # the values buffer's; the offsets buffer ends in 1003 too
 
     with pytest.raises(ArrowBodyError, match="negative"):
-        decode_arrow_body(body[:prefix] + struct.pack("<q", -2) + body[prefix + 8 :], max_bytes=_LIMIT, framing="stream")
+        decode_arrow_body(body[:prefix] + struct.pack("<q", -2) + body[prefix + 8 :], max_bytes=_LIMIT)
 
 
 def test_a_buffer_left_uncompressed_in_a_compressed_body_is_read() -> None:
@@ -133,36 +104,21 @@ def test_a_buffer_left_uncompressed_in_a_compressed_body_is_read() -> None:
     assert body.count(compressed) == 1 and len(frame) > len(raw), "the values buffer is not where this test rewrites it"
     as_is = struct.pack("<q", -1) + raw + b"\0" * (len(frame) - len(raw))
 
-    assert decode_arrow_body(body.replace(compressed, as_is), max_bytes=_LIMIT, framing="stream").equals(table)
+    assert decode_arrow_body(body.replace(compressed, as_is), max_bytes=_LIMIT).equals(table)
 
 
-#: The writer each framing is built with.
-_FRAMED: Final[frozendict[str, Callable[[pa.Table, str | None], bytes]]] = frozendict({"stream": _stream, "file": _file})
-
-_BOOLEANS = pa.array([True, False] * 50_000)
-
-
-@pytest.mark.parametrize("table", [pytest.param(pa.table({"b": _BOOLEANS}), id="booleans")])
-@pytest.mark.parametrize(
-    ("framing", "compression"),
-    [
-        pytest.param("stream", None, id="stream-uncompressed"),
-        pytest.param("stream", "lz4", id="stream-lz4"),
-        pytest.param("file", "lz4", id="file-lz4"),
-    ],
-)
-def test_an_honest_body_at_its_densest_is_decoded(table: pa.Table, compression: str | None, framing: ArrowFraming) -> None:
+@pytest.mark.parametrize("compression", [pytest.param(None, id="uncompressed"), "lz4"])
+def test_an_honest_body_at_its_densest_is_decoded(compression: str | None) -> None:
     """A boolean is one bit per value, the densest a stored value gets; compressed, it is judged by what it inflates to."""
-    assert decode_arrow_body(_FRAMED[framing](table, compression), max_bytes=_LIMIT, framing=framing).equals(table)
+    table = pa.table({"b": pa.array([True, False] * 50_000)})
+    assert decode_arrow_body(_stream(table, compression), max_bytes=_LIMIT).equals(table)
 
 
-@pytest.mark.parametrize("framing", ["stream", "file"])
-def test_a_body_refused_for_its_size_is_refused_before_anything_inflates(framing: ArrowFraming) -> None:
-    """The bound is a MEMORY bound only if it runs before the read: refused after inflating, the refusal
-    would cost what the body inflates to. Measured on a pool of its own, so no earlier allocation hides it."""
-    body = _FRAMED[framing](pa.table({"s": ["x" * (16 * 1024 * 1024)] * 3}), "lz4")
+def test_a_body_refused_for_its_size_is_refused_before_anything_inflates() -> None:
+    # A pool of its own: an earlier test's peak in the shared pool would hide this one's.
+    body = _stream(pa.table({"s": ["x" * (16 * 1024 * 1024)] * 3}), "lz4")
     with measured_pool() as pool, pytest.raises(ArrowBodyTooLargeError):
-        decode_arrow_body(body, max_bytes=1024 * 1024, framing=framing)
+        decode_arrow_body(body, max_bytes=1024 * 1024)
 
     assert pool.max_memory() < 1024 * 1024, f"the refusal allocated {pool.max_memory():,} bytes of a 48 MiB inflation first"
 
@@ -174,4 +130,4 @@ def test_a_body_refused_for_its_size_is_refused_before_anything_inflates(framing
 def test_a_misconfigured_cap_is_the_doors_error_not_the_bodys(cap: object, raised: type[Exception]) -> None:
     """A cap that is not a positive byte count is a wiring fault, and must not answer 400 blaming the body."""
     with pytest.raises(raised):
-        decode_arrow_body(_stream(pa.table({"v": [1]})), max_bytes=cast("int", cap), framing="stream")
+        decode_arrow_body(_stream(pa.table({"v": [1]})), max_bytes=cast("int", cap))

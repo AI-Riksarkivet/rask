@@ -1,5 +1,4 @@
-"""The catalog's database for an app a test assembles from the catalog's doors, or for a door a test calls directly: what
-the catalog's own lifespan opens first, on the database ``RASK_DATABASE_*`` names (`tests.postgres_fixtures.catalog_database`)."""
+"""The catalog's database, opened without the catalog's lifespan; the test takes the `catalog_database` fixture for it."""
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -22,7 +21,7 @@ async def opened_catalog_database() -> AsyncGenerator[Database]:
 
 @asynccontextmanager
 async def catalog_database_lifespan(app: FastAPI) -> AsyncGenerator[None]:
-    """Open the catalog's database onto ``app.state`` for the app's life."""
+    """Open the catalog's database onto `app.state` for the app's life."""
     async with opened_catalog_database() as database:
         app.state.database = database
         yield

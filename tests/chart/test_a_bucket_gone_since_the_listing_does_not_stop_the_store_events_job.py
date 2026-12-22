@@ -1,9 +1,6 @@
-"""The development store's bucket-events Job configures every bucket it lists, whichever goes between the listing and its put.
+"""The development store's bucket-events Job goes on when a bucket it listed is deleted before it configures it.
 
-The Job lists the store's buckets and gives each the notification configuration that publishes its writes on
-`store.events`. A bucket deleted after the listing answers its put `NoSuchBucket`; the run must go on to the buckets after
-it rather than end there, and any other refusal still fails the Job. The rendered script runs here against an `aws`
-that answers as RustFS does.
+The rendered script runs here against a stand-in `aws`.
 """
 
 import os

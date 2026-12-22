@@ -1,21 +1,6 @@
-"""CAT-CORE-09 — a mutating table op opens its dataset ONCE, not twice.
+"""A mutating table operation opens its dataset once, and answers the version its commit made.
 
-Every in-place mutation in the data plane ended the same way::
-
-    dataset = open_dataset(ns, so, table_id, branch=req.branch)   # the operation
-    ...
-    return XResponse(version=_version(ns, so, table_id, req.branch))   # a SECOND full open
-
-and ``_version`` is ``open_dataset(...).version``. So each op paid for two ``describe_table`` round
-trips against the namespace backend and two ``lance.dataset()`` opens against object storage, to learn
-a number the handle it already held was carrying. Measured against pylance: ``delete``, ``update``,
-``add_columns``, ``alter_columns``, ``drop_columns`` and ``update_field_metadata`` all mutate their
-dataset object IN PLACE, so ``dataset.version`` after the call IS the committed version.
-
-Each op now commits stamped ([[LH-497]], ``tables.commits.commit_stamped``), which answers the version it finalized, and
-plans its first attempt on the handle the door opened, so the door's checked open is still the only one.
-
-Counted, not read: the opens are tallied through the real ops against a real ``dir`` namespace.
+Each open costs a describe at the namespace and reads at the object store.
 """
 
 from pathlib import Path
@@ -43,7 +28,7 @@ from tests.door_tables import door_table, judged
 
 @pytest.fixture
 def table(tmp_path: Path, catalog_pool: Database) -> DoorTable:
-    """``db$t`` as a door acts on it, resolved on a real ``dir`` namespace."""
+    """`db$t` as a door acts on it."""
     backend = connect("dir", {"root": str(tmp_path)})
     backend.create_namespace(CreateNamespaceRequest(id=["db"]))
     registry = ControlRoot(control_root=str(tmp_path / "control"), storage_options={})
@@ -63,7 +48,7 @@ def table(tmp_path: Path, catalog_pool: Database) -> DoorTable:
 
 @pytest.fixture
 def opens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Tally every open of the door's table the data plane performs, keeping the real behaviour."""
+    """Record every open of the door's table, which still happens."""
     seen: list[str] = []
     real = table_claims.open_resolved_dataset
 
@@ -75,7 +60,7 @@ def opens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
-#: The stamp a door commits with ([[LH-497]]).
+#: The stamp a door commits with.
 STAMP = {"rask.author": "alice", "rask.operation": "update"}
 
 

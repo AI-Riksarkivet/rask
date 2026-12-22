@@ -14,8 +14,7 @@ build-backend = "hatchling.build"
 bypass-selection = true
 
 [tool.uv.workspace]
-# Language-pure directories, so globs are both possible and safe: every dir under packages/ and
-# services/ carries a pyproject.toml. The JS plane lives in frontend/ with its own bun workspace.
+# uv refuses a matched directory that has no pyproject.toml.
 members = ["packages/*", "services/*"]
 
 [dependency-groups]
@@ -23,47 +22,24 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.25",
     "pytest-cov>=7.0",
-    # [server] adds the ThreadedMotoServer that tests/integration/test_moto_s3.py drives
-    # (it needs flask); rask's own suites only ever used the [s3] mock.
+    # The native Lance and Arrow clients bypass moto's in-process mock, so their tests need the [server] extra's real server.
     "moto[s3,server]>=5.0",
-    # The OpenLineage spec gate (tests/unit/test_openlineage_spec_conformance.py) needs the
-    # client for the authoritative facet _schemaURLs, and jsonschema to validate hand-built
-    # RunEvents against the vendored 2-0-2 core schema. jsonschema resolves as a moto
-    # transitive today — declared because the gate depends on it directly.
     "openlineage-python>=1.50.0",
-    # respx — the prescribed way to test an outbound HTTPX boundary (writing-python's testing
-    # reference). It intercepts at the TRANSPORT, so an assertion is about the request that would
-    # actually reach the upstream, not about whether our own function was called with the arguments
-    # we then assert it was called with.
     "respx>=0.21",
-    # The bus client the operator-mode NATS rig drives (tests/e2e-py/nats_auth_rig.py): the suite publishes
-    # and subscribes as each bus user directly, because the claim is what the broker admits.
     "nats-py>=2.16",
     "jsonschema>=4.26",
     "duckdb>=1.4",
     "requests>=2.32",
-    # scripts/smoke_rustfs.py loads a developer's `.env` before it reads the store's settings.
     "python-dotenv>=1.0",
     "ruff>=0.17.6",
     "ty>=1.2.0",
     "pylance>=15.0.0",
     "lancedb>=0.42.1",
-    # Test-only, for a pylance defect: pylance 15.0.0's `lance/arrow.py` imports `PandasBFloat16Array`, which
-    # `lance/_arrow/bf16.py` defines only when pandas imports, so `lance.arrow` fails without pandas. A test builds a
-    # bfloat16 column through it; no lakehouse code uses pandas. Drop this once pylance imports that name optionally.
+    # pylance 15.0.0's `lance.arrow` fails to import without pandas, and a test builds a bfloat16 column through it. Drop
+    # this once pylance imports `PandasBFloat16Array` optionally.
     "pandas>=3.0",
-    # pytest-timeout — the only tool that can DIAGNOSE a hung suite in Dagger, which is where this
-    # suite hangs and a developer box does not. Two dead ends were paid for before it was added, and
-    # both are properties of the environment rather than of the bug:
-    #   · Dagger buffers a `WithExec`'s stdout until the exec COMPLETES, so a run that never finishes
-    #     yields no output at all — not a partial progress line, not the name of the test it stopped
-    #     on. SIGINT gives nothing either.
-    #   · Arming `faulthandler.dump_traceback_later()` from a root conftest does not survive: pytest's
-    #     own faulthandler plugin calls `cancel_dump_traceback_later()` between tests, so it would
-    #     need `-p no:faulthandler` alongside it.
-    # `--timeout-method=thread` dumps every thread's stack and fails the run, so the next hang names
-    # itself instead of being bisected by hand again. Wired into `.dagger/test.go`'s two lanes rather
-    # than into `addopts`, so a developer's run under a debugger is not cut off at the ceiling.
+    # Dagger shows a step's output only when the step ends, so a hung suite says nothing. `.dagger/test.go` passes a timeout
+    # that dumps every thread's stack; `addopts` does not, or it would cut off a run under a debugger.
     "pytest-timeout>=2.3",
     "pytest-xdist>=3.6",
     "httpx2>=2.16.2",
@@ -74,43 +50,22 @@ dev = [
 
 [tool.ruff]
 line-length = 160
-# A vulture whitelist is, BY DESIGN, a file of bare names — that is how vulture marks a symbol as
-# used. Every line is an undefined reference to any linter or type checker; it is not real code and
-# is never imported. lance-ns excludes it from ty for the same reason.
-#
-# `lance_docs/` is vendored upstream text (`lance_docs/PROVENANCE.md`): its bytes are the release's, so
-# formatting the Python blocks inside its Markdown would make the copy disagree with the tag it names.
-# The upstream skills `skills-lock.json` pins are vendored the same way: their scripts are upstream's bytes.
 extend-exclude = [".vulture-whitelist.py", "lance_docs", ".claude/skills/lance-*"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "S", "C4", "SIM", "RUF", "C901", "RET", "PERF", "FURB", "A", "ANN"]
-ignore = ["S101", "S104", "ANN001", "ANN003", "ANN204", "RET504"]
-# Code-shape rules live here, not in a test that reads source: TID251 enforces the bans in
-# [tool.ruff.lint.flake8-tidy-imports.banned-api] below at every import and attribute use. FAST001, which refuses a
-# `response_model=` that restates the route's own return annotation (the parameter exists to say the wire shape DIFFERS
-# from the return type), fires at a py313 target and at no py314+ one, rask's included (measured 2026-11-25 on ruff
-# 0.16.0 and 0.17.6 with ruff's own example), so it guards nothing here; that day none of the 189 routes restated its
-# return type. T20 refuses a `print` in library and service
-# code, where a diagnostic is a log record carrying its trace; the scripts and tests trees are exempt below.
-# PLR0917, PLR0915 and PLR1702 hold a function's shape to the writing-python references (anti-patterns F1, design-patterns
-# § Function size): more than three positional parameters, thirty statements or three nested blocks is the signal, and
-# the fix is keyword-only parameters, guard clauses and helpers named by job. PLR0913 stays off: it counts keyword-only
-# parameters too, and keyword-only is the fix. A FastAPI handler's parameters are keyword-only, since FastAPI resolves
-# them by name. The tests trees are exempt below: a test's parameters are fixtures pytest injects by name, and a test
-# reads as one scenario. BLE001 refuses a handler that catches `Exception` and neither re-raises nor logs the traceback:
-# the writing-python references' "catch specific exceptions; log or re-raise". A boundary that must outlive every failure
-# (a supervision loop, a per-item batch, a post-commit announcement) keeps the broad catch and logs with `exc_info`, or
-# says why it cannot in a reasoned `# noqa: BLE001`. The tests trees are exempt: a test double raises what it is told to.
-# ASYNC keeps blocking calls (`open`, `time.sleep`, a subprocess, sync HTTP) out of `async def`. FAST is the whole family,
-# so a rule ruff adds to it applies here: FAST002 keeps every dependency `Annotated`, FAST003 every path parameter in its
-# route's signature.
-extend-select = ["TID251", "FAST", "ASYNC", "T20", "PLR0917", "PLR0915", "PLR1702", "BLE001"]
-# PLR1702 is a preview rule on ruff 0.16.0. `explicit-preview-rules` admits a preview rule only where it is named by its
-# exact code, so preview selects PLR1702 and nothing else: measured 2026-11-21 over `ruff check .` with and without the
-# pair, the findings of every other rule were identical by code, file and position.
+select = [
+    "E", "F", "W", "I", "UP", "B", "S", "C4", "SIM", "RUF", "C901", "RET", "PERF", "FURB", "A", "ANN",
+    "D", "N", "ARG", "FBT", "G", "LOG", "PTH", "PIE", "PYI", "PGH", "PLC", "PLE", "PLW", "SLF", "SLOT", "FLY", "DTZ", "ERA", "EXE", "ISC", "RSE", "T10",
+    "ASYNC", "FAST", "T20", "BLE001", "TID251", "PLR0915", "PLR0917", "PLR1702",
+]
+# N818: a problem's wire `type` is its error class's name, so a rename would change the API.
+ignore = ["S101", "S104", "ANN001", "ANN003", "ANN204", "D1", "N818"]
+# For PLR1702 alone: explicit-preview-rules admits a preview rule only by its exact code.
 preview = true
 explicit-preview-rules = true
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
 
 [tool.ruff.lint.pylint]
 max-positional-args = 3
@@ -118,94 +73,42 @@ max-statements = 30
 max-nested-blocks = 3
 
 [tool.ruff.lint.per-file-ignores]
-# Tests legitimately hardcode fixture credentials (S105/S106/S107), drive live endpoints without a
-# client timeout (S113), and use tmp paths (S108) — that is what a fixture IS. rask already exempted
-# S101/ANN2xx here; the lance-ns suites needed the rest of the same family. TID251 is exempt in the
-# scripts tree, which sits outside the platform seams the banned-api rules guard; the tests are judged by bans of their
-# own (tests/ruff.toml, which every test root's ruff.toml extends) in place of the production ones.
-# ASYNC is exempt in the tests: a test polls and sleeps against a deadline, and reads a tmp file, inside its own loop.
-"**/tests/**" = ["ASYNC", "FAST003", "PLR0917", "PLR0915", "PLR1702", "BLE001", "T20", "S101", "S105", "S106", "S107", "S108", "S113", "ANN201", "ANN202", "ANN401", "S608", "S607", "S603", "RUF001"]
-# The media pipeline shells out to ffmpeg/ffprobe with LIST-form argv (never shell=True), which is
-# the safe form S603 cannot distinguish from an unsafe one. Scoped to the two trees that decode
-# media rather than silenced globally.
-# ---- incoming lance-ns trees: rule families lance-ns never enabled -------------------------
-# lance-ns lints with select = [E,F,I,UP,B,SIM,C4] at line-length 110; rask adds W,S,RUF,C901,RET,
-# PERF,FURB,A,ANN at 160, so the freshly-copied trees carry rules their authors never ran. Why each
-# surviving rule is scoped rather than fixed:
-#   A002   — `filter=`, `id=`, `type=` are the LanceDB/lance-namespace PUBLIC parameter names;
-#            renaming them would break the call contract with the library.
-#   ANN401 — `Any` at the boundaries of pyarrow/lance, neither of which ships precise stubs.
-#   RUF002/3 — typographically correct prose (MINUS SIGN, MULTIPLICATION SIGN, EN DASH) in docstrings
-#            and comments; "fixing" it degrades the writing.
-#   RUF100 — the directives it flags are `# noqa: ANN001`, each carrying a written reason on its
-#            own line. They are dead only because rask does not select ANN001, so honouring RUF100
-#            would delete rationale comments to satisfy a rule about comments.
-#   the rest — E501/PERF401/RUF012/RUF043/SIM108/S608: real, small, and per-glob below. C901 is not among them in
-#            the three services or the governed library: every function there is held to `max-complexity`.
-#
-# NARROWED PER GLOB 2026-09-09 (§ Q3-37, `open_lakehouse_diff_left.md`), by the same measurement that
-# narrowed `governed/**`: each list holds ONLY the rules with a site in that tree, so adding one back
-# requires naming the site. The 21-rule form suppressed FIVE security rules across the whole lakehouse
-# plane — S110 (try-except-pass), S112 (try-except-continue), S310 (suspicious URL open), S324
-# (insecure hash) and S608 (SQL injection) — and measured rule by rule, four of them had no site
-# anywhere in these trees and S608 has none (measured again 2026-12-03). A rule suppressing nothing while
-# reading as an accepted exemption is the worst of both: it buys no silence and it pre-forgives the
-# next occurrence. The out-of-scope globs below keep the 21-rule form under the owner's 2026-09-07
-# lakehouse-first ruling; narrowing them needs the same per-tree measurement, not a copied list.
-"services/catalog/**" = ["A002", "ANN401", "RUF002", "RUF003", "RUF043", "RUF100", "PERF401", "E501"]
-"services/maintenance/**" = ["ANN401", "RUF100", "PERF401", "E501"]
-# A service's tests are not held to `max-complexity`: a test reads as one scenario, as the PLR note above says. Two
-# functions in `services/catalog/tests` need it (measured 2026-11-22: 25 and 16); the library's tests need none and stay held.
-"services/*/tests/**" = ["C901"]
-# NARROWED 2026-08-22, and this row is now a DEBT LIST rather than a blanket. `governed/` is the
-# AUTHORIZATION KERNEL, and the 21-rule form suppressed four SECURITY rules there — S110
-# (try-except-pass), S112 (try-except-continue), S324 (insecure hash) and S608 (SQL injection) — none
-# of which fires today. Measured rule by rule: only these four have any site at all, so the other
-# seventeen were suppressing nothing while reading as an accepted exemption for the whole subtree.
-# That mattered because the same subtree was ALSO outside the CI lint scope until this commit
-# (.dagger/checks.go linted `services tests` only), so no automated check read the kernel for the
-# rule classes it most needs. Adding a rule back here now requires saying which site needs it.
-"packages/lakehouse/src/lakehouse/governed/**" = ["ANN401", "ANN202", "PERF401"]
-# The data plane's measured sites, one file each (2026-11-02, every data-plane module of the library): the typographic
-# minus sign in `lance_session`'s prose, and the two files whose `# noqa: BLE001` / `SLF001` directives carry their
-# written reason (RUF100, as the note above records).
-"packages/lakehouse/src/lakehouse/lancekit/lance_session.py" = ["RUF002"]
-"packages/lakehouse/src/lakehouse/compaction_gate.py" = ["RUF100"]
-"packages/lakehouse/src/lakehouse/lancekit/features.py" = ["RUF100"]
-# Generated by `scripts/openlineage_models.sh`: its field descriptions are the OpenLineage schemas' own sentences, one
-# string each, which the formatter does not split.
-"packages/lakehouse/src/lakehouse/events/openlineage_models.py" = ["E501"]
-# `schemas/**` had the same 21-rule row and NOT ONE of them fired under it — a row that suppressed
-# nothing while implying the subtree needed suppressing. Deleted 2026-08-22 rather than narrowed.
-# `obs.py` measured identically and went the same way 2026-09-10.
+# The test roots have bans of their own (tests/ruff.toml).
+"**/tests/**" = [
+    "ASYNC", "FAST003", "PLR0917", "PLR0915", "PLR1702", "BLE001", "T20", "S101", "S105", "S106", "S107", "S108", "S113", "ANN201", "ANN202", "ANN401", "S608", "S607", "S603", "RUF001",
+    "D", "N", "ARG", "FBT", "G", "LOG", "PTH", "PIE", "PYI", "PLC", "PLW", "SLF", "FLY", "DTZ", "EXE", "ISC",
+]
+"tests/**" = [
+    "PLR0917", "PLR0915", "PLR1702", "A002", "ANN401", "ANN201", "ANN202", "ANN002", "RUF001", "RUF002", "RUF003", "RUF005", "RUF012", "RUF043", "RUF100", "C901", "PERF401", "SIM108", "S110", "S112", "S310", "S324", "S608", "E501", "S101", "S105", "S106", "S107", "S108", "S113", "S603", "S607",
+    "RET504",
+]
+"services/*/tests/**" = ["C901", "RET504", "A002", "RUF002", "RUF003", "RUF043", "RUF100", "PERF401", "E501"]
+"packages/*/tests/**" = ["RET504"]
+"conftest.py" = ["PLR0917", "PLR0915", "PLR1702", "D", "ARG", "FBT", "PLC", "PLW"]
+# `id`, `type` and `filter` are the Lance Namespace spec's own parameter names.
+"services/catalog/src/**" = ["A002"]
+# Its field descriptions are the OpenLineage schemas' own sentences, generated by scripts/openlineage_models.sh.
+"packages/lakehouse/src/lakehouse/events/openlineage_models.py" = ["E501", "D"]
 "scripts/gen_openapi.py" = ["A002", "ANN401", "ANN201", "ANN202", "ANN002", "RUF001", "RUF002", "RUF003", "RUF005", "RUF012", "RUF043", "RUF100", "C901", "PERF401", "SIM108", "S110", "S112", "S310", "S324", "S608", "E501"]
-"tests/**" = ["PLR0917", "PLR0915", "PLR1702", "A002", "ANN401", "ANN201", "ANN202", "ANN002", "RUF001", "RUF002", "RUF003", "RUF005", "RUF012", "RUF043", "RUF100", "C901", "PERF401", "SIM108", "S110", "S112", "S310", "S324", "S608", "E501", "S101", "S105", "S106", "S107", "S108", "S113", "S603", "S607"]
-"scripts/**" = ["TID251", "T20", "ASYNC240"]  # a script's output is what it prints, and it reads its own files where it stands
-"conftest.py" = ["PLR0917", "PLR0915", "PLR1702"]  # the root suite's fixtures: test code, exempt as the tests trees are
-".docker/*.py" = ["T20"]  # the image build's gates report on stdout
-".claude/hooks/*.py" = ["T20"]  # a hook answers its caller on stdout
-# ---- TID251: the sanctioned sites of the banned-api rules ---------------------------------------
-# A dedicated seam module IS the sanctioned site, so it takes a per-file ignore. Every other sanctioned
-# use takes a LINE-level `# noqa: TID251` at its call site, never a per-file ignore: a per-file ignore
-# waives every ban in the file. Measured: with a module per-file-ignored for the one ban it was sanctioned for, a
-# second banned call planted in the same file went unflagged, and maintenance's rebuild may grant tuples but must
-# never revoke them, which only a line-level exemption can express.
-"packages/lakehouse/src/lakehouse/storage/client.py" = ["TID251"]  # boto3: the S3 client seam
-"packages/lakehouse/src/lakehouse/storage/sts.py" = ["TID251"]  # boto3: the STS client seam
-"packages/lakehouse/src/lakehouse/storage/errors.py" = ["TID251"]  # botocore.exceptions: the seam that reads the S3 client's failures
-"packages/lakehouse/src/lakehouse/process/draining.py" = ["TID251"]  # signal: the drain seam
-"packages/lakehouse/src/lakehouse/events/bus.py" = ["TID251"]  # nats: the lakehouse's one seam to the bus
-"services/maintenance/src/maintenance/services/queue.py" = ["TID251"]  # nats: the work queue's own seam (ADR 0198 decision 5)
-"services/maintenance/src/maintenance/services/queue_worker.py" = ["TID251"]  # nats: the deliveries the work queue's worker settles (ADR 0198 decision 5)
-"packages/lakehouse/src/lakehouse/arrow_ipc.py" = ["TID251"]  # arrow ipc: the validating decoder
+"scripts/**" = ["TID251", "T20", "ASYNC240", "D", "ARG", "FBT", "PLC", "PLW", "PTH", "EXE", "N", "RET504"]
+".docker/*.py" = ["T20", "D", "PLC", "PLW", "PTH"]
+".claude/hooks/*.py" = ["T20", "D", "PLC", "PLW", "PTH", "FBT", "ARG"]
+# Only the module a ban sends callers to is listed here: a per-file ignore lifts every ban in the file. Any other use takes a
+# line-level `# noqa: TID251`.
+"packages/lakehouse/src/lakehouse/storage/client.py" = ["TID251"]  # boto3
+"packages/lakehouse/src/lakehouse/storage/sts.py" = ["TID251"]  # boto3
+"packages/lakehouse/src/lakehouse/storage/errors.py" = ["TID251"]  # botocore.exceptions
+"packages/lakehouse/src/lakehouse/process/draining.py" = ["TID251"]  # signal
+"packages/lakehouse/src/lakehouse/events/bus.py" = ["TID251"]  # nats
+"services/maintenance/src/maintenance/services/queue.py" = ["TID251"]  # nats
+"services/maintenance/src/maintenance/services/queue_worker.py" = ["TID251"]  # nats
+"packages/lakehouse/src/lakehouse/arrow_ipc.py" = ["TID251"]  # pyarrow.ipc
 
-# The code-shape bans. Each message names the seam a caller goes through instead; the sanctioned sites
-# are the per-file ignores above and the line-level `# noqa: TID251` at each call site.
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "dataclasses.dataclass".msg = "Structured values are pydantic BaseModel (CLAUDE.md, writing-python)."
 "starlette.middleware.base.BaseHTTPMiddleware".msg = "A layer every request passes is pure ASGI: an http middleware wraps every answer, Arrow streams included (fastapi production-patterns.md, Middleware). `@app.middleware(\"http\")` builds one too, which this ban cannot see."
 "typing.NamedTuple".msg = "Structured values are pydantic BaseModel (CLAUDE.md, writing-python): frozen with ConfigDict(frozen=True)."
-# The two test bans of tests/ruff.toml, here too, for the test code no test root's config judges (the root conftest.py).
+# The next three repeat tests/ruff.toml's bans for the root conftest.py, which that file does not cover.
 "types.SimpleNamespace".msg = "A double carries the real signature: build the real object with test values, or a fake whose methods have the real ones (writing-python references/testing.md, Doubles)."
 "pyarrow.proxy_memory_pool".msg = "Measure on tests.measured_pools.measured_pool(), which holds every pool for the process: a pool freed before a buffer it made segfaults the run."
 "pyarrow.lib.proxy_memory_pool".msg = "Measure on tests.measured_pools.measured_pool(), which holds every pool for the process: a pool freed before a buffer it made segfaults the run."
@@ -269,19 +172,7 @@ indent-style = "space"
 
 [tool.ruff.lint.isort]
 lines-after-imports = 2
-# COMPLETE, and it is meant to stay that way: every first-party import name on disk is here — the
-# library (`lakehouse`) and the services. A missing name is not a metadata gap: ruff sorts that module into
-# the THIRD-PARTY block, so `from catalog.core.config import ...` sat beside `import httpx` in every
-# file that imported it.
-#
-# This list carried nine of the names for a long time, and the comment here explained why: adding
-# the missing ten turns one I001 into hundreds, because a name changes which block ruff sorts it into
-# and every importer of it re-sorts. That was true — the pass measured 465 I001s across 391 files —
-# and it is why the fix was always "do it as a PASS": add every name, then
-# `uvx ruff check --select I --fix` once. Done 2026-08-30 (docs/adr/0047-the-python-estate-audit-2026-08-07-2026-09-05.md "The Python estate audit").
-#
-# ADD A NEW MEMBER'S IMPORT NAME HERE IN THE SAME CHANGE that creates it (adding-a-package.md step 4).
-# One name at a time is cheap; ten at once is a repo-wide re-sort.
+# A first-party name missing here sorts as third-party in every file that imports it.
 known-first-party = [
     "catalog",
     "lakehouse",
@@ -293,93 +184,73 @@ error-on-warning = true
 
 [tool.ty.environment]
 python-version = "3.15"
-# `tests/e2e-py` is a FLAT helper directory, not a package: its own conftest puts it on `sys.path` so
-# the live suites can `import topology` / `import liveness` by bare name. A unit test exercising one of
-# those helpers makes the same insert at runtime, and without this ty resolves the import against the
-# repo root only and calls it unresolved — a diagnostic about the checker's search path rather than
-# about the code, and exactly the kind that gets silenced with the `type: ignore` this estate bans.
+# The live suites import their helpers by bare name, as their conftest puts that directory on `sys.path`.
 extra-paths = ["tests/e2e-py"]
 
+[tool.ty.rules]
+all = "error"
+# `if text:` on an optional string is this repository's idiom where empty means absent.
+truthiness-test-of-none-union = "ignore"
+
+[[tool.ty.overrides]]
+include = ["**/tests/**", "conftest.py", "scripts/**", ".docker/**", ".claude/**"]
+
+[tool.ty.overrides.rules]
+missing-type-argument = "ignore"
+unsound-return = "ignore"
+unsound-assignment = "ignore"
+unsound-yield = "ignore"
+missing-override-decorator = "ignore"
+possibly-missing-attribute = "ignore"
+disjoint-cast = "ignore"
+redundant-condition-strict = "ignore"
+
 [tool.ty.src]
-# ty otherwise walks these and reports on code we neither own nor can fix:
-#   .venv        — third-party site-packages (lance, pyarrow) — 38 diagnostics
 exclude = [
-    # A vulture whitelist is a file of BARE NAMES by design — every line is an unresolved
-    # reference to a type checker. lance-ns excludes it for the same reason.
-    # Globbed, not bare: a bare name matches only the ROOT copy, and a git worktree under
-    # .claude/worktrees carries its own — which is how 199 diagnostics from a sibling branch
-    # once blocked every commit in this repo.
     "**/.vulture-whitelist.py",
     "**/.venv",
     "**/node_modules",
-    # A worktree is a COMPLETE second checkout living inside this one. Walking it type-checks
-    # another branch's code and reports failures nobody on this branch can fix.
     "**/.claude/worktrees",
-    # The upstream skills `skills-lock.json` pins: upstream's bytes, checked against upstream's own pylance.
     ".claude/skills/lance-*",
-    # foreign code, regenerated on upgrade, gitignored for the same reason.
     "api",
 ]
 
 [tool.pytest.ini_options]
-# tests/e2e-py holds the LIVE suites (they need a deployed stack): collectable here so they can
-# never silently vanish from the gate (tests/unit/test_e2e_collection_gate.py asserts it), but
-# excluded from offline runs via `-m "not e2e"` (make test).
-# tests/e2e-py/conftest.py force-applies the e2e marker to every item collected under it.
-# GLOBS, so a workspace member's `tests/` is collected the moment it exists: with an explicit list,
-# adding the directory is a separate act from adding the file, and a suite outside the list is green by
-# absence (measured 2026-08-09: three landed regression suites in services/
-# had never run). pytest expands a glob in `testpaths` (measured, pytest 9.1.1).
+# A `tests/` directory no entry matches never runs, and nothing says so. tests/e2e-py needs a deployed stack: its conftest
+# marks every test `e2e`, which `make test` deselects.
 testpaths = ["packages/*/tests", "services/*/tests", "tests/unit", "tests/chart", "tests/integration", "tests/e2e-py"]
-# NO `--cov` HERE. It ran on EVERY pytest invocation in the estate and nothing read the result: no
-# `fail_under`, no xml report, no artifact upload, no threshold in `ci.yml` or `.dagger/` — so the
-# measurement was pure cost on the merge path and on every local run. `make coverage` computes it when
-# somebody wants it, against a denominator that is now correct (see [tool.coverage.run] below).
+# Coverage is `make coverage`, on request.
 addopts = "--import-mode=importlib"
-# THE REPOSITORY ROOT, IMPORTABLE, before any conftest is: a helper the suites share (`tests.secret_store_double`,
-# `tests.loopback`) resolves under one name from every member's tests and from the root conftest, which importlib mode
-# puts nothing on the path for.
+# importlib mode puts nothing on the path, and every suite imports the shared helpers as `tests.<name>`.
 pythonpath = ["."]
-# A parametrize over an empty list is a collection error, never a skip: a test whose cases come off a walk (the routes,
-# the rendered chart) that finds nothing asserts nothing, and as a skip it reads as one more line in the summary. Measured
-# 2026-10-31 over all 5,083 collected tests: one module hit it, the maintenance-verb owner gate, whose walk found no route.
+# By default a test whose walk (over the routes, the rendered chart) finds no case is skipped.
 empty_parameter_set_mark = "fail_at_collect"
-# A marker no entry below registers is a collection error, never a warning: a misspelled one would otherwise run inside
-# every `-m "not <marker>"` filter that means to leave it out (measured, pytest 9.1.1).
+# By default a misspelled marker is only a warning, and the test then runs under `-m "not <marker>"`.
 strict_markers = true
 markers = [
     "e2e: live end-to-end suites needing a running/deployed stack (deselect with '-m \"not e2e\"'; run via make e2e-ci / the per-suite targets)",
-    # per-suite selectors used by the e2e make targets (e.g. `pytest -m cas`); all of them ALSO carry e2e
-    "byo_branch: a stock client's commits on a branch on the live estate, each staged on the table's vended credential and judged at version/create (LH-490)",
-    "byo_erasure: an erasure drill on the live estate: the obligation recorded, a bring-your-own job's rewrites through version/create, the catalog's verification (LH-493)",
-    "byo_pipeline: a bring-your-own pipeline end to end on the live estate: stock writes, provenance, the tag gate, the commit feed (LH-478)",
+    # Every test that carries one of these also carries `e2e`.
+    "byo_branch: a stock client's commits on a branch on the live estate, each staged on the table's vended credential and judged at version/create",
+    "byo_erasure: an erasure drill on the live estate: the obligation recorded, a bring-your-own job's rewrites through version/create, the catalog's verification",
+    "byo_pipeline: a bring-your-own pipeline end to end on the live estate: stock writes, provenance, the commit feed",
     "cas: object-store conditional-write (CAS) e2e",
-    "chaos: criterion 5's dependency-outage drills (XC-095): each takes one dependency of the release down, so they are deselected unless the run passes --chaos",
+    "chaos: drills that each take one dependency of the release down; deselected unless the run passes --chaos",
     "compaction: compaction/GC sweep e2e",
     "edge: each public /api prefix reaches its service through the cluster Gateway and is refused there anonymously (needs RASK_E2E_EDGE_URL); runs in no CI lane: the e2e stack renders no route (stack_values.sh), so `make e2e-edge` runs it against a deployed estate",
-    "load: the lakehouse under a mixed load of stock clients through the edge, with the catalog scaled for the run (XC-244); deselected unless the run passes --load; runs in no CI lane: it scales the live catalog and takes the estate's capacity for its legs, so `make e2e-load` runs it against a deployed estate",
+    "load: the lakehouse under a mixed load of stock clients through the edge, with the catalog scaled for the run; deselected unless the run passes --load; runs in no CI lane: it scales the live catalog and takes the estate's capacity for its legs, so `make e2e-load` runs it against a deployed estate",
     "nats_auth: operator-mode NATS admits each bus client only to its own subjects, each service takes its deliveries on its own connection, and maintenance's worker shares the chart's work queue (run by `dagger call nats-auth`, which provides the broker, nsc and the nats CLI)",
     "observability: observability (OTLP/Greptime) e2e",
-    "phase1: Phase 1's acceptance (XC-090): one drive of the bring-your-own scenario (`byo_scenario`), its own claims, and one module per criterion read off that drive; criterion 1, provenance, is XC-091, criterion 2, the catalog, is XC-092, criterion 4, events, is XC-094, and criterion 5, resilience, is XC-095, whose drills also carry `chaos`; criterion 3, no engine, is the import contracts `make lint-imports` runs, on a release the e2e-stack lane installs with no engine",
-    "rustfs_provisioning: the provisioning hook's script against a real RustFS (run by `dagger call rustfs-provisioning`, which binds a throwaway store; XC-163)",
-    "soak: Phase 1's soak (XC-090): a drive an acceptance run kept with --keep-drive, read again minutes later; deselected unless the run names that drive with --soak",
+    "phase1: Phase 1's acceptance: one drive of the bring-your-own scenario (`byo_scenario`) and one module per criterion that reads it (provenance, the catalog, events, and resilience, whose drills also carry `chaos`); the criterion that no engine is needed is `make lint-imports`",
+    "rustfs_provisioning: the provisioning hook's script against a real RustFS (run by `dagger call rustfs-provisioning`, which binds a throwaway store)",
+    "soak: Phase 1's soak: a drive an acceptance run kept with --keep-drive, read again minutes later; deselected unless the run names that drive with --soak",
 ]
 
 [tool.coverage.run]
 branch = true
-# The two workspace directories, read with `[tool.coverage.report] include_namespace_packages` below.
-# Every member is a src-layout project with no `__init__.py` between the workspace directory and its
-# package, so without that flag coverage.py's unexecuted-file discovery prunes the tree at the first
-# directory lacking one and the denominator becomes "files some test happened to import" (measured on
-# a single package's test run: 3 files discovered, against 427 with the src roots named). With it,
-# discovery walks every member: measured 2026-09-29 with coverage 7.15.2 on one package's test run,
-# all 545 tracked `src/**/*.py` files and no other file, and a new member joins the denominator with no
-# edit here.
 source = ["services", "packages"]
-# `**/__init__.py` is not omitted: several members keep real implementation in `__init__.py` (an app
-# factory, a route table), and omitting the marker files deleted 409 statements across 69 files from
-# the report. An empty marker contributes 0 statements and costs nothing.
 omit = ["**/tests/*"]
 
 [tool.coverage.report]
+# No `__init__.py` lies between `services/` and a member's package. Without this coverage stops there and leaves out every
+# file no test imported.
 include_namespace_packages = true

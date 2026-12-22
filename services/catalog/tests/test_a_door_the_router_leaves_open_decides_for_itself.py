@@ -1,25 +1,11 @@
-"""Every door the router guard leaves to its handler is decided there ([[LH-237]]).
+"""Every door the router guard only authenticates is decided by its own handler.
 
-`catalog.api.authz.route_guard.authorize` decides every route naming an `{id}` under a guarded resource, and the two batch
-doors, before any handler runs (`test_an_undeclared_door_is_refused.py` walks those; `router_walk` draws the line).
-Every other route under the router it authenticates and nothing more: the projects, warehouses, models, the estate
-admin's authorization store, the decision door and every estate-wide listing. Their handlers decide them. A door
-acting on one object asks OpenFGA about its caller and refuses: 403, or the not-found a door answers where a 403 would
-tell its caller which ids exist. A listing asks about each item and answers only those its caller may see, and a
-listing behind a gate does so for every caller the gate admits. Nothing at the router tells whether a handler does
-either, and a handler that forgets passes every other test, so one corpus holds a request for each such route, and the
-drive fails on a route that falls through with no entry as it does on an entry whose route is gone.
+The router decides each route naming an `{id}` under a guarded resource. The rest (projects, warehouses, the access doors,
+estate-wide listings) ask OpenFGA in their handlers, and nothing else would notice one that forgets. So the corpus here
+holds a request for every such route, and a route with no entry fails the test: add one with each new door.
 
-Against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a
-store of the test's own ([[LH-235]]): a signed-in stranger holding no grant is refused at every door deciding one object,
-by a decision the trail records for that request, and is shown none of the estate's objects at every listing.
-`GET /management/v1/me` answers its caller about themself, and is the one route no grant decides.
-
-Each door is correct on its own, too. `authorize` refuses a request with no client to ask (503) and one with no caller
-(401) before any handler runs, and a deployed catalog does not boot without its client, so no handler meets either; but
-a handler that read an authorization layer that is on as one that is off would let through whatever reaches it another
-way. With that rung removed, every door refuses as the router would: 503 code 17 and 401 code 16, the spec's own
-(`lance_docs/ns_catalog/namespace/operations/errors.md`).
+A door acting on one object refuses a stranger; a listing shows them nothing. Only `GET /management/v1/me` is decided by no
+grant.
 """
 
 import logging
@@ -55,9 +41,8 @@ ROLE = "00000000-0000-4000-8000-000000000001"
 #: A signed-in person holding no grant, and one who reads `SIDE` and nothing else.
 STRANGER, READER = "mallory", "bob"
 
-#: A refusal's status and the spec code a stock client reads (`lance_docs/ns_catalog/spec.yaml`): PermissionDenied, and
-#: the NamespaceNotFound a project, warehouse or role door answers in its place where a 403 would tell its caller an id
-#: exists (`catalog.core.not_found`).
+#: The status and spec code of a refusal: PermissionDenied, or NamespaceNotFound from a project, warehouse or role door,
+#: where a 403 would tell the caller that the id exists.
 _FORBIDDEN, _NOT_FOUND = (403, 15), (404, 1)
 
 
@@ -88,13 +73,13 @@ class _Door(BaseModel):
         return f"{self.caller} {self.method} {self.route}"
 
     def send(self, client: TestClient, headers: dict[str, str]) -> httpx2.Response:
-        """Send this door's request with ``headers``, in the trace its request id names, which the trail records."""
+        """Send this door's request with `headers`, in a trace of its own, by which the audit trail finds it."""
         path = router_walk.PARAM.sub(lambda match: self.params[match.group(1)], self.route)
         return client.request(self.method, path, headers={**headers, **traceparent_named(self.request_id)}, json=self.body)
 
     @abstractmethod
     def kept_out(self, answered: _Answered) -> bool:
-        """Whether ``answered`` gave the caller nothing it holds no grant for."""
+        """Whether `answered` gave the caller nothing it holds no grant for."""
 
 
 class _Refusing(_Door):
@@ -116,7 +101,7 @@ class _Listing(_Door):
 
 
 def _refusal(answer: httpx2.Response) -> tuple[int, int | None]:
-    """The status of ``answer`` and the spec code of its problem body; an answer that is no problem body carries no code."""
+    """The status of `answer`, and the spec code when its body is a problem."""
     problem = answer.headers.get("content-type") == "application/problem+json"
     return answer.status_code, answer.json().get("code") if problem else None
 
@@ -166,7 +151,7 @@ _DOORS: list[_Door] = [
         params={"project_id": PROJECT},
         body={"user": "dex~alice", "relation": "admin"},
     ),
-    # A project's roles ([[LH-557]]): each refusal answers the missing project's or role's 404.
+    # A project's roles: each refusal answers the missing project's or role's 404.
     _Refusing(method="POST", route="/management/v1/projects/{project_id}/roles", params={"project_id": PROJECT}, body={"name": "rival"}, refused=_NOT_FOUND),
     _Refusing(method="GET", route="/management/v1/projects/{project_id}/roles", params={"project_id": PROJECT}, refused=_NOT_FOUND),
     _Refusing(method="GET", route="/management/v1/projects/{project_id}/roles/{role_id}", params={"project_id": PROJECT, "role_id": ROLE}, refused=_NOT_FOUND),
@@ -234,17 +219,16 @@ _DOORS: list[_Door] = [
     # Maintenance's reclaim of a trash record, every door asked before any record is read, so the uuid names none.
     _Refusing(method="POST", route="/management/v1/trash/{kind}/{uuid}/credentials", params={"kind": "table", "uuid": ROLE}),
     _Refusing(method="POST", route="/management/v1/trash/{kind}/{uuid}/release", params={"kind": "table", "uuid": ROLE}),
-    _Refusing(method="DELETE", route="/management/v1/trash/{kind}/{uuid}", params={"kind": "table", "uuid": ROLE}),
+    _Refusing(method="DELETE", route="/management/v1/trash/{kind}/{uuid}", params={"kind": "table", "uuid": ROLE}, body={"event": {}}),
     _Refusing(method="POST", route="/management/v1/trash/{kind}/{uuid}/refusals", params={"kind": "table", "uuid": ROLE}, body={"reason": "a stranger's"}),
     # Maintenance's finish of a clone's ending, on the same rung, asked before any ending is read.
     _Refusing(method="GET", route="/management/v1/clone-endings"),
     _Refusing(method="POST", route="/management/v1/clone-endings/{digest}/{filing}/finish", params={"digest": "c" * 64, "filing": "d" * 32}),
-    # Maintenance's finish of what a failed door left to announce, on the same rung ([[LH-576]]).
     # The events the bus refused, the estate admin's to read and ask for again, each asked before any row is read.
     _Refusing(method="GET", route="/management/v1/events-owed/refused"),
     _Refusing(method="POST", route="/management/v1/events-owed/{event_id}/retry", params={"event_id": "e" * 32}),
     _Refusing(method="DELETE", route="/management/v1/events-owed/{event_id}", params={"event_id": "e" * 32}),
-    # Maintenance's drift reconciler reads and repairs the estate's grants through these ([[XC-084]]).
+    # Maintenance's drift reconciler reads and repairs the estate's grants through these.
     _Refusing(method="GET", route="/management/v1/grants/census"),
     _Refusing(method="POST", route="/management/v1/grants/ghosts/revoke", body={"objects": [f"project:{PROJECT}"]}),
     _Refusing(method="POST", route="/management/v1/grants/tenancy/rebuild", body={"warehouses": [WAREHOUSE]}),
@@ -259,7 +243,7 @@ _DOORS: list[_Door] = [
     _Refusing(method="POST", route="/management/v1/warehouse/{id}/access/revoke", params={"id": WAREHOUSE}, body={"user": "dex~erin", "relation": "reader"}),
     _Refusing(method="POST", route="/management/v1/warehouse/{id}/managed-access/describe", params={"id": WAREHOUSE}),
     _Refusing(method="POST", route="/management/v1/warehouse/{id}/managed-access/set", params={"id": WAREHOUSE}, body={"enabled": True}),
-    # The listings, and the decision door's check, which answers only what lies inside its caller's scope ([[LH-563]]).
+    # The listings, and the decision door's check, which answers only what lies inside its caller's scope.
     _Listing(
         method="POST",
         route="/management/v1/decisions/check",
@@ -310,10 +294,9 @@ def _left_to_handlers() -> set[tuple[str, str]]:
 
 
 def _as_a_caller_sees_it(client: TestClient) -> TestClient:
-    """A client on ``client``'s running app that answers a crash with the 500 a caller sees, rather than raising it, so a
-    door that fails to refuse is named among the rest.
+    """A client on `client`'s running app that answers a crash with a 500, so one failing door does not hide the others.
 
-    It drives the app through ``client``'s portal, the event loop the lifespan opened the app's own clients on.
+    It uses `client`'s portal, because the app's own clients were opened on that event loop.
     """
     answering = TestClient(client.app, raise_server_exceptions=False)
     answering.portal = client.portal
@@ -329,10 +312,8 @@ def _ok(answer: httpx2.Response) -> httpx2.Response:
 def estate(request: pytest.FixtureRequest) -> Any:
     """The catalog as deployed, holding one of each object a door the router leaves open names.
 
-    alice owns the estate, as the catalog's declaration grants it, and makes ``acme``, the two namespaces in its
-    warehouse, a table in one, an erasure obligation on that table and bob's grant on the other namespace through the
-    doors. What a door here does not make is made as its writer makes it: the warehouse as its create door provisions one
-    (its bucket, its row and its row in its bucket's catalog) and its project edge, and maintenance's due record.
+    alice owns the estate and makes the objects through the doors, except the warehouse and maintenance's due record, which
+    are written as their own writers write them. bob reads one of the two namespaces and nothing else.
     """
     catalog = request.getfixturevalue("governed_catalog")
     database_url = request.getfixturevalue("catalog_database").url
@@ -381,6 +362,23 @@ def test_every_door_the_router_leaves_to_its_handler_keeps_out_a_caller_it_grant
     )
 
 
+def test_an_id_openfga_cannot_hold_is_refused_as_malformed_at_every_door_naming_a_project_or_warehouse(estate: Any) -> None:
+    """OpenFGA refuses a question about such an id, which is the caller's mistake and never an outage of it (503)."""
+    client = _as_a_caller_sees_it(estate.client)
+    naming = [(door, name) for door in _DOORS for name, value in door.params.items() if value in (PROJECT, WAREHOUSE)]
+    assert naming
+
+    answers = {
+        (door.request_id, unaskable[:3]): _refusal(
+            door.model_copy(update={"params": {**door.params, name: unaskable}}).send(client, estate.bearer(door.caller))
+        )
+        for door, name in naming
+        for unaskable in ("a b", "a:b", "x" * 300)
+    }
+
+    assert {asked: answer for asked, answer in answers.items() if answer != (400, 13)} == {}, "doors that did not refuse the id as malformed"
+
+
 async def _decides_nothing() -> None:
     """The router's own rung, removed."""
 
@@ -399,6 +397,7 @@ def _absent() -> None:
 def test_a_door_the_router_leaves_to_its_handler_refuses_on_its_own_when_authorization_cannot_decide(
     estate: Any, missing: Callable[..., object], refused: tuple[int, int]
 ) -> None:
+    """With the router's check removed, a handler that read a missing client as authorization switched off would let anyone in."""
     overrides = estate.client.app.dependency_overrides
     overrides[route_guard.authorize] = _decides_nothing
     overrides[missing] = _absent

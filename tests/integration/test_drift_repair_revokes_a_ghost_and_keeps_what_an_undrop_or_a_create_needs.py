@@ -1,29 +1,7 @@
-"""[[LH-516]], [[LH-635]] Drift repair revokes the grants of a table or a namespace that is gone, and keeps those an undrop or
-a create at work still needs.
+"""Maintenance's audit revokes the grants of a table or namespace that is gone, and keeps those somebody still needs.
 
-A recoverable drop deregisters its table and keeps the table's grants (#75): its owner is the person who must undrop it,
-and undrop asks `can_drop` on the table. The grants end with the trash record, at a purge or an expiry. A table in the
-trash is in no catalog listing, so only its trash record tells it apart from a ghost, a table whose grants outlived it.
-Measured on the live estate at helm rev 18, the reconcile ticks at 18:04 and 18:09 UTC on 2026-10-20 each planned
-`table:c2-a9687292$dropped-owner (2 tuples) <- ghost_tables` in their dry-run drift repair, for a table in the trash.
-
-A namespace's grants are judged the same way, and two more states keep them: a namespace a recoverable cascade put in the
-trash keeps them for its undrop, and a create whose door wrote them and has not settled the create it filed may still
-write the namespace they are for. A namespace whose drop removed it and whose revoke OpenFGA stopped part-way is a ghost:
-the drop answers 503, and a retry of the drop by name is refused, since the name is gone, so only the drift repair ends
-what the revoke left. What the revoke takes first is the namespace's `child` edge on its warehouse, the one tuple through
-which a grant on the namespace lends sight of the warehouse (`visible_below from child` in `auth/model.fga`), so between
-the interrupted drop and the repair no former grantee sees the warehouse through it.
-
-ONE ESTATE ON MOTO, TWO SERVICES (`catalog_and_maintenance`): the real catalog app drops and creates through its doors, so
-the trash rows and the filings are the ones those doors write, and maintenance runs its audit over the same control root,
-on what its worker stands on, with drift repair armed, asking the catalog's own grant doors for the census and the revokes
-(`catalog_doors`, [[XC-084]]). A real OpenFGA on a store of the test's own decides for the catalog and holds what its doors
-write; an outage is staged at the catalog's OpenFGA client, which answers deletes until it has answered the number a step
-allows and refuses every later one as a refused connection. A ghost table, a grant on a table nothing names, is the
-control for tables: the audit must revoke it, so a pass that revokes nothing cannot pass. A live table and a renamed one
-are no ghosts: a rename keeps the uuid its grants are held by. Every object is a uuid (``table:<uuid>``,
-``namespace:<uuid>``, [[LH-524]]).
+A recoverable drop keeps the grants, so that the owner can undrop. The table is then in no listing, and only its trash
+record tells it from a ghost, an object whose grants outlived it. A create writes its grants before the object exists.
 """
 
 import uuid
@@ -56,12 +34,12 @@ from tests.postgres_server import PostgresDatabase, PostgresServer
 
 
 PROJECT = "acme"
-#: The ghost door, as maintenance's drift repair asks it.
+#: The door maintenance asks to revoke the grants of ghosts.
 REVOKE: Final = "/management/v1/grants/ghosts/revoke"
 
 
 class _Estate:
-    """Project ``acme``'s warehouse, driven by its admin through the catalog, and the maintenance service beside it."""
+    """A warehouse of the project `acme`, driven by its admin through the catalog, with the maintenance service."""
 
     def __init__(self, catalog: TestClient, maintenance: TestClient, store: StoreTuples, warehouse: str, database_url: str, dex_issuer: Any) -> None:  # noqa: ANN401, PLR0913 — the root conftest's DexIssuer
         self.database_url = database_url
@@ -72,7 +50,7 @@ class _Estate:
         self._dex = dex_issuer
 
     def create_namespace(self, namespace: str) -> str:
-        """``namespace`` in the warehouse; its full name."""
+        """Create `namespace` in the warehouse. Returns its full name."""
         name = f"{self.warehouse}${namespace}"
         answer = self.catalog.post(f"/v1/namespace/{name}/create", json={})
         assert answer.status_code == 200, answer.text
@@ -83,7 +61,7 @@ class _Estate:
         assert answer.status_code == 200, answer.text
 
     def uuid_of(self, kind: str, name: str) -> str:
-        """The uuid the catalog minted for the ``kind`` ``name``, which its describe answers as ``rask.uuid``."""
+        """The uuid the catalog gave the table or namespace `name`."""
         answer = self.catalog.post(f"/v1/{kind}/{name}/describe", json={})
         assert answer.status_code == 200, answer.text
         return str(answer.json()["properties"][UUID_PROPERTY])
@@ -96,7 +74,7 @@ class _Estate:
         return any(row["dropped_as"] == name for row in seeding.trashed(self.database_url))
 
     def sees_the_warehouse(self, person: str) -> bool:
-        """Whether ``person`` is answered the warehouse's own describe, the read `can_get_metadata` on it opens."""
+        """Whether `person` may describe the warehouse."""
         bearer = f"Bearer {self._dex.mint(person, connector=GovernedCatalog.CONNECTOR, audience='lance-catalog')}"
         answer = self.catalog.post(f"/v1/namespace/{self.warehouse}/describe", json={}, headers={"Authorization": bearer})
         assert answer.status_code in {200, 403, 404}, answer.text
@@ -108,13 +86,12 @@ class _Estate:
 
 @pytest.fixture
 def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, dex_issuer: Any, catalog_database: PostgresDatabase) -> Iterator[_Estate]:  # noqa: ANN401 — the root conftest's fixtures
-    """The catalog with a seven-day grace period, as alice, and maintenance reading the same control root with drift
-    repair armed; both ask one OpenFGA store."""
+    """The catalog, called as alice, which keeps a dropped object for seven days, and maintenance with its repair on."""
     with _estate_on(moto_url, monkeypatch, openfga_store, dex_issuer, catalog_database) as standing:
         yield standing
 
 
-#: A table a recoverable drop put in the trash before revision 0015, as that release's catalog wrote its row.
+#: A table that was in the trash before schema revision 0015.
 _TRASHED_BEFORE_0015: Final = uuid.UUID("5d0c2f8e-6b1f-4f7e-9a51-0c3a1c1e2f15")
 
 
@@ -127,8 +104,7 @@ def estate_past_0015(
     postgres: PostgresServer,
     catalog_database: PostgresDatabase,
 ) -> Iterator[_Estate]:
-    """:func:`estate` on a database the release before revision 0015 wrote: a table it held in the trash, its row written
-    there as that release's recoverable drop wrote it, and then every revision to head applied, as an upgrade does."""
+    """`estate` on a database that held a table in the trash at revision 0014 and was then upgraded to the newest."""
     postgres.database_at(catalog_database, "0014")
     with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
         superuser.execute(
@@ -150,7 +126,7 @@ def _estate_on(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: An
         "MAINTENANCE_CATALOG_URL": CATALOG_URL,
     }
     with catalog_and_maintenance(moto_url, monkeypatch, env=env, openfga_store=openfga_store, dex_issuer=dex_issuer) as both:
-        warehouse = f"lh516-{uuid.uuid4().hex[:10]}-wh"
+        warehouse = f"drifted-{uuid.uuid4().hex[:10]}-wh"
         for path, body in (("/management/v1/projects", {"id": PROJECT}), ("/management/v1/warehouses", {"id": warehouse, "project": PROJECT})):
             answer = both.catalog.post(path, json=body)
             assert answer.status_code == 200, f"{path}: {answer.text}"
@@ -160,8 +136,7 @@ def _estate_on(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: An
 
 @contextmanager
 def _deletes_until(catalog: TestClient, *, allowed: int) -> Generator[None]:
-    """For the block, have the catalog's OpenFGA client answer ``allowed`` Writes that delete, and refuse every later one as
-    an OpenFGA that stopped answering does; a Write that only adds is answered."""
+    """An OpenFGA outage that lets the first `allowed` deletes through. Writes that only add still succeed."""
     client = app_of(catalog).state.fga
     write: Callable[..., Awaitable[Any]] = client.write
     answered = 0
@@ -181,8 +156,10 @@ def _deletes_until(catalog: TestClient, *, allowed: int) -> Generator[None]:
 
 @contextmanager
 def _judged_when_seeded(catalog: TestClient) -> Generator[dict[str, str | None]]:
-    """For the block, judge each namespace a Write first grants an owner on as the ghost door would, right after the Write
-    lands: what the judge answered, by object."""
+    """Judge each new namespace as the ghost door would, right after its owner is granted.
+
+    Yields the reason it was kept, by object, or `None` where it would have been revoked.
+    """
     state = app_of(catalog).state
     client = state.fga
     write: Callable[..., Awaitable[Any]] = client.write
@@ -202,17 +179,17 @@ def _judged_when_seeded(catalog: TestClient) -> Generator[dict[str, str | None]]
 
 
 def _drop(name: str) -> tuple[str, dict[str, str]]:
-    """A recoverable drop of the namespace ``name``, as a request to send."""
+    """The path and body of a recoverable drop of the namespace `name`."""
     return f"/v1/namespace/{name}/drop", {"behavior": "Cascade"}
 
 
 def _undrop(name: str) -> tuple[str, dict[str, str]]:
-    """The undrop of the namespace ``name``, as a request to send."""
+    """The path and body of an undrop of the namespace `name`."""
     return f"/management/v1/namespace/{name}/undrop", {}
 
 
 def _answer(catalog: TestClient, path: str, body: Mapping[str, object]) -> tuple[int, int | None]:
-    """Send ``body`` to ``path``: the answer's status, and its spec code where it is a problem."""
+    """Post `body` to `path`. Returns the status, and the spec's code when it is an error."""
     answer = catalog.post(path, json=body)
     return answer.status_code, answer.json().get("code") if answer.status_code >= 400 else None
 
@@ -225,9 +202,11 @@ def _around_the_index_read(
     before: Sequence[tuple[str, dict[str, str]]] = (),
     after: Sequence[tuple[str, dict[str, str]]] = (),
 ) -> Generator[list[tuple[int, int | None]]]:
-    """For the block, run ``first`` and send the requests ``before`` names right before the first read of the indexes and
-    those ``after`` names right after it, each through its door, while the ghost door holds its claims: their answers
-    (:func:`_answer`), in order."""
+    """Act while the ghost door is at work and holds its claims, around its first read of the namespace indexes.
+
+    `first` runs and the requests in `before` are sent just before the read, those in `after` just after it. Yields their
+    answers in order.
+    """
     real = namespace_index.recorded_namespaces
     answered: list[tuple[int, int | None]] = []
     pending = [True]
@@ -265,11 +244,11 @@ def test_an_audit_revokes_a_ghost_and_keeps_what_an_undrop_or_a_create_needs(est
     estate.store.write((user_object(principal_key("bob")), "reader", ended))
     assert estate.sees_the_warehouse("bob"), "bob's grant on the namespace lends no sight of the warehouse, so losing it would pass vacuously"
 
-    # The drop's revoke deletes one tuple and then meets an outage.
+    # The one tuple deleted before the outage is the namespace's edge on its warehouse, through which bob saw it.
     with _deletes_until(estate.catalog, allowed=1):
         interrupted = estate.catalog.post(f"/v1/namespace/{ended_name}/drop", json={})
-    # A create of a name another namespace holds, whose grants on the uuid it minted are not taken back in the outage: its
-    # filing stands for the catalog's relay to settle.
+    # A create of a name that is taken. The outage keeps it from taking its grants back, so the catalog still holds the
+    # create as unfinished.
     before = estate.namespace_objects()
     with _deletes_until(estate.catalog, allowed=0):
         collided = estate.catalog.post(f"/v1/namespace/{raw}/create", json={})
@@ -293,14 +272,13 @@ def test_an_audit_revokes_a_ghost_and_keeps_what_an_undrop_or_a_create_needs(est
     assert estate.store.naming([dropped, trashed, *creating, ended, f"table:{gone}"]) == held, (
         "the audit revoked a grant an undrop or a create needs, or kept a ghost's"
     )
-    # A report read while a door moved on may name a namespace that stands; the catalog judges it again and keeps it.
+    # An outdated report may name a namespace that stands. The catalog judges it again and keeps it.
     live = f"namespace:{estate.uuid_of('namespace', raw)}"
     asked = estate.catalog.post("/management/v1/grants/ghosts/revoke", json={"objects": [live]})
     assert (asked.status_code, asked.json()) == (200, {"revoked": {}, "refused": {live: f"the namespace stands as {raw!r}"}, "deferred": []})
-    # Doors moving a namespace around the door's read of the indexes, which misses it: an undrop after it, of a namespace
-    # the trash held, which the claim did not land on and the undrop restores; a drop before it, of a namespace that had
-    # no row, which the claim holds: refused 409 (14) while the door runs, and landing once it has answered, the row its
-    # claim wrote gone with it.
+    # Somebody moves a namespace while the ghost door reads the indexes, which then miss it. An undrop succeeds, as the
+    # door takes no claim on what the trash holds. A drop of a namespace the door has claimed is refused until the door has
+    # answered. The claim wrote a row for it, which must be gone by then.
     dropping = estate.create_namespace("dropping")
     moving = f"namespace:{estate.uuid_of('namespace', dropping)}"
     assert seeding.object_row(estate.database_url, moving.partition(":")[2]) is None, "the namespace had a row already"
@@ -315,13 +293,14 @@ def test_an_audit_revokes_a_ghost_and_keeps_what_an_undrop_or_a_create_needs(est
         assert grants <= estate.store.naming([case]).get(case, set()), f"{case} lost its grants to the repair while a door moved it"
     assert seeding.object_row(estate.database_url, moving.partition(":")[2]) is None, "the claim's withdrawal left the row it wrote"
     assert _answer(estate.catalog, *_drop(dropping)) == (200, None) and estate.in_trash(dropping), "a drop refused by a claim did not land once it went"
-    # A create judged right after its grants land, before the index records it: its filing, written first, keeps them.
+    # A create judged after its grants are written and before the index lists it. The catalog recorded the create first,
+    # and that record keeps the grants.
     with _judged_when_seeded(estate.catalog) as judged:
         estate.create_namespace("fresh")
     assert len(judged) == 1 and None not in judged.values(), judged
 
-    # A claim the catalog's timer withdrew while the door read the indexes, past the lease, after which a recoverable drop
-    # landed and the read missed the namespace: the row decides, so the door ends nothing of it, and the undrop works.
+    # The door's claim expired while it read the indexes, the catalog's timer withdrew it, and a recoverable drop landed.
+    # The door must see from the row that it holds the namespace no more, or the undrop would find no grants.
     restorable = estate.create_namespace("restorable")
     restored = f"namespace:{estate.uuid_of('namespace', restorable)}"
     grants = estate.store.naming([restored])[restored]
@@ -339,17 +318,14 @@ def test_an_audit_revokes_a_ghost_and_keeps_what_an_undrop_or_a_create_needs(est
     assert estate.store.naming([restored])[restored] == grants, "the door ended a namespace its lapsed claim no longer held"
     assert _answer(estate.catalog, *_undrop(restorable)) == (200, None)
 
-    # Another spelling of a live object's uuid (upper case) reads as no row; the door keeps it, never ending the object
-    # its canonical spelling names, nor the object of another kind under the same uuid: the namespace's row, label and
-    # grants, and the table's row and grants, all stand.
+    # A live object's uuid in upper case finds no row. The door must not take that for a ghost and end the live object.
     assert _answer(estate.catalog, f"/management/v1/projects/{PROJECT}/labels/define", {"name": "pii", "scope": ["namespace"], "kind": "marker"}) == (200, None)
     assert _answer(estate.catalog, f"/management/v1/namespace/{raw}/labels/set", {"name": "pii"}) == (200, None)
     table_uuid = estate.uuid_of("table", f"{raw}$kept")
     standing = {obj: estate.store.naming([obj])[obj] for obj in (live, f"table:{table_uuid}")}
     rows = {key: seeding.object_row(estate.database_url, key) for key in (live.partition(":")[2], table_uuid)}
     spelled = [f"namespace:{live.partition(':')[2].upper()}", f"table:{table_uuid.upper()}"]
-    # A grant written by hand on a table named by the live namespace's uuid: a ghost table, whose ending is bound to its
-    # kind, so it revokes that grant and ends nothing of the namespace.
+    # A grant written by hand on a table with the live namespace's uuid. That table is a ghost, and only its grant may go.
     miskinded = f"table:{live.partition(':')[2]}"
     estate.store.write((user_object(principal_key("alice")), "owner", miskinded))
     unminted = estate.catalog.post(REVOKE, json={"objects": [*spelled, miskinded]})
@@ -358,9 +334,8 @@ def test_an_audit_revokes_a_ghost_and_keeps_what_an_undrop_or_a_create_needs(est
     assert {key: seeding.object_row(estate.database_url, key) for key in rows} == rows, "another spelling of a uuid ended a live object's row"
     assert (live.partition(":")[2], "pii", None) in seeding.labels(estate.database_url), "another spelling of a uuid ended a live namespace's label"
 
-    # A claim its request left, as one that stopped after its claim committed leaves it: while it stands a drop and a
-    # label's attach answer 409 (14); past the lease the catalog's timer withdraws it, deleting the row the claim wrote
-    # and leaving the one that stood as it was, and the drop lands.
+    # A request stopped and left its claims. They refuse a drop and a label until they expire. The catalog's timer then
+    # withdraws them, deletes the row a claim wrote and leaves the row that was there before as it was.
     rowless, protected = estate.create_namespace("rowless"), estate.create_namespace("protected")
     keys = {name: estate.uuid_of("namespace", name) for name in (rowless, protected)}
     assert _answer(estate.catalog, f"/management/v1/namespace/{protected}/protection", {"protected": True}) == (200, None)
@@ -382,11 +357,11 @@ def test_an_audit_revokes_a_ghost_and_keeps_what_an_undrop_or_a_create_needs(est
 
 
 def test_a_cascade_an_outage_stops_lends_no_sight_and_the_audit_ends_its_ghosts_below_what_stands(estate: _Estate) -> None:
-    """A destroying cascade whose revokes an outage stops: no former grantee sees the warehouse with no repair run, and
-    the repair ends each ghost beneath the removed namespace (its grants, and its row, policy and labels) while it keeps a
-    namespace above a table whose row stands, so no standing table is left named by nothing. The table stands in the
-    trash, where a recoverable drop put it before the cascade and its grants stay until its release or the purge. Every
-    object the repair ends counts against the request's limit, those beneath a namespace asked for included."""
+    """An outage stops a drop of a whole namespace tree part-way. Nobody may see the warehouse through it afterwards.
+
+    The repair ends the ghosts it left with their rows, policies and labels, but keeps a namespace above a table that
+    still has a row, here one in the trash.
+    """
     root = estate.create_namespace("cascade")
     granted, holding, kept = (estate.create_namespace(f"cascade${name}") for name in ("a", "b", "c"))
     estate.create_table(f"{holding}$t")
@@ -406,8 +381,7 @@ def test_a_cascade_an_outage_stops_lends_no_sight_and_the_audit_ends_its_ghosts_
         estate.store.write((bob, relation, objects[granted]))
     assert estate.sees_the_warehouse("bob"), "bob's grants beneath the namespace lend no sight of the warehouse, so losing it would pass vacuously"
 
-    # The walk cuts the namespace's edge on the warehouse, deletes one tuple of the first namespace it ends, and meets the
-    # outage.
+    # The two deletes before the outage are the namespace's edge on the warehouse and one tuple of the first child.
     with _deletes_until(estate.catalog, allowed=2):
         stopped = estate.catalog.post(f"/v1/namespace/{root}/drop", params={"purge": "true"}, json={"behavior": "Cascade"})
     assert stopped.status_code == 503, stopped.text
@@ -423,9 +397,8 @@ def test_a_cascade_an_outage_stops_lends_no_sight_and_the_audit_ends_its_ghosts_
 
     assert held_for_kept() == (True, True, True), "the cascade ended what the catalog keeps for a namespace it never reached"
 
-    # The repair's revoke as the audit asks it, first with a limit of two objects, then whole: the namespace above the
-    # table first, then the root. The limit bounds the namespaces read as well as the objects ended: the two asked for
-    # first are read, and what neither reads waits, with every namespace above it.
+    # First with a limit of two objects, then without. The limit counts the namespaces read as well as those ended, so what
+    # was not read waits, and so does every namespace above it.
     revoke = "/management/v1/grants/ghosts/revoke"
     ghosts = [objects[granted], objects[kept]]
     capped = estate.catalog.post(revoke, json={"objects": [objects[root], *ghosts], "limit": 2})
@@ -446,13 +419,12 @@ def test_a_cascade_an_outage_stops_lends_no_sight_and_the_audit_ends_its_ghosts_
     assert not {t for t in estate.store.tuples if t[0] == bob}, "a ghost's grant outlived the repair"
     assert held_for_kept() == (False, False, False), "the repair left what the catalog kept for a ghost namespace"
     assert estate.store.naming([table])[table] == on_the_table, "the repair changed the grants of a table whose row stands"
-    # The next audit still reports what was kept, and the catalog keeps it again.
+    # The next audit reports what was kept, and the catalog keeps it again.
     kept = {f"{each['kind']}:{each['id']}" for each in audit["drift_repair"]["kept_by_the_catalog"]}
     assert ({finding["fga_object"] for finding in audit["ghost_namespaces"]}, kept) == ({objects[root], objects[holding]},) * 2, audit
 
-    # A ghost beneath a ghost asked for, whose claim the catalog's timer withdrew while the door read the indexes and
-    # another request's claim then took: the root's edge on the namespace above is cut, and the ghost beneath, which the
-    # door no longer holds, keeps its row and grants; both are deferred to a request that holds them.
+    # A ghost below another. While the door read the indexes, its claim on the lower one expired and another request took
+    # it. The door may cut the upper one's edge, but must leave the lower one's row and grants to that request.
     above = estate.create_namespace("above")
     ghost_root = estate.create_namespace("above$r")
     ghost_child = estate.create_namespace("above$r$c")
@@ -487,10 +459,7 @@ def test_a_cascade_an_outage_stops_lends_no_sight_and_the_audit_ends_its_ghosts_
 
 
 def test_the_grants_a_trash_kept_before_revision_0015_are_revoked_by_the_repair(estate_past_0015: _Estate) -> None:
-    """[[XC-242]] Revision 0015 deletes every table's row, a trashed table's with the trash it held, and leaves the
-    grants that trash kept for its undrop: nothing names the table, so its grants are a ghost's, and the repair, run for
-    real through the catalog's ghost door, ends them. The 56 grants on tables no longer there that the dev estate's hourly
-    audit counted on 2026-12-12 were such grants."""
+    """Schema revision 0015 deletes the rows of the tables in the trash, but not their grants, which then belong to nothing."""
     estate = estate_past_0015
     trashed = f"table:{_TRASHED_BEFORE_0015}"
     for person, relation in (("alice", "owner"), ("bob", "reader")):

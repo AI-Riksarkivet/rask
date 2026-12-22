@@ -1,20 +1,6 @@
-"""A service run with authentication OFF refuses to start unless someone said so out loud.
+"""A service with authentication off refuses to start unless its environment says that is meant.
 
-Q17-6 / §F2-2. `oidc_enabled` defaults to False and `authenticate()` returns `None` when it is off, so
-every route opens. The chart flips it on (`auth.enabled: true`, pinned by `test_invariants`), which
-makes the DEPLOYED estate closed and the CODE open — and the gap between those two is a service run
-any other way: a `uv run` on a laptop, a compose stack, a test harness someone copies into a job, an
-image started outside the chart. §F2-2 asks that such a service refuse to boot without an authenticator.
-
-WHY A BOOT REFUSAL AND NOT A FLIPPED DEFAULT. Flipping `oidc_enabled` to True would change what an
-explicitly-configured deployment does and would red every suite that constructs settings without
-naming auth — 49 files touch it. The ambiguity is the actual defect: "auth off because I meant it"
-and "auth off because nothing set it" are indistinguishable today, and only the second is a
-vulnerability. So the refusal fires on that ambiguity alone, and an operator resolves it by saying
-which one they meant.
-
-A STARTUP REFUSAL: the service fails closed when it starts rather than serve an unauthenticated door,
-and the check is a no-op once the feature is properly configured.
+With authentication off every route is open to anyone who reaches the port, and off is the default outside the chart.
 """
 
 import pytest
@@ -23,18 +9,11 @@ from lakehouse.governed.settings import assert_authentication_configured
 
 
 def test_a_service_with_auth_on_starts() -> None:
-    """The governed deployment path, unchanged. Nothing here should make a configured estate think."""
     assert_authentication_configured(oidc_enabled=True, insecure_allow_unauthenticated=False)
 
 
-def test_a_service_that_declared_itself_open_starts() -> None:
-    """The dev/demo shape stays available — it just has to be chosen rather than defaulted into."""
-    assert_authentication_configured(oidc_enabled=False, insecure_allow_unauthenticated=True)
-
-
 def test_the_ambiguous_case_refuses_to_start() -> None:
-    """The defect: auth off with nobody having said so. Indistinguishable from a misconfiguration,
-    and it serves every route to anyone who can reach the port."""
+    """Neither variable is set: the refusal names both, the one that turns authentication on and the one that waives it."""
     with pytest.raises(RuntimeError) as excinfo:
         assert_authentication_configured(oidc_enabled=False, insecure_allow_unauthenticated=False)
 

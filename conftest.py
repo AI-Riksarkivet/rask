@@ -1,38 +1,7 @@
-"""Root conftest — make the suite hermetic against the HARNESS's own environment.
+"""The environment every suite runs in, and the identity and authorization servers any test may ask for.
 
-Its first rule exists because of a measured failure rather than a principle.
-
-THE FAILURE. `dagger call test` would not finish: two runs were abandoned, one at 22 minutes and one
-at 56, with the pytest worker sitting in `wchan=hrtimer_nanosleep` at ~1.7% CPU. It was not slow, it
-was asleep. Dagger injects `OTEL_EXPORTER_OTLP_ENDPOINT` into every container it runs, for its OWN
-telemetry — so any code that opts into OpenTelemetry by looking for that variable wired a live
-exporter aimed at Dagger's collector, which rejects application metrics (`unknown aggregation from
-pb`, in the engine's own log), and the SDK then retried with exponential backoff. Every app any test
-built paid for it.
-
-No rask app builds an exporter itself (the deployed services run under `opentelemetry-instrument`).
-The strip stays because the variable is the HARNESS's, not the suite's: any library that
-configures an exporter from `OTEL_EXPORTER_OTLP_*` at import would aim it at Dagger's collector, and
-the environment is wrong for the whole session.
-
-Hence: strip the ambient OTLP variables ONCE, for the session, before anything imports. This is the
-same instinct as the config-isolation fixtures the per-directory conftests already use ("`create_app`
-calls `load_dotenv`, so the suite pins env to stay hermetic") — one scope up, against a variable no
-test sets and no test should inherit.
-
-**"BEFORE ANYTHING IMPORTS" IS THE LOAD-BEARING WORD, AND THE FIRST VERSION DID NOT ACHIEVE IT.** The
-strip lived only in the session-scoped autouse fixture below, and a session fixture runs on the FIRST
-TEST — long after collection has imported every test module, and therefore long after any module-scope
-exporter has already been built. The variable was removed from an environment nothing was
-going to read again. That is why the strip now also happens at this module's own import (see
-`_strip_harness_otlp()` below the constant), which pytest performs before collection begins, and why
-`tests/unit/test_conftest_otlp_strip.py` drives a real subprocess to prove the ordering rather than
-asserting it from a comment.
-
-WHAT THIS DELIBERATELY DOES NOT DO: it does not stop a test setting the variable itself.
-`monkeypatch.setenv` still works and is still honoured. Removing the ambient value
-at session start and letting a test opt back in per-case is exactly the distinction between "the
-harness leaked into the run" and "this test is exercising the enabled path".
+What has to be set before a test module is imported is set at this module's own import: pytest loads the root conftest
+before it collects, and runs the first fixture only after every test module is imported.
 """
 
 import os
@@ -49,15 +18,11 @@ from lakehouse.process.own_threads import ThreadSet
 from tests.secret_store_double import SecretStoreDouble
 
 
-#: `tests.postgres_fixtures` serves `postgres` and `postgres_database` to every suite; `pytester` lets a test run a pytest
-#: session of its own against a fixture, as the Postgres fixture's own test does.
 pytest_plugins = ["pytester", "tests.postgres_fixtures", "tests.pool_metrics"]
 
 
-#: The OTLP variables a CI harness may inject. `OTEL_EXPORTER_OTLP_ENDPOINT` is the one Dagger sets
-#: and the one the OTLP exporters fall back on; the signal-specific overrides and the headers are
-#: removed with it so a partially-stripped environment cannot produce a half-configured exporter,
-#: which is harder to diagnose than either extreme.
+#: The OTLP variables a CI harness may inject. Dagger sets the endpoint for its own telemetry, and an exporter aimed
+#: there is refused and retries with backoff until the run hangs. A test may still set them itself.
 _HARNESS_OTLP_VARS = (
     "OTEL_EXPORTER_OTLP_ENDPOINT",
     "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
@@ -70,105 +35,62 @@ _HARNESS_OTLP_VARS = (
 
 
 def _strip_harness_otlp() -> None:
-    """Drop every ambient OTLP variable. Idempotent, and safe to call more than once."""
+    """Drop every ambient OTLP variable."""
     for name in _HARNESS_OTLP_VARS:
         os.environ.pop(name, None)
 
 
-# ── AT IMPORT, and this is the whole point ────────────────────────────────────────────────────────
-# The first version of this file did the strip in the session fixture below and nowhere else, which
-# does not work for the case it was written for. pytest's order is: load the rootdir conftest →
-# COLLECT (which IMPORTS every test module) → run the first test (which is when a session-scoped
-# autouse fixture finally executes). The damage this guards against is done at IMPORT: a module that
-# wires an exporter at module scope has read the environment by the time any fixture runs, and
-# stripping the variable afterwards cannot un-wire it.
-#
-# Measured, not reasoned: with the strip in the fixture alone, a module collected under an injected
-# `OTEL_EXPORTER_OTLP_ENDPOINT` still saw the variable set at module scope. Moved here, it
-# sees `None`. A conftest at the rootdir is imported before collection begins, which is early enough.
+# At import: a module that builds an exporter at module scope reads these during collection, before any fixture runs.
 _strip_harness_otlp()
 
 
-# ── THE HARNESS IS A SERVICE RUN OUTSIDE THE CHART, AND IT SAYS SO ────────────────────────────────
-# `assert_authentication_configured` refuses to boot a governed service whose authentication is off
-# with nobody having acknowledged it (Q17-6 / §F2-2): "off because I meant it" and "off because
-# nothing set it" are indistinguishable, and only the second is a vulnerability. A test harness is
-# squarely the first — hundreds of integration tests build a real catalog app with `RASK_OIDC_ENABLED`
-# unset ON PURPOSE, to exercise routing, identifier parsing and error mapping rather than auth.
-#
-# Declaring it here is what makes the control mean something. The alternative considered and rejected
-# was exempting tests inside the assertion itself, which would leave the estate's own suites proving
-# the behaviour of a path no deployment can take.
-#
-# AT IMPORT, for the same reason the OTLP strip is: apps are built at MODULE scope during collection,
-# long before any fixture runs. `setdefault` rather than an assignment, so a test that wants the
-# refusal — or wants auth genuinely ON — still decides for itself; the suite proving this guard
-# depends on exactly that.
+# A governed service refuses to boot with authentication off unless this acknowledges it, and most tests build an app with
+# it off. Set at import because some apps are built during collection; `setdefault` leaves a value the caller set.
 os.environ.setdefault("RASK_INSECURE_ALLOW_UNAUTHENTICATED", "true")
 
-# THE SAME DECLARATION, for the store identity. `require_env_pair` refuses to sign with a static key pair nobody
-# acknowledged, since a deployment's store identity is its ServiceAccount token. The suites boot services on a pair
-# against moto or a local root ON PURPOSE, projecting no token; the guard's own test `delenv`s this to see the refusal.
+# `require_env_pair` refuses to sign with a static key pair nobody acknowledged. The suites boot services on one against
+# moto or a local root; a test of the refusal deletes this variable.
 os.environ.setdefault("RASK_INSECURE_ALLOW_STATIC_STORE_KEY", "true")
 
 
 @pytest.fixture(scope="session", autouse=True)
 def _no_harness_telemetry() -> None:
-    """Re-strip once for the session, AFTER every conftest and plugin has had its turn.
+    """Strip again once collection is over: an app built during it may have read them back from a developer's `.env`.
 
-    Kept alongside the import-time call rather than replaced by it, because they close different
-    holes. The import-time call is the one that matters and is the one that was missing. This one
-    catches a re-introduction: the per-directory conftests build real apps, `create_app` calls
-    `load_dotenv()`, and a `.env` on a developer box naming an OTLP endpoint would put the variable
-    back after this module was imported.
-
-    Not restored afterwards, on purpose. The values belong to the harness, nothing in the suite reads
-    them once removed, and putting them back at teardown would only re-arm the exporter while pytest
-    is still writing its report.
+    The values are not restored at teardown.
     """
     _strip_harness_otlp()
 
-
-# -- THE PROCESS-GLOBAL STATE THE LAKEHOUSE KEEPS, RESET PER TEST --
-# Each fixture below guards state a lakehouse module keeps across a process: every test gets its own cache of
-# secret-store reads, no session with a secret store, and the token files a pod's kubelet projects, and respx's bare
-# `@respx.mock` is strict.
 
 #: The doors whose callers read a projected token file, `RASK_<DOOR>_IDENTITY_TOKEN_FILE`.
 PROJECTED_TOKEN_DOORS: Final = ("catalog", "lineage")
 
 
-# respx's own default is strict (`MockRouter.__init__` takes assert_all_called=True), and that holds for the
-# `respx_mock` fixture and the called decorator form, but the bare `@respx.mock` is a module-level router built with
-# `_assert_all_called = False`, so a route registered for a call the code no longer makes passes silently. Measured
-# when first switched on in this repository: 17 of 227 tests across 16 respx files went red, thirteen of them mocking a
-# namespace-create the cascade never makes and the real catalog answers 400. Flipping the one instance covers every
-# bare use; `@respx.mock(assert_all_called=...)` would build a new router, and a module-level `respx.post(...)` in the
-# test body would then register on the global one. To assert a call is not made, register no route for it
-# (`assert_all_mocked` already raises on an unregistered call) or assert over `respx.calls`.
-respx.mock._assert_all_called = True
+def _fail_on_an_unused_route(*, on: bool) -> None:
+    """Set whether the bare `@respx.mock` fails a test that leaves one of its routes uncalled."""
+    respx.mock._assert_all_called = on  # noqa: SLF001 — respx takes it only when a router is built, and this one is its own
+
+
+# The bare `@respx.mock` is a module-level router that, unlike every other form, does not check that its routes were
+# called, so a route for a call the code stopped making would pass. Do not write `@respx.mock(assert_all_called=...)`: it
+# builds a new router, and `respx.post(...)` in the test body still registers on the global one. To assert that a call is
+# not made, register no route for it, which raises on the call, or read `respx.calls`.
+_fail_on_an_unused_route(on=True)
 
 
 @pytest.fixture
 def respx_allows_unused_routes() -> Iterator[None]:
-    """Opt out of the strict default, for a test whose uncalled route is the point.
-
-    A dead route (the code stopped making the call) is what the default catches. A negative route is registered so the
-    test can prove it was not called, or which subset fired, and deleting it would delete the proof: taking this
-    fixture declares a test of the second kind. A fixture rather than a decorator argument, because
-    `@respx.mock(assert_all_called=False)` builds a new router and module-level `respx.get(...)` in the body would
-    register on the global one.
-    """
-    respx.mock._assert_all_called = False
+    """Let a route go uncalled, for a test that registers one to prove it was not called, or which of several was."""
+    _fail_on_an_unused_route(on=False)
     try:
         yield
     finally:
-        respx.mock._assert_all_called = True
+        _fail_on_an_unused_route(on=True)
 
 
 @pytest.fixture(scope="module")
 def moto_url() -> Iterator[str]:
-    """A moto S3 server for one test module, for pylance and pyarrow: ``mock_aws()`` patches botocore, which their native
+    """A moto S3 server for one test module, for pylance and pyarrow: `mock_aws()` patches botocore, which their native
     S3 clients never go through.
 
     Its backends are process-global, so a second server would isolate nothing: a test names its buckets uniquely.
@@ -184,19 +106,18 @@ def moto_url() -> Iterator[str]:
 
 @pytest.fixture(autouse=True)
 def _lance_reads_commit_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run each test as a lakehouse process runs, with Lance's auto-migration off.
+    """Run each test with Lance's auto-migration off, as a lakehouse process runs.
 
-    Every app build writes the switch into the process environment for good (`lakehouse.service_app.factory`), so without this a
-    test ran with it off or with Lance's default by whether an app had been built before it. The fixture sets it for
-    the test and restores the environment at teardown, whatever a build wrote.
+    Every app build sets this in the process environment for good, so without the fixture a test's setting would depend
+    on whether an earlier test had built an app.
     """
     monkeypatch.setenv("LANCE_AUTO_MIGRATION", "false")
 
 
 @pytest.fixture
 def own_threads() -> Iterator[ThreadSet]:
-    """The process's own thread set, as a service's supervisor holds it (`lakehouse.process.supervision.Supervisor.threads`),
-    for a test that builds what runs on it without a supervisor; ended after the test."""
+    """The thread set a service's supervisor holds, for a test that builds what runs on it without one; closed after the
+    test."""
     threads = ThreadSet("own")
     yield threads
     threads.close()
@@ -204,13 +125,9 @@ def own_threads() -> Iterator[ThreadSet]:
 
 @pytest.fixture(autouse=True)
 def _projected_identity_tokens(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give each test the token files the kubelet projects into a pod: one per door ([[LH-220]]), and the secret store's.
+    """Give each test the token files the kubelet projects into a pod: one per door, the secret store's and the bus's.
 
-    A service authenticates to the catalog's and lineage's doors with the token projected for that audience, read
-    afresh on every call, and a call whose file is absent is not sent; it logs in to its secret store with the token
-    projected for the store's audience, read at each login. So a test that drives such a call reads a file the way the
-    pod does, at the path the settings name. The contents are opaque: the door under test is a double, or a real
-    verifier minted its own token.
+    A call whose file is absent is not sent. The contents are not tokens: a test with a real verifier writes a minted one.
     """
     for door in PROJECTED_TOKEN_DOORS:
         path = tmp_path / f"projected-rask-{door}-token"
@@ -226,14 +143,11 @@ def _projected_identity_tokens(tmp_path: pathlib.Path, monkeypatch: pytest.Monke
 
 @pytest.fixture
 def secret_store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[SecretStoreDouble]:
-    """Configure this test's process for a secret store, as the chart's env configures a pod, and answer that store for
-    the length of the test. The projected token the process logs in with is `_projected_identity_tokens`'s.
+    """Configure the process for a secret store as the chart configures a pod, and answer as that store during the test.
 
-    A process under it is handed no key pair, as a pod is (`lakehouse.storage.store_session.key_pair_in_force`): a test whose
-    code signs an object-store request here projects the service's token and holds or exchanges its session.
-
-    STRICT, as a bare `@respx.mock` is: a secret the test had the store hold and nothing read fails the test, unless it
-    takes `respx_allows_unused_routes`.
+    The process has no object-store key pair under it, as a pod has none: code that signs a store request needs the
+    service's token and a session. A secret the test stored and nothing read fails the test, unless it takes
+    `respx_allows_unused_routes`.
     """
     monkeypatch.setenv("RASK_SECRET_STORE_ADDR", SecretStoreDouble.ADDRESS)
     monkeypatch.setenv("RASK_SECRET_STORE_ROLE", SecretStoreDouble.ROLE)
@@ -246,8 +160,7 @@ def secret_store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 
 @pytest.fixture
 def secret_session(secret_store: SecretStoreDouble) -> Iterator[SecretStore]:
-    """This test's process's session with the `secret_store` double, opened from the environment that fixture sets as a
-    service's start opens its own (`lakehouse.governed.secrets.secret_store_session`), and closed after the test."""
+    """A session with the `secret_store` double, opened from the environment as a service's start opens its own."""
     del secret_store
     session = SecretStore(SecretStoreSettings())
     yield session
@@ -255,12 +168,10 @@ def secret_session(secret_store: SecretStoreDouble) -> Iterator[SecretStore]:
 
 
 class ServiceAccountIssuer:
-    """A Kubernetes service-account issuer on loopback, for the doors that verify projected SA tokens ([[LH-220]]).
+    """A Kubernetes service-account issuer on loopback, for the doors that verify projected service-account tokens.
 
-    It answers as the k3s API server does, measured 2026-10-02 (the LH-220 P5.3 probes): discovery and the key set
-    are served only over TLS from a private CA and only to a bearer (`--anonymous-auth=false` answers 401 to an
-    anonymous fetch), and a token names `system:serviceaccount:<namespace>:<sa>` as its `sub`. So a verifier that
-    reaches it has carried both the fetch credential and the CA, as it must in the cluster.
+    As a k3s API server with anonymous access off, it serves discovery and the key set only over TLS from a private CA
+    and only to a bearer, so a verifier needs `fetch_token_file` and `ca_file`. `fetches` lists the paths asked for.
     """
 
     def __init__(self, directory: pathlib.Path) -> None:
@@ -362,7 +273,7 @@ class ServiceAccountIssuer:
         self._thread.start()
 
     def mint(self, sa: str, *, audience: str, namespace: str = "default", ttl: int = 600, issued_at: int | None = None) -> str:
-        """A projected token for `namespace/sa`, shaped as the kubelet's are (claims measured on k3s 2026-10-02)."""
+        """A projected token for `namespace/sa`, with the claims a k3s kubelet's token carries."""
         import time
         import uuid
 
@@ -388,18 +299,14 @@ class ServiceAccountIssuer:
 
 @pytest.fixture(scope="session")
 def sa_issuer(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ServiceAccountIssuer]:
-    """One loopback service-account issuer per worker; read-only, so session scope holds."""
+    """One loopback service-account issuer per worker."""
     issuer = ServiceAccountIssuer(tmp_path_factory.mktemp("sa-issuer"))
     yield issuer
     issuer.close()
 
 
 def dex_subject(user_id: str, connector: str) -> str:
-    """Dex's own `sub`: the base64url of the protobuf `IDTokenSubject{user_id = 1, conn_id = 2}`, unpadded.
-
-    Measured on the dev Dex v2.42.0 (2026-10-16): alice (`08a8684b-…`, connector `local`) is
-    `CiQwOGE4Njg0Yi1kYjg4LTRiNzMtOTBhOS0zY2QxNjYxZjU0NjYSBWxvY2Fs`, which this reproduces. The connector is part of it.
-    """
+    """Dex's `sub`: the unpadded base64url of the protobuf `IDTokenSubject{user_id = 1, conn_id = 2}`."""
     import base64
 
     def varint(value: int) -> bytes:
@@ -419,8 +326,7 @@ def dex_subject(user_id: str, connector: str) -> str:
 
 
 class _LoopbackIssuer:
-    """An OpenID provider on loopback: its discovery document and key set over plain HTTP to anyone, so a verifier reaches
-    it with `allow_insecure`, and a signer of the tokens it issues."""
+    """An OpenID provider on loopback. It serves plain HTTP, so a verifier needs `allow_insecure` to read it."""
 
     kid = "test-loopback-key"
 
@@ -482,13 +388,7 @@ class _LoopbackIssuer:
 
 
 class DexIssuer(_LoopbackIssuer):
-    """A Dex issuer on loopback, answering as the dev Dex v2.42.0 does ([[LH-063]]).
-
-    Measured 2026-10-16 on the dev Dex's password grant: with `federated:id` in the scope, the id token and the access
-    token both carry `federated_claims: {connector_id, user_id}`; without it, neither does. `sub` is `dex_subject`, so a
-    renamed connector changes it for the same user. Discovery and the key set are plain HTTP to anyone, as the dev Dex
-    serves them.
-    """
+    """A Dex issuer on loopback. `sub` is `dex_subject`, so a renamed connector changes it for the same user."""
 
     def mint(
         self,
@@ -501,10 +401,12 @@ class DexIssuer(_LoopbackIssuer):
         ttl: int = 600,
         claims: Mapping[str, object] | None = None,
     ) -> str:
-        """The token Dex issues `user_id` of `connector`, with `federated_claims` when the client asked for `federated:id`.
+        """The token Dex issues `user_id` of `connector`.
 
-        `azp` names the client a token issued for another audience was asked by, as Dex sets it then; `claims` are the
-        profile claims the upstream connector reports (`name`, `email`, ...), over the ones it reports by default.
+        Args:
+            federated: Whether the client asked for the scope `federated:id`, which adds `federated_claims`.
+            azp: The client that asked for a token of another audience.
+            claims: Profile claims the connector reports, over the defaults.
         """
         import time
 
@@ -526,12 +428,10 @@ class DexIssuer(_LoopbackIssuer):
         return self.sign(signed)
 
     def mint_client(self, client_id: str, *, audience: str, ttl: int = 600) -> str:
-        """The token Dex v2.46 issues a confidential client signing in for itself with the client-credentials grant.
+        """The token Dex v2.46 issues a client signed in for itself with the client-credentials grant.
 
-        Its claims are the client's own (`UserID = client.ID`) under the empty connector id, so `sub` is `dex_subject` of
-        the client id and no connector; asked for another audience (`audience:server:client_id:<audience>`), `aud` holds
-        that audience and the client, and `azp` names the client; `federated:id` is refused on the grant, so no
-        `federated_claims` (dex v2.46.1 `server/grants/clientcredentials.go`, `server/tokens/issuer.go`).
+        Its connector is empty, `aud` holds the audience and the client, and it carries no `federated_claims`, because
+        Dex refuses `federated:id` on this grant.
         """
         import time
 
@@ -549,19 +449,14 @@ class DexIssuer(_LoopbackIssuer):
 
 @pytest.fixture(scope="session")
 def dex_issuer() -> Iterator[DexIssuer]:
-    """One loopback Dex per worker; read-only, so session scope holds."""
+    """One loopback Dex per worker."""
     issuer = DexIssuer()
     yield issuer
     issuer.close()
 
 
 class OidcIssuer(_LoopbackIssuer):
-    """An OpenID provider on loopback that is not Dex, issuing only what OpenID Connect and RFC 9068 define ([[XC-214]]).
-
-    A person's token names them by `sub` alone (OpenID Connect Core 1.0 § 2: unique and never reassigned within the
-    issuer), with whatever other claims the provider adds; a client signed in for itself with the client-credentials grant
-    carries `client_id` and a `sub` that is the client's identifier (RFC 9068 § 2.2).
-    """
+    """An OpenID provider on loopback that is not Dex, issuing only the claims OpenID Connect and RFC 9068 define."""
 
     def mint(self, sub: str, *, audience: str, ttl: int = 600, **extra: object) -> str:
         """The token this provider issues the person `sub` for `audience`, carrying `extra` besides."""
@@ -571,13 +466,13 @@ class OidcIssuer(_LoopbackIssuer):
         return self.sign({"iss": self.issuer, "sub": sub, "aud": audience, "iat": now, "exp": now + ttl, **extra})
 
     def mint_client(self, client_id: str, *, audience: str, ttl: int = 600) -> str:
-        """The access token this provider issues the client `client_id` signed in for itself (RFC 9068 § 2.2)."""
+        """The token of a client signed in for itself: `sub` and `client_id` both name it (RFC 9068 § 2.2)."""
         return self.mint(client_id, audience=audience, ttl=ttl, client_id=client_id)
 
 
 @pytest.fixture(scope="session")
 def oidc_issuer() -> Iterator[OidcIssuer]:
-    """One loopback OpenID provider per worker that is not Dex; read-only, so session scope holds."""
+    """One loopback OpenID provider per worker that is not Dex."""
     issuer = OidcIssuer()
     yield issuer
     issuer.close()
@@ -604,13 +499,11 @@ _SIGNATURE_FACET_SCHEMA = "urn:rask:facets:2.0.0:RaskSignatureRunFacet.json"
 
 
 class EventSigner:
-    """An Ed25519 signing identity in the LH-064 wire format, for tests of the doors that verify it ([[LH-064]]).
+    """An Ed25519 identity that signs events, for tests of the doors that verify them.
 
-    Built from the contract alone (NKEY-encoded keys, the canonical form `canon` 2 names, RFC 8785 through `rfc8785`, a
-    16-hex kid, the `rask_signature` facet with only its `signature` member left out of the signed bytes), never from
-    `lakehouse.events.signing`, so a door test checks conformance to the wire format instead of agreeing with the code it
-    tests. A control event
-    ([[XC-078]]) has no facet bag: `sign_control` puts the same facet at the top level of the flat envelope.
+    It is written from the wire format and imports nothing of `lakehouse.events.signing`, so a verifier that agrees only
+    with rask's own signer fails here. The signed bytes are the RFC 8785 form of the whole event with only the facet's
+    `signature` member left out, which is what `canon` 2 names.
     """
 
     def __init__(self, identity: str) -> None:
@@ -634,14 +527,14 @@ class EventSigner:
         return self._attach(signed, bag.setdefault("facets", {}), on_behalf_of=on_behalf_of, identity=identity)
 
     def sign_control(self, envelope: dict, *, on_behalf_of: str | None = None, identity: str | None = None) -> dict:
-        """The control event with a top-level `rask_signature` member, whatever its actor: a test may sign what the kit refuses to."""
+        """The control event with a top-level `rask_signature`, also for an actor rask's own signer refuses to sign for."""
         import copy
 
         signed = copy.deepcopy(envelope)
         return self._attach(signed, signed, on_behalf_of=on_behalf_of, identity=identity)
 
     def _attach(self, signed: dict, holder: dict, *, on_behalf_of: str | None, identity: str | None) -> dict:
-        """Write the facet into ``holder`` (a member of ``signed``) and compute its value over ``signed`` without that value."""
+        """Put the facet in `holder`, a member of `signed`, and sign the whole of `signed` as it then stands."""
         import base64
 
         facet: dict[str, object] = {
@@ -663,11 +556,12 @@ class EventSigner:
 
 @pytest.fixture
 def event_signer() -> type[EventSigner]:
-    """The signing-identity factory: `event_signer("service-catalog")` mints a fresh Ed25519 identity, signing under canon 2."""
+    """The signing-identity factory: `event_signer("service-catalog")` mints a new key pair on each call."""
     return EventSigner
 
 
-#: The suite's OpenFGA: in memory, its check and iterator caches on for longer than any test (:class:`OpenFgaServer`).
+#: The caches outlast any test, as a platform's OpenFGA may run them: a read that does not ask for `HIGHER_CONSISTENCY`
+#: gets the answer from before a revoke, so a test that revokes and reads again proves the read asked for a fresh one.
 _IN_MEMORY_WITH_CACHES: Final = (
     "--datastore-engine=memory",
     "--check-query-cache-enabled",
@@ -680,21 +574,18 @@ _IN_MEMORY_WITH_CACHES: Final = (
 
 
 class OpenFgaServer:
-    """The pinned OpenFGA on loopback, in memory, so a test asserts who may do what rather than which relation was asked ([[LH-235]]).
-
-    The binary is the one `.dagger/governed.go`'s `openfgaImage` carries: `dagger call test` copies it onto PATH, and
-    `make openfga` exports it to `.localbin/openfga` from the same image. Missing, the fixture fails rather than skips, so
-    a lane without it reports the gap. Two free ports are picked here and handed to the server, and a port another xdist
-    worker took in between makes the server exit, which is retried on new ports.
-
-    It runs with OpenFGA's check and iterator caches on, for longer than any test, as a platform's OpenFGA may run them
-    for scale ([[LH-488]]): a read that does not ask for `HIGHER_CONSISTENCY` is then answered from a cache a revoke
-    left stale, so a test that revokes and reads again proves the read asked for a fresh answer.
-    """
+    """The pinned OpenFGA server on two loopback ports of its own."""
 
     def __init__(self, binary: str, log_dir: pathlib.Path, *, flags: tuple[str, ...] = (), settings: Mapping[str, str] | None = None) -> None:
-        """Start ``binary`` with ``flags`` (the in-memory datastore and the long caches above when none are given) and the
-        ``OPENFGA_*`` environment ``settings``, which a flag overrides."""
+        """Start the server and wait until it is healthy.
+
+        Args:
+            flags: Its command-line flags; `_IN_MEMORY_WITH_CACHES` when empty.
+            settings: `OPENFGA_*` environment variables, which a flag overrides.
+
+        Raises:
+            RuntimeError: Three attempts failed. Each takes new ports, since another worker may take a free one first.
+        """
         import socket
         import subprocess
         import time
@@ -709,9 +600,8 @@ class OpenFgaServer:
         failures: list[str] = []
         for attempt in range(3):
             http_port, grpc_port = free_port(), free_port()
-            # A file, not a pipe: nothing reads a running server's stderr, and a full pipe would block it mid-session.
+            # A file, because nobody reads the running server's stderr and a full pipe would block it.
             log = log_dir / f"openfga-{attempt}.log"
-            # The server holds its own copy of the log's descriptor; the fixture's copy closes once it has started.
             with log.open("wb") as stderr:
                 process = subprocess.Popen(  # noqa: S603 - argv is a literal around the pinned binary the fixture resolved
                     [
@@ -760,7 +650,7 @@ def _openfga_binary() -> str:
 
 @pytest.fixture(scope="session")
 def openfga(tmp_path_factory: pytest.TempPathFactory) -> Iterator[OpenFgaServer]:
-    """One OpenFGA per worker; every test takes its own store on it (`openfga_store`), so session scope holds."""
+    """One OpenFGA per worker; a test takes a store of its own on it with `openfga_store`."""
     server = OpenFgaServer(_openfga_binary(), tmp_path_factory.mktemp("openfga"))
     yield server
     server.close()
@@ -768,11 +658,10 @@ def openfga(tmp_path_factory: pytest.TempPathFactory) -> Iterator[OpenFgaServer]
 
 @pytest.fixture
 def openfga_on_postgres(tmp_path: pathlib.Path) -> Iterator[Callable[[str, Mapping[str, str]], OpenFgaStore]]:
-    """Start the pinned OpenFGA on the Postgres database a URL names, migrated as the release's migrate Job migrates it,
-    with the ``OPENFGA_*`` settings given, and answer a fresh store on it; every server started is stopped at teardown.
+    """A callable that migrates the Postgres database at a URL, starts OpenFGA on it with the given `OPENFGA_*` settings
+    and returns a fresh store. Every server it started is stopped at teardown.
 
-    For a claim about how OpenFGA answers under a deployment's own settings: its datastore pool and resolver are
-    Postgres-bound, so the in-memory `openfga` cannot show them.
+    For a claim about a deployment's own settings, such as the datastore pool, which the in-memory `openfga` has not.
     """
     import subprocess
 
@@ -792,7 +681,7 @@ def openfga_on_postgres(tmp_path: pathlib.Path) -> Iterator[Callable[[str, Mappi
 
 
 class OpenFgaStore:
-    """A fresh store on `openfga` holding the model the services load, provisioned as the catalog provisions its own."""
+    """A fresh store on an OpenFGA, holding the bundled model as the catalog writes it."""
 
     def __init__(self, url: str) -> None:
         import asyncio
@@ -800,8 +689,7 @@ class OpenFgaStore:
         from contextlib import nullcontext
 
         self.url = url
-        # The bootstrap seam on a throwaway store, so the model a test is judged by is the one the catalog writes. The
-        # store is the test's own and this process its only creator, so the creation needs no order.
+        # `nullcontext`: this process is the store's only creator, so its creation needs no lock.
         threads = ThreadSet("own")
         try:
             provisioned = fga_provision.provision(  # noqa: TID251
@@ -812,7 +700,7 @@ class OpenFgaStore:
             threads.close()
 
     def write(self, *tuples: tuple[str, str, str]) -> None:
-        """Write `(user, relation, object)` tuples straight to the store, as a write past every door would."""
+        """Write `(user, relation, object)` tuples straight to the store, past every door."""
         import asyncio
 
         from openfga_sdk.client.models import ClientTuple, ClientWriteRequest
@@ -827,7 +715,7 @@ class OpenFgaStore:
         asyncio.run(_write())
 
     def delete(self, *tuples: tuple[str, str, str]) -> None:
-        """Delete `(user, relation, object)` tuples straight from the store: the drift a test starts from, which no door produces."""
+        """Delete `(user, relation, object)` tuples straight from the store, past every door."""
         import asyncio
 
         from openfga_sdk.client.models import ClientTuple, ClientWriteRequest
@@ -839,7 +727,7 @@ class OpenFgaStore:
         asyncio.run(_delete())
 
     def tuples(self) -> set[tuple[str, str, str]]:
-        """Every `(user, relation, object)` the store holds, read back as an auditor reads it."""
+        """Every `(user, relation, object)` the store holds."""
         import asyncio
 
         async def _read() -> set[tuple[str, str, str]]:
@@ -857,5 +745,5 @@ class OpenFgaStore:
 
 @pytest.fixture
 def openfga_store(openfga: OpenFgaServer) -> OpenFgaStore:
-    """A store of this test's own, so no test reads another's tuples."""
+    """A store of this test's own on the worker's OpenFGA."""
     return OpenFgaStore(openfga.url)

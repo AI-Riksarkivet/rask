@@ -1,0 +1,35 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $peers := list
+  (dict "value" "networkPolicy.apiServerEgress" "rules" .Values.networkPolicy.apiServerEgress "reaches" "the Kubernetes API")
+  (dict "value" "catalog.egress" "rules" .Values.catalog.egress "reaches" "the catalog") }}
+{{- if .Values.observability.endpoint }}
+{{- $peers = append $peers (dict "value" "observability.egress" "rules" .Values.observability.egress "reaches" "the OTLP gateway") }}
+{{- end }}
+{{- $unstated := list }}
+{{- range $peers }}{{- if not .rules }}{{- $unstated = append $unstated (printf "%s: %s" .value .reaches) }}{{- end }}{{- end }}
+{{- if $unstated }}
+{{- fail (printf "networkPolicy.enabled denies the operator every egress its values do not state, and these have none. State each as NetworkPolicy egress rules ({to, ports}) naming its addresses:\n  - %s" (join "\n  - " $unstated)) }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rask-operator-egress
+  labels: {{- include "rask-operator.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: rask-operator, app.kubernetes.io/instance: {{ .Release.Name }} }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    {{- range $peers }}
+    # {{ .reaches }} ({{ .value }})
+    {{- include "rask-operator.egressRules" (list .value .rules .reaches) | nindent 4 }}
+    {{- end }}
+{{- end }}

@@ -1,16 +1,8 @@
-"""[[LH-308]] No reclaim deletes a table's versions while one of its tags or branches is being written.
+"""Old versions of a table are not deleted while somebody writes a tag or a branch, or changes what may be deleted.
 
-Lance's ``cleanup_old_versions`` reads the refs once, when it starts (``rust/lance/src/dataset/cleanup.rs:472-511`` at
-v13.0.0), so a tag or branch written while it runs can name a version it then deletes. Measured on pylance 13.0.0, a
-tag created on version 2 a few milliseconds into ``cleanup_old_versions(older_than=0)`` named a deleted version in 20 of
-60 races, and a branch could not be read in 9 of 60. A ref write and a reclaim therefore each hold the table's history
-(:mod:`lakehouse.records.history_holds`), a row of the catalog's database each takes on its own pool as its own role;
-the ref doors' side is pinned in ``services/catalog/tests/test_tag_and_branch_failures_carry_their_spec_code.py``.
-
-One estate on moto: the catalog over HTTP and maintenance's own pass. While a ref write holds the table's history,
-every reclaim path deletes nothing: the catalog's ``maintenance/run`` and ``version/delete`` answer 409 code 14, and
-the sweep's pass over the table is skipped this tick and reclaims on the next. Once the pass holds the history, it reads
-the trash again, so a table dropped since its pass began is not reclaimed.
+Lance's cleanup reads the tags and branches once, when it starts, so one written while it runs can name a version that
+is then deleted. Whoever writes a tag or a branch, and whoever deletes versions, therefore first takes a hold on the
+table's history, a row in the catalog's database.
 """
 
 import time
@@ -51,7 +43,7 @@ TABLE = "lance_catalog$db$t"
 
 
 class _Estate:
-    """The catalog on a fresh bucket that is also its control root, holding one table with three versions."""
+    """The catalog on a bucket of the test's own, with one table of three versions."""
 
     def __init__(self, url: str, client: TestClient, bucket: str, database: Database) -> None:
         self.url = url
@@ -73,11 +65,15 @@ class _Estate:
     def versions(self) -> list[int]:
         return [int(version["version"]) for version in lance.dataset(self.location, storage_options=self.key.in_clear()).versions()]
 
-    def swept(self, policies: list[dict[str, object]] | None = None, *, location_of: Callable[[str], str] | None = None) -> DatasetResult:
-        """Maintenance's own pass over the table under ``policies``, every version but the current one reclaimable, each
-        vend answered over the location ``location_of`` gives (the catalog's describe, unless given)."""
+    def swept(self, policy: dict[str, object] | None = None, *, location_of: Callable[[str], str] | None = None) -> DatasetResult:
+        """Runs maintenance's pass on the table, which may delete every version but the current one.
+
+        Args:
+            policy: The maintenance policy the pass is planned under.
+            location_of: Called when the pass asks for its credential, and returns the table's location. A test uses it to
+                change something in the middle of the pass.
+        """
         now = datetime.now(UTC)
-        # The uuid of each row above the table, the warehouse's own among them, as its `__manifest` row holds it.
         described = {name: self.client.post(f"/v1/namespace/{name}/describe", json={}) for name in ("lance_catalog", "lance_catalog$db")}
         assert [answer.status_code for answer in described.values()] == [200, 200], [answer.text for answer in described.values()]
         settings = MaintenanceSettings.model_validate(
@@ -97,7 +93,7 @@ class _Estate:
         )
         readings = table_pass.PassReadings(
             table_ids=ids,
-            context=PlanContext(policies=list(policies or []), now=now, older_than=timedelta(0)),
+            context=PlanContext(policy=seeding.policy(policy) if policy is not None else None, now=now, older_than=timedelta(0)),
             table=TABLE,
             owners=policy_owners(ids, TABLE, database=self.database),
             database=self.database,
@@ -108,7 +104,7 @@ class _Estate:
 
 @pytest.fixture
 def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database) -> Iterator[_Estate]:
-    bucket = f"lh308-{uuid.uuid4().hex[:10]}"
+    bucket = f"refs-{uuid.uuid4().hex[:10]}"
     boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1").create_bucket(Bucket=bucket)
     for name, value in {
         "LANCE_REST_IMPL": "dir",
@@ -142,7 +138,6 @@ def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, maintenance_database:
 def test_no_reclaim_deletes_a_version_while_a_ref_write_holds_the_tables_history(
     estate: _Estate, catalog_pool: Database, reclaim: str, held_by: HistoryWork
 ) -> None:
-    """The ref write's hold is the catalog's, on its own pool as its own role; the sweep's take is maintenance's."""
     versions = estate.versions()
     assert versions == [1, 2, 3], "precondition: a create and two overwrites"
     TableHistory(database=catalog_pool, table_uuid=estate.table_uuid).take(held_by)
@@ -162,7 +157,7 @@ def test_no_reclaim_deletes_a_version_while_a_ref_write_holds_the_tables_history
 
 
 def _past_the_holds_first_take(estate: _Estate, database_url: str) -> None:
-    """Wait until the database's clock, which judges a hold, passes the end the reclaim's first take of the history had."""
+    """Waits until the hold as first taken has run out by the database's clock, which is the clock that judges it."""
     with psycopg.connect(database_url, autocommit=True) as connection:
         taken = connection.execute("SELECT taken_at FROM rask.history_holds WHERE table_uuid = %s AND work = 'reclaim'", (estate.table_uuid,)).fetchone()
         assert taken is not None, "precondition: the reclaim holds the table's history"
@@ -175,14 +170,15 @@ def _past_the_holds_first_take(estate: _Estate, database_url: str) -> None:
 def test_a_reclaim_that_outlasts_one_hold_refuses_a_tag_on_a_version_it_deletes(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
-    """A cleanup can run longer than one take of the table's history holds it (a pass may run 1,800 s, a hold lasts 15
-    minutes): its hold is kept for as long as it runs, so a tag asked for once the first take's hold has run out is
-    refused, and no tag names a version the cleanup deletes ([[LH-575]]). The hold is two seconds here."""
+    """A pass may run for longer than a hold lasts, so it has to renew its hold for as long as it deletes.
+
+    A hold lasts two seconds here, and the tag is asked for after that and before the deletion.
+    """
     monkeypatch.setattr(history_holds, "HOLD", timedelta(seconds=2))
     asked: list[tuple[int, int | None]] = []
     real_cleanup = lance.LanceDataset.cleanup_old_versions
 
-    def _a_cleanup_past_its_first_hold(ds: lance.LanceDataset, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — Lance's own signature
+    def _a_cleanup_past_its_first_hold(ds: lance.LanceDataset, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         _past_the_holds_first_take(estate, catalog_database.url)
         answer = estate.client.post(f"/v1/table/{quote(TABLE, safe='$')}/tags/create", json={"tag": "kept", "version": 1})
         asked.append((answer.status_code, answer.json().get("code")))
@@ -196,10 +192,26 @@ def test_a_reclaim_that_outlasts_one_hold_refuses_a_tag_on_a_version_it_deletes(
     assert "kept" not in lance.dataset(estate.location, storage_options=estate.key.in_clear()).tags.list()
 
 
+@pytest.mark.parametrize("kept_by", [{"cleanup_enabled": False}, {"retention_days": 30}], ids=["a-hold", "a-longer-retention"])
+def test_a_pass_reclaims_nothing_under_a_policy_that_changed_while_it_ran(estate: _Estate, kept_by: dict[str, object]) -> None:
+    """Somebody asks to keep the versions after the pass has made its plan. The pass must look again before it deletes."""
+    versions = estate.versions()
+    described = described_by(estate.client)
+
+    def _vended_then_kept(table: str) -> str:
+        location = described(table)
+        answer = estate.client.post(f"/management/v1/table/{quote(TABLE, safe='$')}/policy/set", json=kept_by)
+        assert answer.status_code == 200, answer.text
+        return location
+
+    result = estate.swept(location_of=_vended_then_kept)
+
+    assert (estate.versions(), result.skipped, result.error) == (versions, "policy_changed", None)
+
+
 def test_a_table_dropped_after_its_pass_read_the_trash_is_not_reclaimed(estate: _Estate, catalog_database: PostgresDatabase) -> None:
-    """A recoverable drop can land after the table's pass read the trash, its vend already in hand: the pass reads the
-    trash again once it holds the table's history, reclaims nothing from a table the trash now keeps, and leaves it as a
-    table the trash keeps when its pass starts is left: off the due list, its policy's cadence unstamped."""
+    """A dropped table can be brought back, and then with all its versions. The pass must look at the trash again before
+    it deletes, take the table off the list of due work, and not count itself as the policy's last run."""
     for start in (10, 20):
         rows = encode_arrow_stream(pa.table({"id": pa.array(range(start, start + 3), pa.int64())}))
         answer = estate.client.post(f"/v1/table/{quote(TABLE, safe='$')}/insert", content=rows, headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE})
@@ -215,7 +227,7 @@ def test_a_table_dropped_after_its_pass_read_the_trash_is_not_reclaimed(estate: 
         seeding.put_trash(catalog_database.url, estate.table_uuid, name=TABLE, location=estate.location)
         return location
 
-    result = estate.swept([policy], location_of=_vended_then_dropped)
+    result = estate.swept(policy, location_of=_vended_then_dropped)
 
     assert (result.trashed, result.error, result.old_versions_removed, estate.versions()) == (estate.table_uuid, None, 0, versions)
     stamped = seeding.read_cadence_stamp(catalog_database.url, table_uuid=estate.table_uuid, uri=estate.location)

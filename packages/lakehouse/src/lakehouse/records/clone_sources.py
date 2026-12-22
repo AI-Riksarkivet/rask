@@ -1,22 +1,11 @@
-"""A registered shallow clone keeps the source version it reads through by a Lance tag on its source (ADR 0198 §1).
+"""The Lance tags that keep the source versions registered shallow clones read (ADR 0198).
 
-A shallow clone is a dataset of its own whose manifest names its source's data files through a dataset-root base, and
-the source records nothing of it (`lance_docs/lance/format/table/transaction.md` § Clone). It "relies on continued
-source retention, such as a source tag" (`lance_docs/lance/format/table/blob.md:375-379`), and a tagged version is
-exempt from cleanup (`lance_docs/lance/guide/tags_and_branches.md:100-106`). The register door is the one door a clone
-enters the estate through (a write vend may not put a final manifest), so it tags the source version the clone's own
-first transaction names (:func:`clone_reference`), and every door that ends the clone deletes the tag
-(:func:`release`). Measured on pylance 13.0.0 (2026-11-08): a clone of a tagged version read all its rows after its
-source was overwritten, compacted and cleaned at age 0, and failed (``Not found``) once the tag was deleted.
+A shallow clone reads its source's data files, and nothing in the source says so. Registering a clone therefore tags the
+version it reads, which exempts it from cleanup, and ending the clone deletes the tag. The tag also shows that a table
+is still read: its bytes are not deleted while it has one. A writer cannot make such a tag, because no vended credential
+can write under `_refs/` and the tag endpoints refuse every `rask.` tag.
 
-The tag is named for the clone's location (:func:`tag_of`), digested from the path it decodes to, the key its table's row holds, so every door
-that forgets the clone's base record releases what it holds without knowing more (`base_registry.forget_base_record`),
-and a re-registration of the same bytes takes the same tag. It is also the source's own record of who reads it: a drop
-that destroys a table's bytes, and the purge of a trashed one, refuse while one stands (:func:`clones_reading`). No
-writer can plant one: no vend puts under ``_refs/`` (`lakehouse.lancekit.table_layout`), and the tag doors refuse every
-``rask.`` tag.
-
-Every function is blocking IO.
+Every function blocks on the store.
 """
 
 import hashlib
@@ -24,18 +13,18 @@ import logging
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Final
 
+import lance
 from pydantic import BaseModel, ConfigDict
 
-from lakehouse.lancekit.base_refs import decoded_path, key_uri, store_of
+from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER
 from lakehouse.lancekit.lance_session import fresh_session, open_dataset
 from lakehouse.records.history_holds import HistoryWork, TableHistory
 from lakehouse.storage import objectfs, stored_objects
+from lakehouse.table_paths import store_place
 
 
 if TYPE_CHECKING:
-    import lance
-
     from lakehouse.database import Database
     from lakehouse.storage.options import StorageOptions
 
@@ -60,116 +49,95 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-#: The prefix of every tag the catalog takes on a source for a clone; the rest of the name is the digest of the clone's
-#: location. The tag doors refuse every ``rask.`` tag, so only the catalog writes or deletes one.
+#: The prefix of a clone's tag. The digest of the clone's location follows.
 TAG_PREFIX: Final = "rask.clone."
 
-#: Where Lance keeps a dataset's tags (`lance_docs/lance/format/table/branch_tag.md` § Tag Storage).
+#: Where Lance keeps a dataset's tags.
 _TAGS_DIR: Final = "_refs/tags"
 _TAG_SUFFIX: Final = ".json"
 
 
 class CloneSourceGoneError(ValueError):
-    """The source version a clone reads through is no longer retained, so tagging it would protect nothing."""
+    """The source has already deleted the version that a clone reads."""
 
 
 class ReadFromOutsideError[K](ValueError):
-    """Tables a removal would destroy are read by registered clones it does not remove with them."""
+    """Tables to be deleted are read by registered clones that would stay."""
 
     def __init__(self, read: Mapping[K, set[str]]) -> None:
         super().__init__(f"{len(read)} table(s) are read by registered clones outside what is removed")
-        #: Each such table, and the clone tags it carries from outside.
+        #: The tags of the clones that would stay, by table.
         self.read = dict(read)
 
 
 class CloneReference(BaseModel):
-    """What a shallow clone's first transaction says it reads: the source ref's directory, the version, and the branch
-    it is on."""
+    """What a shallow clone reads, according to its first transaction."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: The directory of the ref the clone was made from, as the cloner spelled it (``Clone.ref_path``): the source's
-    #: root for a clone of main, and ``<root>/tree/<branch>`` for a clone of a branch (measured on pylance 13.0.0).
+    #: The source's directory as the clone's maker wrote it: the table's root, or `<root>/tree/<branch>` for a branch.
     path: str
     version: int
-    #: The source branch the version is on (``Clone.ref_name``), ``None`` for main.
+    #: The source's branch, or `None` for main.
     branch: str | None = None
 
     @property
     def root(self) -> str:
-        """The source table's root: :attr:`path` without the branch's directory, which lies inside it
-        (`lance_docs/lance/format/table/branch_tag.md`)."""
+        """The source table's root."""
         path = self.path.rstrip("/")
         return path if self.branch is None else path.removesuffix(f"/{BRANCH_CONTAINER}/{self.branch}")
 
 
 class CloneSource(BaseModel):
-    """One source a registered clone reads through, resolved to the table the catalog governs there."""
+    """A version of a governed table that a registered clone reads."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: The source table's location, spelled as the catalog records it, which Lance opens.
+    #: The table's location as the catalog records it, which is the spelling that Lance opens.
     location: str
-    #: The source table's uuid, which its history fence is kept under.
     table_uuid: str
-    #: The source table's canonical id, for a refusal or a log line.
+    #: The table's canonical id, for messages.
     table: str
-    #: The source table's identifier segments, as its claim records them.
+    #: The table's identifier, split into its segments.
     segments: list[str]
     version: int
     branch: str | None = None
 
 
 def location_digest(location: str) -> str:
-    """The SHA-256 of the path ``location`` decodes to, in either spelling: one name for one location."""
+    """The SHA-256 of the decoded location, so that both spellings of one location have the same digest."""
     return hashlib.sha256(decoded_path(location).encode()).hexdigest()
 
 
 def tag_of(clone_location: str) -> str:
-    """The tag the clone at ``clone_location``, in either spelling, holds on each source it reads through: the SHA-256 of
-    the path it decodes to (:func:`location_digest`)."""
+    """The tag that a clone has on each of its sources. Registering the same location again gives the same tag."""
     return f"{TAG_PREFIX}{location_digest(clone_location)}"
 
 
 def clone_reference(clone: lance.LanceDataset) -> CloneReference | None:
-    """What the dataset's first version says it was cloned from, or ``None`` when that version is not a shallow clone.
-
-    A Clone can only be a dataset's first operation (`lance_docs/lance/format/table/transaction.md` § Clone
-    Compatibility), and a shallow clone takes the source's version number (measured on pylance 13.0.0: a clone of
-    version 2 starts at version 2), so the first version listed holds it. Listed with ``version_refs()``, a listing of
-    ``_versions/`` that reads no manifest, where ``versions()`` reads every one.
-    """
-    import lance
-
+    """What the dataset was cloned from, or `None` where it is not a shallow clone."""
+    # A clone operation can only be a dataset's first, but its version is the source's number and need not be 1.
+    # `version_refs()` lists the versions without reading their manifests.
     first = min(int(entry["version"]) for entry in clone.version_refs())
     transaction = clone.read_transaction(first)
     operation = transaction.operation if transaction is not None else None
     if not isinstance(operation, lance.LanceOperation.Clone) or not operation.is_shallow:
         return None
-    # ``ref_name`` is the source's branch; ``branch_name`` names a branch the operation itself creates, and is unset for a
-    # clone into a dataset of its own (measured on pylance 13.0.0).
+    # `ref_name` is the source's branch. `branch_name` is a branch that the operation itself creates.
     return CloneReference(path=operation.ref_path, version=operation.ref_version, branch=operation.ref_name or None)
 
 
 def _reference(source: CloneSource) -> int | tuple[str, int]:
-    """The pylance tag reference for the source version: a bare int on main, the ``(branch, version)`` tuple elsewhere,
-    since branch histories are numbered independently (`lance_docs/lance/guide/tags_and_branches.md` § Tags)."""
+    """The source version as pylance's tag calls take it. Each branch numbers its versions on its own."""
     return (source.branch, source.version) if source.branch is not None else source.version
 
 
 def _open(location: str, storage_options: StorageOptions) -> lance.LanceDataset:
-
     return open_dataset(location, storage_options=storage_options.in_clear(), session=fresh_session())
 
 
-def _dataset_key(location: str) -> str:
-    """The key ``location``, in either spelling the estate holds it, decodes to: where the store keeps the dataset."""
-    return key_uri(store_of(location), decoded_path(location))
-
-
 def _holds(dataset: lance.LanceDataset, source: CloneSource) -> bool:
-    """Whether the source still keeps the version the clone reads, on the branch the clone reads it from, read off the
-    ref's ``_versions/`` listing (``version_refs()``, which reads no manifest)."""
+    """Whether the source still has the version, on the branch the clone reads it from."""
     if source.branch is not None and source.branch not in dataset.branches.list():
         return False
     ref = dataset if source.branch is None else dataset.checkout_version((source.branch, None))
@@ -177,17 +145,16 @@ def _holds(dataset: lance.LanceDataset, source: CloneSource) -> bool:
 
 
 def take(source: CloneSource, *, clone_location: str, database: Database, storage_options: StorageOptions) -> None:
-    """Tag the source version the clone reads through, under the source's history fence.
+    """Tag the source version that a clone reads. Repeating the call changes nothing.
 
-    The fence keeps a reclaim from deleting the version between the check that the source still keeps it and the tag
-    landing ([[LH-308]]). A tag already naming that version is a retry's, and kept. One naming another version was left
-    by an earlier clone at the same location whose end could not delete it: the register door holds the location's
-    claim, so nothing reads through that tag any more, and it is moved to this clone's version.
+    The caller must hold the claim on the clone's location. A tag there on another version is then left over from an
+    earlier clone, and is moved. The source's history is held meanwhile, so that no cleanup deletes the version between
+    the check and the tag.
 
     Raises:
-        CloneSourceGoneError: The source no longer keeps the version, or the branch it is on.
-        lakehouse.records.history_holds.HistoryFencedError: A reclaim holds the source's history, or the source ended; nothing
-            was written.
+        CloneSourceGoneError: The source no longer has the version or its branch.
+        lakehouse.records.history_holds.HistoryFencedError: A cleanup is at work on the source, or the source has been
+            deleted. Nothing was written.
     """
     tag = tag_of(clone_location)
     dataset = _open(source.location, storage_options)
@@ -207,29 +174,28 @@ def take(source: CloneSource, *, clone_location: str, database: Database, storag
 
 
 def release(source_location: str, *, clone_location: str, storage_options: StorageOptions) -> bool:
-    """Delete the tag of the clone at ``clone_location`` on the source at ``source_location``; whether one was there.
-
-    A source whose dataset is gone holds no tag, so nothing is deleted. Held under no fence: a reclaim reads the tags
-    once per pass, so a tag deleted while one runs only keeps the version one pass longer.
+    """Delete a clone's tag on one source. True where there was one.
 
     Raises:
-        OSError: The store did not answer the open, the read or the delete.
-        ValueError: The source's dataset stands and could not be opened, or its tag could not be deleted.
+        OSError: The store did not answer.
+        ValueError: The source exists and could not be opened, or its tag could not be deleted.
     """
     return delete_tag(source_location, tag_of(clone_location), storage_options=storage_options)
 
 
 def delete_tag(source_location: str, tag: str, *, storage_options: StorageOptions) -> bool:
-    """Delete the clone tag ``tag`` on the source at ``source_location``; whether one was there (:func:`release`).
+    """Delete a clone's tag by its name. True where there was one, false also where the source itself is gone.
+
+    The source's history need not be held: at worst a cleanup that is under way keeps the version until the next one.
 
     Raises:
-        OSError: The store did not answer the open, the read or the delete.
-        ValueError: The source's dataset stands and could not be opened, or the tag could not be deleted.
+        OSError: The store did not answer.
+        ValueError: The source exists and could not be opened, or the tag could not be deleted.
     """
     try:
         dataset = _open(source_location, storage_options)
     except OSError, ValueError:
-        if objectfs.is_lance_dataset_root(_dataset_key(source_location), storage_options):
+        if objectfs.is_lance_dataset_root(store_place(source_location), storage_options):
             raise
         log.warning("clone_source_gone", extra={"source": source_location, "tag": tag})
         return False
@@ -241,41 +207,37 @@ def delete_tag(source_location: str, tag: str, *, storage_options: StorageOption
 
 
 def release_all(source_locations: Iterable[str], *, clone_location: str, storage_options: StorageOptions) -> list[str]:
-    """Delete the clone's tag on every source it reads through; the sources a tag was deleted on.
+    """Delete a clone's tag on every source, and return the sources that had one.
 
-    A source whose dataset is gone holds nothing to release (:func:`release`). Any other failure raises, so the caller
-    keeps the record that names the sources for its retry.
+    It stops at the first failure. Keep the record of the sources until this has succeeded, and call it again.
 
     Raises:
-        OSError: The store did not answer a read or a delete.
-        ValueError: A source's dataset stands and could not be opened, or its tag could not be deleted.
+        OSError: The store did not answer.
+        ValueError: A source exists and could not be opened, or its tag could not be deleted.
     """
     return [source for source in source_locations if release(source, clone_location=clone_location, storage_options=storage_options)]
 
 
 def clones_reading(location: str, storage_options: StorageOptions) -> list[str]:
-    """The tag of every registered clone the dataset at ``location`` carries, from one listing of its tags.
-
-    ``location`` in either spelling the estate holds it: listed at the key it decodes to.
+    """The tags of the registered clones that read the dataset at a location, in either spelling.
 
     Raises:
         OSError: The store refused, or did not answer, the listing.
     """
-    listed = stored_objects.list_under(f"{_dataset_key(location)}/{_TAGS_DIR}", storage_options)
+    listed = stored_objects.list_under(f"{store_place(location)}/{_TAGS_DIR}", storage_options)
     names = (stored.path.rsplit("/", 1)[-1] for stored in listed)
     return sorted(name.removesuffix(_TAG_SUFFIX) for name in names if name.startswith(TAG_PREFIX) and name.endswith(_TAG_SUFFIX))
 
 
 def destroy_order[K](clone_tags: Mapping[K, str], carried: Mapping[K, set[str]]) -> list[K]:
-    """The tables a removal destroys, each after every clone that reads it (:func:`clones_reading`).
+    """The order to delete tables in, so that each comes after every clone that reads it.
 
-    ``clone_tags`` maps each table removed to the tag it would hold as a clone (:func:`tag_of` of its location), and
-    ``carried`` maps a table to the clone tags it carries. A clone's own end releases its tag
-    (`base_registry.forget_base_record`), so a source destroyed after its clones carries none by then. A clone is
-    always made after its source, so the order exists.
+    Args:
+        clone_tags: The tables to delete, each with the tag it has on its sources if it is a clone (`tag_of`).
+        carried: The clone tags on each table (`clones_reading`).
 
     Raises:
-        ReadFromOutsideError: A table removed is read by a clone that is not removed with it; nothing is ordered.
+        ReadFromOutsideError: A clone that is not to be deleted reads one of the tables.
     """
     inside = set(clone_tags.values())
     if outside := {key: tags - inside for key, tags in carried.items() if tags - inside}:

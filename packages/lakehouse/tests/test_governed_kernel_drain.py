@@ -1,22 +1,4 @@
-"""The `lakehouse.governed` kernel's own contracts, pinned where the audit found them broken.
-
-Each test names the finding it closes and fails for that finding's own reason without its fix:
-
-* ``SKG-02`` — a per-tuple delete loop that aborts mid-way must still audit the tuples that WERE
-  removed. Without it the trail says a grant is still there while OpenFGA says it is gone.
-* ``SKG-03`` — ``expand_tree``'s cycle detection is PATH-scoped. A walk-global visited set labels an
-  ordinary diamond (two branches meeting the same rung) a loop and drops the whole subtree, so the
-  derivation a reader came for is silently missing.
-* ``SKG-04`` — a truncated ``read_object_tuples`` must not return a short list that reads as complete;
-  a revoke built on it would leave live grants behind while reporting success.
-* ``SKG-12`` — the JWKS fetch carries an explicit timeout, like the discovery fetch beside it.
-* ``SKG-15`` — a secret-store fetch failure is an ERROR, and a non-transport fault is NOT swallowed
-  into an empty bundle that reads as "the store holds nothing".
-* ``SKG-10`` — the environment this kernel reads is DECLARED (a settings class), not four bare ``os.environ`` calls
-  three of which name the same variable.
-
-Uses stdlib ``asyncio.run`` so no pytest-asyncio dependency is needed (matches its sibling suites).
-"""
+"""The audit of a revoke that failed part way, and the access tree when two of its branches meet."""
 
 import asyncio
 import logging
@@ -35,22 +17,11 @@ from tests.fga_answers import answer
 
 
 def _client(c: object) -> OpenFgaClient:
-    """Cast a fake to the SDK client type (it only needs the called methods)."""
     return cast(OpenFgaClient, c)
 
 
-# --------------------------------------------------------------------------- #
-# SKG-02 — a partial delete still audits what landed
-# --------------------------------------------------------------------------- #
-
-
 def test_delete_tuples_audits_the_tuples_that_landed_before_it_fails(caplog: pytest.LogCaptureFixture) -> None:
-    """SKG-02: `delete_tuples` deletes one tuple per write and raises from INSIDE that loop.
-
-    The tuple that WAS removed is gone from OpenFGA whatever happens next, so the trail owes an
-    `access_tuple_delete` row for it. Auditing only after the loop returns means an outage on tuple
-    two erases the record of tuple one — and the estate then believes a revoked grant is still live.
-    """
+    """Grants are deleted one at a time. The first is gone from OpenFGA when the second fails, so the trail must say so."""
 
     class _FlakyDeleteClient:
         def __init__(self) -> None:
@@ -83,11 +54,6 @@ def test_delete_tuples_audits_the_tuples_that_landed_before_it_fails(caplog: pyt
     )
 
 
-# --------------------------------------------------------------------------- #
-# SKG-03 — a diamond is not a cycle
-# --------------------------------------------------------------------------- #
-
-
 def _leaf_node(name: str, *, computed: str | None = None, users: list[str] | None = None) -> dict[str, Any]:
     """A leaf as the server's expand JSON spells it, which leaves out the arms a leaf does not have."""
     leaf = {"computed": {"userset": computed}} if computed else {"users": {"users": users}} if users is not None else {}
@@ -95,7 +61,7 @@ def _leaf_node(name: str, *, computed: str | None = None, users: list[str] | Non
 
 
 class _DiamondClient:
-    """`can_read` reaches `owner` through BOTH `writer` and `reader` — a diamond, not a loop."""
+    """`can_read` reaches `owner` through both `writer` and `reader`."""
 
     _TREE: ClassVar[frozendict[str, Any]] = frozendict(
         {
@@ -124,13 +90,7 @@ class _DiamondClient:
 
 
 def test_expand_tree_does_not_call_a_diamond_a_cycle() -> None:
-    """SKG-03: two branches meeting the same `object#relation` is CONCENTRIC, not cyclic.
-
-    A walk-global visited set marks the second arrival `cycle: True` and returns a stub, so the
-    `reader` branch of this diamond loses the `owner` rung and the subject holding it — the exact
-    derivation `expand_tree` exists to show. Path-scoped tracking keeps both branches whole and still
-    catches a genuine loop (pinned below).
-    """
+    """Two branches reach the same relation. Marked a cycle, the second would lose the person who holds it."""
     tree = asyncio.run(
         fga_reads.expand_tree(
             _client(_DiamondClient()),

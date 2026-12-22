@@ -1,27 +1,12 @@
-"""The end of a registered clone, a row of ``rask.clone_endings`` written before the clone goes and deleted once its holds
-are released (ADR 0198 §1, ADR 0230 §1).
+"""The rows of `rask.clone_endings`, each naming the tags to release when a registered shallow clone ends.
 
-A registered shallow clone holds a tag on each source it reads through (:mod:`lakehouse.records.clone_sources`), named for
-its location: Lance's shallow clone "relies on continued source retention, such as a source tag"
-(``lance_docs/lance/format/table/blob.md``). Every door that ends the clone removes its ``__manifest`` row, then releases
-those tags, then its own row; a store error on a source's tags, or a process dying, between the two would leave a tag
-standing for good and the source undestroyable, since a re-issued call no longer finds the clone. So the door files an
-ENDING first, naming the clone's location, its uuid, the source locations its tags stand on and whether its base record
-goes with its bytes, and removes it last; a door whose native call failed leaves it, since no read tells it whether the
-row it then finds is still the clone's. An ending a door did not remove is finished by the catalog's finish door, which
-maintenance's hourly audit asks (``catalog.services.clone_endings``): what to release was decided by the door that ended
-the clone, never guessed by a reader, so no finish can end a live clone's hold.
+A clone holds a tag on every table it reads from, so that its files are not cleaned up. A tag left behind after the clone is
+gone would keep its source from ever being destroyed. So a door files an ending before it removes the clone and deletes the
+ending last, and one that fails in between leaves it for the finish door to complete. A registration files an ending before
+its first tag, for the same reason.
 
-ONE ROW PER FILING, keyed by the location's digest (the one its claim and its tag are named by) and the filing request's
-token. A finish TAKES THE ENDING OVER before it acts (:func:`take_over`): one statement that lands only on the ending as
-the finish read it, so of two finishes at once one acts, and one that stopped part-way is taken over by the next once a
-request's lease has passed. Typed columns and their CHECKs hold every row a reader can act on, so no ending a listing reads
-can fail it.
-
-AN ENDING STANDING AT A LOCATION refuses a registration there (``register_table``): the clone registered next would hold
-tags of the same name, which a finish could then release. A registration files one too (:data:`REGISTRATION`), before its
-first tag on a source and removed once it is admitted or undone, so tags a registration took and never recorded, its
-process dying in between, are released by the same finish.
+While an ending stands at a location no clone may be registered there: the new clone's tags would have the same names, and
+finishing the ending would release them.
 """
 
 import uuid
@@ -53,46 +38,42 @@ __all__ = [
     "take_over",
 ]
 
-#: The door of an ending a registration filed before its first tag on a source: it names tags taken for a clone the
-#: registration may never have recorded, where every other door's names the tags a recorded clone holds.
+#: The `door` of an ending filed by a registration. The clone it names may never have been recorded.
 REGISTRATION: Final = "register"
 
 
 class EndingMark(BaseModel):
-    """A finish acting on the ending: while it is younger than a request's lease, another finish refuses."""
+    """The request finishing an ending, and since when. Within the request lease no other may finish it."""
 
     token: str
     at: datetime
 
 
 class EndingIntent(BaseModel):
-    """What a door ending the clone at ``location`` decided to release."""
+    """What a door that ends the clone at `location` will release."""
 
-    #: The clone's location as the door read it, the catalog's spelling: what the claim, the base record and the tag
-    #: name are keyed off.
+    #: The clone's location, in the catalog's spelling.
     location: str
-    #: The clone's canonical table id when the door ended it: the holder of the location's claim it releases.
+    #: The name the clone had when the door ended it.
     table: str
-    #: The clone's uuid, as its row recorded it then; ``None`` for a table no uuid identifies ([[LH-534]]).
+    #: The clone's uuid. `None` for a table that has none.
     uuid: str | None = None
-    #: Each source table's root the clone's tags stand on, as the clone's base record names it (``derived_from``).
+    #: The root of each table the clone holds a tag on.
     sources: list[str] = Field(min_length=1)
-    #: Whether the clone's base record goes with it (its bytes are destroyed), or stays for the bytes left in place.
+    #: Whether the clone's base record goes too. It stays when the clone's bytes are left in place.
     forget_record: bool
-    #: The door that filed it, for an operator.
+    #: The door that filed it, for an operator to read.
     door: str
 
     def names(self, uuid: str | None, table: str) -> bool:
-        """Whether a row recording ``uuid`` for ``table`` is the clone this ending ends: by its uuid, or by its name
-        where it records none."""
+        """Whether the table with this `uuid` and name is the clone. The name counts only when the ending has no uuid."""
         return uuid == self.uuid if self.uuid is not None else (uuid is None and table == self.table)
 
 
 class FiledEnding(EndingIntent):
-    """What the door ending the clone at ``location`` will release, filed for request ``filing``: what the door holds
-    until it removes it."""
+    """An ending as its door filed it."""
 
-    #: The filing request: its own door removes the ending, and the ending is addressed by it.
+    #: The request that filed it. With the location's digest it is the row's key.
     filing: str
 
     @property
@@ -101,22 +82,22 @@ class FiledEnding(EndingIntent):
 
 
 class CloneEnding(FiledEnding):
-    """An ending as the database keeps it, not yet removed."""
+    """An ending as the database holds it."""
 
-    #: When it was filed, on the database's clock; a finish leaves it alone until a request's lease has passed since.
+    #: On the database's clock. The ending is its door's until the request lease has passed since.
     filed_at: datetime
     finishing: EndingMark | None = None
 
 
 class EndingRead(BaseModel):
-    """An ending as one read found it, with the database's clock then."""
+    """An ending, and the time on the database's clock when it was read."""
 
     ending: CloneEnding
     at: datetime
 
 
 def digest_of(location: str) -> str:
-    """The digest the endings of the clone at ``location``, in either spelling, are kept under: its tag's."""
+    """The digest that keys the endings at `location`. Both spellings of a location give the same one."""
     return location_digest(location)
 
 
@@ -138,8 +119,7 @@ def _ending(row: Row) -> CloneEnding:
 
 
 async def file(session: AsyncSession, intent: EndingIntent, *, filing: str) -> FiledEnding:
-    """File ``intent`` for the request ``filing`` in ``session``'s transaction, before its door removes anything; filed at
-    the database's clock."""
+    """File `intent` for the request `filing`. It must be committed before the door removes anything."""
     session.add(
         Row(
             digest=digest_of(intent.location),
@@ -157,19 +137,19 @@ async def file(session: AsyncSession, intent: EndingIntent, *, filing: str) -> F
 
 
 async def standing(session: AsyncSession) -> list[CloneEnding]:
-    """Every ending standing, oldest first."""
+    """Every ending, oldest first."""
     found = await session.exec(select(Row).order_by(col(Row.filed_at), col(Row.digest), col(Row.filing)))
     return [_ending(row) for row in found.all()]
 
 
 async def stands_at(session: AsyncSession, location: str) -> bool:
-    """Whether an ending stands at ``location``, in either spelling."""
+    """Whether an ending stands at `location`, in either spelling."""
     found = await session.exec(select(Row.filing).where(col(Row.digest) == digest_of(location)).limit(1))
     return found.first() is not None
 
 
 async def read(session: AsyncSession, digest: str, filing: str) -> EndingRead | None:
-    """The ending ``filing`` filed under ``digest``, with the database's clock; ``None`` when none stands."""
+    """The ending the request `filing` filed under `digest`, or `None` when there is none."""
     found = await session.exec(select(Row, func.clock_timestamp()).where(col(Row.digest) == digest, col(Row.filing) == filing))
     first = found.first()
     if first is None:
@@ -179,10 +159,10 @@ async def read(session: AsyncSession, digest: str, filing: str) -> EndingRead | 
 
 
 async def take_over(session: AsyncSession, read_as: EndingRead, *, token: str) -> bool:
-    """Mark the ending ``read_as`` found as finished by request ``token`` from now; whether it was still as read.
+    """Take the ending for the request `token` to finish, and answer whether it did.
 
-    One statement, landing only where the ending is held by the finish that read found (or none), so of two finishes
-    that read it at once one takes it.
+    It is taken only if nobody else took it since `read_as` was read. The caller checks first that the lease of the
+    request that holds it has passed.
     """
     ending = read_as.ending
     held_by = None if ending.finishing is None else ending.finishing.token
@@ -200,8 +180,7 @@ async def take_over(session: AsyncSession, read_as: EndingRead, *, token: str) -
 
 
 async def remove(session: AsyncSession, ending: FiledEnding, *, by: str | None = None) -> bool:
-    """Remove ``ending``, its holds released, only while the finish ``by`` holds it where one is named; whether it was
-    removed here."""
+    """Delete `ending` once its tags are released, and answer whether it did. With `by`, only while that request holds it."""
     held = [] if by is None else [col(Row.finishing_by) == by]
     gone = await session.exec(delete(Row).where(col(Row.digest) == ending.digest, col(Row.filing) == ending.filing, *held).returning(col(Row.filing)))
     return gone.first() is not None

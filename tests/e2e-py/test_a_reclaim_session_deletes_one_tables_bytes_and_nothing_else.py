@@ -1,26 +1,14 @@
-"""A trashed table's reclaim session lets the purge delete its bytes on RustFS, and nothing else ([[XC-084]]).
+"""The session vended to purge one trashed table deletes that table's bytes on RustFS, and nothing else.
 
-Maintenance holds no write of its own: the catalog vends it a session for one trashed table, under the policy
-`catalog.core.vending.ReclaimScope` writes, and the purge deletes the table's bytes under it; the table's row and what it
-keeps are then the catalog's to end under its own identity. moto enforces no session policy, so the catalog's tests judge
-that policy with an IAM evaluator; whether RustFS's STS lets the purge's own calls through under it, and refuses one
-outside it (another table's bytes, the control root), is this lane's. A session policy is enforced as an intersection with its parent's (measured 2026-10-18, R2), a resource's
-trailing `*` matches no empty suffix (`rask-rustfs` § Traps), and `s3:prefix` conditions gate the listings the purge
-makes, so a grant that reads right can still miss a call the purge makes.
-
-The parent is a user holding the whole data plane, the shape of the catalog's own policy, and the session is minted by
-AssumeRole with the policy the catalog builds; the doors that would hand it over and end the table are stood in for (the
-end by the row's delete), as the catalog's judgement of which drop is due is its own tests' claim. The table is written by pylance under a name that
-needs an escape, so its bytes and its reservation marker sit under two spellings of its location ([[LH-319]]).
-
-Run by `dagger call rustfs-provisioning` (`make rustfs-provisioning`) against the throwaway RustFS it binds.
+Maintenance may write nothing itself, so the catalog vends it a session under the policy that `ReclaimScope` writes. Only
+a real store shows whether that policy allows each call the purge makes, since moto enforces none. The catalog's doors are
+stood in for.
 """
 
 import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from urllib.parse import quote
 
 import boto3
@@ -31,7 +19,7 @@ import pytest
 import respx
 from botocore.exceptions import ClientError
 from pydantic import BaseModel, ConfigDict, SecretStr
-from throwaway_rustfs import ThrowawayStore, admin, s3_client
+from throwaway_rustfs import ThrowawayStore, admin, canned_policy, s3_client
 
 from catalog.core.vending import ReclaimScope
 from lakehouse.database import Database
@@ -50,38 +38,25 @@ pytestmark = pytest.mark.rustfs_provisioning
 CATALOG = "http://catalog.test"
 #: An object on the control root, under no table's location.
 _CONTROL_OBJECT = "__manifest/kept.json"
-#: The catalog's own canned policy, the whole data plane, which a reclaim session narrows.
-_DATA_PLANE = {
-    "Version": "2012-10-17",
-    "Statement": [
-        {
-            "Effect": "Allow",
-            "Action": ["s3:ListBucket", "s3:GetBucketLocation", "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
-            "Resource": ["arn:aws:s3:::*", "arn:aws:s3:::*/*"],
-        }
-    ],
-}
 
 
 class _Reclaim(BaseModel):
-    """One expired and released trash record on the store, the session vended for it, and what lies beside it."""
+    """One trashed table whose purge is due, the session vended for it, and what lies beside it on the store."""
 
     model_config = ConfigDict(frozen=True)
 
     store: ThrowawayStore
     control: str
     data: str
-    #: The table's name, its uuid and its recorded location, spelled as the catalog answers it.
     table: str
     uuid: str
+    #: Percent-encoded, as the catalog answers it.
     location: str
-    #: An object on the control root, which the reclaim must leave.
     control_object: str
-    #: The parent's pair, the catalog's whole data plane, which the reclaim session narrows. The purge's own reads sign with
-    #: it too, so they reach more here than under maintenance's own identity, which reads each root's ``__manifest`` and the
-    #: control records.
+    #: The parent's key pair. The purge's own reads are signed with it, so they reach more here than maintenance's own
+    #: identity would.
     parent: tuple[str, str]
-    #: The session STS issued under the reclaim's policy: its key, secret and token.
+    #: The vended session's key, secret and token.
     issued: tuple[str, str, str]
 
     def keys(self, bucket: str) -> set[str]:
@@ -89,7 +64,7 @@ class _Reclaim(BaseModel):
         return {str(item["Key"]) for item in listed.get("Contents", [])}
 
     def settings(self) -> MaintenanceSettings:
-        """Maintenance on the store signing its own reads with the parent's pair, with the purge on and the stand-in door to ask."""
+        """Maintenance's settings on this store, with the purge on and the stand-in catalog to ask."""
         return MaintenanceSettings.model_validate(
             {
                 "s3_endpoint": self.store.endpoint,
@@ -121,11 +96,12 @@ def reclaim(rustfs_store: ThrowawayStore, postgres_database: PostgresDatabase) -
         root.create_bucket(Bucket=bucket)
     parent, secret, policy = f"reclaimer{suffix}", uuid.uuid4().hex, f"rask-reclaim-parent-{suffix}"
     store_admin = admin(rustfs_store)
-    store_admin.put("add-canned-policy", {"name": policy}, json.dumps(_DATA_PLANE).encode())
+    store_admin.put("add-canned-policy", {"name": policy}, canned_policy("catalog").encode())
     store_admin.put("add-user", {"accessKey": parent}, json.dumps({"secretKey": secret, "status": "enabled"}).encode())
     store_admin.put("set-user-or-group-policy", {"policyName": policy, "userOrGroup": parent, "isGroup": "false"}, b"")
     own = _options(rustfs_store, parent, secret)
     rows = pa.table({"id": pa.array([1, 2], pa.int64())})
+    # The name needs an escape, so the table's data and its reservation marker lie under two spellings of its location.
     name = f"räk{suffix}"
     lance.write_dataset(rows, f"s3://{data}/ns/{name}", storage_options=own.in_clear())
     lance.write_dataset(rows, f"s3://{data}/ns/sibling", storage_options=own.in_clear())
@@ -133,7 +109,7 @@ def reclaim(rustfs_store: ThrowawayStore, postgres_database: PostgresDatabase) -
     s3_client(rustfs_store, parent, secret).put_object(Bucket=data, Key=f"ns/{quote(name)}/.lance-reserved", Body=b"")
     table_uuid = str(uuid.uuid4())
     past = datetime.now(UTC) - timedelta(days=2)
-    # Released, as the catalog's release door leaves a drop: the purge takes only released ones (`purge.due_from`).
+    # The purge takes only a drop that the catalog has released.
     released_at = datetime.now(UTC) - timedelta(minutes=1)
     seeding.put_trash(
         postgres_database.url,
@@ -179,7 +155,7 @@ def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(
     vended = {"mode": "direct", "credentials": {"storage_options": _options(reclaim.store, *reclaim.issued).in_clear()}}
 
     def _ended(_request: httpx.Request) -> httpx.Response:
-        # As the catalog's release ends a table (`catalog.services.object_endings`): its row.
+        # The catalog deletes the table's row when it ends the table.
         seeding.end_trash(postgres_database.url, reclaim.uuid)
         return httpx.Response(200, json={"tuples_revoked": 0})
 
@@ -202,17 +178,16 @@ def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(
 
 
 @pytest.mark.parametrize(
-    ("method", "place", "key"),
+    ("place", "key"),
     [
-        pytest.param("delete_object", "data", "ns/sibling/_versions/1.manifest", id="another-tables-bytes"),
-        pytest.param("delete_object", "control", _CONTROL_OBJECT, id="an-object-on-the-control-root"),
+        pytest.param("data", "ns/sibling/_versions/1.manifest", id="another-tables-bytes"),
+        pytest.param("control", _CONTROL_OBJECT, id="an-object-on-the-control-root"),
     ],
 )
-def test_a_reclaim_session_is_refused_a_write_outside_its_tables_bytes(reclaim: _Reclaim, method: str, place: str, key: str) -> None:
-    body = {"Body": b"{}"} if method == "put_object" else {}
-    write = partial(getattr(s3_client(reclaim.store, *reclaim.issued), method), Bucket=reclaim.data if place == "data" else reclaim.control, Key=key, **body)
+def test_a_reclaim_session_is_refused_a_delete_outside_its_tables_bytes(reclaim: _Reclaim, place: str, key: str) -> None:
+    client = s3_client(reclaim.store, *reclaim.issued)
 
     with pytest.raises(ClientError) as refused:
-        write()
+        client.delete_object(Bucket=reclaim.data if place == "data" else reclaim.control, Key=key)
 
     assert refused.value.response["Error"]["Code"] == "AccessDenied"

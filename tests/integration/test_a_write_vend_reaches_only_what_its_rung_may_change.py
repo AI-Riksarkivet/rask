@@ -1,29 +1,8 @@
-"""[[LH-202]], [[LH-229]] A vended credential reaches only the files its rung may change, and a writer still lands rows.
+"""The store credential a caller is given reaches only the files its rights let it change.
 
-THE LAYOUT THE FORMAT FIXES DECIDES THE GRANT. `lance_docs/lance/format/table/layout.md` places a table's files in
-named directories: `data/` (data files, and blob sidecars under `data/<stem>/`), `_versions/` (the
-manifests, so every commit), `_transactions/`, `_deletions/`, `_indices/`, `_refs/` (branch and tag
-pointers), `tree/<branch>/` (each branch's own directories) and `_mem_wal/`. Its `_blobs/` and `_bt/` are written only
-under feature flags `version/create` refuses a commit turning on, so no tier grants a put there.
-
-A `can_write_data` holder is a managed-versioning writer (ADR 0157): it puts data files, transaction files,
-deletion files, index files and a STAGED manifest `_versions/<n>.manifest-<uuid>`, and the catalog finalizes
-the version under its own credential. So the writer tier never reaches a final `_versions/<n>.manifest`, the
-version hint or `_refs/`, and that refusal is an explicit Deny: an Allow on `_versions/*.manifest-*` alone
-also matches `<n>.manifest-<uuid>.manifest`, which pylance reads as a final manifest. Measured with stock
-pylance 13.0.0 on a throwaway store and on the deployed one (LH-469, #594); RustFS lets an explicit Deny win
-(R3, measured 2026-10-18, git history at 64ef118a9). Whole-prefix delete belongs to the maintain tier, all but `_refs/`:
-a tag exempts its version from cleanup and a branch keeps its files (`lance_docs/lance/guide/tags_and_branches.md`), so a
-maintainer that could delete a ref could free a version a hold keeps ([[XC-084]]). It writes nothing of the table: a
-reclaim deletes, and the commit maintenance makes (a disarm) is the catalog's, made at its maintainer
-door under the catalog's own credential and recorded as the caller's ([[LH-575]]). Its reclaim's own records on the
-control root, the table's history fence and the records of its committed files, are the maintain vend's too, and only its
-own table's ([[LH-219]]).
-
-DRIVEN THROUGH THE REAL DOOR AND THE REAL VENDOR. The catalog runs on a moto server, the vendor is the one its
-lifespan builds, and its token exchange goes to moto's STS, which records the session policy each session carries.
-moto's S3 does not enforce session policies, so the policy is judged with moto's IAM evaluator (`IAMPolicy`), which
-applies IAM's wildcard semantics and an explicit Deny's precedence. The store's own 403s are the deployed probe's job.
+A writer may put data files and a staged manifest `_versions/<n>.manifest-<uuid>`, and never a final manifest, a branch
+or a tag: the catalog makes the commit. Maintenance may delete files but no branch or tag, since each keeps versions from
+cleanup. moto does not enforce session policies, so its IAM evaluator judges the policy it recorded.
 """
 
 import json
@@ -44,6 +23,7 @@ from lance_namespace import ErrorCode
 from moto.sts.models import sts_backends
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import control_prefixes
 from tests import seeding
@@ -61,7 +41,7 @@ def _rows(ids: list[int], blob_bytes: int = 16) -> pa.Table:
 
 
 class _Estate:
-    """The catalog on moto, one table and a branch of it created through the door, and every session policy vended."""
+    """The catalog on moto with one table and a branch of it."""
 
     def __init__(self, client: httpx.Client, s3: Any, bucket: str, database_url: str) -> None:  # noqa: ANN401 — a boto3 S3 client
         self.client, self.s3, self.bucket, self.database_url = client, s3, bucket, database_url
@@ -76,7 +56,7 @@ class _Estate:
         return str(created.json()["location"])
 
     def vend(self, tier: str, branch: str = "") -> tuple[dict[str, str], dict[str, Any]]:
-        """The storage options the door vends, and the session policy the vendor sent to STS for them, as moto recorded it."""
+        """The storage options the door gives, and the session policy moto recorded for them."""
         params = {"tier": tier, **({"branch": branch} if branch else {})}
         vended = self.client.post(f"/management/v1/table/{_TABLE}/credentials", params=params)
         assert vended.status_code == 200, vended.text
@@ -91,7 +71,7 @@ class _Estate:
 
 @pytest.fixture
 def estate(moto_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase) -> Iterator[_Estate]:
-    bucket = f"lh202-{uuid.uuid4().hex[:10]}"
+    bucket = f"vended-{uuid.uuid4().hex[:10]}"
     s3 = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="test", aws_secret_access_key="test", region_name="us-east-1")
     s3.create_bucket(Bucket=bucket)
     token = tmp_path / "projected-rask-object-store-token"
@@ -170,8 +150,7 @@ def test_a_vend_permits_only_what_its_tier_may_change(estate: _Estate, tier: _Ti
     _, policy = estate.vend(tier, branch)
 
     assert permits(policy, action, estate.bucket, f"{_within(estate.location, estate.bucket)}/{relative}") is allowed
-    # The prefix SIBLING (`<table>_secret/`): an IAM `*` matches across `/`, so a resource that dropped the
-    # table's trailing delimiter would reach every key that merely starts with the table's directory name.
+    # An IAM `*` also matches `/`. A resource without the slash after the table's directory would reach `<table>_secret/`.
     sibling = f"{_within(estate.location, estate.bucket)}_secret/{relative}"
     assert not permits(policy, action, estate.bucket, sibling), "a prefix sibling of the table is never reached"
 
@@ -184,9 +163,10 @@ def test_a_vend_permits_only_what_its_tier_may_change(estate: _Estate, tier: _Ti
     ],
 )
 def test_a_held_table_is_vended_no_maintain_tier(estate: _Estate, tier: _Tier, answer: tuple[int, str, int | None]) -> None:
-    """[[XC-084]] A table whose maintenance policy keeps its whole history is vended no credential that could delete from
-    it: the maintain tier reaches every version the hold keeps, and maintenance writes nothing on a held table.
-    The other tiers are the table's readers' and writers', which the hold does not change."""
+    """The policy of the table keeps its whole history, and a maintain credential could delete any version of it.
+
+    Readers and writers get theirs as before.
+    """
     held = estate.client.post(f"/management/v1/table/{_TABLE}/policy/set", json={"cleanup_enabled": False})
     assert held.status_code == 200, held.text
 
@@ -196,7 +176,7 @@ def test_a_held_table_is_vended_no_maintain_tier(estate: _Estate, tier: _Tier, a
 
 
 def _dropped(estate: _Estate, monkeypatch: pytest.MonkeyPatch, *, grace_days: str, name: str = "gone") -> tuple[str, str]:
-    """A table dropped into the trash for ``grace_days``, by its uuid and location."""
+    """Drop a table into the trash for `grace_days`. Returns its uuid and location."""
     from catalog.core.config import get_settings
 
     monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", grace_days)
@@ -216,14 +196,14 @@ def _row(estate: _Estate, uuid: str) -> dict[str, Any]:
 
 
 def _due(estate: _Estate, monkeypatch: pytest.MonkeyPatch, *, name: str = "gone") -> tuple[str, str]:
-    """A table dropped into the trash and past its deadline, by its uuid and location."""
+    """A table in the trash past its deadline: its uuid and location."""
     uuid, location = _dropped(estate, monkeypatch, grace_days="7", name=name)
     seeding.age_trash(estate.database_url, uuid, by=timedelta(days=8))
     return uuid, location
 
 
 def _released(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
-    """A table dropped into the trash and released through the catalog's door."""
+    """A table in the trash that the catalog's door has released: its uuid and location."""
     uuid, location = _due(estate, monkeypatch)
     released = estate.client.post(f"/management/v1/trash/table/{uuid}/release")
     assert released.status_code == 200, released.text
@@ -235,7 +215,7 @@ def _past_its_deadline(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> str:
 
 
 def _emptied_before_its_release(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> str:
-    """A record past its deadline whose bytes are gone, as a lost bucket leaves one, and which is not released."""
+    """A table past its deadline whose files are gone, as after a lost bucket, and that was not released."""
     uuid, location = _due(estate, monkeypatch)
     for listed in estate.s3.list_objects_v2(Bucket=estate.bucket, Prefix=f"{_within(location, estate.bucket)}/").get("Contents", []):
         estate.s3.delete_object(Bucket=estate.bucket, Key=listed["Key"])
@@ -243,7 +223,7 @@ def _emptied_before_its_release(estate: _Estate, monkeypatch: pytest.MonkeyPatch
 
 
 def _filed_at(estate: _Estate, uuid: str, location: str) -> None:
-    """Hold the trash record ``uuid`` names as one naming ``location``, its row and its drop otherwise as they were."""
+    """Make the trash record of `uuid` point to `location` and leave the rest of it as it was."""
     seeding.refile_trash(estate.database_url, uuid, location=location)
 
 
@@ -264,6 +244,12 @@ def _at_a_place_no_row_holds(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -
     return uuid
 
 
+def _purged(uuid: str) -> dict[str, Any]:
+    """The body of a request that ends the table's trash record."""
+    event = CatalogControlEvent(action="table_purged", object_type="table", object_id=f"table:{uuid}")
+    return {"event": event.model_dump(mode="json")}
+
+
 @pytest.mark.parametrize(
     ("door", "arrange"),
     [
@@ -279,16 +265,15 @@ def _at_a_place_no_row_holds(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -
 def test_a_trash_door_refuses_what_is_not_the_trashs_to_end(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, door: str, arrange: Callable[[_Estate, pytest.MonkeyPatch], str]
 ) -> None:
-    """[[XC-084]] Maintenance ends the trash only through the catalog's doors, which judge each record on what no session
-    can write: a drop still recoverable is neither released nor vended a session, a drop past its deadline is vended
-    nothing and ended only once released (the release that tells each person who loses access comes first), a drop's
-    place must be the one its own row holds (so no record names its way to another table's bytes, trashed or held),
-    and a drop is ended only once its place holds nothing. Each refusal is counted on the row, as maintenance's own
-    are."""
+    """A table in the trash is released first, which tells the people who lose access, then emptied, then ended.
+
+    A record that points to another table's files must never get a credential for them. Each refusal is counted on the
+    table's row.
+    """
     uuid = arrange(estate, monkeypatch)
     method, _, act = door.partition(" ")
 
-    refused = estate.client.request(method, f"/management/v1/trash/table/{uuid}{act}")
+    refused = estate.client.request(method, f"/management/v1/trash/table/{uuid}{act}", json=_purged(uuid) if method == "DELETE" else None)
 
     assert (refused.status_code, refused.headers["content-type"], refused.json()["code"], _row(estate, uuid)["refusals"]) == (
         409,
@@ -299,9 +284,7 @@ def test_a_trash_door_refuses_what_is_not_the_trashs_to_end(
 
 
 def test_a_reclaim_session_deletes_its_tables_bytes_and_nothing_else(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """[[XC-084]] A released record is vended a session that deletes its table's bytes, and reaches nothing on
-    the control root (its namespace index among them), no put over its own table's bytes and no other table's:
-    maintenance holds no other write."""
+    """The credential may not even write to the table it empties."""
     uuid, location = _released(estate, monkeypatch)
 
     vended = estate.client.post(f"/management/v1/trash/table/{uuid}/credentials")
@@ -325,24 +308,22 @@ def test_a_reclaim_session_deletes_its_tables_bytes_and_nothing_else(estate: _Es
 
 
 def test_the_catalog_ends_a_trash_record_whose_place_holds_nothing(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """[[XC-084]] Once a released record's place holds no byte, the catalog ends it under its own identity: the record
-    goes with the row that held its place, so the place is free again."""
+    """The record goes with the table's row, so the location is free again."""
     uuid, location = _released(estate, monkeypatch)
     for key in [o["Key"] for o in estate.s3.list_objects_v2(Bucket=estate.bucket, Prefix=f"{_within(location, estate.bucket)}/").get("Contents", [])]:
         estate.s3.delete_object(Bucket=estate.bucket, Key=key)
 
-    ended = estate.client.delete(f"/management/v1/trash/table/{uuid}")
+    ended = estate.client.request("DELETE", f"/management/v1/trash/table/{uuid}", json=_purged(uuid))
 
     assert (ended.status_code, seeding.read_trash(estate.database_url, uuid), seeding.table_at(estate.database_url, location)) == (200, None, None), ended.text
 
 
-#: A final manifest, in either naming scheme: what only the catalog's finalize may write.
+#: The name of a final manifest, in either of Lance's naming schemes. Only the catalog may write one.
 _FINAL_MANIFEST = re.compile(r"/_versions/\d+\.manifest$")
 
 
 def test_a_writer_lands_rows_with_only_what_its_vend_allows(estate: _Estate) -> None:
-    """A stock append on the vended write tier stages everything in the table itself and leaves only the final manifest to
-    the catalog, whose own records of the commit lie on its control root."""
+    """An append with stock pylance writes every file itself but the final manifest, which the catalog writes."""
     options, policy = estate.vend("write")
     stock = lance_namespace.connect("rest", {"uri": str(estate.client.base_url)})
     before = estate.keys()

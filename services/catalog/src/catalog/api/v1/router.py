@@ -1,4 +1,4 @@
-"""Aggregate all v1 endpoint routers."""
+"""The router of every v1 endpoint."""
 
 from fastapi import APIRouter, Depends
 
@@ -44,17 +44,11 @@ from catalog.api.v1.endpoints import (
 )
 
 
-# Every route passes three rungs before its door runs, in the order every door judges a request: who is asking (401,
-# `authenticate`), whether the request names only what a door can read (400, `require_request_names`), and whether the
-# caller may make it (403, `authorize`; a no-op when authentication and authorization are both off). Before them, the
-# door is named on every audit record the request makes (`name_the_door`). Router-level, so the next route added
-# inherits all four.
+# The order is the order a request is judged in: 401, then 400 for a name no route can read, then 403.
 api_router = APIRouter(dependencies=[Depends(name_the_door), Depends(authenticate), Depends(require_request_names), Depends(authorize)])
-#
-# One rule for every endpoint module: it exports its routers by name, each carrying its own prefix, and this list mounts
-# them. A `spec_router` serves the Lance Namespace spec's doors under `/v1`; every other router serves rask's own under
-# `/management/v1` ([[LH-021]]: a spec client meeting a rask verb on a spec prefix could not tell the two apart). A
-# router this list does not name is mounted nowhere, and a name it gets wrong fails the import.
+
+# A `spec_router` serves the Lance Namespace spec's operations under `/v1`. Every other router serves the catalog's own
+# under `/management/v1`, so that a spec client can tell the two apart. A router missing here is not served.
 for _router in (
     erasure.table_router,
     erasure.obligations_router,

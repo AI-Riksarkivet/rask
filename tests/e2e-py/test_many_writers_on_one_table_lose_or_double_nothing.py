@@ -1,15 +1,8 @@
-"""Many stock writers appending to one table at once lose or double nothing, and the table keeps taking writes (XC-244).
+"""Many stock writers append to one table at once, and nothing is lost or doubled.
 
-Every worker appends to the same table through stock pylance for a stated time, so each version is contested: a writer
-that loses a commit's race plans again on the version that won (Lance's own retry, `rust/lance-table-runtime/src/commit/
-retry.rs`), and the catalog hands it the table's turn for its retry (`catalog.services.commit_turns`). The catalog runs at
-two replicas, the floor its autoscaler holds (`autoscaling.minReplicas`), pinned so a scale does not move the drive.
-
-What must hold is `load_checks.judged`'s, with every answered append on its own version, and at least one append landed:
-an append Lance gave up on after its retry budget is a refusal of load, but a table on which none landed took no write at
-all. How many land, and how many are given up on, is the leg's measurement for `docs/load/`.
-
-Marker `load`, run only with `--load`. `RASK_LOAD_CONTENTION_SECONDS` sets the drive's length.
+A writer that loses a commit's race tries again on the version that won, and Lance gives up after its retry budget. That
+is a refusal of load, so the test asks only that some append landed. Run only with `--load`;
+`RASK_LOAD_CONTENTION_SECONDS` sets the length.
 """
 
 import os
@@ -29,7 +22,7 @@ pytestmark = [pytest.mark.e2e, pytest.mark.load, pytest.mark.skipif(not scenario
 
 SECONDS = float(os.environ.get("RASK_LOAD_CONTENTION_SECONDS", "180"))
 WORKERS = int(os.environ.get("RASK_LOAD_WORKERS", "16"))
-#: The catalog's replicas for the leg: its autoscaler's floor.
+#: The catalog's replicas during the test: its autoscaler's floor, held so no scaling moves the numbers.
 REPLICAS = 2
 
 

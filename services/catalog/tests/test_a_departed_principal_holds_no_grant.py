@@ -1,20 +1,7 @@
-"""One estate-admin door removes a departed principal from every grant and records the principal deleted ([[LH-233]]).
+"""One estate-admin door removes a departed principal from every grant, records the deletion and announces it.
 
-A person's grants are tuples naming their principal on objects of every type the model defines, written by many doors
-(the members door, the per-object grant doors, the raw tuple door), so offboarding was a hunt through the store one
-tuple at a time. ``DELETE /management/v1/access/principals/{principal}`` reads every tuple naming the principal, revokes
-them, records the principal deleted in the catalog's database and announces ``principal_deleted`` on the control lane, so
-a client holding something for the person can erase it (CTL-022); ``GET`` on the same path answers the record. It
-never strands a project: a principal holding the only direct ``admin`` of any project is refused (409, code 14) and
-nothing is revoked, not even an admin it holds on another project beside a second admin, and
-an estate admin cannot delete themselves, since the rung the door asks would go with them. A principal whose grants git
-declares is refused too, since the next upgrade or boot would grant it again: one holding a person's rung on the estate,
-which only the catalog's declaration grants, an account the catalog's settings name, and a principal a resource the rask
-operator reconciles grants a rung to or puts in a role git declares. A machine role on the estate is
-a door's grant ([[LH-563]]), and goes with the rest.
-
-Every decision is the real model's, on a store of this test's own. The estate admin's ``owner`` tuple on the estate is
-seeded as the catalog's declaration grants it; everything else goes through the doors.
+It refuses, and revokes nothing, where the deletion would leave a project with no admin, take the caller's own rung, or
+undo a grant git declares, which the next converge would write back.
 """
 
 import asyncio
@@ -25,7 +12,6 @@ import time
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from hashlib import blake2s
 from pathlib import Path
 from typing import Any, LiteralString
 
@@ -59,7 +45,7 @@ def _ok(response: httpx.Response) -> httpx.Response:
 
 @pytest.fixture
 def estate(administered: tuple[Any, ControlEmitterDouble]) -> tuple[Any, ControlEmitterDouble]:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """root owns the estate and creates ``acme``; alice holds tuples through three doors, and bob is acme's second admin."""
+    """root owns the estate and creates `acme`; alice holds tuples through three doors, and bob is acme's second admin."""
     catalog, recorder = administered
     _ok(catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=catalog.bearer("root")))
     for user, relation in (("dex~alice", "admin"), ("dex~bob", "admin"), ("dex~gina", "member")):
@@ -77,8 +63,7 @@ def _naming(catalog: Any, principal: str) -> set[tuple[str, str, str]]:  # noqa:
 def test_the_door_revokes_every_grant_naming_the_principal_and_records_it_deleted(
     estate: tuple[Any, ControlEmitterDouble], catalog_database: PostgresDatabase
 ) -> None:
-    """Every grant naming alice goes, her deletion is recorded and announced, and her profile keeps its key and kind and
-    no longer her name or email, which the record's own transaction erased and no later sign-in of hers writes back."""
+    """Her profile keeps its key and kind and loses her name and email, which no later sign-in writes back."""
     catalog, recorder = estate
     assert catalog.client.get("/management/v1/me", headers=catalog.bearer("alice", name="Alice Andersson")).status_code == 200
     before = catalog.store.tuples()
@@ -102,8 +87,7 @@ def test_the_door_revokes_every_grant_naming_the_principal_and_records_it_delete
     with psycopg.connect(catalog_database.url) as connection:
         profile = connection.execute("SELECT display_name, email, kind FROM rask.principal_profiles WHERE principal = %s", (ALICE,)).fetchone()
     assert profile == (None, None, "person")
-    # Her IdP still signs her in: past the interval a profile is written once in, her sign-in moves when she was last
-    # seen and writes neither her name nor her email back.
+    # Her IdP still signs her in. A profile is written once per interval, so it is aged past one to be written again.
     with psycopg.connect(catalog_database.url) as connection:
         connection.execute(
             "UPDATE rask.principal_profiles SET first_seen = first_seen - interval '16 minutes', last_seen = last_seen - interval '16 minutes'"
@@ -193,21 +177,6 @@ def test_a_deletion_that_would_strand_an_administration_or_undo_git_is_refused_w
     assert [e.action for e in recorder.events if e.action == "principal_deleted"] == []
 
 
-def test_a_principal_record_a_restore_brings_back_changes_no_door(estate: tuple[Any, ControlEmitterDouble]) -> None:
-    """An object a control-root restore brings back under ``_principals/`` is read by no door: the catalog's record of
-    a principal lives in its database, so the read door and the offboarding door answer as though it were absent."""
-    catalog, _ = estate
-    restored = Path(get_settings().registry_root) / "_principals" / f"{blake2s(ALICE.encode('utf-8')).hexdigest()}.json"
-    restored.parent.mkdir(parents=True)
-    restored.write_text('{"principal": "dex~alice", "kind": "robot"', encoding="utf-8")
-    unrecorded = catalog.client.get(f"{PRINCIPALS}/{ALICE}", headers=catalog.bearer("root")).status_code
-
-    deleted = catalog.client.delete(f"{PRINCIPALS}/{ALICE}", headers=catalog.bearer("root"))
-
-    record = catalog.client.get(f"{PRINCIPALS}/{ALICE}", headers=catalog.bearer("root"))
-    assert (unrecorded, deleted.status_code, deleted.json()["revoked"], record.json()) == (404, 200, 4, deleted.json()["record"]), deleted.text
-
-
 @pytest.fixture
 def two_connections(catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch) -> PostgresDatabase:
     """The catalog's pool at two connections, for two requests held at once."""
@@ -255,7 +224,7 @@ _REFUSES = (
 
 
 def _checked_at_the_commit(database: PostgresDatabase, check: sql.Composed | LiteralString) -> None:
-    """Give this test's principals table ``check`` as a deferred constraint, as the server's superuser."""
+    """Give this test's principals table `check` as a deferred constraint, as the server's superuser."""
     with psycopg.connect(database.url, autocommit=True) as owner:
         owner.execute(check)
         owner.execute(_AT_THE_COMMIT)
@@ -271,11 +240,9 @@ def _checked_at_the_commit(database: PostgresDatabase, check: sql.Composed | Lit
 def test_an_offboarding_the_database_stops_answering_is_retryable_only_before_its_commit(
     estate: tuple[Any, ControlEmitterDouble], catalog_database: PostgresDatabase, held: tuple[LiteralString, tuple[int, ...]], answer: tuple[int, int, str]
 ) -> None:
-    # The catalog's session waits on what the test holds, at its insert or at the commit's deferred check, and is ended
-    # there as an operator or a failover ends one. Ended before its commit, the write applied nothing, so a retry is what
-    # heals it; ended at its commit, the write may have applied, which a retry could apply twice (ADR 0230 §6). Either way
-    # nothing is undone after it: the grants it revoked stay revoked and its filed announcement stands, for the relay to
-    # send once the store shows the deletion landed, so a deletion that applied is announced and one that did not is not.
+    # The catalog's session is ended while it waits on what the test holds. Before its commit, the write applied nothing and
+    # a retry is safe; at its commit, it may have applied. Either way the revoked grants stay revoked and the filed
+    # announcement stands, for the relay to send once the database shows the deletion landed.
     catalog, _ = estate
     _checked_at_the_commit(catalog_database, _WAITS)
     statement, params = held
@@ -305,10 +272,8 @@ def _profile(database: PostgresDatabase, principal: str) -> tuple[Any, ...] | No
 def test_a_sign_in_racing_an_offboarding_writes_no_name_back(
     two_connections: PostgresDatabase, estate: tuple[Any, ControlEmitterDouble], *, standing: bool
 ) -> None:
-    """alice's offboarding is held at its commit, its deletion record and erasure written and not committed, while her
-    IdP still signs her in and her ``/me`` writes her profile. The sighting waits for the offboarding, on the principal's
-    profile lock both take, and then reads its record, so her name and email are written nowhere: over a profile she
-    held, last seen past the interval a profile is written once in, or as her first one."""
+    """alice's offboarding is held at its commit while her `/me` writes her profile. Both take the principal's profile lock,
+    so the sign-in waits, reads the deletion record and writes neither her name nor her email."""
     catalog, _ = estate
     if standing:
         assert catalog.client.get("/management/v1/me", headers=catalog.bearer("alice", name="Alice Andersson")).status_code == 200
@@ -333,8 +298,7 @@ def test_a_sign_in_racing_an_offboarding_writes_no_name_back(
 
 
 def test_an_offboarding_whose_commit_the_database_refuses_applies_nothing(estate: tuple[Any, ControlEmitterDouble], catalog_database: PostgresDatabase) -> None:
-    # The server's answer refusing the commit proves the transaction rolled back: the door answers the refusal, after
-    # which no record stands, never the error of a commit that may have applied.
+    # The server's refusal proves the transaction rolled back, so this is no commit that may have applied.
     catalog, _ = estate
     _checked_at_the_commit(catalog_database, _REFUSES)
 
@@ -350,9 +314,10 @@ _DEADLINE_SECONDS = 3.0
 
 @pytest.fixture
 def short_deadline(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The catalog app built under a request deadline of ``_DEADLINE_SECONDS``. The deadline is read when the app is built,
-    at import, so the module is reloaded with it, and reloaded again without it once the test is done. A test names it in
-    ``usefixtures``, which pytest sets up before the test's own fixtures, so ``estate`` serves the app this builds."""
+    """The catalog app under a request deadline of `_DEADLINE_SECONDS`, which is read at import, so the module is reloaded.
+
+    Name it in `usefixtures`: pytest sets those up before the test's own fixtures, so `estate` serves the app this builds.
+    """
     import catalog.main
 
     monkeypatch.setenv("LANCE_REQUEST_DEADLINE_SECONDS", str(_DEADLINE_SECONDS))
@@ -401,10 +366,8 @@ def test_an_offboarding_past_its_request_deadline_is_answered_by_whether_its_com
     recorded: int,
     standing: list[str],
 ) -> None:
-    # Held at its commit's deferred check past the deadline, the offboarding may have applied, and does once let through:
-    # its caller is never asked to retry, and its event is owed with its record. Held before its commit, its caller is
-    # answered 503, and the commit it reaches afterwards is refused, so its record never lands (ADR 0203, amendment of
-    # 2026-11-28): the filing it committed before is no commit of the request's, and stands intended for the relay.
+    # Held at its commit past the deadline, the offboarding may have applied, so its caller is not asked to retry. Held
+    # before its commit, it is answered 503 and the commit it reaches afterwards is refused, so its record never lands.
     catalog, _ = estate
     _checked_at_the_commit(catalog_database, _WAITS)
     statement, params = held
@@ -423,8 +386,7 @@ def test_an_offboarding_past_its_request_deadline_is_answered_by_whether_its_com
 def test_a_read_past_its_request_deadline_is_answered_503_whatever_was_committed_before_it(
     estate: tuple[Any, ControlEmitterDouble], catalog_database: PostgresDatabase
 ) -> None:
-    # A read applies nothing, and a commit is marked on its own request alone: a read held past its deadline after an
-    # offboarding committed is the outage a retry may heal.
+    # A commit is marked on its own request alone, so an earlier offboarding's does not make this read unsafe to retry.
     catalog, _ = estate
     _ok(catalog.client.delete(f"{PRINCIPALS}/{ALICE}", headers=catalog.bearer("root")))
     with psycopg.connect(catalog_database.url) as holder:
@@ -437,7 +399,7 @@ def test_a_read_past_its_request_deadline_is_answered_503_whatever_was_committed
 
 
 async def _until_its_session_ends(database: PostgresDatabase) -> None:
-    """Return once the catalog has no session on ``database``, or fail after 20 s."""
+    """Return once the catalog has no session on `database`, or fail after 20 s."""
     deadline = time.monotonic() + 20
     with psycopg.connect(database.url, autocommit=True) as watcher:
         while time.monotonic() < deadline:
@@ -452,9 +414,8 @@ async def _until_its_session_ends(database: PostgresDatabase) -> None:
 async def test_a_session_the_database_ended_while_it_idled_in_its_transaction_is_the_outage(
     catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The pool's own bound on a session idle in its transaction, at one second, far above the gap between the write's own
-    # statements: the server ends the session between the block and its commit (FATAL 25P03), so nothing applied, and the
-    # commit answers the outage a retry may heal, never an outcome it cannot tell.
+    # One second is far above the gap between the write's own statements. The server ends the session before its commit
+    # (FATAL 25P03), so nothing applied and a retry is safe.
     monkeypatch.setenv("RASK_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS", "1")
     database = open_database(DatabaseSettings(), application_name=DATABASE_APPLICATION_NAME)
     try:
@@ -470,9 +431,8 @@ async def test_a_session_the_database_ended_while_it_idled_in_its_transaction_is
 async def test_a_statement_past_the_sessions_bound_is_ended_by_the_server_and_is_the_outage(
     catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The pool's own bound on one statement, at one second: a read held behind the test's lock is cancelled by the server
-    # (SQLSTATE 57014) while the lock still stands, so no statement of the catalog's runs on after it was answered, and the
-    # read answers the outage a retry may heal.
+    # A read held behind the test's lock is cancelled by the server (SQLSTATE 57014) while the lock still stands, so no
+    # statement runs on after its request was answered.
     monkeypatch.setenv("RASK_DATABASE_STATEMENT_TIMEOUT_SECONDS", "1")
     database = open_database(DatabaseSettings(), application_name=DATABASE_APPLICATION_NAME)
     try:

@@ -1,16 +1,10 @@
 """Every serving workload the production render runs survives losing one node, a drain included.
 
-A Deployment does when it runs two or more replicas (the count its value names, or its autoscaler's floor), a PodDisruptionBudget keeps a drain from evicting all of them at
-once, and the scheduler is held to placing them on different nodes. With `ScheduleAnyway` it may put both on one node
-whenever that scores better, and the node's loss is then the service's. A node the pods may not run on (a tainted
-control plane) is no domain to spread over, or a surge pod finding the other nodes full would wait on it forever.
+`DoNotSchedule` because `ScheduleAnyway` may still put both replicas on one node. `Honor` keeps a tainted node, such as a
+control plane, from counting as a place to spread to: a surge pod would otherwise wait for it forever.
 """
 
-from tests.chart.chart_render import PROD_ARGS, render
-
-
-def _selects(selector: dict, labels: dict) -> bool:
-    return all(labels.get(key) == value for key, value in selector["matchLabels"].items())
+from tests.chart.chart_render import PROD_ARGS, render, selects
 
 
 def test_every_serving_workload_runs_on_two_nodes_and_keeps_one_through_a_drain() -> None:
@@ -27,9 +21,9 @@ def test_every_serving_workload_runs_on_two_nodes_and_keeps_one_through_a_drain(
         labels = pod["metadata"]["labels"]
         found[doc["metadata"]["name"]] = (
             doc["spec"].get("replicas", floors.get(doc["metadata"]["name"])),
-            [budget["minAvailable"] for budget in budgets if _selects(budget["selector"], labels)],
+            [budget["minAvailable"] for budget in budgets if selects(budget["selector"], labels)],
             [
-                (rule["topologyKey"], rule["whenUnsatisfiable"], rule.get("nodeTaintsPolicy"), _selects(rule["labelSelector"], labels))
+                (rule["topologyKey"], rule["whenUnsatisfiable"], rule.get("nodeTaintsPolicy"), selects(rule["labelSelector"], labels))
                 for rule in pod["spec"].get("topologySpreadConstraints", [])
             ],
         )

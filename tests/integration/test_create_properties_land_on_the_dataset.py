@@ -1,14 +1,6 @@
-"""A property set at create must be readable OFF the table, not only echoed back (LH-025).
+"""The properties a table is created with are stored on the table.
 
-`create_table` passed `properties` into `declare_table` and echoed them in its response, and nothing
-wrote them onto the dataset. So the spec's "stamped at create" was true of the namespace manifest and
-of the reply, and false of the Lance file — a client that created a table with `{"owner": "…"}` and
-then asked the table for its metadata got nothing back, with no error to say why.
-
-DRIVEN THROUGH THE REAL WRITE, not a mock: the `dir` backend plus a real `lance.write_dataset`, then
-the properties are read back through `read_schema_metadata` — the same door a client uses. A test that
-asserted on the response body would have passed the whole time the defect existed, because the echo
-was never the broken part.
+They are read back from the table, because the answer to the create repeats them whether or not they were stored.
 """
 
 from pathlib import Path
@@ -24,24 +16,13 @@ from lakehouse.storage.options import StorageOptions
 
 @pytest.fixture
 def real_ns(tmp_path: object, monkeypatch: pytest.MonkeyPatch) -> LanceNamespace:
-    """The `dir` backend, rooted where this test can write, holding the namespace `db` its tables are made in.
-
-    `monkeypatch.setenv` rather than `os.environ`, so teardown restores the environment and these tests
-    stay order-independent — the property that was actually missing when they were written: they passed
-    under the full suite and failed whenever `tests/integration` ran alone.
-
-    THE CREDENTIALS THIS FIXTURE USED TO SET ARE GONE, and the reason is the point: `dataplane`'s
-    create/read reach `shared_lance_session()`, which used to build the catalog's whole `Settings` —
-    where the S3 pair is REQUIRED — to read two defaulted cache integers. Opening a LOCAL dataset
-    therefore demanded credentials it never used. `LanceSessionCaps` now carries just those two, so this
-    fixture needs no credential and the suite is never taught that one arrives through the environment.
-    """
+    """The directory backend in a temporary directory, with the namespace `db`."""
     monkeypatch.setenv("LANCE_REST_IMPL", "dir")
     monkeypatch.setenv("LANCE_REST_ROOT", str(tmp_path))
 
     from catalog.core.config import get_settings
 
-    get_settings.cache_clear()  # a Settings cached by an earlier test would carry another root
+    get_settings.cache_clear()  # settings cached by an earlier test have another root
     namespace = connect("dir", {"root": str(tmp_path)})
     namespace.create_namespace(CreateNamespaceRequest(id=["db"]))
     return namespace
@@ -52,9 +33,7 @@ def _table() -> pa.Table:
 
 
 def test_a_property_set_at_create_is_readable_off_the_table(real_ns: LanceNamespace, tmp_path: Path) -> None:
-    """The whole row: create with properties, then ask the TABLE what it carries, and every version it holds who made
-    it ([[LH-503]]): the properties ride the commit that carries the writer's run, so no version of a governed create
-    names neither its run nor its author."""
+    """They must be stored in the commit that names the writer and its run. A second commit for them would name nobody."""
     run = {"rask.run_id": "run-7", "rask.author": "dex~ana"}
     created = creation.create_table(
         real_ns,
@@ -80,7 +59,6 @@ def test_a_property_set_at_create_is_readable_off_the_table(real_ns: LanceNamesp
 
 
 def test_creating_without_properties_writes_no_metadata(real_ns: LanceNamespace, tmp_path: Path) -> None:
-    """A create that names nothing must not invent a key — the boundary the merge could get wrong."""
     created = creation.create_table(real_ns, StorageOptions(), ["db", "no_props"], table=_table(), root=str(tmp_path))
 
     assert schema.user_schema_metadata(lance.dataset(str(created.response.location)).schema) == {}

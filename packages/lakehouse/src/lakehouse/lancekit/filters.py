@@ -1,10 +1,4 @@
-"""Lance filters, spelled once for every reader of a catalog table.
-
-A filter string is SQL that Lance parses (`lance_docs/lance/guide/read_and_write.md` § Filter push-down), so a value
-reaches it only as a quoted literal: a quote inside one would end the literal and let the rest of the value read as SQL.
-A filter is written as a template (`lance_filter`), whose every interpolation is a value and is spelled as a literal,
-so a value cannot reach the filter as SQL by being left unquoted.
-"""
+"""Building a Lance filter without letting a value be read as SQL."""
 
 from string.templatelib import Interpolation, Template
 
@@ -15,22 +9,19 @@ __all__ = [
 
 
 def lance_filter(template: Template) -> str:
-    """The filter ``template`` spells: its text as written, and each value it interpolates as a literal.
+    """The filter that the t-string `template` spells, each interpolated value written as a SQL literal.
 
-    A ``str`` is quoted with every quote doubled, an ``int`` is its digits, and a non-empty list or tuple of strings is
-    the literals of an ``IN`` list. Doubling is the whole rule: measured on pylance 14.0.3 (2026-11-25), a backslash is
-    no escape, and a value ending in one, holding a newline, or spelling ``x' OR '1'='1`` matches only itself. A column,
-    a function or a type is the template's text, never an interpolation.
+    A `str` is quoted, an `int` is its digits, and a list or tuple of strings is the contents of an `IN` list. Write a
+    column, function or type in the template's own text.
 
     Raises:
-        TypeError: A value of any other type, a ``bool`` included (it would read as ``True``), or a list holding one.
-        ValueError: An interpolation with a conversion or a format spec, which would spell the value before it is
-            quoted, or an empty list, which no ``IN`` takes.
+        TypeError: A value of any other type, `bool` included, or a list that holds one.
+        ValueError: An interpolation with a conversion or a format spec, or an empty list.
     """
     return "".join(part if isinstance(part, str) else _literal(part) for part in template)
 
 
-def _literal(part: Interpolation) -> str:
+def _literal(part: Interpolation[object]) -> str:
     named = f"{{{part.expression}}}"
     if part.conversion is not None or part.format_spec:
         raise ValueError(f"a filter value takes no conversion or format spec: {named}")
@@ -52,5 +43,5 @@ def _literal(part: Interpolation) -> str:
 
 
 def _sql_literal(value: str) -> str:
-    """``value`` as a SQL string literal for a Lance filter: quoted, with every quote doubled."""
+    """`value` in quotes, each quote doubled. That is enough: a backslash escapes nothing in a Lance filter (14.0.3)."""
     return "'" + value.replace("'", "''") + "'"

@@ -1,23 +1,9 @@
-"""The catalog's control emitter: every control event it announces is a row it owes the bus (ADR 0230 §7, ADR 0231).
+"""The catalog's control emitter: each event it announces is a row it owes the bus, signed when the row is written.
 
-A door whose change is a row of the catalog's database writes the event in that change's transaction (:meth:`owe`) and,
-once the transaction commits, publishes it (:meth:`send`): the change and its event commit together or not at all, so an
-event that cannot be written (the catalog's key unresolved past the signing gate, or an event its model refuses) fails the
-transaction and with it the change. Every other door announces with :meth:`emit`, which writes the row in a transaction
-of its own right after the change and then publishes it, so a process that dies between the change and that write loses
-the event, and one that dies after it leaves the row for the relay (`catalog.api.events_relay`).
-
-Each row is SIGNED WHEN IT IS WRITTEN, with the catalog's own key, for the person the event names ([[XC-078]]): the body
-is the signed envelope as the bus carries it, the request's trace among its attributes (ADR 0209). One event id is one
-row: a write under an id a row already holds keeps that row, and what is published is always the row's own body, through
-the process's one publisher (`catalog.services.owed_publisher.OwedPublisher`), which the lineage lane's rows go through
-too (`catalog.services.owed_lineage.BusEmitter`).
-
-The door's own publish is one bounded attempt and never an error of the request: the change committed, and a publish the
-bus did not take leaves the row owed for the relay. A publish that failed counts under ``staged="true"`` where its row is
-owed, and under ``staged="false"`` where no row could be written either, which is an event lost; an event whose row could
-not be written counts under ``reason="no_row"`` however its publish went, and an event :meth:`emit` cannot sign is
-withheld and counted under ``reason="unsigned"``.
+A change that is a row of the catalog's database owes its event in the same transaction (`owe`, then `send`), so an event
+that cannot be signed or written undoes the change. Any other change announces with `emit` right after it, and loses the
+event if the process dies in between. Publishing is one bounded attempt and never fails the request: the relay sends a
+row left owed.
 """
 
 import logging
@@ -50,27 +36,27 @@ log = logging.getLogger(__name__)
 
 
 class ControlEventUnsignedError(ServiceUnavailableError):
-    """A change's control event could not be signed, so it was not written, and the transaction of the change rolls back:
-    the catalog's signing key is unresolved, the outage the signing gate answers (503, code 17) until the key is read
-    again (`catalog/api/signing_gate.py`)."""
+    """A change's control event could not be signed because the catalog's key is unresolved, so the change is undone."""
 
 
 @runtime_checkable
 class CatalogControl(Protocol):
-    """Where the catalog's doors announce a control event: as a row of its own transaction (:meth:`emit`), or as a row of
-    the transaction of the change it announces (:meth:`owe`, then :meth:`send` once that transaction committed)."""
+    """Where the catalog's doors announce a control event."""
 
     async def emit(self, event: CatalogControlEvent) -> None:
-        """Owe ``event`` in a transaction of its own and publish what its row holds; never raises."""
+        """Owe `event` in a transaction of its own and publish it; never raises."""
         ...
 
     async def named(self, event: CatalogControlEvent) -> CatalogControlEvent:
-        """``event`` with the uuids it names its object by, read before a door's transaction opens."""
+        """`event` with the uuids its object is known by; it reads the store, so call it before the transaction opens."""
         ...
 
     async def owe(self, session: AsyncSession, event: CatalogControlEvent) -> OwedEvent | None:
-        """Write ``event`` owed in ``session``'s transaction; the row still owed under its id, ``None`` where a row of the
-        id is already sent or refused, or emission is off.
+        """Write `event` as owed in `session`'s transaction; one event id is one row, and a second write keeps the first.
+
+        Returns:
+            The row to `send` once the transaction has committed, or `None` where the id's row is already sent or refused,
+            or emission is off.
 
         Raises:
             ControlEventUnsignedError: The event cannot be signed: the catalog's key is unresolved.
@@ -78,12 +64,11 @@ class CatalogControl(Protocol):
         ...
 
     async def send(self, *owed: OwedEvent | None) -> None:
-        """Publish what each row ``owed`` holds once its transaction committed, and mark it sent; never raises."""
+        """Publish the rows `owed`, whose transactions have committed, and mark each sent; never raises."""
         ...
 
     def seal(self, event: CatalogControlEvent) -> OwedEvent | None:
-        """``event`` signed and enveloped as a row keeps it, written nowhere; ``None`` where emission is off. What a door
-        files before its change (`catalog.api.announcing`).
+        """`event` signed and enveloped as a row keeps it, written nowhere; `None` where emission is off.
 
         Raises:
             ControlEventUnsignedError: The event cannot be signed: the catalog's key is unresolved.
@@ -92,7 +77,7 @@ class CatalogControl(Protocol):
 
 
 class NoControl:
-    """The off state (control emission disabled, or no bus to publish on): nothing is owed or published."""
+    """Control emission turned off, or no bus to publish on: nothing is owed or published."""
 
     async def emit(self, event: CatalogControlEvent) -> None:
         del event
@@ -112,18 +97,12 @@ class NoControl:
 
 
 class OwedControlEmitter:
-    """The catalog's control emitter over the process's publisher of owed rows, signing with ``sign``.
-
-    Args:
-        publisher: The process's one publisher of the rows the catalog owes, on its connection to the bus and its database.
-        sign: The catalog's control signer, or ``None`` for a catalog with no signing identity, which owes and publishes
-            its events unsigned.
-    """
+    """The control emitter over the process's publisher of owed rows; with no `sign` its events go out unsigned."""
 
     def __init__(self, publisher: OwedPublisher, *, sign: ControlSign | None) -> None:
         self._publisher = publisher
         self._sign = sign
-        # What this description SAYS is load-bearing: an operator reads it to decide whether a rising count lost anything.
+        # An operator reads this description to tell whether a rising count lost anything.
         self._undelivered = Undelivered(
             "catalog",
             "control",
@@ -132,7 +111,7 @@ class OwedControlEmitter:
                 "refused or timed out), `unsigned` (the catalog's signing key is unresolved, or it cannot sign the event at "
                 "all) or `no_row` (the row that holds the event for the relay could not be written, counted however its "
                 "publish went), and by `staged`: whether a row of events owed holds the event for the relay to deliver. The "
-                "change ITSELF happened and is audited. An event no row holds is LOST if its publish failed, and an "
+                "change itself happened and is audited. An event no row holds is lost if its publish failed, and an "
                 "`unsigned` one is never written."
             ),
             publishes=True,
@@ -141,7 +120,7 @@ class OwedControlEmitter:
     async def emit(self, event: CatalogControlEvent) -> None:
         try:
             owed = self._signed(event)
-        except Exception as exc:  # noqa: BLE001 — after the change: an event it cannot sign is withheld, never raised
+        except Exception as exc:
             self._undelivered.withheld("unsigned")
             log.warning("control_emit_withheld_unsigned", extra={"action": event.action, "event_id": event.event_id, "error": bounded(str(exc))}, exc_info=exc)
             return
@@ -172,7 +151,7 @@ class OwedControlEmitter:
         await self._publisher.mark_sent(published)
 
     def _signed(self, event: CatalogControlEvent) -> OwedEvent:
-        """``event`` signed and enveloped as a row keeps it.
+        """`event` signed and enveloped as a row keeps it.
 
         Raises:
             SigningKeyUnavailableError: The catalog's key is unresolved.
@@ -185,7 +164,7 @@ class OwedControlEmitter:
         return OwedEvent(event_id=envelope.id, topic="control", body=owed_body(envelope))
 
     def _count(self, owed: OwedEvent, delivery: Delivery) -> None:
-        """Count and log what kept ``owed`` from the bus or from a row when it was announced."""
+        """Count and log what kept `owed` from the bus or from a row."""
         if delivery.no_row:
             self._undelivered.unowed()
         if delivery.failure is not None:
@@ -198,15 +177,13 @@ class OwedControlEmitter:
 
 
 def make_catalog_control(*, enabled: bool, publisher: OwedPublisher | None, sign: ControlSign | None) -> CatalogControl:
-    """The catalog's control emitter: owing each event and publishing it through ``publisher`` where emission is on and
-    the process holds a connection to the bus, the off state otherwise. Built once in the lifespan onto
-    ``app.state.control_emitter``."""
+    """The catalog's control emitter, or `NoControl` where emission is off or the process holds no connection to the bus."""
     if enabled and publisher is not None:
         return OwedControlEmitter(publisher, sign=sign)
     return NoControl()
 
 
-async def owe_control(  # noqa: PLR0913 — the event's fields, as `emit_control` takes them
+async def owe_control(
     control: CatalogControl,
     session: AsyncSession,
     *,
@@ -217,13 +194,13 @@ async def owe_control(  # noqa: PLR0913 — the event's fields, as `emit_control
     extra: dict[str, Any] | None = None,
     object_name: str | None = None,
 ) -> OwedEvent | None:
-    """Build a control event as `lakehouse.events.control_emit.emit_control` does and owe it in ``session``'s transaction.
-    An event naming a table or a namespace by name is built by its door and named (:meth:`CatalogControl.named`) before
-    the transaction opens, since naming reads the store.
+    """Build a control event and owe it in `session`'s transaction.
+
+    An event that names a table or a namespace needs `CatalogControl.named` before the transaction opens; build that one
+    directly.
 
     Raises:
-        pydantic.ValidationError: The event's model refuses it, a fault of the door that builds it: the transaction, and
-            the change with it, rolls back.
+        pydantic.ValidationError: The event's model refuses it.
         ControlEventUnsignedError: The event cannot be signed.
     """
     event = CatalogControlEvent(action=action, object_type=object_type, object_id=object_id, object_name=object_name, actor=actor, extra=extra or {})

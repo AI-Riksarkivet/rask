@@ -1,10 +1,7 @@
-"""What one tick of a catalog timer works with (`catalog.api.timers` runs each on its period).
+"""What one tick of a catalog timer works with.
 
-A tick is the catalog acting on its own, with no caller: it converges records the control root holds (a due erasure
-release, a hold past its deadline, a staged event, a version whose announcement the catalog holds no record of, a namespace index's history, the
-declaration git renders). Its work reaches the catalog's state the way a door's does, through the helpers a request
-resolves its namespaces, uuids and emitters with, so a :class:`Tick` carries a request scope of its own: the app, and a
-cache that lives for this tick alone, as a request's does for the request.
+A tick has no caller, but it uses the same helpers a request does, so it carries a `Request` of its own whose caches
+live for that tick.
 """
 
 from collections.abc import Callable
@@ -23,13 +20,13 @@ def _utc_now() -> datetime:
 
 
 class Tick:
-    """One tick's collaborators: the app's state, the settings, the clock a deadline is judged by, the control lane.
+    """One tick's collaborators.
 
     Args:
-        app: The catalog app whose lifespan built what the tick works with.
+        app: The catalog app, its lifespan started.
         settings: The catalog's settings.
         clock: The wall clock a due time is judged by.
-        control: The control emitter the tick announces on; the app's own, naming each object by its uuids, unless given.
+        control: The control emitter the tick announces on; the app's own unless given.
     """
 
     def __init__(self, app: FastAPI, settings: Settings, *, clock: Callable[[], datetime] = _utc_now, control: CatalogControl | None = None) -> None:
@@ -43,5 +40,5 @@ class Tick:
 
     @property
     def storage_options(self) -> StorageOptions:
-        """The store options a tick opens a table with, under the data plane's bounds as a door's are."""
+        """The store options a tick opens a table with."""
         return self.settings.storage_options(plane="data")

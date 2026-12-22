@@ -1,7 +1,5 @@
-{{- /* What each namespace `watchNamespaces` maps to lists may declare, as the operator reads it (RASK_WATCH): every
-namespace mapped to a map, with its two lists, and none mapped to false. A map, because Helm merges maps across values
-files and replaces a list whole, so a client's file adds its namespace without restating the install's. Any other value,
-`true` among them, is refused: a namespace is admitted only to the ids it is given, never to every id by being named. */ -}}
+{{- /* RASK_WATCH: the ids each watched namespace may declare. `true` is refused, so naming a namespace never admits it to
+every id. */ -}}
 {{- define "rask-operator.watch" -}}
 {{- $watch := dict -}}
 {{- range $namespace, $lists := .Values.watchNamespaces -}}
@@ -16,21 +14,18 @@ files and replaces a list whole, so a client's file adds its namespace without r
 {{- toJson $watch -}}
 {{- end -}}
 
-{{- /* The namespaces the operator watches: the release's own and every namespace "rask-operator.watch" names. */ -}}
 {{- define "rask-operator.watched" -}}
 {{- $watched := keys (include "rask-operator.watch" . | fromJson) | concat (list .Release.Namespace) -}}
 {{- toJson ($watched | uniq | sortAlpha) -}}
 {{- end -}}
 
-{{- /* The rules controller-gen writes from the code's markers (files/role.yaml), split by where each is needed: the
-lease and the events its election records in the release's namespace only, the operator's own kinds wherever they are
-watched. */ -}}
+{{- /* The generated files/role.yaml, split in two: the election's rules for the release's namespace, and the rest for every
+watched one. */ -}}
 {{- define "rask-operator.rules" -}}
 {{- $election := index . 1 -}}
 {{- $rules := list -}}
 {{- range (fromYaml ((index . 0).Files.Get "files/role.yaml")).rules -}}
-{{- /* Events go to both: the election records its own where the operator runs, and a reconcile records what it found
-on the resource, in the namespace the resource is in. */ -}}
+{{- /* Events go to both: the election and each reconcile record them in their own namespaces. */ -}}
 {{- $events := has "events" .resources -}}
 {{- if or $events (eq (has "coordination.k8s.io" .apiGroups) $election) -}}{{- $rules = append $rules . -}}{{- end -}}
 {{- end -}}
@@ -44,11 +39,25 @@ app.kubernetes.io/version: {{ .Values.image.tag | default .Chart.AppVersion | qu
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
-{{- /* The operator's image: by digest when one is set, since a digest names the bytes and a tag can be moved. */ -}}
 {{- define "rask-operator.image" -}}
 {{- if .Values.image.digest -}}
 {{- printf "%s@%s" .Values.image.repository .Values.image.digest -}}
 {{- else -}}
 {{- printf "%s:%s" .Values.image.repository (required "image.tag or image.digest is required" .Values.image.tag) -}}
 {{- end -}}
+{{- end -}}
+
+{{- define "rask-operator.egressRules" -}}
+{{- $value := index . 0 -}}{{- $rules := index . 1 -}}{{- $reaches := index . 2 -}}
+{{- range $rules }}
+{{- if not (.to | default list) }}
+{{- fail (printf "%s: the rule %s names no `to` peers, so it admits every destination on its ports; name the peers that are %s" $value (toJson .) $reaches) }}
+{{- end }}
+{{- range .to }}
+{{- if hasSuffix "/0" (toString ((.ipBlock | default dict).cidr | default "")) }}
+{{- fail (printf "%s: the peer %s admits every destination; name the addresses of %s" $value (toJson .) $reaches) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- toYaml $rules }}
 {{- end -}}

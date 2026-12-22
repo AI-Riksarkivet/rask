@@ -1,11 +1,6 @@
-"""Each fixed timer's last claimed window is a row (ADR 0230 §1).
+"""The last window each of the catalog's timers claimed, so that one replica runs each window, once.
 
-A replica runs a timer's window only while it holds the timer's session lock, a lock of the database that ends with the
-login holding it, and only after its claim of the window lands: one conditional upsert of this row, on the database's
-clock, which every replica shares. So a window runs once however many replicas turn in it, and a timer's work runs on one
-replica at a time.
-
-Nothing is migrated (ADR 0230 §13): the claim records the control root kept are not read again.
+Records kept on the object store before this revision are not copied.
 
 Revision ID: 0020
 """
@@ -29,15 +24,14 @@ def upgrade() -> None:
     op.create_table(
         _WINDOWS,
         sa.Column("timer", sa.Text(collation="C"), primary_key=True),
-        # When the claimed window began on the database's clock.
+        # On the database's clock, which all replicas share.
         sa.Column("window_start", sa.DateTime(timezone=True), nullable=False),
-        # The replica that claimed it: its pod's host name.
+        # The host name of the replica's pod.
         sa.Column("claimed_by", sa.Text, nullable=False),
         sa.Column("claimed_at", sa.DateTime(timezone=True), nullable=False),
         sa.CheckConstraint("timer <> '' AND claimed_by <> ''", name="timer_windows_named"),
         schema=SCHEMA,
     )
-    # Least privilege, reviewed with the table: only the catalog's timers claim windows, and no row is deleted.
     grant("SELECT, INSERT, UPDATE", _WINDOWS, to="catalog")
 
 

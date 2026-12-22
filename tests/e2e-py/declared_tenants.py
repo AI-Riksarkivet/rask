@@ -1,12 +1,8 @@
-"""Tenants declared to the rask operator as a team declares its own, in the namespace the estate's operator watches for
-the load suite, and how long the operator takes to converge them and to let them go (XC-244).
+"""Load-test tenants declared to the rask operator, and how long it takes to converge them and to release them.
 
-`deploy/operator/namespaces-local.yaml` and `watchNamespaces` in `deploy/operator/values-local.yaml` admit `load-*`
-project and warehouse ids in :data:`NAMESPACE` and nothing else, so a load resource can name no other tenant. Each tenant
-is a LakehouseProject naming one admin and a LakehouseWarehouse of the same id on the bucket of that id, both with
-deletion policy Retain: deleting the resources releases the project and the warehouse to their doors, which then end
-them (`tenants.end`). Delete is no policy here, since the operator sends no purge and the catalog refuses to delete a
-warehouse that holds tables or the bytes of dropped ones.
+The operator admits only `load-*` ids in `NAMESPACE` (`deploy/operator/values-local.yaml`). The resources carry the
+deletion policy Retain, since the catalog refuses the operator's delete of a warehouse that still holds tables. Once
+released, a tenant is deleted at the catalog's doors (`tenants.end`).
 """
 
 import json
@@ -21,7 +17,6 @@ from pydantic import BaseModel
 NAMESPACE = os.environ.get("RASK_LOAD_OPERATOR_NAMESPACE", "rask-load")
 #: Both kinds a tenant is declared as, in the form `kubectl get` takes.
 KINDS = "lakehouseprojects.rask.dev,lakehousewarehouses.rask.dev"
-#: How often the operator's state is read while waiting on it.
 POLL_SECONDS = 2.0
 
 
@@ -51,8 +46,7 @@ def _tenant(project: str, admin: str) -> list[dict[str, object]]:
 
 
 def declare(projects: Sequence[str], *, admin: str) -> None:
-    """Declare a project and its warehouse for each of ``projects``, administered by the principal ``admin``, in one
-    apply, as a sync of a team's resources lands them."""
+    """Declare a project and its warehouse for each of `projects` in one apply, administered by `admin`."""
     items = [item for project in projects for item in _tenant(project, admin)]
     kubectl("--namespace", NAMESPACE, "apply", "-f", "-", stdin=json.dumps({"apiVersion": "v1", "kind": "List", "items": items}))
 
@@ -62,7 +56,7 @@ def _declared() -> list[dict[str, object]]:
 
 
 def _ready(resource: dict[str, object]) -> bool:
-    """Whether the operator reports ``resource`` Ready for the spec it now holds."""
+    """Whether the operator reports `resource` Ready for the spec it now holds."""
     metadata = resource["metadata"]
     status = resource.get("status") or {}
     assert isinstance(metadata, dict) and isinstance(status, dict)
@@ -76,7 +70,7 @@ def _named(resource: dict[str, object]) -> str:
 
 
 def until_ready(count: int, *, within: float) -> Timed:
-    """Wait until ``count`` resources in :data:`NAMESPACE` are Ready, at most ``within`` seconds from now."""
+    """Wait until `count` resources in `NAMESPACE` are Ready, at most `within` seconds from now."""
     began = time.monotonic()
     while True:
         declared = _declared()
@@ -89,8 +83,7 @@ def until_ready(count: int, *, within: float) -> Timed:
 
 
 def release(*, within: float) -> Timed:
-    """Delete every tenant resource in :data:`NAMESPACE` and wait, at most ``within`` seconds, until the operator has
-    released each and its finalizer let it go."""
+    """Delete every tenant resource in `NAMESPACE` and wait at most `within` seconds until all are gone."""
     began = time.monotonic()
     kubectl("--namespace", NAMESPACE, "delete", KINDS, "--all", "--wait=false")
     while True:

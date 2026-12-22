@@ -1,4 +1,4 @@
-// Command operator reconciles the lakehouse resources a cluster holds from git with the catalog (ADR 0235).
+// Command operator makes the lakehouse's catalog match the lakehouse resources a cluster holds.
 package main
 
 import (

@@ -1,13 +1,8 @@
-"""The catalog's commit feed as a follower reads it (`GET /management/v1/commit-events`, docs/COMMIT-EVENTS.md, ADR 0231).
+"""The catalog's commit feed as a follower reads it (`docs/COMMIT-EVENTS.md`).
 
-The one place the live suites read the feed: where a follower starts (the stream's head), a page after a cursor, a
-follow until what is wanted has arrived, a read up to the head, and what a row holds. A row is ``{seq, event}``, its
-``event`` the CloudEvents envelope the catalog published, the OpenLineage event in its ``data``; a reader keys an event
-by the envelope's ``id``, since delivery is at least once.
-
-A cursor is ``int | None``. ``None`` names no place: the next page is the newest messages, as a page with no ``since``
-is. A follower never sends ``since=0``, which reads from the oldest message the stream holds, so a head answering 0
-(an empty stream, or a newest message whose signers' keys cannot be read yet) is ``None`` here.
+A row is `{seq, event}`, where `event` is a CloudEvents envelope with the OpenLineage event in its `data`. A cursor of
+`None` asks for the newest messages. A follower never sends `since=0`, which reads from the oldest message the stream
+holds, so a head of 0 becomes `None` here.
 """
 
 import os
@@ -22,14 +17,13 @@ from lakehouse.events.lineage_events import AUTHOR_FACET
 
 
 CATALOG = os.environ.get("LANCE_E2E_CATALOG_URL", "").rstrip("/")
-#: The feed's path below the catalog.
 FEED = "/management/v1/commit-events"
-#: The most stream messages one page reads, the door's own ceiling.
+#: The largest page the catalog serves.
 PAGE = 500
 #: How long a committed write may take to reach the feed.
 SETTLE_SECONDS = float(os.environ.get("LANCE_E2E_SETTLE_SECONDS", "120"))
-#: How many times a page refused because the replica's feed seats were taken (429) is asked in all, and the longest
-#: wait between two asks whatever its ``Retry-After`` says: a replica serves a few pages at once, by design.
+#: A replica serves only a few pages at once and answers 429 beyond that. How often such a page is asked in all, and the
+#: longest wait between two asks, whatever `Retry-After` says.
 SEATED_ATTEMPTS = 5
 LONGEST_WAIT_SECONDS = 5.0
 
@@ -37,15 +31,14 @@ type Cursor = int | None
 
 
 class Reader(Protocol):
-    """A caller of the estate's doors: the session that carries its bearer."""
+    """A caller of the catalog, whose session carries its bearer."""
 
     @property
     def http(self) -> requests.Session: ...
 
 
 class Page(BaseModel):
-    """One page of the feed: the rows the caller may see, the cursor to pass back, and whether the stream no longer
-    holds what followed the cursor sent."""
+    """One page of the feed. `reset` says that the stream no longer holds what followed the cursor sent."""
 
     events: list[dict[str, Any]]
     cursor: int
@@ -53,8 +46,7 @@ class Page(BaseModel):
 
 
 def page(reader: Reader, *, since: Cursor = None, table: str | None = None, limit: int = PAGE) -> Page:
-    """One page after ``since`` (the newest ``limit`` messages for ``None``), filtered to ``table`` when one is named; a
-    page refused 429 is asked again after its ``Retry-After``, up to ``SEATED_ATTEMPTS`` asks."""
+    """One page after `since`, or the newest `limit` messages for `None`, asked again when it is refused with a 429."""
     params: dict[str, str | int] = {"limit": limit}
     if since is not None:
         params["since"] = since
@@ -70,30 +62,31 @@ def page(reader: Reader, *, since: Cursor = None, table: str | None = None, limi
 
 
 def head(reader: Reader) -> Cursor:
-    """Where a follower that has read nothing yet starts: the cursor of the newest message the stream holds, or ``None``
-    when that is 0, which is no place to follow from."""
+    """The cursor of the newest message, where a follower that has read nothing yet starts.
+
+    It is `None` when the stream is empty, or when the keys that signed the newest message cannot be read yet.
+    """
     cursor = page(reader, limit=1).cursor
     return cursor if cursor > 0 else None
 
 
 def lineage_event(row: dict[str, Any]) -> dict[str, Any]:
-    """The OpenLineage event a row carries: its envelope's ``data``."""
+    """The OpenLineage event a row carries."""
     return row["event"]["data"]
 
 
 def lance_facet(row: dict[str, Any]) -> dict[str, Any]:
-    """The `rask_lance` facet of a row's event: on the run of a write, on the dataset of a definition change."""
+    """The `rask_lance` facet of a row's event. A write carries it on the run, a definition change on the dataset."""
     event = lineage_event(row)
     carrier = event.get("run") or event.get("dataset") or {}
     return (carrier.get("facets") or {}).get("rask_lance") or {}
 
 
 def author_sub(event: object) -> str | None:
-    """The ``sub`` of the verified author an event's `rask_author` facet names, on its run or, for a definition change, on
-    its dataset; ``None`` when it names none.
+    """The verified author an event names, or `None`.
 
-    ``sub`` alone: the facet's ``name`` and the standard ``ownership`` facet are a producer's claim, and a reader holding
-    the catalog to whom it verified reads only what the catalog stamped.
+    It is the `rask_author` facet's `sub`, which the catalog stamps. The facet's `name` and the standard `ownership`
+    facet are only what a producer claims.
     """
     if not isinstance(event, dict):
         return None
@@ -107,14 +100,14 @@ def author_sub(event: object) -> str | None:
 
 
 def written(event: dict[str, Any]) -> list[dict[str, Any]]:
-    """The datasets an OpenLineage event says it wrote: its outputs, or the dataset a definition change changed."""
+    """The datasets an OpenLineage event says it wrote: its outputs, and the dataset of a definition change."""
     outputs = [item for item in event.get("outputs") or [] if isinstance(item, dict)]
     dataset = event.get("dataset")
     return [*outputs, dataset] if isinstance(dataset, dict) else outputs
 
 
 def _forward(reader: Reader, *, since: Cursor, table: str) -> Page:
-    """The page after ``since`` over ``table``, held to the cursor rule: no reset, and a cursor never behind ``since``."""
+    """The page after `since` over `table`, failing on a reset or on a cursor behind `since`."""
     read = page(reader, since=since, table=table)
     assert not read.reset, f"the stream no longer holds what followed cursor {since}: a follower lost what it had not read"
     assert since is None or read.cursor >= since, f"the cursor moved backwards: {since} -> {read.cursor}"
@@ -124,8 +117,11 @@ def _forward(reader: Reader, *, since: Cursor, table: str) -> Page:
 def follow(
     reader: Reader, *, since: Cursor, table: str, until: Callable[[list[dict[str, Any]]], bool], within: float = SETTLE_SECONDS
 ) -> tuple[list[dict[str, Any]], Cursor]:
-    """Follow the feed over ``table`` from ``since`` as the contract says, passing ``cursor`` back as ``since`` every time,
-    until the rows read so far satisfy ``until``. The rows, and the cursor to resume from."""
+    """Follow the feed over `table` from `since` until `until` accepts the rows read so far.
+
+    Returns:
+        The rows, and the cursor to resume from.
+    """
     rows: list[dict[str, Any]] = []
     cursor = since
     deadline = time.monotonic() + within
@@ -141,7 +137,7 @@ def follow(
 
 
 def read_forward(reader: Reader, *, since: Cursor, table: str) -> list[dict[str, Any]]:
-    """Every row after ``since`` naming ``table``, read until a page serves nothing and leaves the cursor where it was."""
+    """Every row after `since` naming `table`, up to the feed's end."""
     rows: list[dict[str, Any]] = []
     cursor = since
     while True:

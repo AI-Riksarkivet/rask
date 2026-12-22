@@ -1,24 +1,7 @@
-"""The catalog's database credential expires and is renewed without a restart ([[LH-614]], ADR 0230 §8).
+"""The catalog's database credential expires and is renewed without a restart.
 
-The secret store's database engine issues each consumer an expiring login role in its base role, and the credential
-reaches the pod as two files the kubelet replaces before the lease ends. The catalog reads both files at every new
-connection, recycles a connection inside its credential's life, and acts as its base role whichever credential opened
-the session. Each credential here is issued and ended as the engine does it, with the chart's own statements, logged in
-as the issuer `provision.sql` makes (`tests.database_credentials`), on the suite's real Postgres, which checks its
-password and its expiry; the doors are driven over HTTP under authorization.
-
-* Across one credential's lease end, with the next one in the files, every request is answered.
-* A credential revoked early is the outage a new one heals: the door answers unavailable, then answers again.
-* The migrator's, the catalog's and maintenance's credentials each reach only their role's grants, and none owns
-  anything when its lease ends, so each is dropped. The migrator's is issued by the store for the one migration that
-  uses it, held in memory, and ended with the migration's login when the migration ends, asked again while the store
-  refuses the end.
-* A login the server admits while a revocation is still uncommitted (a drop is invisible to a login until it commits)
-  is ended by the engine's next issue, which ends every session on the database whose login role is gone.
-* The issuer ends no session but those: it holds no right to signal a session, only the one function that ends
-  sessions of roles that no longer exist.
-* The pool shows a credential only to a server that proves it holds the credential's SCRAM verifier: one that admits
-  the login with no password is refused, as a server asking for it in clear would be.
+The secret store issues an expiring login in the catalog's base role, and the kubelet writes it into the pod as two files
+before the last one ends. The tests issue and revoke credentials with the chart's own statements, as the store does.
 """
 
 import asyncio
@@ -48,28 +31,26 @@ from tests.postgres_server import ROLES, SUPERUSER, PostgresDatabase, PostgresSe
 from tests.secret_store_double import SecretStoreDouble
 
 
-#: The Lance Namespace spec's error code a stock client reads for a retryable outage (`spec.yaml`).
+#: The Lance Namespace spec's code for a retryable outage.
 SERVICE_UNAVAILABLE = 17
 PRINCIPALS = "/management/v1/access/principals"
-#: A principal holding no grant, whose offboarding record is what every request here reads back.
+#: A principal with no grant. Every request here reads back the record of her offboarding.
 CAROL = "dex~carol"
-#: The engine role the store issues the migration's credential as, the chart's `<release>-migrator`.
+#: The secret store's role for the migration's credential, which the chart names `<release>-migrator`.
 _MIGRATOR_ENGINE_ROLE = "rask-migrator"
-#: The lease the expiry test's first credential is issued with: long enough for the catalog to start and record carol's
-#: offboarding on it, and short enough that its end falls inside the test.
+#: Long enough for the catalog to start and record carol's offboarding, short enough to end inside the test.
 _LEASE = timedelta(seconds=10)
 
 
 @pytest.fixture
 def recycled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A catalog built after this replaces a pooled connection a second after it opened, so a credential the store
-    replaces is the next connection's soon."""
+    """A catalog built after this replaces each pooled connection a second after it opened, and so reads the files again."""
     monkeypatch.setenv("RASK_DATABASE_RECYCLE_SECONDS", "1")
 
 
 @pytest.fixture
 def renewing(catalog_credential: IssuedCredential, administered: tuple[GovernedCatalog, ControlEmitterDouble]) -> tuple[GovernedCatalog, IssuedCredential]:
-    """The catalog on the credential the store issued it, with carol's offboarding recorded for the reads to answer."""
+    """The catalog on the credential the store issued it, with carol's offboarding recorded."""
     catalog, _ = administered
     recorded = catalog.client.delete(f"{PRINCIPALS}/{CAROL}", headers=catalog.bearer("root"))
     assert recorded.status_code == 200, recorded.text
@@ -114,8 +95,7 @@ def test_a_credential_revoked_early_is_the_outage_a_new_one_heals(
 
 
 def _refused(credential: IssuedCredential, database: PostgresDatabase, port: int, statement: LiteralString) -> bool:
-    """Whether the server refuses ``statement`` on a session ``credential`` opened, acting as its base role as the
-    catalog's sessions do."""
+    """Whether the server refuses `statement` to `credential` acting as its base role, as the catalog's sessions do."""
     with psycopg.connect(
         host="127.0.0.1", port=port, dbname=database.name, user=credential.username, password=credential.password, options=f"-c role={credential.base}"
     ) as connection:
@@ -140,8 +120,7 @@ def test_each_issued_credential_reaches_only_its_roles_grants_and_owns_nothing(
         connection.execute("DROP SCHEMA rask CASCADE")
         connection.execute(sql.SQL("ALTER DATABASE {} OWNER TO {}").format(sql.Identifier(catalog_database.name), sql.Identifier(ROLES.migrator)))
     issuing = secret_store.issue(_MIGRATOR_ENGINE_ROLE, username=migrator.username, password=migrator.password)
-    # The store refuses the login's first end, as the development store did before it applied the release's grant
-    # (helm rev 157), and takes the next.
+    # The store refuses to end the migration's login the first time it is asked, and does so the second.
     secret_store.revoke_self.mock(side_effect=[httpx.Response(403, json={"errors": ["permission denied"]}), httpx.Response(204)])
     # The migration Job is handed no credential files: the store issues it one.
     monkeypatch.delenv("RASK_DATABASE_CREDENTIALS_DIR")
@@ -161,7 +140,7 @@ def test_each_issued_credential_reaches_only_its_roles_grants_and_owns_nothing(
 
 
 def _session(credential: IssuedCredential, database: PostgresDatabase, port: int) -> psycopg.Connection:
-    """A session ``credential`` opens on ``database``, acting as its base role as the catalog's sessions do."""
+    """A session of `credential` on `database`, acting as its base role as the catalog's sessions do."""
     return psycopg.connect(
         host="127.0.0.1",
         port=port,
@@ -174,7 +153,7 @@ def _session(credential: IssuedCredential, database: PostgresDatabase, port: int
 
 
 def _answers(session: psycopg.Connection) -> bool:
-    """Whether ``session`` still reads a record its base role may read."""
+    """Whether `session` still reads a record its base role may read."""
     try:
         session.execute("SELECT count(*) FROM rask.principals")
     except psycopg.OperationalError:
@@ -183,9 +162,10 @@ def _answers(session: psycopg.Connection) -> bool:
 
 
 def _sessions_of_dropped_roles(database: PostgresDatabase, *, within: float = 10.0) -> int:
-    """How many sessions on ``database`` belong to a login role the server no longer holds, once the sessions being
-    ended have left, or still there after ``within`` seconds: an ended backend tells its client before it leaves the
-    server's list of sessions."""
+    """How many sessions on `database` belong to a login role that is gone, waiting up to `within` seconds for none.
+
+    An ended session tells its client before it leaves the server's list.
+    """
     deadline = time.monotonic() + within
     with psycopg.connect(database.url, autocommit=True) as connection:
         while True:
@@ -205,7 +185,7 @@ def test_a_login_made_while_its_credential_is_revoked_ends_at_the_next_issue(
 ) -> None:
     revoked = issue_credential(ROLES.catalog)
     survivors: list[psycopg.Connection] = []
-    # The login lands inside the revocation's transaction, after its statements and before its commit.
+    # The login lands before the revocation commits, when the server still admits the role being dropped.
     ended = database_credentials.revoke(
         catalog_database.issuer_url, revoked, before_commit=lambda: survivors.append(_session(revoked, catalog_database, postgres.port))
     )

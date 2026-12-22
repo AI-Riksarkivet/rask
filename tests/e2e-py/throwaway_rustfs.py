@@ -1,8 +1,7 @@
-"""The throwaway RustFS `dagger call rustfs-provisioning` binds, and the provisioning script's own admin client on it.
+"""The throwaway RustFS that `make rustfs-provisioning` starts, and clients on it.
 
-The lane names the store in the `RASK_RUSTFS_PROVISIONING_*` variables and nothing else sets them, so no other run touches
-a store's IAM: a module using this skips without them, and the lane's `--require-live` fails that skip. The store boots as
-the fixture boots it, its root pair from files, so a test reads the root secret from the file the hook reads it from.
+Only that lane sets the `RASK_RUSTFS_PROVISIONING_*` variables. These tests write a store's users and policies, so
+nothing else may point them at a store.
 """
 
 import importlib.util
@@ -13,6 +12,8 @@ from types import ModuleType
 import boto3
 from botocore.config import Config
 from pydantic import BaseModel, ConfigDict
+
+from tests.chart.chart_render import DEFAULT_ARGS, render
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "rustfs_admin.py"
@@ -32,7 +33,7 @@ class ThrowawayStore(BaseModel):
 
 
 def bound_store() -> ThrowawayStore | None:
-    """The store the lane bound, or ``None`` outside the lane."""
+    """The store the lane bound, or `None` outside the lane."""
     endpoint = os.environ.get("RASK_RUSTFS_PROVISIONING_ENDPOINT")
     if not endpoint:
         return None
@@ -57,8 +58,15 @@ def admin(store: ThrowawayStore):  # noqa: ANN201 — the script's AdminClient, 
     return admin_script().AdminClient(store.endpoint, store.root_access_key, store.root_secret())
 
 
+def canned_policy(component: str) -> str:
+    """The store policy the chart renders for `component`'s ServiceAccount."""
+    hook = next(d for d in render(*DEFAULT_ARGS) if d.get("kind") == "Job" and "object-store-provisioning" in d["metadata"]["name"])
+    args = hook["spec"]["template"]["spec"]["containers"][0]["args"]
+    return next(arg.split("=", 1)[1] for arg in args if arg.startswith("system:serviceaccount:") and arg.split("=", 1)[0].endswith(f"-sa-{component}"))
+
+
 def s3_client(store: ThrowawayStore, access_key: str, secret_key: str, session_token: str | None = None):  # noqa: ANN201 — boto3's client type is generated at runtime
-    """A path-style S3 client on the store, signed with ``access_key`` (and ``session_token`` for a session)."""
+    """A path-style S3 client on the store, signed with `access_key` (and `session_token` for a session)."""
     return boto3.client(
         "s3",
         endpoint_url=store.endpoint,

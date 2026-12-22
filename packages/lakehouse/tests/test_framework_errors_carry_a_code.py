@@ -1,22 +1,7 @@
 """A 404 or 405 from the framework must still carry the spec's `code`.
 
-Every error body on a `/v1` route is parsed by a generated Lance client, whose `ErrorResponse` model
-REQUIRES `code`. rask installs handlers for `LanceNamespaceError`, `RequestValidationError` and bare
-`Exception`, so those three are coded — but FastAPI answers its own routing failures through
-`StarletteHTTPException`, which no handler claimed. Measured at HEAD before this landed:
-
-    DELETE /v1/table/db$t/describe  -> 405  {"detail":"Method Not Allowed"}
-    POST   /v1/table/db$t/no-such   -> 404  {"detail":"Not Found"}
-
-Neither carries `code`, so the reference client cannot parse either and raises `InternalError 18`
-("Failed to parse error response … missing field `code`") — the client is told the server broke when
-what actually happened is that it does not serve that route. That was A3's real cost too: the GET
-form of `count_rows` produced exactly this 405, and the client reported an internal error.
-
-WHY `Unsupported` (code 0) FOR BOTH. The spec's codes are domain answers, and neither "no such route"
-nor "wrong method here" is a domain condition — but both are precisely "this backend does not do that
-operation", which is what code 0 means. A `TableNotFound` 404 is unaffected: it is raised as a
-`LanceNamespaceError` and answered with code 4 by the handler above this one.
+Lance's clients require `code` in an error body, and report an internal error of the server when it is missing. A route
+or method the catalog does not serve is answered `Unsupported`, the code for an operation a backend does not do.
 """
 
 import pytest
@@ -36,12 +21,12 @@ def app() -> FastAPI:
     router = APIRouter()
 
     @router.post("/v1/thing/{id}/describe")
-    def describe(id: str) -> dict[str, str]:  # noqa: A002 — the spec's route grammar names the segment `id`
+    def describe(id: str) -> dict[str, str]:  # noqa: A002 — the spec's routes name the segment `id`
         return {"id": id}
 
-    @router.get("/v1/boom")
-    def boom() -> None:
-        raise HTTPException(status_code=409, detail="already there")
+    @router.get("/v1/boom/{status}")
+    def boom(status: int) -> None:
+        raise HTTPException(status_code=status, detail="already there")
 
     application.include_router(router)
     install_problem_handlers(application, logging.getLogger("test"))
@@ -57,12 +42,19 @@ def test_a_routing_404_carries_a_code(app: FastAPI) -> None:
     assert resp.headers["content-type"].startswith(PROBLEM_JSON)
 
 
-def test_an_explicit_http_exception_is_coded_by_its_status(app: FastAPI) -> None:
-    """An HTTPException raised by app code keeps its status and gains the nearest spec code, so a
-    client can still dispatch. Its detail survives — that is the part an operator reads."""
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        pytest.param(401, ErrorCode.UNAUTHENTICATED, id="unauthenticated"),
+        pytest.param(429, ErrorCode.THROTTLING, id="throttled"),
+        pytest.param(503, ErrorCode.SERVICE_UNAVAILABLE, id="unavailable"),
+        pytest.param(409, ErrorCode.UNSUPPORTED, id="a-status-several-codes-share"),
+    ],
+)
+def test_an_explicit_http_exception_is_coded_by_its_status(app: FastAPI, status: int, code: ErrorCode) -> None:
+    """Its status and its detail stay as raised."""
     with TestClient(app) as client:
-        resp = client.get("/v1/boom")
-    assert resp.status_code == 409
+        resp = client.get(f"/v1/boom/{status}")
+    assert resp.status_code == status
     body = resp.json()
-    assert "code" in body, body
-    assert body["detail"] == "already there"
+    assert (body["code"], body["detail"]) == (code, "already there")

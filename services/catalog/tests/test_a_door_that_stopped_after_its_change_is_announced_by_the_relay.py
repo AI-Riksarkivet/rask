@@ -1,25 +1,16 @@
-"""A door that changes state files what it will announce before the change, as rows of the events the catalog owes, so a
-door that stops after its change is still announced, once, by the catalog's relay of events owed ([[LH-576]], ADR 0205,
-ADR 0230 §7).
+"""A door that stops after its change is still announced, once, by the catalog's relay of events owed.
 
-Each door here is stopped where it would mark its first announcement owed, as a process ending between its change and
-its announcement would stop it, so its rows stay ``intended``. Once they are older than a door can act, the relay judges
-each by its evidence and sends what the store shows landed, as the event the door built: a control event under the id
-the door gave it, a lineage marker at the time the door fixed, which its run id and so its id are derived from. A change
-the store shows did not land is announced by nobody, and its rows are deleted. A door whose change is itself a row of
-the catalog's database owes its event in that change's transaction, so it is stopped where it would send, with its row
-already ``owed``, and the relay sends it.
-
-Against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's
-own ([[LH-235]]), on a real ``dir`` namespace and the catalog's own database, with the connection to the bus a recording
-stand-in (`tests.bus_double`) and the relay ticked on the app's own loop, as its timer runs it.
+A door files what it will announce as `intended` rows before it makes the change. Once those rows are older than the door's
+lease, the relay judges each by what the store shows: a change that landed is sent under the id the door filed, and one
+that did not is deleted. A door whose change is itself a database row owes its event in the same transaction instead.
 """
 
 import contextlib
 import logging
 import shutil
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Generator, Iterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -29,19 +20,23 @@ import psycopg
 import pyarrow as pa
 import pytest
 from announcement_filings import age_filings
-from lance_namespace import DeregisterTableRequest, NamespaceNotEmptyError, RegisterTableRequest, connect
+from lance_namespace import DeregisterTableRequest, NamespaceNotEmptyError, RegisterTableRequest, ServiceUnavailableError, connect
 from pydantic import BaseModel
 from sqlalchemy import exc as sa_exc
 
 from catalog.api import announcing, events_relay, owed_steps, table_create
 from catalog.api.announcing import Filing
+from catalog.api.v1.endpoints import projects as project_doors
 from catalog.core.config import get_settings
-from catalog.services import announcement_intents
+from catalog.services import announcement_intents, role_grants
 from catalog.services.owed_control import OwedControlEmitter
+from catalog.services.tables import refs
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.events.control_events import CONTROL_TOPIC
 from lakehouse.governed import fga_ids, fga_writes
 from lakehouse.naming import UUID_PROPERTY
+from lakehouse.records.base_registry import BaseOrigin, BaseRole, RecordedBase
+from lakehouse.storage import stored_objects
 from tests import seeding
 from tests.bus_double import BusDouble, session_holding
 from tests.governed_catalog import ROWS, GovernedCatalog, governed_catalog_app
@@ -53,8 +48,7 @@ LINEAGE_TOPIC = "lineage.events.v1"
 
 
 class _Stopped(BaseException):
-    """The process a door ran in ended here: no handler of the door's runs after it, so it marks and settles nothing. The
-    app's outermost layer answers it 500, as it answers a panic."""
+    """Stands for the end of a door's process. A `BaseException`, so no handler of the door runs; the app answers it 500."""
 
 
 def _ended(*_args: object, **_kwargs: object) -> None:
@@ -123,15 +117,23 @@ class _Estate:
         age_filings(self.database.url)
 
     def stopped(self, method: str, path: str, body: dict[str, Any], *, at: str = "send") -> int:
-        """Call the door with the first announcement it marks owed stopping it, then age what it filed past the lease;
-        the door's status. ``at`` is the filing's step it stops at: ``send`` marks an
-        event owed after its change, ``sent`` publishes one its change's transaction owed."""
+        """Call the door, stop it at its first announcement, age what it filed past the lease, and return its status.
+
+        `at` is the step it stops at: `send` marks an event owed after its change, `sent` publishes one that the change's
+        transaction owed.
+        """
         catalog = self.catalog
         with self._monkeypatch.context() as during:
             during.setattr(Filing, at, _ended)
             status = catalog.client.request(method, path, json=body, headers=catalog.bearer(ADMIN)).status_code
         self.age()
         return status
+
+
+@pytest.fixture
+def control_events() -> str:
+    """Whether the catalog sends control events, as the setting spells it. A test of a catalog that sends none says `false`."""
+    return "true"
 
 
 @pytest.fixture
@@ -142,13 +144,15 @@ def estate(  # noqa: PLR0913 — the root conftest's fixtures
     monkeypatch: pytest.MonkeyPatch,
     moto_url: str,
     catalog_database: PostgresDatabase,
+    control_events: str,
 ) -> Iterator[_Estate]:
-    """alice's project acme with carol its member, alice's namespace ``lance_catalog$db``, and maintenance holding the estate's
-    ``reclaimer`` role, which the trash release asks; what the bus took is cleared from here on."""
+    """alice's project acme with carol its member, alice's namespace, and maintenance as `reclaimer`, which a trash release
+    needs. What the bus took while this was set up is cleared."""
     from catalog import main
 
     bus = BusDouble()
     monkeypatch.setattr(main, "bus_session", session_holding(bus))
+    monkeypatch.setattr("catalog.api.events_relay.GRACE_SECONDS", 0)
     with governed_catalog_app(
         openfga_store,
         dex_issuer,
@@ -156,11 +160,10 @@ def estate(  # noqa: PLR0913 — the root conftest's fixtures
         monkeypatch,
         database_url=catalog_database.url,
         LANCE_S3_ENDPOINT=moto_url,
-        LANCE_CONTROL_EMIT_ENABLED="true",
+        LANCE_CONTROL_EMIT_ENABLED=control_events,
         LANCE_LINEAGE_EMIT_ENABLED="true",
         RASK_BUS_URL="nats://bus.test:4222",
         RASK_BUS_USER="catalog",
-        LANCE_EVENTS_RELAY_GRACE_SECONDS="0",
     ) as catalog:
         catalog.store.write((catalog.person(ADMIN), "admin", "estate:rask"), (catalog.person(RECLAIMER), "reclaimer", "estate:rask"))
         made = catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=catalog.bearer(ADMIN))
@@ -182,8 +185,7 @@ def estate(  # noqa: PLR0913 — the root conftest's fixtures
 def test_a_revoke_whose_door_stopped_after_it_is_announced_by_the_relay(
     estate: _Estate, revoked: str, answered: int, judged: tuple[int, int, int, int]
 ) -> None:
-    """A revoke that landed tells its person once, under the id its door filed it with; one the door refused, which left
-    its filing too, tells nobody and leaves nothing intended."""
+    """A revoke the door refused leaves its filing too; it tells nobody."""
     relation = "member" if revoked == MEMBER else "admin"
 
     status = estate.stopped("DELETE", "/management/v1/projects/acme/members", {"user": f"dex~{revoked}", "relation": relation})
@@ -195,9 +197,98 @@ def test_a_revoke_whose_door_stopped_after_it_is_announced_by_the_relay(
     assert (estate.filed(), estate.judged()) == ([], (0, 0, 0, 0))
 
 
+def _a_role(catalog: GovernedCatalog) -> str:
+    """Make acme's role `analysts` and return its id."""
+    made = catalog.client.post("/management/v1/projects/acme/roles", json={"name": "analysts"}, headers=catalog.bearer(ADMIN))
+    assert made.status_code == 201, made.text
+    return str(made.json()["id"])
+
+
+_GRANT_DAVE = {"user": "dex~dave", "relation": "member"}
+
+
+@pytest.mark.parametrize(
+    ("door", "body", "stopped_in", "judged", "told"),
+    [
+        pytest.param("PUT /management/v1/projects/acme/members", _GRANT_DAVE, (Filing, "send"), (1, 1, 0, 0), [("grant_added", "dave")], id="a-grant-made"),
+        pytest.param("PUT /management/v1/projects/acme/members", _GRANT_DAVE, (fga_writes, "write_tuples"), (1, 0, 1, 0), [], id="a-grant-not-made"),
+        pytest.param("POST /management/v1/projects", {"id": "beta"}, (project_doors, "_write_project"), (1, 0, 2, 0), [], id="a-project-not-made"),
+        pytest.param(
+            "DELETE /management/v1/projects/acme",
+            {},
+            (project_doors, "_end_its_records"),
+            (1, 2, 1, 0),
+            # The door told of the role it ended itself, before it stopped.
+            [("role_deleted", None), ("grant_revoked", ADMIN), ("grant_revoked", MEMBER)],
+            id="a-project-emptied-and-not-ended",
+        ),
+        pytest.param("DELETE /management/v1/projects/acme/roles/{role}", {}, (role_grants, "end_role"), (1, 0, 1, 0), [], id="a-role-not-ended"),
+    ],
+)
+def test_a_tenancy_door_that_stopped_tells_of_what_landed_and_of_nothing_else(  # noqa: PLR0913 — the fixtures and the case
+    estate: _Estate,
+    monkeypatch: pytest.MonkeyPatch,
+    door: str,
+    body: dict[str, Any],
+    stopped_in: tuple[object, str],
+    judged: tuple[int, int, int, int],
+    told: list[tuple[str, str | None]],
+) -> None:
+    """Whoever was given or lost access hears it once though the door stopped, and nobody is told of a grant, a project
+    or an end that never happened."""
+    catalog = estate.catalog
+    method, path = door.format(role=_a_role(catalog)).split(" ", 1)
+    estate.bus.sent.clear()
+    with monkeypatch.context() as during:
+        during.setattr(*stopped_in, _ended)
+        status = catalog.client.request(method, path, json=body, headers=catalog.bearer(ADMIN)).status_code
+    estate.age()
+
+    answered = (status, estate.judged(), estate.judged())
+
+    assert answered == (500, judged, (0, 0, 0, 0))
+    heard = sorted([(action, event["extra"].get("subject")) for action, _, event in estate.told()], key=str)
+    assert heard == sorted([(action, catalog.person(who) if who else None) for action, who in told], key=str)
+
+
+@pytest.mark.parametrize(
+    ("asked", "stopped_in", "judged"),
+    [
+        pytest.param(None, (fga_writes, "write_tuples"), (1, 0, 1, 0), id="for-good-over-the-box-before-its-write"),
+        pytest.param("8h", (fga_writes, "write_tuples"), (1, 0, 1, 0), id="a-longer-box-over-the-box-before-its-write"),
+        pytest.param("8h", (Filing, "send"), (1, 1, 0, 0), id="a-longer-box-over-the-box-after-its-write"),
+    ],
+)
+def test_a_stopped_grant_is_announced_only_where_the_store_holds_it_as_it_was_asked(
+    estate: _Estate, monkeypatch: pytest.MonkeyPatch, asked: str | None, stopped_in: tuple[object, str], judged: tuple[int, int, int, int]
+) -> None:
+    """carol holds a rung for an hour. A grant of it for good or for longer, stopped before its write, tells nobody: the
+    grant that stands is still the one of an hour. One stopped after its write is told."""
+    catalog, door = estate.catalog, "/management/v1/access/tuples"
+    granted = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    rung = {"user": f"dex~{MEMBER}", "relation": "reader", "object": f"namespace:{catalog.uuid('namespace', 'lance_catalog$db', ADMIN)}"}
+
+    def grant(duration: str | None) -> dict[str, Any]:
+        if duration is None:
+            return rung
+        return rung | {"condition": {"name": "non_expired_grant", "context": {"grant_time": granted, "grant_duration": duration}}}
+
+    catalog.ok(door, ADMIN, json=grant("1h"))
+    estate.bus.sent.clear()
+    with monkeypatch.context() as during:
+        during.setattr(*stopped_in, _ended)
+        status = catalog.client.post(door, json=grant(asked), headers=catalog.bearer(ADMIN)).status_code
+    estate.age()
+
+    assert (status, estate.judged()) == (500, judged)
+    assert [action for action, _, _ in estate.told()] == ["grant_added"] * judged[1]
+
+
 def _revoke(estate: _Estate, monkeypatch: pytest.MonkeyPatch, *, stopped_at: str | None) -> int:
-    """Revoke carol's membership of acme as alice, the door stopped where ``stopped_at`` says: ``"change"`` before its
-    revoke lands, ``"send"`` after it and before the door marks its event owed; the door's status."""
+    """Revoke carol's membership of acme as alice and return the door's status.
+
+    `stopped_at` is `"change"` to stop the door before its revoke lands, or `"send"` to stop it after, before its mark.
+    """
     from lakehouse.governed import fga_writes
 
     catalog = estate.catalog
@@ -211,9 +302,8 @@ def _revoke(estate: _Estate, monkeypatch: pytest.MonkeyPatch, *, stopped_at: str
 
 
 def test_a_retry_after_a_stale_filing_whose_change_did_not_land_is_told_once_its_own_lease_passed(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A revoke stopped before its change leaves its event intended past its lease; its retry judges and settles that
-    filing before it files (nothing landed, so it is deleted), files its own, makes the change and stops before telling
-    it: the relay tells the person once, under the id the first attempt filed."""
+    """The first attempt stops before its change, and its retry after the lease stops before telling it. The retry deletes the
+    stale filing, and files its own under the same id."""
     _revoke(estate, monkeypatch, stopped_at="change")
     ((first, _topic, _filed),) = estate.filed()
     estate.age()
@@ -227,10 +317,8 @@ def test_a_retry_after_a_stale_filing_whose_change_did_not_land_is_told_once_its
 
 
 def test_a_retry_inside_the_lease_takes_the_filing_over_on_a_lease_of_its_own(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A revoke stopped before its change leaves its event intended; a retry inside its lease takes that row over (its
-    filing, owed from the retry's write), makes the change and stops before telling it. The relay judges the row on the
-    retry's clock: not while the retry's lease runs, though the first attempt's has passed, and once it has, it tells the
-    person once, under the id the first attempt filed."""
+    """The relay judges a row a retry took over on the retry's clock: not while the retry's lease runs, though the first
+    attempt's has passed."""
     from datetime import timedelta
 
     _revoke(estate, monkeypatch, stopped_at="change")
@@ -247,9 +335,8 @@ def test_a_retry_inside_the_lease_takes_the_filing_over_on_a_lease_of_its_own(es
 
 
 def test_a_retry_that_finds_the_change_landed_tells_it_once(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A co-admin's withdrawal stopped after its change leaves its event intended; the retry inside the lease files the
-    same change under that event's id, takes the row over, finds nothing left to withdraw and sends nothing. The row it
-    took over is not deleted as unsent, since the first attempt made that change: the relay tells the person once."""
+    """The retry takes over the first attempt's row and finds nothing left to withdraw. It must not delete that row as unsent,
+    since the first attempt made the change."""
     catalog = estate.catalog
     catalog.store.write((catalog.person("dave"), "admin", "project:acme"))
     body = {"user": "dex~dave", "relation": "admin"}
@@ -266,8 +353,8 @@ def test_a_retry_that_finds_the_change_landed_tells_it_once(estate: _Estate, mon
 
 
 def test_a_door_whose_mark_failed_answers_and_the_relay_tells_its_change(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A revoke that landed whose mark of its event owed the database did not answer once answers as before, and leaves
-    its row intended rather than deleting it as unsent: the relay judges it landed and tells the person once."""
+    """The database does not answer when the door marks its event owed. The revoke landed, so the door answers success and
+    leaves the row for the relay."""
     from lance_namespace import ServiceUnavailableError
 
     from catalog.services import events_owed
@@ -295,9 +382,8 @@ def test_a_door_whose_mark_failed_answers_and_the_relay_tells_its_change(estate:
 def test_an_offboarding_whose_door_failed_is_announced_by_the_relay_only_once_its_record_committed(
     estate: _Estate, refused: bool, sent: int, judged: int
 ) -> None:
-    """An offboarding is a row, so its event is owed in the transaction that records it: stopped after that committed, it
-    is sent by the relay once, under the id its door filed it with; one whose record the database refused, which left its
-    event intended, tells nobody once its lease has passed."""
+    """An offboarding's event is owed in the transaction that records it, so one whose record the database refused tells
+    nobody."""
     if refused:
         with psycopg.connect(estate.database.url, autocommit=True) as owner:
             owner.execute("ALTER TABLE rask.principals ADD CONSTRAINT no_record_lands CHECK (false) NOT VALID")
@@ -314,10 +400,6 @@ def test_an_offboarding_whose_door_failed_is_announced_by_the_relay_only_once_it
     assert (report.sent, report.judged, report.unlanded) == (sent, judged, judged)
     assert [(action, event_id) for action, event_id, _ in estate.told()] == ([] if refused else [("principal_deleted", filed_id)])
     assert estate.relay().sent == 0
-
-
-def _declared(catalog: GovernedCatalog) -> None:
-    del catalog
 
 
 def _nothing(catalog: GovernedCatalog) -> None:
@@ -346,7 +428,7 @@ def _nested(catalog: GovernedCatalog) -> None:
 
 
 def _in_a_warehouse(catalog: GovernedCatalog) -> None:
-    """acme's warehouse ``wh-a`` on a bucket of its own, holding ``wh-a$db$t``."""
+    """acme's warehouse `wh-a` on a bucket of its own, holding `wh-a$db$t`."""
     catalog.serve_warehouse({"id": "wh-a", "project": "acme"})
     catalog.store.write(("project:acme", "project", "warehouse:wh-a"))
     made = catalog.client.post("/v1/namespace/wh-a$db/create", json={}, headers=catalog.bearer(ADMIN))
@@ -356,7 +438,7 @@ def _in_a_warehouse(catalog: GovernedCatalog) -> None:
 
 
 def _labelled(catalog: GovernedCatalog) -> None:
-    """acme's warehouse ``wh-a`` holding ``wh-a$db$t``, and acme's marker label ``pii`` for tables."""
+    """acme's warehouse `wh-a` holding `wh-a$db$t`, and acme's marker label `pii` for tables."""
     _in_a_warehouse(catalog)
     body = {"name": "pii", "scope": ["table"], "kind": "marker"}
     made = catalog.client.post("/management/v1/projects/acme/labels/define", json=body, headers=catalog.bearer(ADMIN))
@@ -364,7 +446,7 @@ def _labelled(catalog: GovernedCatalog) -> None:
 
 
 def _row_door_reads(catalog: GovernedCatalog, door: str) -> object:
-    """What the row a row-backed ``door`` changes holds now, read through the catalog's own doors."""
+    """What the row that `door` changes holds now, read through the catalog's own doors."""
     match door:
         case "table-protection" | "namespace-protection":
             kind, name = ("table", "lance_catalog$db$t") if door == "table-protection" else ("namespace", "lance_catalog$db")
@@ -389,7 +471,7 @@ def _row_door_reads(catalog: GovernedCatalog, door: str) -> object:
             id="a-table-protection",
         ),
         pytest.param(
-            _declared,
+            _nothing,
             "namespace-protection",
             "POST /management/v1/namespace/lance_catalog$db/protection",
             {"protected": True},
@@ -441,9 +523,8 @@ def test_a_door_whose_change_is_a_row_stopped_after_it_landed_is_announced_by_th
     action: str,
     after: object,
 ) -> None:
-    """A protection, a label's attachment and a label's definition are rows of the catalog's database, so each one's event
-    is owed in the transaction that writes it (ADR 0230 §7): a door stopped once that transaction committed has made its
-    change, and the relay sends its event once, under the id the door owed it with, naming the object as the door named it."""
+    """A protection, a label's attachment and a label's definition are database rows, so each one's event is owed in the
+    transaction that writes it."""
     catalog = estate.catalog
     arranged(catalog)
     named = None if object_id is None else (f"{object_id[0]}:{catalog.uuid(object_id[0], object_id[1], ADMIN)}", object_id[1])
@@ -474,7 +555,7 @@ _CASCADE = {"behavior": "Cascade"}
     ("arranged", "door", "body", "kept", "operation", "named", "told", "unlanded"),
     [
         pytest.param(
-            _declared, "POST /v1/table/lance_catalog$db$t/declare", {}, False, "declare_table", "lance_catalog$db$t", "table_declared", 0, id="declare"
+            _nothing, "POST /v1/table/lance_catalog$db$t/declare", {}, False, "declare_table", "lance_catalog$db$t", "table_declared", 0, id="declare"
         ),
         pytest.param(
             _written_outside,
@@ -536,10 +617,8 @@ def test_a_tables_lifecycle_door_that_stopped_after_its_change_is_announced_by_t
     told: str | None,
     unlanded: int,
 ) -> None:
-    """A table declared, registered, renamed, dropped or deregistered, on its own or by its namespace's cascade (into the
-    trash, where the estate ``kept`` drops, or not) or its warehouse's, by a door that stopped before announcing it
-    reaches lineage as the marker the door filed, and the control plane as the event the door filed, once, each under the
-    id its row holds; what the door had not done yet is announced by nobody."""
+    """A table's change is announced twice, as a lineage marker and as a control event, each once and under the id its door
+    filed. What the door had not done yet is announced by nobody."""
     if kept:
         request.getfixturevalue("kept_by_the_trash")
     arranged(estate.catalog)
@@ -578,33 +657,52 @@ def _stopped_before_its_write(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(table_create, "_write_the_table", _ended)
 
 
+def _stopped_before_its_move(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The door stops once it filed its event, before it moves the tag."""
+    monkeypatch.setattr(refs, "update_tag", _ended)
+
+
 def _only_declared(catalog: GovernedCatalog) -> None:
-    """``lance_catalog$db$t`` declared, holding no version."""
+    """`lance_catalog$db$t` declared, holding no version."""
     made = catalog.client.post("/v1/table/lance_catalog$db$t/declare", json={}, headers=catalog.bearer(ADMIN))
     assert made.status_code == 200, made.text
 
 
 def _written_by_another(catalog: GovernedCatalog) -> list[str]:
-    """Another request's create writes the declared ``lance_catalog$db$t``, inside the stopped door's lease; what it
-    announces itself."""
+    """Another request's create writes the declared `lance_catalog$db$t` within the stopped door's lease.
+
+    Returns what that request announces itself.
+    """
     _created(catalog)
     return ["table_created"]
 
 
 def _tagged(catalog: GovernedCatalog) -> None:
-    """``lance_catalog$db$t`` with its tag ``ready`` on version 1."""
+    """`lance_catalog$db$t` with its tag `ready` on version 1."""
     _created(catalog)
     made = catalog.client.post("/v1/table/lance_catalog$db$t/tags/create", json={"tag": "ready", "version": 1}, headers=catalog.bearer(ADMIN))
     assert made.status_code == 200, made.text
 
 
 def _written_twice(catalog: GovernedCatalog) -> None:
-    """``lance_catalog$db$t`` at version 2."""
+    """`lance_catalog$db$t` at version 2."""
     _created(catalog)
     inserted = catalog.client.post(
         "/v1/table/lance_catalog$db$t/insert", content=ROWS, headers={**catalog.bearer(ADMIN), "Content-Type": ARROW_STREAM_MEDIA_TYPE}
     )
     assert inserted.status_code == 200, inserted.text
+
+
+def _tagged_and_written_twice(catalog: GovernedCatalog) -> None:
+    """`lance_catalog$db$t` at version 2, with its tag `ready` on version 1."""
+    _written_twice(catalog)
+    _tag_made_again(catalog)
+
+
+def _tagged_and_written_three_times(catalog: GovernedCatalog) -> None:
+    """`lance_catalog$db$t` at version 3, with its tag `ready` on version 1."""
+    _tagged_and_written_twice(catalog)
+    catalog.ok("/v1/table/lance_catalog$db$t/insert", ADMIN, content=ROWS, headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE})
 
 
 def _nothing_more(catalog: GovernedCatalog) -> list[str]:
@@ -613,14 +711,14 @@ def _nothing_more(catalog: GovernedCatalog) -> list[str]:
 
 
 def _tag_made_again(catalog: GovernedCatalog) -> list[str]:
-    """Another request creates the tag ``ready`` again, inside the stopped door's lease; what it announces itself."""
+    """Another request creates the tag `ready` again within the stopped door's lease. Returns what it announces."""
     made = catalog.client.post("/v1/table/lance_catalog$db$t/tags/create", json={"tag": "ready", "version": 1}, headers=catalog.bearer(ADMIN))
     assert made.status_code == 200, made.text
     return ["table_tag_created"]
 
 
 def _tag_moved(catalog: GovernedCatalog) -> list[str]:
-    """Another request moves the tag ``ready`` to version 2, inside the stopped door's lease; what it announces itself."""
+    """Another request moves the tag `ready` to version 2 within the stopped door's lease. Returns what it announces."""
     moved = catalog.client.post("/v1/table/lance_catalog$db$t/tags/update", json={"tag": "ready", "version": 2}, headers=catalog.bearer(ADMIN))
     assert moved.status_code == 200, moved.text
     return ["table_tag_updated"]
@@ -633,8 +731,10 @@ def _location_of_t(catalog: GovernedCatalog) -> str:
 
 
 def _purged(catalog: GovernedCatalog) -> list[str]:
-    """``lance_catalog$db$t`` dropped by the estate's owner destroying it, and its bytes then gone from the store as the
-    purge takes them, inside the stopped door's lease; what the drop announces itself."""
+    """The estate's owner drops `lance_catalog$db$t` for good within the stopped door's lease, and its bytes are deleted.
+
+    Returns what the drop announces itself.
+    """
     location = _location_of_t(catalog)
     with catalog.holding((catalog.person(ADMIN), "owner", catalog.ESTATE)):
         dropped = catalog.client.post("/v1/table/lance_catalog$db$t/drop", params={"purge": "true"}, headers=catalog.bearer(ADMIN))
@@ -644,8 +744,10 @@ def _purged(catalog: GovernedCatalog) -> list[str]:
 
 
 def _first_version_cleaned(catalog: GovernedCatalog) -> list[str]:
-    """``lance_catalog$db$t`` written again and its first version cleaned up, inside the stopped door's lease; an insert
-    is told on no control event."""
+    """Another insert writes `lance_catalog$db$t` within the stopped door's lease, and its first version is cleaned up.
+
+    An insert announces no control event.
+    """
     inserted = catalog.client.post(
         "/v1/table/lance_catalog$db$t/insert", content=ROWS, headers={**catalog.bearer(ADMIN), "Content-Type": ARROW_STREAM_MEDIA_TYPE}
     )
@@ -655,15 +757,15 @@ def _first_version_cleaned(catalog: GovernedCatalog) -> list[str]:
 
 
 def _branched(catalog: GovernedCatalog) -> None:
-    """``lance_catalog$db$t`` with its branch ``work``."""
+    """`lance_catalog$db$t` with its branch `work`."""
     _created(catalog)
     made = catalog.client.post("/v1/table/lance_catalog$db$t/branches/create", json={"name": "work"}, headers=catalog.bearer(ADMIN))
     assert made.status_code == 200, made.text
 
 
 def _unidentified(catalog: GovernedCatalog) -> None:
-    """``lance_catalog$db$lost``, a ``__manifest`` row at a location no table's row holds, which alice deregisters as the
-    estate's owner ([[LH-534]])."""
+    """`lance_catalog$db$lost`, a `__manifest` row at a location no table's row holds, which alice deregisters as the
+    estate's owner."""
     connect("dir", {"root": get_settings().root}).register_table(RegisterTableRequest(id=["lance_catalog", "db", "lost"], location="held"))
     catalog.store.write((catalog.person(ADMIN), "owner", catalog.ESTATE))
 
@@ -702,9 +804,9 @@ def _unidentified(catalog: GovernedCatalog) -> None:
             id="tag-create",
         ),
         pytest.param(
-            _tagged,
+            _tagged_and_written_twice,
             "POST /v1/table/lance_catalog$db$t/tags/update",
-            {"tag": "ready", "version": 1},
+            {"tag": "ready", "version": 2},
             _stopped_at_its_send,
             "table_tag_updated",
             "lance_catalog$db$t",
@@ -762,6 +864,16 @@ def _unidentified(catalog: GovernedCatalog) -> None:
             id="tag-create-moved-since",
         ),
         pytest.param(
+            _tagged_and_written_three_times,
+            "POST /v1/table/lance_catalog$db$t/tags/update",
+            {"tag": "ready", "version": 3},
+            _stopped_before_its_move,
+            None,
+            "lance_catalog$db$t",
+            _tag_moved,
+            id="tag-update-not-made-moved-elsewhere-since",
+        ),
+        pytest.param(
             _tagged,
             "POST /v1/table/lance_catalog$db$t/tags/delete",
             {"tag": "ready"},
@@ -814,15 +926,12 @@ def test_a_door_whose_change_is_on_the_store_stopped_after_it_landed_is_ended_an
     named: str,
     then: Callable[[GovernedCatalog], list[str]],
 ) -> None:
-    """A door whose change is on the store (a namespace or a table written, a tag or a branch written, moved or deleted, a
-    table no row identifies detached) files its event before the change, so one that stopped once the change landed is
-    announced by the relay once its lease passed, under the id it filed, and once only. A namespace create stopped before
-    naming its namespace its parent's child is ended by the relay first: the namespace is its parent's child, so whoever
-    holds a rung beneath sees the parent, before anyone is told it was created. A tag's create stays landed through
-    another request's move of the tag, and its delete through another request's create of the name again, each inside
-    the lease: a tag is judged by the incarnation Lance stamps it with. A create of a table only declared, stopped before
-    it wrote, is told by nobody once another request wrote the table: the first version is that request's, and so is
-    the ``table_created``."""
+    """Another request may change the same object inside the stopped door's lease, and the relay must not take that change for
+    the door's. A tag is judged by the incarnation Lance stamps it with, so a create stays landed through a later move and a
+    delete through a later create of the same name. A table's first version belongs to the request that wrote it.
+
+    A namespace create stopped before it linked the namespace to its parent is linked first and told after.
+    """
     arranged(estate.catalog)
     estate.bus.sent.clear()
     method, path = door.split(" ", 1)
@@ -850,13 +959,47 @@ def test_a_door_whose_change_is_on_the_store_stopped_after_it_landed_is_ended_an
         assert [held for held in catalog.store.tuples() if held[1] == "child" and held[0] == standing], "the namespace is no child of its parent"
 
 
+@pytest.mark.parametrize(
+    ("control_events", "told"),
+    [
+        pytest.param("true", ["lance_catalog$late"], id="control-events-on"),
+        pytest.param("false", [], id="control-events-off"),
+    ],
+)
+def test_a_namespace_whose_child_edge_openfga_refused_is_linked_by_the_relay_and_then_announced(
+    estate: _Estate, monkeypatch: pytest.MonkeyPatch, told: list[str]
+) -> None:
+    """Without that edge, somebody who may read a table beneath the namespace does not see its warehouse."""
+    catalog = estate.catalog
+
+    async def refused(*_args: object, **_kwargs: object) -> None:
+        raise ServiceUnavailableError("OpenFGA did not answer")
+
+    def announced() -> list[str]:
+        return [event["object_name"] for action, _, event in estate.told() if action == "namespace_created"]
+
+    def warehouses_carol_sees() -> list[str]:
+        return catalog.client.get("/v1/namespace/$/list", headers=catalog.bearer(MEMBER)).json()["namespaces"]
+
+    with monkeypatch.context() as during:
+        during.setattr(fga_writes, "name_child", refused)
+        created = catalog.create_in_the_estate(ADMIN, "late")
+    catalog.ok("/v1/table/lance_catalog$late$t/create", ADMIN, content=ROWS, headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE})
+    catalog.store.write((catalog.person(MEMBER), "reader", f"table:{catalog.uuid('table', 'lance_catalog$late$t', ADMIN)}"))
+    before = (announced(), warehouses_carol_sees())
+    estate.age()
+    estate.relay()
+    estate.relay()
+
+    assert (created.status_code, before) == (200, ([], [])), created.text
+    assert (announced(), warehouses_carol_sees(), estate.filed()) == (told, ["lance_catalog"], [])
+
+
 def test_a_filing_whose_tables_bucket_is_gone_stands_and_the_relay_judges_the_filings_after_it(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, moto_url: str
 ) -> None:
-    """A table's location the store does not answer at says nothing of another's: a tag's create stopped after it tagged
-    a table in warehouse ``wh-a``, whose bucket is then deleted (the store answers ``NoSuchBucket``, not an absent
-    table), stands through every pass, neither told nor deleted, and a create stopped after it on the estate's own root
-    is told on the first."""
+    """A deleted bucket answers `NoSuchBucket`, which does not say whether the change landed, so that filing is neither told
+    nor deleted."""
     import boto3
 
     catalog = estate.catalog
@@ -892,9 +1035,8 @@ def test_a_filing_whose_tables_bucket_is_gone_stands_and_the_relay_judges_the_fi
 
 
 def test_a_deregister_whose_revoke_failed_has_told_lineage_before_it_answers(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The detach is told to lineage before the owner's grants are revoked: a revoke OpenFGA did not answer ends the
-    request, and the feed then already reads the table as detached rather than live until the relay's lease passes. The
-    control event the door had yet to send stays filed for the relay."""
+    """OpenFGA does not answer the revoke, which ends the request. Lineage has already been told of the detach, or it would
+    read the table as live until the relay's lease passes."""
     from lance_namespace import ServiceUnavailableError
 
     from catalog.api.authz import object_grants
@@ -914,9 +1056,8 @@ def test_a_deregister_whose_revoke_failed_has_told_lineage_before_it_answers(est
 
 
 def test_a_registration_stopped_before_its_admission_was_recorded_is_announced_by_nobody(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A registration whose process ended once it had filed its announcements and before its row recorded the dataset
-    admitted is the catalog's to undo, though its name resolves: the relay leaves its filings while the step is owed, the
-    timer detaches it, and nothing announces a table that was never governed."""
+    """The table's name resolves, but its row never recorded the dataset as admitted, so the catalog's timer detaches it. The
+    relay leaves the filings alone while that step is owed."""
     from catalog.services.tables import registering
 
     _written_outside(estate.catalog)
@@ -942,8 +1083,8 @@ def test_a_registration_stopped_before_its_admission_was_recorded_is_announced_b
 @pytest.mark.parametrize(
     ("arranged", "door", "body", "table", "moved"),
     [
+        # A warehouse whose delete failed part-way refuses every rename beneath it, so its tables cannot move.
         pytest.param(_created, "POST /v1/table/lance_catalog$db$t/deregister", {}, "lance_catalog$db$t", {"new_table_name": "m"}, id="deregister"),
-        pytest.param(_in_a_warehouse, "DELETE /management/v1/warehouses/wh-a?cascade=true", {}, "wh-a$db$t", {"new_table_name": "m"}, id="warehouse-cascade"),
     ],
 )
 def test_a_retiring_door_that_failed_before_its_change_announces_nothing_of_a_table_renamed_since(  # noqa: PLR0913 — the fixtures and the case
@@ -955,9 +1096,8 @@ def test_a_retiring_door_that_failed_before_its_change_announces_nothing_of_a_ta
     table: str,
     moved: dict[str, Any],
 ) -> None:
-    """A deregister or a warehouse's delete whose detach of a table failed left the table live, and its events intended.
-    A rename since moves the table to another name, alive: once the lease has passed the relay tells nobody it was
-    deregistered, and deletes what the door filed."""
+    """The detach failed and a rename then moved the live table. Its old name is gone, which must not read as the detach
+    having landed."""
     from catalog.core import native
 
     catalog = estate.catalog
@@ -990,9 +1130,8 @@ def test_a_retiring_door_that_failed_before_its_change_announces_nothing_of_a_ta
 
 
 def test_a_warehouse_delete_announces_its_end_once_with_what_it_did(estate: _Estate) -> None:
-    """A warehouse's delete files its end with what it plans and ends the warehouse's row in the transaction that marks
-    that end owed with what it did: one ``warehouse_deleted`` reaches the bus, under the id it filed, naming the objects the
-    delete purged rather than the planned none, and nothing is left for the relay."""
+    """The delete files its event before it purges, so the count it announces has to be the one written with the end of the
+    warehouse's row."""
     catalog = estate.catalog
     _in_a_warehouse(catalog)
     estate.bus.sent.clear()
@@ -1016,10 +1155,9 @@ def _ids_filed(estate: _Estate) -> tuple[list[str], list[str]]:
 def test_a_deregister_of_a_table_an_unfinished_undrop_restored_keeps_its_bytes_out_of_the_trash(
     kept_by_the_trash: None, estate: _Estate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An undrop that ended between its registration and its row's deletion leaves a live table whose row still says
-    dropped. A deregister of it whose process ended right after its detach leaves no row for the catalog to settle as a
-    table still in the trash, so no purge takes the bytes the deregister keeps, and the relay announces the deregister
-    once, under the ids it filed."""
+    """An undrop that ended before it cleared its row leaves a live table whose row still says dropped. A deregister keeps the
+    table's bytes, so it must end that row, or a purge would delete them. It ends the undrop's claim too, so the undrop is
+    told before the deregister."""
     from catalog.core import native
     from catalog.services import trashing
 
@@ -1032,8 +1170,10 @@ def test_a_deregister_of_a_table_an_unfinished_undrop_restored_keeps_its_bytes_o
         during.setattr(trashing, "confirm_undrop", _ended)
         catalog.client.post("/management/v1/table/lance_catalog$db$t/undrop", json={}, headers=catalog.bearer(ADMIN))
     assert (seeding.read_trash(estate.database.url, uuid) or {}).get("owed_step") == "undrop", "the undrop that ended left no step owed on the live table"
+    seeding.age_trash(estate.database.url, uuid, by=timedelta(hours=1))
     estate.age()
     estate.relay()
+    (undropped,), _ = _ids_filed(estate)
     estate.bus.sent.clear()
     detach = native.call
 
@@ -1057,15 +1197,15 @@ def test_a_deregister_of_a_table_an_unfinished_undrop_restored_keeps_its_bytes_o
     assert (status, seeding.read_trash(estate.database.url, uuid)) == (500, None), "a deregistered table is still in the trash, which a purge reclaims"
     told = [(action, event_id) for action, event_id, _ in estate.told()]
     sent_markers = [(operation, marker_id) for operation, _, marker_id, _ in estate.markers()]
-    assert (report.sent, told, sent_markers) == (2, [("table_deregistered", events[0])], [("deregister_table", markers[0])])
+    announced = [("table_undropped", undropped), ("table_deregistered", events[0])]
+    assert (report.sent, told, sent_markers) == (2, announced, [("deregister_table", markers[0])])
     assert lance.dataset(location).count_rows() == 2
 
 
 def test_a_filing_whose_evidence_the_catalog_cannot_read_exactly_is_removed_unread(estate: _Estate, caplog: pytest.LogCaptureFixture) -> None:
-    """A filing whose evidence carries a field the catalog does not know (a name's ``held`` from an earlier shape) is never
-    judged: read as the evidence it resembles, a deregister that never reached its live table would be announced. Within
-    its lease it is not read, since a door running another version of the code may have filed it; past it the relay
-    deletes it unread, sends nothing of it and says so once, and the next tick finds nothing of it."""
+    """The evidence carries a field this code does not know. Judged by the fields it does know, a deregister that never
+    reached its table would be announced. Within its lease the filing stands, since a door of another version may have
+    filed it; past the lease the relay deletes it and logs an error once."""
     import json
     from uuid import uuid4
 
@@ -1107,8 +1247,7 @@ def kept_by_the_trash(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _age_the_step_of(estate: _Estate, table_uuid: str) -> None:
-    """Move the step a stopped door left owed on ``table_uuid``'s row twice the lease earlier, as one whose request
-    ended that long ago, for the catalog's timer to settle."""
+    """Make the step owed on `table_uuid`'s row older by twice the lease, so that the catalog's timer settles it."""
     from catalog.services.request_lease import LEASE
 
     seeding.age_table_step(estate.database.url, table_uuid, by=2 * LEASE)
@@ -1158,8 +1297,7 @@ def _cut_drop(estate: _Estate, monkeypatch: pytest.MonkeyPatch, *, before_its_ma
 
 
 def test_a_drop_cut_before_its_mark_commits_leaves_nothing(kept_by_the_trash: None, estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The mark on the table's row is the drop. A drop whose process ended before the mark's transaction committed
-    dropped nothing: no row keeps the table, nobody is told, and the table lives on, renamed since."""
+    """The mark on the table's row is the drop. Before it commits nothing is dropped, so the table can still be renamed."""
     catalog = estate.catalog
     cut = _cut_drop(estate, monkeypatch, before_its_mark=True, purge=False)
 
@@ -1175,9 +1313,8 @@ def test_a_drop_cut_before_its_mark_commits_leaves_nothing(kept_by_the_trash: No
 def test_a_drop_cut_after_its_mark_commits_is_completed_by_the_catalog(
     kept_by_the_trash: None, estate: _Estate, monkeypatch: pytest.MonkeyPatch, purge: bool
 ) -> None:
-    """A drop whose process ended after its mark committed, the table still registered, is completed by the catalog on
-    its own: the table is detached, the drop is announced once under the ids its door filed, and a recoverable one is
-    undropped like any other."""
+    """The table is still registered when the process ends. The catalog's timer detaches it, and a recoverable drop can then be
+    undone like any other."""
     catalog = estate.catalog
     cut = _cut_drop(estate, monkeypatch, before_its_mark=False, purge=purge)
     assert cut.status == 500 and cut.marked is not None and (cut.marked["owed_step"], cut.marked["residue"]) == ("drop", purge)
@@ -1203,8 +1340,7 @@ async def _refused_as_not_empty(_ctx: object, _record: object, *, database: obje
 
 
 def _gone_before_its_turn(detach: Callable[..., Awaitable[bool]]) -> Callable[..., Awaitable[bool]]:
-    """``detach``, with the table's name removed from ``__manifest`` by another hand first, as a request landing between
-    the tick's listing and its detach removes it."""
+    """`detach`, run after another request has removed the table's name from `__manifest`."""
 
     async def detached_by_another(ns: Any, *args: Any, table: Any, **kwargs: Any) -> bool:  # noqa: ANN401 — detach_unidentified_table's own
         connect("dir", {"root": get_settings().root}).deregister_table(DeregisterTableRequest(id=table.segments))
@@ -1227,12 +1363,12 @@ class _Owed(BaseModel):
     marker: bool = False
     #: Whether the table the tick lists in the namespace is gone by the time the tick resolves it.
     listed_went: bool = False
-    #: Whether the namespace also holds `ghost`, a table ``__manifest`` lists whose row is gone, so no uuid identifies it,
-    #: and whether its name goes by another hand between the tick's listing and its detach.
+    #: Whether the namespace also holds `ghost`, a table `__manifest` lists that has no row and so no uuid, and whether
+    #: another request removes its name between the tick's listing and its detach.
     unidentified: bool = False
     ghost_went: bool = False
-    #: The row's owed step after the tick (``None`` with ``row_ended`` for a row the tick deleted), whether the
-    #: namespace still stands, and each control event the tick announced.
+    #: The step the row owes after the tick, `None` with `row_ended` for a row the tick deleted, then whether the namespace
+    #: is still there, and each control event the tick announced.
     left_owed: str | None = None
     row_ended: bool = False
     namespace_stands: bool = True
@@ -1263,13 +1399,15 @@ class _Owed(BaseModel):
 def test_the_catalog_settles_each_step_a_stopped_request_left_owed(
     kept_by_the_trash: None, estate: _Estate, monkeypatch: pytest.MonkeyPatch, owed: _Owed
 ) -> None:
-    """Past the lease a claimed step is the catalog's. An undrop whose table resolves nowhere and a release are
-    withdrawn, their object left in the trash as it was. A destroyed table whose place holds no byte is ended, since no
-    purge takes a place holding only a declaration's marker, and one whose place the destroy emptied stays for the
-    purge. A namespace's drop is completed once the namespace is empty, a table no uuid identifies detached and announced
-    by name first, and waits while all it holds is owed a drop of its own or went since it was listed. It is withdrawn
-    and announced as an undrop where a table no drop marked stands in it, which the backend would refuse the drop for
-    for good."""
+    """Past the lease, the step is completed or withdrawn.
+
+    - An undrop whose table resolves nowhere, and a release, are withdrawn; the object stays in the trash.
+    - A destroyed table whose place holds only a declaration's marker is ended with that marker, since no purge takes such a
+      place.
+    - A namespace's drop waits while everything in it is owed a drop of its own, and completes once it is empty. Where a
+      table no drop marked stands in it, the backend would refuse the drop for good, so it is withdrawn and announced as an
+      undrop.
+    """
     catalog = estate.catalog
     _created(catalog)
     headers = catalog.bearer(ADMIN)
@@ -1291,9 +1429,13 @@ def test_the_catalog_settles_each_step_a_stopped_request_left_owed(
         subject, name, location = namespace, "lance_catalog$db", None
     else:
         subject, name, location = str(uuid4()), "lance_catalog$db$gone", f"{get_settings().root}/db/gone.lance"
+    aside = f"{get_settings().root}/aside"
     if owed.marker and location is not None:
-        Path(location).mkdir(parents=True)
-        (Path(location) / ".lance-reserved").touch()
+        for kept in (f"{location}/.lance-reserved", f"{aside}/left-by-a-write.lance"):
+            Path(kept).parent.mkdir(parents=True)
+            Path(kept).touch()
+        seeding.put_base_record(estate.database.url, location, [RecordedBase(path=aside, role=BaseRole.DATA, origin=BaseOrigin.CREATE)])
+        catalog.store.write((catalog.person(MEMBER), "owner", f"table:{subject}"))
     if owed.listed_went:
         monkeypatch.setattr(owed_steps, "collect_descendants", lambda ns, segments: [("table", ["lance_catalog", "db", "t"])])
         monkeypatch.setattr(owed_steps, "_take_the_step", _refused_as_not_empty)
@@ -1301,6 +1443,8 @@ def test_the_catalog_settles_each_step_a_stopped_request_left_owed(
         monkeypatch.setattr(owed_steps, "detach_unidentified_table", _gone_before_its_turn(owed_steps.detach_unidentified_table))
     stopped: dict[str, Any] = {"owed_step": owed.step, "owed_by": "a-request-that-stopped", "owed_since": now - timedelta(hours=1)}
     seeding.put_trash(estate.database.url, subject, name=name, kind=owed.kind, location=location, residue=owed.residue, **week, **stopped)
+    if owed.marker:
+        seeding.put_data_directory(estate.database.url, subject, aside)
     estate.bus.sent.clear()
 
     settled = estate.settle_owed_steps()
@@ -1310,10 +1454,43 @@ def test_the_catalog_settles_each_step_a_stopped_request_left_owed(
     assert settled.failed == 0
     assert (row is None, row and row["owed_step"], stands) == (owed.row_ended, None if owed.row_ended else owed.left_owed, owed.namespace_stands)
     assert [action for action, _, _ in estate.told()] == owed.told
+    if owed.marker and location is not None:
+        granted = [each for each in catalog.store.tuples() if each[2] == f"table:{subject}"]
+        recorded = [each for each in seeding.base_record_locations(estate.database.url) if each.endswith("/db/gone.lance")]
+        files = [path for place in (location, aside) for path in Path(place).rglob("*") if path.is_file()]
+        assert (granted, recorded, files) == ([], [], []), "the timer left what the door's own ending removes"
     if owed.unidentified:
         detached = [event["object_name"] for action, _, event in estate.told() if action == "table_deregistered"]
         gone = catalog.client.post("/v1/table/lance_catalog$db$ghost/describe", json={}, headers=headers).status_code
         assert (detached, gone, estate.filed()) == ([] if owed.ghost_went else ["lance_catalog$db$ghost"], 404, [])
+
+
+def test_a_drop_that_cannot_empty_a_declared_tables_place_is_finished_by_the_catalog(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The store refuses to delete the declared table's marker. No purge takes a place holding no dataset, so the catalog's
+    next tick must end the table: a base record left there would vouch for its bases to the next table at that location."""
+    catalog = estate.catalog
+    headers = catalog.bearer(ADMIN)
+    declared = catalog.client.post("/v1/table/lance_catalog$db$t/declare", json={}, headers=headers)
+    assert declared.status_code == 200, declared.text
+    location = declared.json()["location"]
+    marker = Path(location.removeprefix("file://")) / ".lance-reserved"
+    assert marker.exists(), "the declaration left no marker, so the drop would have nothing to delete"
+    seeding.put_base_record(estate.database.url, location, [RecordedBase(path=f"{get_settings().root}/aside", role=BaseRole.DATA, origin=BaseOrigin.CREATE)])
+    uuid = seeding.tables(estate.database.url)[0].uuid
+
+    def _refused(*_args: object, **_kwargs: object) -> None:
+        raise OSError("the store refused the delete")
+
+    with monkeypatch.context() as during:
+        during.setattr(stored_objects, "delete_objects", _refused)
+        dropped = catalog.client.post("/v1/table/lance_catalog$db$t/drop", headers=headers)
+    settled = estate.settle_owed_steps()
+
+    granted = [each for each in catalog.store.tuples() if each[2] == f"table:{uuid}"]
+    left = (seeding.object_row(estate.database.url, uuid), seeding.base_record_locations(estate.database.url), granted, marker.exists())
+    assert (dropped.status_code, dropped.json().get("bytes_left")) == (503, True), dropped.text
+    assert left == (None, [], [], False), f"the drop left what no purge takes: {left}"
+    assert (settled.settled, settled.failed) == (1, 0)
 
 
 def _stopped_at_the_detach(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1341,11 +1518,9 @@ def _stopped_at_the_detach(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_cascade_tells_a_table_no_uuid_identifies_once_whoever_detaches_it(  # noqa: PLR0913 — the fixtures and the case
     kept_by_the_trash: None, estate: _Estate, monkeypatch: pytest.MonkeyPatch, cut: str, relay_first: bool, status: int, filed: int, told: int
 ) -> None:
-    """A recoverable cascade files the ``table_deregistered`` of each table no uuid identifies before its mark, and
-    detaches those tables after it. One whose process ended after the mark leaves the detach to the catalog, which files
-    the event as the door did, so the door's row is that event: told once, whichever of the catalog's timer and the
-    relay comes first. One refused at its mark detached nothing and withdraws what it filed, so no later detach of the
-    table by another door is told a second time in its name."""
+    """A recoverable cascade files each such table's event before its mark and detaches the table after it. If its process ends
+    in between, the catalog detaches the table and files the same event, so it is told once whichever of the timer and the
+    relay runs first. A cascade refused at its mark withdraws what it filed."""
     catalog = estate.catalog
     headers = catalog.bearer(ADMIN)
     _created(catalog)
@@ -1383,9 +1558,8 @@ def test_a_cascade_tells_a_table_no_uuid_identifies_once_whoever_detaches_it(  #
 def test_a_cascade_refused_after_its_mark_leaves_its_drop_to_the_catalog_and_tells_what_it_marked(
     kept_by_the_trash: None, estate: _Estate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The mark is a recoverable cascade's drop. A table no uuid identifies whose name another table took between the
-    listing and its detach refuses the cascade after the mark: answered 409 as a drop the catalog completes, so what the
-    cascade filed stands, and the tables the mark dropped are told by the relay."""
+    """Another table took the name of one no uuid identifies between the listing and its detach. The mark had already dropped
+    the rest, so the 409 leaves the drop to the catalog and what the cascade filed stands."""
     from catalog.services import namespace_subtrees
 
     catalog = estate.catalog
@@ -1418,9 +1592,8 @@ def test_a_cascade_refused_after_its_mark_leaves_its_drop_to_the_catalog_and_tel
 
 
 def test_a_deregister_stopped_after_its_hold_is_told_once_the_catalog_completes_it(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The estate admin's deregister of a table no uuid identifies holds its location on a row owing the step before it
-    detaches the name. Its process ending between the two leaves the detach to the catalog, so the relay judging the
-    door's filing first leaves it standing, and tells the table once the catalog has detached it."""
+    """A deregister of a table no uuid identifies first holds its location on a row, then detaches the name. Stopped between
+    the two, the catalog makes the detach, and a relay that runs before it leaves the filing standing."""
     from catalog.services.request_lease import LEASE
 
     catalog = estate.catalog
@@ -1445,11 +1618,8 @@ def test_a_deregister_stopped_after_its_hold_is_told_once_the_catalog_completes_
 
 @pytest.mark.parametrize("door", ["table", "namespace"])
 def test_a_drop_that_ran_past_its_lease_detaches_nothing_by_name(kept_by_the_trash: None, estate: _Estate, monkeypatch: pytest.MonkeyPatch, door: str) -> None:
-    """A detach is a write the backend takes by name, and past the lease the catalog settles the drop and the name may
-    name another object. A drop that has run its lease out by the time it reaches its detach therefore detaches
-    nothing: it answers 409, its table stays registered under the mark (every door answers it 409 where a detached name
-    answers 404), and the catalog completes the drop. The drop happened, so the table door's resend under the same key is
-    answered the drop's success rather than run again on a table no longer there."""
+    """The backend detaches by name, and past the lease the name may be another object's. Such a drop answers 409 and leaves
+    the detach to the catalog. The drop did happen, so a resend under the same key is answered its success."""
     from catalog.services.tables import retirement
 
     catalog = estate.catalog
@@ -1476,14 +1646,118 @@ def test_a_drop_that_ran_past_its_lease_detaches_nothing_by_name(kept_by_the_tra
         assert (resent.status_code, resent.json().get("transaction_id")) == (200, f"lance_catalog$db$t${uuid}"), resent.text
 
 
+@contextlib.contextmanager
+def _rolled_back_at_its_confirm(database: PostgresDatabase) -> Generator[None]:
+    """The server rolls back, as a deadlock's victim, each statement that clears or ends a step owed on an object's row."""
+    with psycopg.connect(database.url, autocommit=True) as owner:
+        owner.execute(
+            "CREATE FUNCTION rask.a_deadlocks_victim() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN"
+            " IF OLD.owed_step IS NOT NULL AND (TG_OP = 'DELETE' OR NEW.owed_step IS NULL) THEN RAISE EXCEPTION 'victim' USING ERRCODE = '40P01'; END IF;"
+            " IF TG_OP = 'DELETE' THEN RETURN OLD; END IF; RETURN NEW; END $$"
+        )
+        owner.execute(
+            "CREATE TRIGGER a_deadlocks_victim BEFORE UPDATE OR DELETE ON rask.governed_objects FOR EACH ROW EXECUTE FUNCTION rask.a_deadlocks_victim()"
+        )
+        yield
+        owner.execute("DROP TRIGGER a_deadlocks_victim ON rask.governed_objects")
+
+
+class _Confirmed(BaseModel):
+    """A door that changes a table's name and then confirms it on the table's row: how it is called, what it answers when
+    the confirm is rolled back, and what it tells of the table."""
+
+    method: str = "POST"
+    path: str
+    body: dict[str, Any] = {}
+    status: int = 409
+    code: int = 14
+    told: tuple[str, str]
+    #: What the same request answers once more under its key, for a door that tells of the table whatever its error says.
+    resent: int | None = None
+
+
+def _purgeable(catalog: GovernedCatalog, table: Callable[[GovernedCatalog], None]) -> None:
+    """The table `table` arranges, and alice the estate's owner, who may purge it inside the recovery window."""
+    table(catalog)
+    catalog.store.write((catalog.person(ADMIN), "owner", catalog.ESTATE))
+
+
+@pytest.mark.parametrize(
+    ("setup", "door"),
+    [
+        pytest.param(
+            _created,
+            _Confirmed(path="/v1/table/lance_catalog$db$t/drop", told=("drop_table", "lance_catalog$db$t"), resent=200),
+            id="a-recoverable-drop",
+        ),
+        pytest.param(
+            partial(_purgeable, table=_created),
+            _Confirmed(path="/v1/table/lance_catalog$db$t/drop?purge=true", told=("drop_table", "lance_catalog$db$t"), resent=404),
+            id="a-destroying-drop",
+        ),
+        pytest.param(
+            partial(_purgeable, table=_only_declared),
+            _Confirmed(path="/v1/table/lance_catalog$db$t/drop?purge=true", told=("drop_table", "lance_catalog$db$t"), resent=404),
+            id="a-destroying-drop-of-a-table-holding-no-dataset",
+        ),
+        pytest.param(
+            _nested,
+            _Confirmed(path="/v1/namespace/lance_catalog$db$sub/drop", body=_CASCADE, told=("drop_table", "lance_catalog$db$sub$t")),
+            id="a-recoverable-cascade",
+        ),
+        pytest.param(
+            _created,
+            _Confirmed(path="/v1/table/lance_catalog$db$t/deregister", told=("deregister_table", "lance_catalog$db$t"), resent=409),
+            id="a-deregister",
+        ),
+        pytest.param(
+            _unidentified,
+            _Confirmed(path="/v1/table/lance_catalog$db$lost/deregister", told=("table_deregistered", "lance_catalog$db$lost")),
+            id="a-deregister-of-a-table-no-uuid-identifies",
+        ),
+        pytest.param(
+            _created,
+            _Confirmed(path="/v1/table/lance_catalog$db$t/rename", body={"new_table_name": "u"}, told=("table_renamed", "lance_catalog$db$u"), resent=409),
+            id="a-rename",
+        ),
+        pytest.param(
+            _in_a_warehouse,
+            _Confirmed(method="DELETE", path="/management/v1/warehouses/wh-a?cascade=true", status=503, code=17, told=("deregister_table", "wh-a$db$t")),
+            id="a-warehouses-cascade",
+        ),
+    ],
+)
+def test_a_door_whose_confirm_is_rolled_back_is_answered_as_landed_and_told(
+    kept_by_the_trash: None, estate: _Estate, setup: Callable[[GovernedCatalog], None], door: _Confirmed
+) -> None:
+    """A door changes a table's name in `__manifest` and then confirms it on the table's row. A deadlock can roll the confirm
+    back after the name has changed, so the door leaves its step to the catalog and what it filed is told once. A resend
+    under its key is answered as that attempt's; a new request would be refused 403 for a name that holds nothing. A
+    warehouse's cascade answers it as a delete that stopped part-way, which a re-issue finishes."""
+    catalog = estate.catalog
+    setup(catalog)
+    estate.relay()
+    estate.bus.sent.clear()
+    keyed = {**catalog.bearer(ADMIN), "Idempotency-Key": str(uuid4())}
+
+    with _rolled_back_at_its_confirm(estate.database):
+        answered = catalog.client.request(door.method, door.path, json=door.body, headers=keyed)
+    resent = None if door.resent is None else catalog.client.request(door.method, door.path, json=door.body, headers=keyed).status_code
+    estate.age()
+    settled = estate.settle_owed_steps()
+    estate.relay()
+
+    told = [(operation, name) for operation, name, _, _ in estate.markers()] + [(action, event["object_name"]) for action, _, event in estate.told()]
+    assert (answered.status_code, answered.json()["code"], resent) == (door.status, door.code, door.resent), answered.text
+    assert (settled.failed, told.count(door.told)) == (0, 1), told
+
+
 @pytest.mark.parametrize(("limit", "ticks"), [pytest.param(200, 1, id="one-tick"), pytest.param(1, 2, id="a-tick-per-filing")])
 def test_the_relay_judges_every_filing_behind_one_it_cannot_judge_and_measures_it(  # noqa: PLR0913 — the fixtures and the case
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, limit: int, ticks: int
 ) -> None:
-    """A filing whose judgement raises (here the first of two deregisters, each stopped after its detach and settled
-    by the catalog's timer) is left intended, said once, and counted left; the filing behind it is judged in the same
-    tick, or in the next, which resumes past the filing the tick before looked at. What is left past its lease is
-    measured as the age of the oldest event standing intended."""
+    """The judgement of the first of two deregisters raises. It is left intended and logged once, and the one behind it is
+    judged in the same tick or in the next, which resumes past it. The oldest intended event's age is the measure."""
     from catalog.core import native
 
     catalog = estate.catalog
@@ -1536,8 +1810,7 @@ def test_the_relay_judges_every_filing_behind_one_it_cannot_judge_and_measures_i
 
 
 def test_a_pass_an_outage_stops_reports_what_it_judged_before_it(kept_by_the_trash: None, estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two revokes stopped after their change leave two filings past their lease; the store does not answer the second
-    judgement: the tick reports the first judged and sent and itself interrupted, and the next tick judges the second."""
+    """An outage ends the tick at the second of two filings, which the next tick judges."""
     from lance_namespace import ServiceUnavailableError
 
     from lakehouse.governed import fga_ids
@@ -1570,9 +1843,8 @@ def test_a_pass_an_outage_stops_reports_what_it_judged_before_it(kept_by_the_tra
 
 
 def test_a_namespace_undrop_that_stopped_after_restoring_a_table_is_announced_by_the_relay(kept_by_the_trash: None, estate: _Estate) -> None:
-    """A namespace's undrop restores each table its cascade trashed, and lineage has to hear of each: a restored table
-    nobody announced is a live table its feed never names again. The door files the markers before it rebuilds anything,
-    so one that stops at a table's marker leaves the relay to send it, and to tell the control plane of the undrop."""
+    """A restored table nobody announced is a live table lineage never names again, so the undrop files every table's marker
+    before it rebuilds anything."""
     catalog = estate.catalog
     _nested(catalog)
     dropped = catalog.client.post("/v1/namespace/lance_catalog$db$sub/drop", json={"behavior": "Cascade"}, headers=catalog.bearer(ADMIN))
@@ -1581,6 +1853,11 @@ def test_a_namespace_undrop_that_stopped_after_restoring_a_table_is_announced_by
 
     status = estate.stopped("POST", "/management/v1/namespace/lance_catalog$db$sub/undrop", {})
     _events, markers = _ids_filed(estate)
+    # Until the catalog settles the claims the undrop left, it may still take back what they restored.
+    assert estate.judged() == (0, 0, 0, 1)
+    for row in seeding.trashed(estate.database.url):
+        seeding.age_trash(estate.database.url, str(row["object_uuid"]), by=timedelta(hours=1))
+    estate.settle_owed_steps()
 
     assert (status, estate.judged()) == (500, (1, 2, 0, 0))
     ((operation, table, marker_id, _time),) = estate.markers()

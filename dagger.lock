@@ -3,9 +3,11 @@
 # Run `dagger lock update` to refresh the pinned versions.
 [["version","2"]]
 ["","oci-sha",["docker.io/golangci/golangci-lint:v2.15.0"],"sha256:fbfcfd12a6f8d7f1b97b3362ca80fc2a244d46863148c73cb88e7793af96c481"]
+["","oci-sha",["docker.io/greptime/greptimedb:v1.1.1"],"sha256:dc4d64c2a0b608a83cb1f1c8fc73d83fae2edb9e8d362f366e56dba25ea49a0f"]
 ["","oci-sha",["docker.io/library/debian:trixie-slim"],"sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979"]
 ["","oci-sha",["docker.io/library/nats:2.15.2-alpine"],"sha256:afae2fdbe2e326c65e1246cb83b9d05d319188734f3bd577ac8072daae78a10f"]
 ["","oci-sha",["docker.io/library/postgres:19-alpine"],"sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8"]
+["","oci-sha",["docker.io/library/redis:8.10.1-alpine"],"sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79"]
 ["","oci-sha",["docker.io/library/registry:2.8.3"],"sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"]
 ["","oci-sha",["docker.io/mikefarah/yq:4.35.2"],"sha256:54e3310f27cb1776b2d2a8c66e4644fe5691a066c62583c82e6eadeb531a3c6c"]
 ["","oci-sha",["docker.io/natsio/nats-box:0.20.2"],"sha256:5162fca0f56ebe6f78e612e1ded143ce978e088393476033020e6251358dba6f"]
@@ -17,5 +19,6 @@
 ["","oci-sha",["ghcr.io/dexidp/dex:v2.46.1"],"sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab"]
 ["","oci-sha",["ghcr.io/disaster37/readme-generator-for-helm:latest"],"sha256:f5e1ce7ca0c003584f745ea43e7c37b84779405982971888addcc6c403891e6f"]
 ["","oci-sha",["ghcr.io/google/osv-scanner:v2.4.0"],"sha256:5116601dedc01c1c580eb92371883ec052fc4c13c3fbc109d621a63ac416d475"]
+["","oci-sha",["ghcr.io/trufflesecurity/trufflehog:3.96.0"],"sha256:aa821cf4ace8861c7d096d83818cdf7bb9719028a52d37a52eaad44086a52577"]
 ["","oci-sha",["registry.k8s.io/etcd:3.6.9-0"],"sha256:38e46ab26aa2a82251d3f24cbbdaefe2e68a66346404ee4b7afe7e90db26805d"]
 ["","oci-sha",["registry.k8s.io/kube-apiserver:v1.37.3"],"sha256:1a00343a748fe98faed757d719c4836465dfc63c96a6d3d07f2fc20397971773"]

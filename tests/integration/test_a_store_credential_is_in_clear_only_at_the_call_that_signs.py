@@ -1,14 +1,6 @@
-"""[[LH-543]] A service's object-store credential is in clear only at the call that signs with it, so no model holding one prints it.
+"""No object that holds a store credential prints it, in a repr, a dump, a log line or an error.
 
-Every model that reaches the object store holds `lakehouse.storage.options.StorageOptions`: the key pair as
-`S3KeyPair`, its secret and session token `SecretStr`, beside every other option in clear. The flat map Lance takes
-(`lance_docs/lance/guide/object_store.md:338-363`) is built only at the Lance, boto3 or pyarrow call, so a repr, a str, a
-model dump, a log line or an error that echoes one of these models carries neither, as a vend carries neither
-([[LH-072]]).
-
-Each model is built as its service builds it: the catalog signing with the session its ServiceAccount token was exchanged
-for (ADR 0170), and maintenance's expiry pass holding its own key pair in the table's history fence beside the vend it
-signs with. Only the STS exchange and the catalog's vend door (with respx, at the URL maintenance asks) are played.
+Each model is built as its service builds it. Only the store's token exchange and the catalog's credentials door are played.
 """
 
 import asyncio
@@ -39,7 +31,7 @@ from tests.vend_answers import vended
 
 log = logging.getLogger(__name__)
 
-#: Distinctive on purpose: a short secret is a substring of ordinary prose, and the assertion would prove nothing.
+#: Long and unusual, since a short secret could be part of an ordinary word in the text searched.
 _CATALOG_SECRET = "catalog-session-secret-4b7e"
 _CATALOG_TOKEN = "catalog-session-token-9c2d"
 _MAINTENANCE_SECRET = "maintenance-own-secret-1f8a"
@@ -50,7 +42,7 @@ _HELD = (_CATALOG_SECRET, _CATALOG_TOKEN, _MAINTENANCE_SECRET, _VEND_SECRET, _VE
 _TABLE = "acme-raw$events"
 _URI = "s3://acme-bucket/4c49d010_acme-raw$events"
 _CATALOG_URL = "http://catalog:2333"
-#: The table-scoped session the catalog's vend door answers maintenance with.
+#: The credential for one table the catalog gives maintenance.
 _VEND = vended(
     {
         "endpoint": "https://s3.public.example",
@@ -66,7 +58,7 @@ _VEND = vended(
 
 @pytest.fixture
 def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
-    """A catalog signing with the session its token was exchanged for, as the deployed one does (ADR 0170)."""
+    """A catalog signing with the store session its token was exchanged for, as the deployed one does."""
     token = tmp_path / "rask-object-store-token"
     token.write_text("projected\n")
     sessions = store_session.SessionCache()
@@ -101,7 +93,7 @@ def maintenance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MaintenanceS
 
 
 class _Rig(NamedTuple):
-    """Both services' settings, and the router the catalog's vend door is played on."""
+    """Both services' settings, and the router that plays the catalog's credentials door."""
 
     catalog: Settings
     maintenance: MaintenanceSettings
@@ -123,14 +115,14 @@ def _base_registry(rig: _Rig) -> BaseModel:
 
 
 def _keyed_door(rig: _Rig) -> BaseModel:
-    """As `idempotency.keyed_door` builds it, holding the claim `KeyedDoor.begin` answers a keyless request with."""
+    """As a write door builds it for a request that carries no idempotency key."""
     door = idempotency.KeyedDoor(scope="caller", key=None)
-    asyncio.run(door.begin(target="lance_catalog$db$t", takeover="rerun"))
+    asyncio.run(door.begin(target="lance_catalog$db$t", takeover="unknown"))
     return door
 
 
 def _expiry_target(rig: _Rig) -> BaseModel:
-    """As the sweep hands it to the expiry pass, holding the vend the pass signs with."""
+    """As maintenance builds it to expire a table's old versions, holding the credential it signs with."""
     rig.door.post(f"{_CATALOG_URL}/management/v1/table/{_TABLE}/credentials", params={"tier": "maintain"}).mock(return_value=httpx.Response(200, json=_VEND))
     options = rig.maintenance.storage_options()
     target = ExpiryTarget(uri=_URI, storage_options=options, table_id=_TABLE, history=None)
@@ -150,7 +142,7 @@ def _expiry_target(rig: _Rig) -> BaseModel:
 def test_a_model_holding_a_store_credential_renders_neither_its_secret_nor_its_session_token(
     holder: Callable[[_Rig], BaseModel], rig: _Rig, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Every way a service turns an object into text, short of the call that signs with the credential it holds."""
+    """Tried in every way a service turns an object into text."""
     model = holder(rig)
     refused = RuntimeError("the store refused the request", model)
     with caplog.at_level(logging.WARNING, logger=log.name):

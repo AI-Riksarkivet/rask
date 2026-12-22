@@ -10,14 +10,9 @@ import (
 	"dagger/rask/internal/dagger"
 )
 
-// A LANE'S CATALOG OPENS ITS DATABASE AS THE CHART'S DOES (ADR 0230): a Postgres holding the database `catalog`, made
-// with its three base roles and the issuer by the statements the platform's DBA runs (the development fixture's own
-// provision.sql), its schema applied by `python -m catalog.schema migrate` on a migrator credential, and the catalog
-// connecting on a credential of its own, each in files at the path the chart mounts it. A credential is what the store's
-// database engine issues in the estate: a login role of its own that expires, a member of one base role, made by the
-// issuer with the engine's own creation statements (chart/files/database-credential.json). A catalog with no database,
-// or one whose schema is not its image's revision, refuses to start, so a lane that skipped a step fails at the
-// catalog's boot.
+// A lane's catalog opens its database as the chart's does: the fixture's provision.sql makes the base roles and the
+// issuer, the issuer makes each credential with the secret store engine's own statements
+// (chart/files/database-credential.json), and the schema is migrated before the catalog starts.
 
 // The names the chart's defaults give (chart/values.yaml `postgres.catalog`, mirrored by the fixture's `catalog`).
 const (
@@ -30,31 +25,24 @@ const (
 )
 
 const (
-	// catalogDatabaseHost is the session hostname the lane binds the server as.
 	catalogDatabaseHost = "catalog-postgres"
-	// catalogDatabaseCredentialDir is where the chart mounts a credential's `username` and `password`
-	// (`lance.databaseCredentialDir`), read by the process at every new connection.
+	// catalogDatabaseCredentialDir is where the chart mounts a credential (`lance.databaseCredentialDir`).
 	catalogDatabaseCredentialDir = "/var/run/secrets/rask/database"
-	// catalogImageUser owns a credential mounted into the catalog's image: its numeric USER (.docker/rest-catalog.dockerfile),
-	// which reads the file the secret mount leaves at mode 0400.
+	// catalogImageUser is the USER of .docker/rest-catalog.dockerfile, which must own a mounted secret to read it.
 	catalogImageUser = "10001"
-	// postgresImageUser is the stock image's `postgres` account, which its entrypoint drops to before it reads
-	// POSTGRES_PASSWORD_FILE a second time, and as which the provisioning step runs, as the fixture's Job runs as uid 999.
+	// postgresImageUser must own the password file: the image's entrypoint reads it again after dropping to this account.
 	postgresImageUser = "postgres"
-	// provisionSQL and provisionScript are the fixture's provisioning files, run unchanged: the script builds the
-	// superuser's pgpass, waits for the server and runs the statements with the role names as psql variables.
-	provisionSQL    = "deploy/fixtures/postgres/chart/files/provision.sql"
-	provisionScript = "deploy/fixtures/postgres/chart/files/provision.sh"
-	// databaseCredentialStatements holds the statements the store's database engine issues and revokes a credential with,
-	// which the chart renders each engine role from.
+	provisionSQL      = "deploy/fixtures/postgres/chart/files/provision.sql"
+	provisionScript   = "deploy/fixtures/postgres/chart/files/provision.sh"
+	// databaseCredentialStatements holds the statements the secret store's database engine issues a credential with.
 	databaseCredentialStatements = "chart/files/database-credential.json"
 )
 
 // catalogDatabase is a lane's catalog database, provisioned, and the credentials the migrator and the catalog connect on.
 type catalogDatabase struct {
-	// image is the fixture's pinned Postgres image, whose psql a lane reads the database with.
+	// image is the Postgres image, whose psql a lane reads the database with.
 	image string
-	// run is the lane run that provisioned it, which keys every read a lane makes of it to that run.
+	// run is the runToken of the lane, without which Dagger answers a read from its cache.
 	run      string
 	server   *dagger.Service
 	migrator databaseCredential
@@ -80,18 +68,9 @@ func (m *Rask) catalogDatabase(ctx context.Context, src *dagger.Directory) (*cat
 	return db, nil
 }
 
-// provisionedCatalogDatabase starts the fixture's pinned Postgres, provisions the database, its base roles and the issuer
-// with provision.sql, and issues the migrator and the catalog a credential each, every step forced to finish before the
-// next (`Sync`); its schema is applied by `migrate`.
-//
-// EVERY PASSWORD IS THIS RUN'S, and reaches each process as a file: the superuser's through POSTGRES_PASSWORD_FILE, the
-// issuer's as the file provision.sql reads and the issuing step's pgpass, and each credential's at the chart's
-// credential path. None is an environment variable or an argument.
-//
-// THE DATA DIRECTORY IS A PER-RUN VOLUME, for the reason the governed stack's stores keep one: a step that finishes drops
-// the server to zero references and Dagger stops it, so the catalog starts it again and must find the database the
-// steps made. The run's name also keeps Dagger from reusing a provisioning, issuing or migration exec of an earlier run
-// against a server that never saw it.
+// provisionedCatalogDatabase starts the fixture's Postgres, provisions it, and issues the migrator and the catalog a
+// credential each. Its schema is not yet migrated. Every password is made for the run and reaches each process as a file,
+// never as an environment variable or an argument. The data directory is a per-run volume, as governedStack's are.
 func (m *Rask) provisionedCatalogDatabase(ctx context.Context, src *dagger.Directory) (*catalogDatabase, error) {
 	image, _, err := postgresImage(ctx, src.File(postgresValues))
 	if err != nil {
@@ -114,16 +93,14 @@ func (m *Rask) provisionedCatalogDatabase(ctx context.Context, src *dagger.Direc
 		From(image).
 		WithMountedSecret("/run/secrets/postgres/password", passwords["superuser"], owned).
 		WithEnvVariable("POSTGRES_PASSWORD_FILE", "/run/secrets/postgres/password").
-		// The image's own volume from Postgres 18 on: its entrypoint keeps the data directory in `<major>/docker` under
-		// /var/lib/postgresql and refuses to start with a mount at /var/lib/postgresql/data, which it reads as a volume
-		// left from a major before 18 (docker-entrypoint.sh of the fixture's postgres:19.0, read 2026-12-12).
+		// From Postgres 18 the image refuses to start with a mount at /var/lib/postgresql/data.
 		WithMountedCache("/var/lib/postgresql", dag.CacheVolume("rask-catalog-database-"+run)).
 		WithExposedPort(5432).
 		WithDefaultArgs([]string{"docker-entrypoint.sh", "postgres"}).
 		AsService()
 
-	// pg_isready reaches the server over TCP, which the image's entrypoint opens only once its first initialisation is
-	// done, so the step never provisions the temporary server that initialisation runs.
+	// The script waits over TCP, which the image opens only after its first initialisation, so it never provisions the
+	// temporary server that initialisation runs.
 	if _, err := dag.Container().
 		From(image).
 		WithUser(postgresImageUser).
@@ -155,8 +132,8 @@ func (m *Rask) provisionedCatalogDatabase(ctx context.Context, src *dagger.Direc
 	return &catalogDatabase{image: image, run: run, server: server, migrator: credentials["migrator"], catalog: credentials["catalog"]}, nil
 }
 
-// migrate runs the release's migration Job (chart/templates/catalog-migrate.yaml) with `image`: the catalog image on the
-// migrator's credential, naming the roles each revision grants to. It returns the line the Job ends its log with.
+// migrate runs what the release's migration Job runs (chart/templates/catalog-migrate.yaml), with the catalog `image`, and
+// returns its output.
 func (db *catalogDatabase) migrate(ctx context.Context, image *dagger.Container) (string, error) {
 	return onDatabase(image, db.server, db.migrator).
 		WithEnvVariable("RASK_DATABASE_CATALOG_ROLE", catalogDatabaseRole).
@@ -165,9 +142,8 @@ func (db *catalogDatabase) migrate(ctx context.Context, image *dagger.Container)
 		Stdout(ctx)
 }
 
-// credentialStatements reads the engine's creation statements and turns them into psql's own variables: the login
-// role's name, its password and its expiry, which OpenBao fills in the estate, become `:"name"`, `:'password'` and
-// `:'expiration'`, and the base role the chart fills becomes `:"base"`, so no value is spliced into the SQL text.
+// credentialStatements reads the engine's creation statements and turns their template fields into psql variables, so psql
+// quotes the values.
 func credentialStatements(ctx context.Context, file *dagger.File) (string, error) {
 	contents, err := file.Contents(ctx)
 	if err != nil {
@@ -190,8 +166,7 @@ func credentialStatements(ctx context.Context, file *dagger.File) (string, error
 	return sql, nil
 }
 
-// issueCredential runs the engine's creation statements on the catalog's database as the issuer, as the store's engine
-// does at each issue, for a login role that expires a day from now.
+// issueCredential runs the creation statements as the issuer, for a login role that expires a day from now.
 func issueCredential(ctx context.Context, image string, server *dagger.Service, statements string, issuer *dagger.Secret, credential databaseCredential, run string) error {
 	script := "\\set ON_ERROR_STOP on\n\\set password `cat /run/secrets/credential/password`\n" + statements + "\n"
 	_, err := psqlOn(image, server, catalogDatabaseIssuer, issuer, run).
@@ -203,13 +178,11 @@ func issueCredential(ctx context.Context, image string, server *dagger.Service, 
 	return err
 }
 
-// pgpassThen writes the pgpass file psql reads from the password `psqlOn` mounts, before the command it prefixes, so no
-// password is passed on a command line or in the environment.
+// pgpassThen writes the pgpass file from the password `psqlOn` mounts, then runs the command it prefixes.
 const pgpassThen = `umask 077; printf '*:*:*:%s:%s\n' "$PGUSER" "$(sed 's/[\\:]/\\&/g' /run/secrets/database-login/password)" > "$PGPASSFILE" && `
 
-// psqlOn is a container of the database's `image` that reaches the catalog's database as `user`, on `password`, for
-// a command prefixed by `pgpassThen`. `run` keys it to one lane run, so a later run asks the database again rather than
-// reading an answer the engine cached.
+// psqlOn is a container of `image` that reaches the catalog's database as `user`, for a command prefixed by `pgpassThen`.
+// `run` keys it to one lane run, so a later run does not get an answer Dagger cached.
 func psqlOn(image string, server *dagger.Service, user string, password *dagger.Secret, run string) *dagger.Container {
 	return dag.Container().
 		From(image).
@@ -224,8 +197,8 @@ func psqlOn(image string, server *dagger.Service, user string, password *dagger.
 		WithEnvVariable("RASK_LANE_RUN", run)
 }
 
-// attach connects a catalog container to the database on the catalog's credential, with the pool the chart's defaults
-// size (`postgres.catalog.pool`).
+// attach connects a catalog container to the database on the catalog's credential, with the pool size of the chart's
+// `postgres.catalog.pool`.
 func (db *catalogDatabase) attach(ctr *dagger.Container) *dagger.Container {
 	return onDatabase(ctr, db.server, db.catalog).
 		WithEnvVariable("RASK_DATABASE_POOL_SIZE", "4").
@@ -233,9 +206,8 @@ func (db *catalogDatabase) attach(ctr *dagger.Container) *dagger.Container {
 		WithEnvVariable("RASK_DATABASE_RECYCLE_SECONDS", "900")
 }
 
-// onDatabase gives `ctr` the database as the chart gives a pod that connects on `credential` (`lance.databaseEnv`,
-// `lance.databaseCredential`): the server's address, the database, the base role it acts as, and the credential's files.
-// The lane's server is a development stand-in that serves no TLS, dialled as the chart dials the development fixture.
+// onDatabase gives `ctr` what the chart gives a pod that connects on `credential` (`lance.databaseEnv`,
+// `lance.databaseCredential`). The lane's server serves no TLS.
 func onDatabase(ctr *dagger.Container, server *dagger.Service, credential databaseCredential) *dagger.Container {
 	return ctr.
 		WithServiceBinding(catalogDatabaseHost, server).

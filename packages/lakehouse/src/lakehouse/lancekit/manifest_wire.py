@@ -1,10 +1,7 @@
-"""The protobuf wire format of a Lance manifest, read strictly: one reader for every plane that reads one by hand, and
-the one varint encoder a plane that edits one writes with.
+"""A strict reader of the protobuf bytes of a Lance manifest, for the fields pylance does not expose.
 
-pylance exposes neither a manifest's feature flags nor the fields the catalog edits to finalize a staged version, so
-``lakehouse.lancekit.features`` and ``catalog.core.manifest_bytes`` read the ``Manifest`` message's bytes themselves. They read it
-here, so a message that ends inside a field, or carries a wire type proto3 does not, is refused by both: a reader that
-stopped there and answered what it had read so far would answer feature flags ``(0, 0)``, which every gate passes.
+A message that ends early is an error. Answering with what was read so far could give feature flags of 0, which every
+check accepts.
 """
 
 from typing import Final
@@ -21,14 +18,13 @@ __all__ = [
 
 
 class ManifestWireError(ValueError):
-    """A protobuf message that does not parse: it ends inside a field, or names a wire type proto3 does not carry."""
+    """A protobuf message that does not parse."""
 
 
 _VARINT: Final = 0
 _LENGTH_DELIMITED: Final = 2
 
-#: The fixed-width wire types and their widths. Group starts and ends (3 and 4) were removed from proto3 and 6 and 7 were
-#: never assigned, so a message holding one is not read past it.
+#: The widths of the fixed-width wire types. The remaining types are not in proto3.
 _FIXED_WIDTHS: Final = frozendict({1: 8, 5: 4})
 
 #: A varint carries at most 64 bits, in ten bytes of seven.
@@ -36,10 +32,10 @@ _MAX_VARINT_SHIFT: Final = 63
 
 
 def read_varint(buffer: bytes, at: int) -> tuple[int, int]:
-    """The varint starting at ``at`` in ``buffer`` and the offset after it.
+    """The varint at offset `at`, and the offset after it.
 
     Raises:
-        ManifestWireError: ``buffer`` ends inside the varint, or the varint runs past 64 bits.
+        ManifestWireError: `buffer` ends inside the varint, or the varint is over 64 bits.
     """
     value, shift = 0, 0
     while True:
@@ -47,7 +43,7 @@ def read_varint(buffer: bytes, at: int) -> tuple[int, int]:
             raise ManifestWireError("a Lance protobuf message ends inside a varint")
         byte = buffer[at]
         value |= (byte & 0x7F) << shift
-        # The tenth byte has room for seven bits where a uint64 has one left, so the value is judged and not only the length.
+        # The tenth byte can hold seven bits where only one is left, so the length alone does not bound the value.
         if shift > _MAX_VARINT_SHIFT or value >> 64:
             raise ManifestWireError("a varint of a Lance protobuf message runs past 64 bits")
         at += 1
@@ -57,11 +53,10 @@ def read_varint(buffer: bytes, at: int) -> tuple[int, int]:
 
 
 def encode_varint(value: int) -> bytes:
-    """``value`` as a protobuf varint, the encoding :func:`read_varint` reads: the one encoder of the library, which a Lance
-    manifest's fields and the length inside Dex's subject (`lakehouse.governed.idp_identity`) are both written with.
+    """`value` as a protobuf varint.
 
     Raises:
-        ValueError: ``value`` is negative, which no varint this library writes holds (a length, a field key, a version).
+        ValueError: `value` is negative.
     """
     if value < 0:
         raise ValueError(f"a varint this library writes holds no negative value, not {value}")
@@ -75,13 +70,12 @@ def encode_varint(value: int) -> bytes:
 
 
 def next_field(message: bytes, at: int) -> tuple[int, int | bytes | None, int]:
-    """The top-level field whose key starts at ``at``: its number, its value and the offset after it.
+    """The field whose key is at offset `at`: its number, its value and the offset after it.
 
-    A varint's value is its int and a length-delimited field's its bytes; a fixed-width field's is ``None``, since no
-    reader here asks for one.
+    The value is an int for a varint, bytes for a length-delimited field, and `None` for a fixed-width one.
 
     Raises:
-        ManifestWireError: The field runs past the message, or its wire type is not one proto3 carries.
+        ManifestWireError: The field runs past the message, or its wire type is not in proto3.
     """
     key, at = read_varint(message, at)
     number, wire = key >> 3, key & 0x7
@@ -103,12 +97,13 @@ def _within(message: bytes, end: int) -> int:
 
 
 def fields(message: bytes) -> list[tuple[int, int | bytes]]:
-    """Every top-level varint and length-delimited field of ``message`` in order, with its value.
+    """The number and value of every top-level field, in order. Fixed-width fields are left out.
 
     Raises:
-        ManifestWireError: ``message`` does not parse (:func:`next_field`).
+        ManifestWireError: `message` does not parse.
     """
-    at, found = 0, []
+    at = 0
+    found: list[tuple[int, int | bytes]] = []
     while at < len(message):
         number, value, at = next_field(message, at)
         if value is not None:
@@ -117,10 +112,10 @@ def fields(message: bytes) -> list[tuple[int, int | bytes]]:
 
 
 def varint_field(message: bytes, number: int) -> int | None:
-    """The value of top-level varint field ``number`` in ``message``, or ``None`` when it is absent (proto3's zero).
+    """The value of the top-level varint field `number`, or `None` when it is absent, which proto3 writes for zero.
 
     Raises:
-        ManifestWireError: ``message`` does not parse (:func:`next_field`).
+        ManifestWireError: `message` does not parse.
     """
     found = None
     for field, value in fields(message):

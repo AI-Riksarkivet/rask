@@ -1,13 +1,7 @@
-"""A table writer writes every branch of the table (ADR 0159 D3, [[LH-056]]).
+"""A table writer writes every branch of the table.
 
-A branch is a parameter of a table operation (`lance_docs/ns_catalog/spec.yaml`, the `branch` query parameter of
-`InsertIntoTable` and `MergeInsertIntoTable`), not an object with an authorization of its own, so every door that writes
-a branch asks `can_write_data` on the table, as it does for main. Creating or deleting a branch, the tag doors and restore
-stay above the writer rung (`tests/integration/test_authz.py::test_table_branch_and_tag_create_are_owner_tier`).
-
-Against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's
-own ([[LH-235]]): alice makes `lance_catalog$db$t` and its branch `exp` through their doors, so she owns both, and grants
-bob `writer` on the table alone. Each door runs to its write, so a rung asked anywhere on its way refuses bob.
+A branch is a parameter of a table operation and has no authorization of its own, so writing one asks the same as writing
+main.
 """
 
 from collections.abc import Iterator

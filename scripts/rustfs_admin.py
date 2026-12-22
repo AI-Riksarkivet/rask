@@ -1,34 +1,16 @@
-"""Provision rask's store identities on RustFS through its native admin API.
+"""Create rask's buckets and store policies on RustFS, as the store's root.
 
-The chart's `object-store-provisioning` hook runs this out of rask's own image, once per install or upgrade, as the
-ONLY holder of the store's root pair besides the store itself (rask's runtime makes no admin call). In order:
+The chart's `object-store-provisioning` hook runs this. Each policy is named after a ServiceAccount, and RustFS grants it
+to the token that account projects (ADR 0170), so no user is made. The policies come as arguments, because a mounted
+ConfigMap would still hold the previous revision before an upgrade.
 
-1. wait for the store to serve S3, bounded;
-2. create each named bucket (S3 CreateBucket, idempotent);
-3. create each client's bucket and mark it as that client's (a bucket tag only the root may write), or refuse a run whose
-   client bucket already exists without that client's mark, before any policy is written: a bucket made otherwise (a
-   warehouse's, which the catalog creates, or another client's) is never handed to a client's identity;
-4. create or replace each canned policy (`PUT /rustfs/admin/v3/add-canned-policy?name=`, body = the policy JSON);
-5. with `--prune`, take the client mark off every bucket no client declares any more (the bucket is kept), and remove
-   every regular user but the root (`GET list-users`, `DELETE remove-user`), then every canned
-   policy rask owns that it does not create (`GET list-canned-policies`, `DELETE remove-canned-policy`), so the store's
-   identities are what git declares ([[XC-083]], [[XC-084]]).
+A client's bucket carries a tag naming the client. One that already exists without that tag stops the run before any
+policy is written, or a client could be handed another's data.
 
-NO WORKLOAD IS A USER. Each policy is named after a ServiceAccount (`system:serviceaccount:<ns>:<sa>`), and the store
-grants it to the token that account projects (ADR 0170), so the run makes no user and holds no secret but the root's.
-Each document arrives in the run's own arguments rather than from a mounted file, so a pre-upgrade run writes the
-revision it belongs to: the manifest that would update a mounted ConfigMap is applied only after the hook. The
-hook prunes only after an upgrade has replaced every pod, because a pod still signing with a session a removed policy
-grants would be cut off mid-flight; `list-users` names no session and no service account
-(`rustfs@1.0.3:crates/iam/src/manager.rs:1367-1377`), and a policy rask does not own (RustFS's built-ins, an operator's)
-is never removed.
+`--prune` removes every user but the root, every undeclared policy of rask's and the tag of every undeclared client
+bucket, and keeps the buckets. Run it only after the pods are replaced: an old pod's session ends with its policy.
 
-THE ROOT SECRET IS READ FROM A FILE, never env or argv, where a pod spec, `ps` or a crash report would carry it. Requests
-are SigV4-signed (service `s3`) with botocore and sent with urllib; the bodies are plain JSON, which the `/rustfs/admin`
-prefix takes (the admin API's compatibility alias expects encrypted bodies). Measured on rustfs/rustfs 1.0.1 and 1.0.3
-for `add-canned-policy` on 2026-10-18 (scripts/rustfs_sts_measure.py), and on 1.0.3 for `list-users` and `remove-user`
-(scripts/rustfs_web_identity_measure.py); a refused policy fails the run before it replaces another, and a pruning run
-removes what it does not declare (tests/e2e-py/test_a_policy_the_store_refuses_fails_the_provisioning_hook.py).
+The root secret is read from a file, since a pod spec or `ps` would show it in the environment or an argument.
 
     python scripts/rustfs_admin.py --endpoint http://rask-rustfs:9000 --root-access-key rustfsadmin \\
         --root-secret-file /store-root/object-store-secret-key --bucket lance-catalog \\
@@ -54,34 +36,30 @@ if TYPE_CHECKING:
     from lakehouse.storage.client import S3Client
 
 
-#: The admin API's own prefix, which takes plain JSON bodies; its compatibility alias wants encrypted ones.
+#: Takes plain JSON bodies. The admin API's compatibility alias wants encrypted ones.
 ADMIN_PREFIX = "/rustfs/admin/v3"
-#: The store's default signing region (`rustfs@1.0.3:crates/config/src/constants/app.rs:289-292`).
+#: RustFS's default signing region.
 REGION = "us-east-1"
-#: Bounded: a store silent for two minutes is not slow, it is not coming, and a hook that hangs instead of failing
-#: wedges the upgrade until its deadline.
 ATTEMPTS = 60
 DELAY_SECONDS = 2.0
-#: Admin calls get a short retry of their own for a 5xx: RustFS answers `iam is not initialized` while its IAM
-#: store loads, which can trail the first S3 answer.
+#: RustFS can answer S3 before its IAM store has loaded, and answers admin calls 5xx until then.
 ADMIN_ATTEMPTS = 10
-#: The bucket tag that marks a client's bucket as that client's. A client's identity holds no bucket action, so only the
-#: root that provisions it writes the mark.
+#: Names the client a bucket belongs to. A client's identity may not tag a bucket, so only the root writes it.
 CLIENT_TAG = "rask.client"
-#: The canned policies a run owns, by name: rask's own, and the ones named after a ServiceAccount (ADR 0170).
+#: A prune removes only policies named so, and leaves RustFS's own and an operator's.
 OWNED_POLICY_PREFIXES = ("rask-", "system:serviceaccount:")
 
 
 class ProvisionError(RuntimeError):
-    """The store refused a provisioning call; the hook exits non-zero naming the call."""
+    """The plan is wrong, or the store refused a call or never answered it."""
 
 
 class AdminObjectAbsentError(ProvisionError):
-    """The admin API answered 404: the object a call named is not there."""
+    """The admin API answered 404."""
 
 
 class Plan(BaseModel):
-    """Everything one hook run provisions, checked before the first call so a typo fails before any write."""
+    """What one run provisions."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -89,16 +67,17 @@ class Plan(BaseModel):
     root_access_key: str
     root_secret_file: Path
     buckets: tuple[str, ...]
-    #: Each client's bucket and the client it is declared for.
+    #: Bucket to client.
     client_buckets: dict[str, str] = {}
-    #: Each canned policy's name and its document, as the JSON text the run was handed.
+    #: Policy name to its JSON text.
     policies: dict[str, str]
     prune: bool = False
 
     def check(self) -> dict[str, bytes]:
-        """Refuse a plan that names a missing root secret or a malformed policy document.
+        """The body to send for each policy, all parsed before the first write.
 
-        Returns each policy as the JSON body the store is sent, so every document is parsed before the first write.
+        Raises:
+            ProvisionError: The root secret's file is missing, a bucket is named twice, or a policy is malformed.
         """
         if not self.root_secret_file.is_file():
             raise ProvisionError(f"{self.root_secret_file} is not a readable file")
@@ -111,7 +90,7 @@ class Plan(BaseModel):
             except json.JSONDecodeError as exc:
                 raise ProvisionError(f"policy {name} is not a JSON document: {exc}") from exc
             if not isinstance(document, dict) or document.get("Version") != "2012-10-17":
-                # RustFS refuses a canned policy without `Version` (rustfs@1.0.3:rustfs/src/admin/handlers/policies.rs:229-231).
+                # RustFS refuses a policy without `Version`.
                 raise ProvisionError(f"policy {name} names no Version 2012-10-17")
             documents[name] = json.dumps(document).encode()
         return documents
@@ -132,7 +111,7 @@ def _pair(raw: str, flag: str) -> tuple[str, str]:
 
 
 class AdminClient:
-    """SigV4-signed calls to RustFS's admin API with the root pair."""
+    """RustFS's admin API, signed with the root pair. A 5xx is retried and any other refusal raises `ProvisionError`."""
 
     def __init__(self, endpoint: str, access_key: str, secret_key: str) -> None:
         from botocore.credentials import Credentials
@@ -141,18 +120,18 @@ class AdminClient:
         self._credentials = Credentials(access_key, secret_key)
 
     def put(self, operation: str, query: dict[str, str], body: bytes) -> None:
-        """PUT one admin operation; raise `ProvisionError` on a refusal, retry a 5xx a bounded number of times."""
+        """PUT one admin operation."""
         self._call("PUT", operation, query, body=body)
 
     def get(self, operation: str) -> dict[str, object]:
-        """GET one admin listing, a JSON object keyed by name."""
+        """GET one listing, keyed by name."""
         listing = json.loads(self._call("GET", operation, {}, body=b""))
         if not isinstance(listing, dict):
             raise ProvisionError(f"{operation} answered {type(listing).__name__}, not an object keyed by name")
         return listing
 
     def delete(self, operation: str, query: dict[str, str]) -> None:
-        """DELETE one admin object; one already gone (404) is the outcome asked for."""
+        """DELETE one object. One already gone is no error."""
         try:
             self._call("DELETE", operation, query, body=b"")
         except AdminObjectAbsentError:
@@ -162,17 +141,17 @@ class AdminClient:
         from botocore.auth import S3SigV4Auth
         from botocore.awsrequest import AWSRequest
 
-        # No bare `?`: RustFS decodes an empty query string as a malformed one (400 "failed to decode query", measured on 1.0.3).
+        # RustFS 1.0.3 answers a bare `?` with 400 "failed to decode query".
         url = f"{self._endpoint}{ADMIN_PREFIX}/{operation}" + (f"?{urllib.parse.urlencode(query)}" if query else "")
         for attempt in range(1, ADMIN_ATTEMPTS + 1):
             request = AWSRequest(method=method, url=url, data=body, headers={"Content-Type": "application/json"})
             S3SigV4Auth(self._credentials, "s3", REGION).add_auth(request)
-            prepared = urllib.request.Request(url, data=body or None, headers=dict(request.headers.items()), method=method)  # noqa: S310 — the endpoint is the chart's own store URL
+            prepared = urllib.request.Request(url, data=body or None, headers=dict(request.headers.items()), method=method)  # noqa: S310 - the endpoint is the chart's own store
             try:
-                with urllib.request.urlopen(prepared, timeout=30) as response:  # noqa: S310 — as above
+                with urllib.request.urlopen(prepared, timeout=30) as response:  # noqa: S310 - as above
                     return response.read()
             except urllib.error.HTTPError as exc:
-                # The store's error body names the refused argument; it never echoes a request body, so it carries no secret.
+                # Safe to log: the store's error body does not repeat the request's.
                 detail = exc.read().decode("utf-8", "replace")[:500]
                 if exc.code == 404:
                     raise AdminObjectAbsentError(f"{operation} {query} refused: HTTP {exc.code} {detail}") from exc
@@ -195,8 +174,7 @@ def _s3(plan: Plan, secret: str) -> S3Client:
 
 
 def _await_store(client: S3Client) -> None:
-    """Wait out a store that is unreachable or not ready yet (RustFS answers 503 until it is); a refusal below 500, such
-    as a wrong root pair, is final and fails at once."""
+    """Wait up to two minutes for a store that is unreachable or answers 5xx. A refusal below 500 fails at once."""
     from botocore.exceptions import ClientError, HTTPClientError
     from botocore.exceptions import ConnectionError as StoreUnreachableError
 
@@ -230,10 +208,9 @@ def _ensure_buckets(client: S3Client, buckets: Sequence[str]) -> None:
 
 
 def _ensure_client_buckets(client: S3Client, owners: dict[str, str]) -> None:
-    """Create each client's absent bucket and mark it, or refuse one that stands without its client's mark.
+    """Create and mark each client's missing bucket, or refuse one that exists without its client's mark.
 
-    Existence is read with HeadBucket: RustFS 1.0.3 answers CreateBucket on a bucket that exists with success (measured
-    2026-12-06), so a create cannot tell a new bucket from an adopted one.
+    RustFS 1.0.3 answers CreateBucket on an existing bucket with success, so HeadBucket is asked first.
     """
     from botocore.exceptions import ClientError
 
@@ -260,8 +237,7 @@ def _ensure_client_buckets(client: S3Client, owners: dict[str, str]) -> None:
 
 
 def _create_marked(client: S3Client, bucket: str, owner: str) -> None:
-    """Create a client's bucket and mark it, leaving none behind when the mark is refused: a bucket standing unmarked
-    is one every later run refuses."""
+    """Create a client's bucket and mark it. It is removed when the mark is refused, or every later run would stop on it."""
     from botocore.exceptions import ClientError
 
     client.create_bucket(Bucket=bucket)
@@ -274,10 +250,10 @@ def _create_marked(client: S3Client, bucket: str, owner: str) -> None:
 
 
 def _unmark_undeclared(client: S3Client, declared: dict[str, str]) -> None:
-    """Take the client mark off every bucket no client declares any more.
+    """Take the client mark off every bucket no client declares.
 
-    The catalog reserves a bucket only while a client declares it, so a warehouse may be created over it afterwards; a
-    mark left standing would hand that warehouse's bucket to the client that declares it again.
+    A warehouse may later be created over such a bucket. A mark left on it would hand the warehouse's data to that client
+    if it declared the bucket again.
     """
     from botocore.exceptions import ClientError
 
@@ -299,10 +275,9 @@ def _unmark_undeclared(client: S3Client, declared: dict[str, str]) -> None:
 
 
 def prune(admin: AdminClient, plan: Plan) -> None:
-    """Remove every regular user but the root, then every policy rask owns that the plan does not create.
+    """Remove every user but the root, then every policy of rask's that the plan does not name.
 
-    Users first: removing a user ends its binding, and RustFS refuses removing a bound policy
-    (`rustfs@1.0.3:crates/iam/src/manager.rs:555-557`).
+    Users go first, because RustFS refuses to remove a policy a user is bound to.
     """
     for access_key in sorted(set(admin.get("list-users")) - {plan.root_access_key}):
         admin.delete("remove-user", {"accessKey": access_key})
@@ -314,7 +289,7 @@ def prune(admin: AdminClient, plan: Plan) -> None:
 
 
 def provision(plan: Plan) -> None:
-    """Run the plan against the store: buckets, then every policy, then the prune."""
+    """Run the plan against the store. Raises `ProvisionError` at the first refusal, and what was done before it stays."""
     documents = plan.check()
     root_secret = _read_secret(plan.root_secret_file)
     s3 = _s3(plan, root_secret)

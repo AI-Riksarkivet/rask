@@ -1,95 +1,143 @@
-"""A caller's expression held to a bound before Lance plans it.
-
-Lance's planner recurses once per connective of a flat boolean chain, and the native query path answers a projection
-whose size the caller chooses: each bound here refuses the request, as the caller's mistake, before Lance sees it.
-"""
+"""Refuses a caller's SQL expression or query that could exhaust the process, before Lance sees it."""
 
 import re
 from typing import Final
 
 import lance
 import pyarrow as pa
-from lance_namespace import (
-    InvalidInputError,
-)
+from lance_namespace import InvalidInputError
+from lance_namespace_urllib3_client.models import QueryTableRequestColumns
 
 from catalog.core.lance_refusals import caller_sql
+from lakehouse.problems.ns_errors import ProblemExtensions
 
 
 __all__ = [
-    "MAX_CALLER_SQL_CONNECTIVES",
-    "refuse_an_unbounded_boolean_chain",
+    "MAX_CALLER_SQL_NESTING",
+    "MAX_CALLER_SQL_OPERATORS",
+    "TooManyRowsError",
+    "refuse_an_unbounded_expression",
     "refuse_an_unbounded_result",
 ]
 
 
-#: The most AND/OR connectives a caller's SQL fragment may carry. Lance's planner recurses once per
-#: connective of a flat boolean chain with no bound: on pylance 12.0.0, 150,000 `id = n OR ...` terms end
-#: the process with SIGSEGV. Its parser already bounds nesting ("recursion limit exceeded"), and a large
-#: value set carries no connective as one `IN (...)` list, so the bound sits far below the crash and above
-#: any hand-written filter.
-MAX_CALLER_SQL_CONNECTIVES: Final = 1_000
+class TooManyRowsError(ProblemExtensions, InvalidInputError):
+    """A query for more rows than one answer may hold. The problem body gives the most that fit as `rows_that_fit`."""
+
+    def __init__(self, message: str, *, rows_that_fit: int) -> None:
+        super().__init__(message)
+        self.extensions = {"rows_that_fit": rows_that_fit}
 
 
-_QUOTED_SQL = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`")
+#: The most operators and casts in one expression. Lance plans a chain by recursing once per operator with no limit, and
+#: the process ends with SIGSEGV: on pylance 15, at 353 chained `IS TRUE` and at 487 `LIKE` or `::` casts. An `IN (...)`
+#: list of any length counts as one operator.
+MAX_CALLER_SQL_OPERATORS: Final = 128
 
 
-_CONNECTIVE = re.compile(r"\b(?:and|or)\b", re.IGNORECASE)
+#: A string literal or a quoted identifier. One with a doubled quote inside matches as two.
+_QUOTED_SQL = re.compile(r"'[^']*'|\"[^\"]*\"|`[^`]*`")
 
 
-def refuse_an_unbounded_boolean_chain(sql: str | None, *, field: str) -> None:
-    """Refuse a caller's SQL fragment whose AND/OR chain could exhaust Lance's planner, before Lance sees it.
+#: The start of a comment or a dollar-quoted string. A quote inside either would hide the operators after it.
+_UNCOUNTABLE_SQL = re.compile(r"--|/\*|\$")
 
-    Connectives inside quoted literals and identifiers are not counted: they are text, not structure.
+
+#: The sign of a number in a list, which is no operator.
+_SIGNED_ITEM = re.compile(r"(?<=[(,])\s*[-+](?=[\d.])")
+
+
+#: A run of symbols, an operator keyword or a cast function.
+_OPERATOR = re.compile(
+    r"[^\w\s(),.;\]]+"
+    r"|\b(?:is(?:\s+not)?|(?:not\s+)?(?:in|between|like|ilike|rlike|regexp|similar|match)|not|and|or|xor|isnull|notnull|member|overlaps|operator|div|at|collate"
+    r"|cast|try_cast|safe_cast)\b",
+    re.IGNORECASE,
+)
+
+
+#: The most calls, casts and `NOT (...)` an expression may nest. Lance's parser tries each twice when the text does not
+#: parse, so the cost multiplies per level: on pylance 15, `+ try_cast(not ` takes 0.1 s at 8 levels and over 10 s at 12.
+MAX_CALLER_SQL_NESTING: Final = 8
+
+
+#: What opens or closes a level. The words are those the parser also tries twice, without a bracket.
+_LEVEL = re.compile(r"[()\[\]]|\b(?:case|interval|lambda)\b|[^\w\s(),\]] ?not\b", re.IGNORECASE)
+
+
+#: The text before a bracket that only groups, and so opens no level.
+_GROUPS = re.compile(r"(?:^|[^\w ]|\b(?:and|or|in)) ?$", re.IGNORECASE)
+
+
+_NEGATES = re.compile(r" ?not\b", re.IGNORECASE)
+
+
+def _nesting(structure: str) -> int:
+    """How deep `structure` nests calls and negations."""
+    text = re.sub(r"\s+", " ", structure)
+    opened: list[int] = []
+    depth = deepest = 0
+    for level in _LEVEL.finditer(text):
+        match level.group():
+            case "(" | "[":
+                groups = _GROUPS.search(text[max(0, level.start() - 5) : level.start()]) and not _NEGATES.match(text, level.end())
+                opened.append(0 if groups else 1)
+                depth += opened[-1]
+            case ")" | "]":
+                depth -= opened.pop() if opened else 0
+            case _:
+                depth += 1
+        deepest = max(deepest, depth)
+    return deepest
+
+
+def refuse_an_unbounded_expression(sql: str | None, *, field: str) -> None:
+    """Refuse an expression too long or too deep for Lance to plan safely. Text inside quotes does not count.
 
     Raises:
-        TypeError: ``sql`` is not a string.
-        InvalidInputError: ``sql`` joins more than ``MAX_CALLER_SQL_CONNECTIVES`` conditions.
+        TypeError: `sql` is not a string.
+        InvalidInputError: `sql` holds more than `MAX_CALLER_SQL_OPERATORS` operators, nests deeper than
+            `MAX_CALLER_SQL_NESTING`, or holds a comment or a dollar-quoted string.
     """
     if sql is None:
         return
     if not isinstance(sql, str):
         raise TypeError(f"{field} must be a SQL string, got {type(sql).__name__}")
-    connectives = len(_CONNECTIVE.findall(_QUOTED_SQL.sub(" ", sql)))
-    if connectives > MAX_CALLER_SQL_CONNECTIVES:
+    structure = _SIGNED_ITEM.sub(" ", _QUOTED_SQL.sub(" ", sql))
+    if _UNCOUNTABLE_SQL.search(structure):
+        raise InvalidInputError(f"{field} holds a comment or a $ outside quotes, which is not accepted in an expression")
+    operators = len(_OPERATOR.findall(structure))
+    if operators > MAX_CALLER_SQL_OPERATORS:
         raise InvalidInputError(
-            f"{field} joins {connectives} conditions with AND/OR; at most {MAX_CALLER_SQL_CONNECTIVES} are accepted — "
-            "pass a large set of values as one IN (...) list"
+            f"{field} holds {operators} operators and casts; at most {MAX_CALLER_SQL_OPERATORS} are accepted: pass a large set of values as one IN (...) list"
         )
+    nesting = _nesting(structure)
+    if nesting > MAX_CALLER_SQL_NESTING:
+        raise InvalidInputError(f"{field} nests calls {nesting} deep; at most {MAX_CALLER_SQL_NESTING} levels are accepted")
 
 
-#: The native query path carries `k` and `offset` as u32: MEASURED on pylance 12.0.0, `k=2**32` and
-#: `offset=10**12` raise `OverflowError` inside the native call, which answered 500.
+#: Lance takes `k` and `offset` as u32 and raises `OverflowError` past it.
 _U32_MAX: Final = 2**32 - 1
 
 
-#: Rows read to estimate a variable-width column's width, when the projection carries one.
+#: The rows read to estimate the width of variable-width columns.
 _WIDTH_SAMPLE_ROWS: Final = 16
 
 
-#: What the native answer adds beyond the projection: `_distance` or `_score` (float32) and `_rowid` (u64).
+#: What a query answers beside the projection: `_distance` or `_score` (float32) and `_rowid` (u64).
 _ANSWER_EXTRA_BYTES: Final = 16
 
 
-def refuse_an_unbounded_result(dataset: lance.LanceDataset, *, k: int, offset: int | None, columns: object, max_bytes: int) -> None:
-    """Refuse a native query whose answer could exceed ``max_bytes``, before the native backend reads a row ([[LH-247]]).
+def refuse_an_unbounded_result(dataset: lance.LanceDataset, *, k: int, offset: int | None, columns: QueryTableRequestColumns | None, max_bytes: int) -> None:
+    """Refuse a query whose answer could exceed `max_bytes`, before a row is read.
 
-    The native backend materialises the whole answer in one buffer before the first byte is sent, so
-    the only bound this door has is the row count it asks for. `k` has a minimum of 0 and no maximum in
-    the spec (`spec.yaml` QueryTableRequest), and `k=0` answers EVERY row. MEASURED on pylance 12.0.0
-    from outside a one-CPU catalog process, 164 MB table of 1024-dim float32 vectors on a moto store:
-    `k=0` returned 169,290,994 bytes and peaked at 822,192 kB, past a 524,288 kB limit, and a
-    68 MB answer (`k=16000`, 492 MB table) at 885,188 kB. A whole-table read belongs to `/changes` or a
-    credential vend, which stream.
-
-    `k` is capped by the projected row width: exact for fixed-width columns, and estimated from
-    :data:`_WIDTH_SAMPLE_ROWS` rows of the projection when it carries a variable-width one. `offset` is
-    not, so a reader pages a large read with a bounded `k`: the rows an
-    offset skips are streamed past, not held. MEASURED on the same table and process: `k=1000,
-    offset=39000` (skipping 156 MB) peaked at 395,256 kB, beside 381,412 kB for `k=4000` with no offset.
+    Lance builds the whole answer in memory before the first byte is sent, and `k=0` asks for every row. The bound on `k`
+    comes from the width of a projected row, an estimate where a column has a variable width. `offset` is not bounded by
+    size: Lance does not hold the rows it skips.
 
     Raises:
-        InvalidInputError: ``k`` is 0, ``k`` or ``offset`` exceeds u32, or ``k`` rows exceed ``max_bytes``.
+        TooManyRowsError: `k` rows exceed `max_bytes`.
+        InvalidInputError: `k` is 0, or `k` or `offset` exceeds u32.
     """
     skip = offset or 0
     if k == 0:
@@ -100,20 +148,16 @@ def refuse_an_unbounded_result(dataset: lance.LanceDataset, *, k: int, offset: i
     row_bytes = _projected_row_bytes(dataset, columns)
     ceiling = max(1, max_bytes // row_bytes)
     if k > ceiling:
-        raise InvalidInputError(
+        raise TooManyRowsError(
             f"k = {k} rows of about {row_bytes} bytes exceed this door's {max_bytes}-byte answer (at most {ceiling} rows); "
-            "page with a smaller k and an offset, or read a whole table through /changes or a credential vend"
+            "page with a smaller k and an offset, or read a whole table through /changes or a credential vend",
+            rows_that_fit=ceiling,
         )
 
 
-def _projected_row_bytes(dataset: lance.LanceDataset, columns: object) -> int:
-    """The in-memory bytes one native answer row of the request's ``columns`` holds, its own extra columns included.
-
-    Exact for fixed-width columns; a variable-width column's width is sampled from the table.
-    """
-    names = getattr(columns, "column_names", None)
-    aliases = getattr(columns, "column_aliases", None)
-    projection: list[str] | dict[str, str] | None = names or aliases or None
+def _projected_row_bytes(dataset: lance.LanceDataset, columns: QueryTableRequestColumns | None) -> int:
+    """The bytes one answered row takes in memory, sampled from the table for variable-width columns."""
+    projection = (columns.column_names or columns.column_aliases or None) if columns is not None else None
     with caller_sql("invalid query columns"):
         schema = dataset.scanner(columns=projection, limit=1).projected_schema
         widths = [_fixed_width(field.type) for field in schema]
@@ -121,16 +165,12 @@ def _projected_row_bytes(dataset: lance.LanceDataset, columns: object) -> int:
         sampled = 0
         if variable:
             sample = dataset.scanner(columns=_narrowed(projection, schema, variable), limit=_WIDTH_SAMPLE_ROWS).to_table()
-            sampled = -(-sample.nbytes // sample.num_rows) if sample.num_rows else 0
+            sampled = -(-int(sample.nbytes) // int(sample.num_rows)) if sample.num_rows else 0
     return sum(width for width in widths if width is not None) + sampled + _ANSWER_EXTRA_BYTES
 
 
 def _narrowed(projection: list[str] | dict[str, str] | None, schema: pa.Schema, positions: list[int]) -> list[str] | dict[str, str]:
-    """``projection`` cut down to the output columns at ``positions``, in the form it was given.
-
-    A projected schema lists its fields in the projection's order, so a position names the same column
-    in both; the projection's own spelling (a nested field path, an alias) is what the scanner takes back.
-    """
+    """`projection` cut down to the columns at `positions` of `schema`, which lists its fields in the projection's order."""
     if isinstance(projection, dict):
         items = list(projection.items())
         return dict(items[i] for i in positions)
@@ -140,14 +180,14 @@ def _narrowed(projection: list[str] | dict[str, str] | None, schema: pa.Schema, 
 
 
 def _fixed_width(data_type: pa.DataType) -> int | None:
-    """The in-memory bytes one value of ``data_type`` takes, or ``None`` when that depends on the value."""
+    """The bytes one value of `data_type` takes in memory, or `None` when that depends on the value."""
     if pa.types.is_fixed_size_list(data_type):
         inner = _fixed_width(data_type.value_type)
-        return None if inner is None else inner * data_type.list_size
+        return None if inner is None else inner * int(data_type.list_size)
     if pa.types.is_struct(data_type):
         widths = [_fixed_width(data_type.field(i).type) for i in range(data_type.num_fields)]
         return None if None in widths else sum(w for w in widths if w is not None)
     try:
-        return max(1, data_type.bit_width // 8)
+        return max(1, int(data_type.bit_width) // 8)
     except ValueError:
         return None

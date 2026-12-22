@@ -1,10 +1,7 @@
-"""A userset asked about as one of its members: what a role's assignees hold by being assignees.
+"""Questions about a userset, such as `role:<id>#assignee`, asked as one of its members.
 
-Every door checks the person, never the userset, so a question about ``role:<id>#assignee`` answered for the userset
-itself reports authority no assignee holds: managed access is stored as ``user:*``, which a userset never meets, so under
-it OpenFGA answers the userset ``manage_grants``, ``can_grant_*`` and ``can_move`` where each member is refused them. The
-access doors that answer whether a subject holds a relation (``access/check``, and the estate admin's ``check``,
-``simulate``, ``list-objects`` and ``list-users``) ask about a userset through :func:`as_a_member`.
+Asked about the userset itself, OpenFGA reports authority no member has: managed access is stored as `user:*`, which a
+userset never matches, so the userset would be answered grant rights every member is refused.
 """
 
 from typing import Final
@@ -16,14 +13,15 @@ from openfga_sdk.client.models import ClientTuple
 from lakehouse.governed import fga_model, fga_reads
 
 
-#: The user a userset is asked about as. No principal is it, since every principal's user carries a ``~``
-#: (``Principal.parse``), so no stored tuple names it: it holds what a member holds by being one, and nothing else.
+#: The user a userset is asked about as. Every real principal's user holds a `~`, so no stored tuple names this one and
+#: it holds only what membership gives.
 A_MEMBER: Final = "user:a-member"
 
 
 def as_a_member(subject: str) -> tuple[str, list[ClientTuple]]:
-    """The user a question about ``subject`` asks about, with the contextual tuples it is asked under: a user or a
-    wildcard as itself, and a userset as :data:`A_MEMBER` made a member of it.
+    """The user to ask about in place of `subject`, and the contextual tuples to ask under.
+
+    A user or a wildcard is asked about as itself, a userset as `A_MEMBER` made a member of it.
 
     Raises:
         InvalidInputError: The userset's relation takes no user, so it has no member a question can stand for.
@@ -36,8 +34,7 @@ def as_a_member(subject: str) -> tuple[str, list[ClientTuple]]:
 
 
 async def held_by_members(client: OpenFgaClient, listed: list[str], *, relation: str, obj: str) -> list[str]:
-    """``listed`` without each userset whose members do not hold ``relation`` on ``obj``, asked in one BatchCheck; a
-    user or a wildcard stays as listed.
+    """`listed` without the usersets whose members do not hold `relation` on `obj`; a user or a wildcard always stays.
 
     Raises:
         InvalidInputError: A listed userset's relation takes no user.
@@ -53,11 +50,10 @@ async def held_by_members(client: OpenFgaClient, listed: list[str], *, relation:
 
 
 def require_a_member(userset_type: str, userset_relation: str) -> None:
-    """Refuse a userset ``<userset_type>:<id>#<userset_relation>`` whose relation the model does not define on its type, or
-    takes no user.
+    """Refuse a userset no user can be a member of.
 
     Raises:
-        InvalidInputError: The model defines no ``userset_relation`` on ``userset_type``, or that relation takes no user.
+        InvalidInputError: The model defines no `userset_relation` on `userset_type`, or that relation takes no user.
     """
     if not fga_model.defines(userset_type, userset_relation):
         raise InvalidInputError(

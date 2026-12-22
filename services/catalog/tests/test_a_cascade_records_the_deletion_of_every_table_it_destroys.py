@@ -1,19 +1,7 @@
-"""A CASCADE drop records the deletion of every table it destroys, as the table door does.
+"""A cascade drop records the deletion of every table it destroys, as the table door does.
 
-[[LH-144]]. The single-table door emits a `drop_table` lineage run — its own comment says why: "the
-dataset node persists in the graph, named a `drop_table` run". A CASCADE destroys its children inside
-one native call, and those children never reach that door, so nothing recorded their deletion.
-
-WHAT THAT COSTS IS A GRAPH THAT NEVER FORGETS. `repository.dropped_at` reads a drop from the events
-that record it; a table nothing records stays indistinguishable from a live one, so
-`lineage_reconcile_ungoverned` names it on every tick, for bytes that no longer exist. Measured on the live estate 2026-09-18: 20 datasets reported
-ungoverned, 8 of them tables this repo's own suites had cascade-dropped hours earlier.
-
-It is also condition 1 read backwards. A write's provenance is supposed to survive it; a DELETE is a
-write, and a cascade's deletions were leaving none.
-
-EMITTED BEFORE THE REVOKE, the same ordering the table door states and for the same reason: a revoke
-that fails ends the request with the event that records who dropped the table already published.
+A cascade destroys its tables inside one native call, so none of them reaches the table door. A drop nothing recorded leaves
+the table looking live to whoever reads its lineage.
 """
 
 import logging
@@ -45,8 +33,6 @@ from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
 from tests.door_tables import judged
 
-
-lance = pytest.importorskip("lance")
 
 #: A person the dev Dex's password connector reports: `sub` is Dex's packing of its user id with the connector id,
 #: and the principal is the user id under the idp id `local` maps to.
@@ -98,14 +84,13 @@ def app(ns, emitted: list[dict[str, Any]], tmp_path: Path, monkeypatch: pytest.M
     application.dependency_overrides[CurrentToken.__metadata__[0].dependency] = lambda: _CALLER
     application.dependency_overrides[FgaClientDep.__metadata__[0].dependency] = lambda: None
     application.dependency_overrides[ControlEmitterDep.__metadata__[0].dependency] = NoControl
-    # The lifespan's off emitter: `seal_marker` below records each marker the door files.
     application.state.lineage_emitter = NoopEmitter()
     application.state.owed_publisher = None
 
     async def _record(_emitter: Any, marker: Any) -> None:  # noqa: ANN401 — the emitter, and the LineageMarker the door files
         emitted.append(marker.model_dump())
 
-    # The cascade sends each table's marker from the filing it files before it removes anything ([[LH-576]]).
+    # The cascade files each table's marker before it removes anything, and sends it from that filing.
     monkeypatch.setattr(announcing, "seal_marker", _record)
     yield application
 
@@ -119,16 +104,13 @@ def test_a_cascade_records_a_drop_for_every_table_it_destroys(app: FastAPI, emit
         response = client.post(f"/v1/namespace/{NS}/drop", json={"id": [NS], "behavior": "CASCADE"})
 
     assert response.status_code == 200, response.text
-    assert _dropped(emitted) == {"zone$alpha", "zone$beta"}, (
-        "the cascade destroyed tables without recording their deletion, so `dropped_at` derives nothing "
-        f"and the reconcile reports them ungoverned forever: {emitted}"
-    )
+    assert _dropped(emitted) == {"zone$alpha", "zone$beta"}, f"the cascade destroyed tables without recording their deletion: {emitted}"
 
 
 def test_a_restrict_drop_records_nothing_because_it_destroys_nothing(app: FastAPI, ns, emitted: list[dict[str, Any]]) -> None:  # noqa: ANN001
-    """The control. A non-cascade drop of a non-empty namespace is refused, so there is no deletion to
-    record — and a door that emitted regardless would mark live tables dropped."""
+    """A non-cascade drop of a non-empty namespace is refused; an event for it would mark live tables dropped."""
     with TestClient(app) as client:
-        client.post(f"/v1/namespace/{NS}/drop", json={"id": [NS], "behavior": "RESTRICT"})
+        response = client.post(f"/v1/namespace/{NS}/drop", json={"id": [NS], "behavior": "RESTRICT"})
 
+    assert (response.status_code, response.json()["code"]) == (409, 3), response.text
     assert _dropped(emitted) == set(), f"a refused drop recorded deletions for tables that still exist: {emitted}"

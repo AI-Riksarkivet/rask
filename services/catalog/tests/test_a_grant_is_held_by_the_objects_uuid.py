@@ -1,14 +1,6 @@
 """A grant is held by the table's or namespace's uuid, so a rename moves none and a re-created name inherits none.
 
-The catalog mints each table's and namespace's uuid when it comes into being and keeps it across a rename (ADR 0173 §2),
-and every FGA object it writes is ``table:<uuid>`` or ``namespace:<uuid>``, its parent and child edges joining uuids
-(ADR 0173 §8, [[LH-524]]). The doors stay addressed by name and resolve the uuid on the server (ADR 0173 §11). So:
-
-- a reader granted on ``t`` reads it under its new name ``u``, and the rename writes no tuple;
-- a table destroyed and created again under that name is another object, and the reader holds nothing on it;
-- no name reaches OpenFGA, so a name OpenFGA could not hold as an object id (a space) is created and described.
-
-Every decision is the real model's, on a store of this test's own ([[LH-235]]); every tuple is the one the door writes.
+No name reaches OpenFGA, so a name it could not hold as an object id is allowed too.
 """
 
 import logging
@@ -31,7 +23,7 @@ _WAREHOUSE = "warehouse:lance_catalog"
 
 @pytest.fixture
 def estate(governed_catalog: Any) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """alice's namespace ``lance_catalog$db`` holding ``lance_catalog$db$t``, which bob is granted ``reader`` on through the grant door."""
+    """alice's namespace `lance_catalog$db` holding `lance_catalog$db$t`, which bob is granted `reader` on through the grant door."""
     assert governed_catalog.create_in_the_estate("alice", "db").status_code == 200
     governed_catalog.create_table("alice", "lance_catalog$db$t")
     governed_catalog.ok("/management/v1/table/lance_catalog$db$t/access/grant", "alice", json={"user": "dex~bob", "relation": "reader"})
@@ -40,8 +32,7 @@ def estate(governed_catalog: Any) -> Any:  # noqa: ANN401 — the conftest's Gov
 
 def test_a_reader_keeps_a_renamed_table_and_holds_nothing_on_one_created_again_under_its_name(estate: Any, caplog: pytest.LogCaptureFixture) -> None:  # noqa: ANN401
     """The refusal is recorded twice: who was refused on the audit trail, and what was refused on the catalog's own log,
-    which names no subject. The destroyed table keeps bob's grant until its release, so the name he was granted answers
-    him as an absent one, and no tuple of his names the table created there."""
+    which names no subject. The destroyed table keeps bob's grant until its release."""
     caplog.set_level(logging.INFO, logger=AUDIT_LOGGER)
     caplog.set_level(logging.INFO, logger=_GATE_LOGGER)
     held = estate.store.tuples()
@@ -99,13 +90,12 @@ def test_a_check_openfga_does_not_answer_is_recorded_and_refuses_the_request(
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An outage is the deployment's, and the trail says so: one `failure` record naming the relation, never a silence
-    and never a denial against the caller ([[LH-585]])."""
+    """The trail holds one `failure` record naming the relation, and no denial against the caller."""
     from lance_namespace import ServiceUnavailableError
 
     from lakehouse.governed import fga_reads
 
-    async def unanswered(_client: Any, *, user: str, relation: str, obj: str) -> bool:  # noqa: ANN401, ARG001 — the SDK's client
+    async def unanswered(_client: Any, *, user: str, relation: str, obj: str, context: Any) -> bool:  # noqa: ANN401, ARG001 — the SDK's client
         raise ServiceUnavailableError("authorization service unavailable")
 
     monkeypatch.setattr(fga_reads, "check", unanswered)

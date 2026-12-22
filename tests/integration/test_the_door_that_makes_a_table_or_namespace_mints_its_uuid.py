@@ -1,14 +1,7 @@
-"""[[LH-519]] Every door that brings a table or namespace into being gives it a uuid the catalog mints (ADR 0173 §2, §6, §11).
+"""Every table and namespace gets a uuid from the catalog when it is made, and describe answers it as `rask.uuid`.
 
-A table's uuid lives in its location's claim, outside Lance context, because RegisterTable keeps no properties
-(measured on pylance 13.0.0: a `register_table` naming `properties` answers and describes none), and the rename and
-both undrops re-register. A namespace's lives in its own `__manifest` row as the `rask.uuid` property. DescribeTable
-and DescribeNamespace answer each as `rask.uuid`, and two describes answer the same one: the uuid is read, never
-minted on the way out.
-
-The real catalog app over a real `dir` namespace on pylance, in a warehouse as its create door provisions one, on its
-bucket with its own row there ([[LH-593]]): a namespace directly in the warehouse and a nested one are both made through
-the namespace door.
+Two describes must answer the same one, so it cannot be made up for the answer. A table's uuid is kept in the catalog's
+database, because Lance's `register_table` keeps no properties. A namespace's is a property of the namespace.
 """
 
 import uuid
@@ -35,7 +28,7 @@ _ROWS = pa.table({"id": pa.array([1, 2], pa.int64())})
 
 
 class Estate(BaseModel):
-    """The catalog app, its settings, and the warehouse it holds the namespace ``acme`` in."""
+    """The catalog, its settings, and the warehouse that holds the namespace `acme`."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -44,14 +37,13 @@ class Estate(BaseModel):
     warehouse: WarehouseRecord
 
 
-#: Makes one table or namespace through its door and answers the path that describes it.
+#: Makes one table or namespace and returns the path that describes it.
 type Door = Callable[[Estate], str]
 
 
 @pytest.fixture
 def estate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moto_url: str, catalog_database: PostgresDatabase) -> Iterator[Estate]:
-    """The catalog over a ``dir`` estate root, with warehouse ``WAREHOUSE`` on its bucket as its create door provisions
-    one, and the namespace ``acme`` in it."""
+    """The catalog with warehouse `WAREHOUSE` on a bucket of its own, and the namespace `acme` in it."""
     for key, value in {
         "LANCE_REST_IMPL": "dir",
         "LANCE_REST_ROOT": str(tmp_path / "estate"),

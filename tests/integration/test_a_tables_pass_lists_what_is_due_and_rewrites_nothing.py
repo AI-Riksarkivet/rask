@@ -1,19 +1,6 @@
-"""A table's pass expires versions and lists what needs compacting, and rewrites nothing (ADR 0155, ADR 0162).
+"""Maintenance deletes old versions of a table and lists the table when it needs compacting.
 
-Maintenance decides and does not rewrite: the pass reclaims the superseded versions its policy allows and writes a due
-record for a table Lance's own compaction planner has work for, which a bring-your-own job then compacts through the
-catalog. Driven through the worker's own task runner (`maintenance.services.tasks.run_task`) on the real app's loop,
-over a moto store, on a table laid out as the catalog makes one, at `<root>/<table uuid>` with its row in a real `dir`
-namespace's `__manifest` (ADR 0173 §5), so the record can only carry the table's name by reading the manifest.
-
-Maintenance names a dataset only through `__manifest` ([[LH-520]]): the table, and its branch through the table's row.
-The catalog's vend door is a double here, and only the named table is asked. A table whose claim no longer names its
-uuid gets no pass, and its due record goes with it.
-
-The lineage event for the expiry names the table's uuid, from the claim the catalog took on its location, and its
-namespace's, from the namespace's own `__manifest` row (ADR 0173 §6, §10); it is a row owed in the catalog's database,
-written under maintenance's own credential. The queue the pass schedules its next pass on is a recording stand-in, with
-`TaskQueue`'s own signatures.
+It never compacts: a job of the user's own does that, and finds its work on the list.
 """
 
 import json
@@ -57,24 +44,21 @@ from tests.vend_answers import vended
 
 BUCKET = "lake"
 ROOT = f"s3://{BUCKET}"
-#: The directory a table the catalog makes lives in: its uuid, which names nothing a parser could read.
+#: The table's directory, which the catalog names after its uuid.
 LOCATION = "0d9c6f3e-7b2a-4c1e-9f5d-2a8b3c4d5e6f"
 URI = f"{ROOT}/{LOCATION}"
-#: The estate's own warehouse, the first segment of every name in its root.
 WAREHOUSE = "lance_catalog"
 TABLE = f"{WAREHOUSE}$db$t"
-#: The uuid the catalog minted for the warehouse's own row in its root's `__manifest`.
 WAREHOUSE_UUID = "5c4b3a29-1807-4f6e-9d5c-4b3a29180716"
-#: The uuid the catalog minted for the namespace `lance_catalog$db`, in its `__manifest` row.
 NAMESPACE_UUID = "3f2e1d0c-4b5a-4968-8776-a5b4c3d2e1f0"
-#: A second table the catalog made, with a branch, which discovery lists as a dataset of its own.
+#: A second table, with a branch, which is a dataset of its own.
 BRANCHED_UUID = "7a1f0e2d-3c4b-4a59-8e6f-b7c8d9e0f1a2"
 BRANCHED = f"{ROOT}/{BRANCHED_UUID}"
 BRANCH = f"{BRANCHED}/tree/work"
 CATALOG = "http://catalog.test"
-#: A table dropped since its last pass: its location's claim names it no longer.
+#: A table that was dropped: the catalog has no row for it.
 DROPPED_UUID = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
-#: A table declared and not yet written: its claim is taken, and no dataset stands at its location.
+#: A table that was declared and has no data yet.
 DECLARED_UUID = "4d5e6f7a-8b9c-4d0e-a1f2-b3c4d5e6f7a8"
 
 
@@ -87,9 +71,10 @@ def store_url(moto_url: str) -> str:
 
 @pytest.fixture
 def estate(store_url: str, postgres_database: PostgresDatabase) -> Iterator[StorageOptions]:
-    """Four small fragments in four versions registered as `lance_catalog$db$t`, under its own policy keeping two
-    versions, and `lance_catalog$db$b` with a branch, under the bucket's project policy keeping one. The bucket is emptied after the test, since moto's
-    backend outlives each server in the process."""
+    """A table of four small fragments in four versions, whose policy keeps two, and a second table with a branch.
+
+    The bucket is emptied afterwards, because what moto holds outlives its server.
+    """
     options = lance_storage_options(store_url, S3KeyPair(access_key_id="test", secret_access_key=SecretStr("test")), "us-east-1")
     for uri, versions in ((URI, 4), (BRANCHED, 1)):
         for i in range(versions):
@@ -142,14 +127,14 @@ def maintenance(store_url: str, monkeypatch: pytest.MonkeyPatch, maintenance_wor
             app.state.held = held
             yield
 
-    # What the worker's process starts with (`maintenance.runtime`), on a loop the test can run a task on.
+    # The worker is no web service. The app is only there to give the test a running loop for the worker's parts.
     with TestClient(FastAPI(lifespan=_started)) as client:
         yield client
     get_settings.cache_clear()
 
 
 def _vends_for(asked: list[str], options: dict[str, str]) -> respx.MockRouter:
-    """The catalog's vend door, answering the table it governs at ``URI`` and recording every table id it is asked for."""
+    """Answers as the catalog's credential door and records in `asked` which tables it was asked for."""
 
     def _vend(request: httpx.Request) -> httpx.Response:
         table = request.url.path.removeprefix("/management/v1/table/").removesuffix("/credentials")
@@ -162,7 +147,7 @@ def _vends_for(asked: list[str], options: dict[str, str]) -> respx.MockRouter:
 
 
 class _RecordingQueue:
-    """The schedule a pass ends with, with `TaskQueue`'s signatures, recorded; the check it holds is another test's."""
+    """Records the next pass that a pass schedules."""
 
     def __init__(self) -> None:
         self.held: list[tuple[Task, datetime]] = []
@@ -218,8 +203,25 @@ def test_a_tables_task_expires_versions_lists_the_compaction_it_does_not_run_and
     assert [held for held, _ in queue.held] == [task], "the pass did not hold the table's next one"
 
 
+def test_a_compacted_table_leaves_the_due_list_at_a_pass_its_policys_interval_skips(
+    estate: StorageOptions, maintenance: TestClient, maintenance_database: Database, postgres_database: PostgresDatabase
+) -> None:
+    policy = {"kind": "table", "id": TABLE, "uuid": LOCATION, "retain_versions": 2, "compact_interval_hours": 720}
+    seeding.put_policy(postgres_database.url, policy)
+    task = TableTask(uuid=LOCATION, location=URI)
+    with _vends_for([], estate.in_clear()):
+        run_table_pass(task, get_settings(), database=maintenance_database)
+    assert seeding.read_due(postgres_database.url, LOCATION) is not None, "nothing was due before the compaction"
+    lance.dataset(URI, storage_options=estate.in_clear()).optimize.compact_files()
+
+    outcome = run_table_pass(task, get_settings(), database=maintenance_database)
+
+    assert [result.skipped for result in outcome.results] == ["policy_interval"]
+    assert seeding.read_due(postgres_database.url, LOCATION) is None
+
+
 def test_a_branch_is_passed_through_its_tables_row(estate: StorageOptions, maintenance: TestClient, maintenance_database: Database) -> None:
-    """The table's pass reads its branches from its refs and names each by the table's ``__manifest`` row."""
+    """A branch has no name of its own in the catalog, so its result carries the table's."""
     with _vends_for([], estate.in_clear()):
         outcome = run_table_pass(TableTask(uuid=BRANCHED_UUID, location=BRANCHED), get_settings(), database=maintenance_database)
 
@@ -232,9 +234,7 @@ def test_a_branch_is_passed_through_its_tables_row(estate: StorageOptions, maint
 def test_a_declared_table_waits_for_its_first_commit_and_asks_no_vend(
     estate: StorageOptions, maintenance: TestClient, maintenance_database: Database, postgres_database: PostgresDatabase
 ) -> None:
-    """A declaration holds its location in the table's row before any data lands there, so the pass finds no dataset: it
-    reads nothing more and asks for no credential, and waits for the recheck, since the first commit's event queues its
-    pass."""
+    """There is nothing to maintain yet. The first commit queues a pass, so this one only plans the regular recheck."""
     declared = f"{ROOT}/{DECLARED_UUID}"
     seeding.put_table(postgres_database.url, DECLARED_UUID, name=f"{WAREHOUSE}$db$declared", location=declared)
     asked: list[str] = []

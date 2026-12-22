@@ -1,13 +1,11 @@
-# kind cluster for the rask platform (throwaway CI-shaped deploys — `make kind-up`; k3s is the
-# long-lived local cluster). No host port mappings; reach services with `kubectl port-forward`.
+# The throwaway cluster of `make kind-up`. It maps no host ports: reach services with `kubectl port-forward`.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: rask
 nodes:
   - role: control-plane
-# etcd does not wait for the disk to confirm a write. Nothing in this cluster outlives the run, and the lane builds its
-# images beside it: their writes can hold etcd's fsync past its own request timeout, which fails the install in progress
-# with "etcdserver: request timed out".
+# Image builds beside the cluster can hold etcd's fsync past its request timeout, which fails an install with "etcdserver:
+# request timed out". Nothing in this cluster outlives the run, so etcd does not wait for the disk.
 kubeadmConfigPatches:
   - |
     kind: ClusterConfiguration

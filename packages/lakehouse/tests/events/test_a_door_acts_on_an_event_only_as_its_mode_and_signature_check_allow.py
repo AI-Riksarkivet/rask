@@ -1,12 +1,7 @@
-"""A door acts on an event only as its mode and what its signature check does allow ([[XC-078]]).
+"""A door acts on a bus event only as its mode (off, observe or enforce) and its signature check allow.
 
-`judge` is the one place the off / observe / enforce decision is made for the five bus doors that verify a signature, so the
-doors cannot come to differ on it. It is a pure function of the mode and of what the check does: verifies, refuses, cannot read
-the keys, or fails for a reason of its own. Each of those is driven here with a check that does exactly that, in every mode
-that treats it differently. What a door then does with the verdict (acknowledge, ask for a retry, count) is that door's own test.
-
-Both ways of being wrong are pinned. A fail-open ENFORCE admits the forgery the signature exists to stop. A fail-closed OBSERVE
-destroys honest events during the soak, where a refusal is acknowledged and gone.
+An enforcing door that acts on a refused event admits a forgery. An observing door that refuses one loses it, because a
+refused event is acknowledged and not delivered again.
 """
 
 from collections.abc import Callable
@@ -37,7 +32,6 @@ def _fails_on_its_own() -> NoReturn:
 @pytest.mark.parametrize(
     ("mode", "check", "expected", "checks_run"),
     [
-        # A check that would refuse is never run: an unenforced estate neither pays for a key read nor reports on it.
         pytest.param(DoorMode.OFF, _is_refused, DoorVerdict(act=True), 0, id="off-acts-and-never-runs-the-check"),
         pytest.param(DoorMode.ENFORCE, _fails_on_its_own, KeyError, 1, id="enforce-lets-a-doors-own-fault-propagate"),
         pytest.param(DoorMode.OBSERVE, _verifies, DoorVerdict(act=True, verified=_verifies()), 1, id="observe-acts-on-a-verified-event-and-reports-nothing"),
@@ -47,6 +41,13 @@ def _fails_on_its_own() -> NoReturn:
             DoorVerdict(act=True, observed=KEYS_UNAVAILABLE, detail="the public keys 'service-catalog' publishes could not be read"),
             1,
             id="observe-acts-and-reports-that-the-keys-were-unreadable",
+        ),
+        pytest.param(
+            DoorMode.OBSERVE,
+            _is_refused,
+            DoorVerdict(act=True, observed="signer", detail="'service-trainer' is not an identity that may sign"),
+            1,
+            id="observe-acts-and-reports-why-enforce-would-refuse",
         ),
         pytest.param(DoorMode.ENFORCE, _verifies, DoorVerdict(act=True, verified=_verifies()), 1, id="enforce-acts-on-a-verified-event-and-says-who-signed"),
         pytest.param(

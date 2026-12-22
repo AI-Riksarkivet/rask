@@ -1,16 +1,7 @@
-"""Every event the catalog announces is a row it owes the bus, kept until the bus takes it (ADR 0230 §7, LH-624).
+"""Every event the catalog announces is a row it owes the bus, kept until the bus takes it.
 
-A change whose own record is a row of the catalog's database writes its event in the same transaction, so a change that
-rolled back announces nothing. One event id is one row, and what goes out under an id is that row's own body. What the
-catalog owes and has not sent is measured with its age, by the replica that ran the relay's window and by no other. An
-event the bus can never take is refused, listed at its door, and sent once an operator asks for it again or ended. The
-catalog's own timer runs the relay with no call from outside. A commit's announcement, owed right after a Lance commit
-no transaction of the database can share, still reaches the bus once when no row of it can be written, and the door
-answers as it would have.
-
-Driven through the real app, governed as deployed (a loopback Dex and a real OpenFGA), on the catalog's own database, with
-the connection to the bus a recording stand-in (`tests.bus_double`) and the relay ticked on the app's own loop, as its
-timer runs it. The relay publishes what is owed at once (`LANCE_EVENTS_RELAY_GRACE_SECONDS=0`).
+A change that is itself a database row writes its event in the same transaction. A Lance commit cannot share one, so its
+event is owed right after it. The relay sends what a door could not, here with no grace period (`GRACE_SECONDS` at 0).
 """
 
 import time
@@ -39,7 +30,7 @@ from tests.undelivered_counts import counting, undelivered_counts
 
 
 class _Estate:
-    """The governed catalog with ``root`` its estate admin, the bus it publishes on, and its database as the superuser."""
+    """The governed catalog with `root` its estate admin, the bus it publishes on, and its database as the superuser."""
 
     def __init__(self, catalog: GovernedCatalog, bus: BusDouble, database: PostgresDatabase) -> None:
         self.catalog = catalog
@@ -47,7 +38,7 @@ class _Estate:
         self.database = database
 
     def call(self, work: Any, *args: Any) -> Any:  # noqa: ANN401 — a coroutine function of the app's and what it answers
-        """``work(*args)`` on the catalog's own loop."""
+        """Run `work(*args)` on the catalog's own loop."""
         portal = self.catalog.client.portal
         assert portal is not None, "the catalog's lifespan is not running"
         return portal.call(work, *args)
@@ -65,7 +56,7 @@ class _Estate:
         return [(sent.event["action"], sent.message_id) for sent in self.bus.sent if sent.topic == CONTROL_TOPIC]
 
     def revoke(self, statement: LiteralString) -> None:
-        """Run ``statement`` as the server's superuser, as an operator stages a fault of the database."""
+        """Run `statement` as the server's superuser, to stage a fault of the database."""
         with psycopg.connect(self.database.url, autocommit=True) as superuser:
             superuser.execute(statement)
 
@@ -79,7 +70,7 @@ def _estate(  # noqa: PLR0913 — the root conftest's fixtures and the relay's p
     moto_url: str,
     catalog_database: PostgresDatabase,
     *,
-    # The period git gives the relay; its timer runs only where the test asks for `relay_on_its_timer`.
+    # The timer itself runs only where the test asks for `relay_on_its_timer`.
     relay_period: str = "10",
     **env: str,
 ) -> Generator[_Estate]:
@@ -87,6 +78,7 @@ def _estate(  # noqa: PLR0913 — the root conftest's fixtures and the relay's p
 
     bus = BusDouble()
     monkeypatch.setattr(main, "bus_session", session_holding(bus))
+    monkeypatch.setattr("catalog.api.events_relay.GRACE_SECONDS", 0)
     with governed_catalog_app(
         openfga_store,
         dex_issuer,
@@ -97,7 +89,6 @@ def _estate(  # noqa: PLR0913 — the root conftest's fixtures and the relay's p
         LANCE_CONTROL_EMIT_ENABLED="true",
         RASK_BUS_URL="nats://bus.test:4222",
         RASK_BUS_USER="catalog",
-        LANCE_EVENTS_RELAY_GRACE_SECONDS="0",
         LANCE_EVENTS_RELAY_PERIOD_SECONDS=relay_period,
         **env,
     ) as catalog:
@@ -119,8 +110,7 @@ def estate(  # noqa: PLR0913 — the root conftest's fixtures
 
 
 def test_a_catalog_given_no_relay_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The relay alone judges what a door that stopped left filed: a catalog given a period of 0 runs none, so it is
-    refused at its start, saying why."""
+    """A period of 0 runs no relay, and nothing else would send what a stopped door left filed."""
     from pydantic import ValidationError
 
     from catalog.core.config import Settings
@@ -132,8 +122,7 @@ def test_a_catalog_given_no_relay_refuses_to_start(monkeypatch: pytest.MonkeyPat
 
 
 def test_a_change_that_rolled_back_produces_no_event(estate: _Estate) -> None:
-    """A namespace's policy is a row, and its event is owed in the set's transaction: a set the database refuses rolls
-    both back, so neither the door nor the relay ever puts a ``policy_set`` on the bus."""
+    """The database refuses the write of a namespace's policy, which rolls back the `policy_set` event with it."""
     catalog = estate.catalog
     assert catalog.create_in_the_estate("root", "db").status_code == 200
     with psycopg.connect(estate.database.url, autocommit=True) as superuser:
@@ -147,8 +136,7 @@ def test_a_change_that_rolled_back_produces_no_event(estate: _Estate) -> None:
 
 
 def test_an_event_emitted_again_under_an_owed_id_goes_out_once_as_its_row_holds_it(estate: _Estate) -> None:
-    """A row owed under an id is the event that id names: an emit under the same id with other content, as a finish of a
-    filing sends the event its door planned, publishes the row's own body, and the relay sends nothing more."""
+    """The second emit carries the same id and other content. What goes out is the body the row holds."""
     from catalog import main
 
     first = CatalogControlEvent(action="warehouse_deleted", object_type="warehouse", object_id="warehouse:w", actor=None, extra={"objects_purged": 7})
@@ -171,8 +159,8 @@ def test_an_event_emitted_again_under_an_owed_id_goes_out_once_as_its_row_holds_
 
 
 def test_an_event_of_a_request_past_its_deadline_still_reaches_the_bus(estate: _Estate) -> None:
-    """A request past its deadline commits nothing more, and the change it made outside the database still stands: its
-    event is published though no row can hold it, and the emit does not fail the door."""
+    """Past its deadline a request can write no row, but the change it made outside the database stands, so the event is
+    published without one."""
     from catalog import main
 
     event = CatalogControlEvent(action="table_tag_updated", object_type="table", object_id="table:past-its-deadline", actor=None)
@@ -191,9 +179,7 @@ def test_an_event_of_a_request_past_its_deadline_still_reaches_the_bus(estate: _
 def test_what_is_owed_is_reported_by_the_replica_that_measured_it_until_another_runs_the_window_or_its_tick_fails(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A change the bus did not take is owed, and the relay's measure says how many are owed, how long the oldest has
-    been, and how many are refused. A replica another ran the window of drops its reading (the timer's ``elsewhere``),
-    and so does one whose tick failed: a reading it kept would page on an estate others have drained."""
+    """A replica that kept its old reading would page about events another replica has since sent."""
     exported = Exported()
     monkeypatch.setattr(events_relay, "_INSTRUMENTS", events_relay._instruments(exported.meter))
     estate.bus.failing = TimeoutError("the bus did not answer")
@@ -222,9 +208,8 @@ def test_what_is_owed_is_reported_by_the_replica_that_measured_it_until_another_
     ],
 )
 def test_a_refused_event_is_listed_at_its_door_and_sent_once_asked_for_again_or_ended(estate: _Estate, refusal: Exception, reason: str) -> None:
-    """An event the bus can never take (its size, raised where the publish seam raises it, or its id held for another
-    event) is refused and kept, and the relay goes on to the next row; the door lists it. Asked for again, the relay sends
-    it under its own id; ended, it leaves the list and nothing sends it."""
+    """The bus can never take an event that is too large, or whose id another event holds. It is kept as refused, and an
+    operator asks for it again or ends it."""
     catalog, root = estate.catalog, estate.catalog.bearer("root")
     estate.bus.failing = refusal
     assert catalog.create_in_the_estate("root", "kept").status_code == 200
@@ -262,9 +247,8 @@ def _never_signs(_event: dict[str, Any]) -> dict[str, Any]:
 def test_an_event_that_did_not_reach_the_bus_is_counted_by_why_and_whether_a_row_holds_it(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, case: str, counted: dict[tuple[str, str], int]
 ) -> None:
-    """``catalog.control_emit.failed`` says why an event did not reach the bus when it was announced and whether a row of
-    events owed holds it for the relay, the two labels `ControlEventsLost` and `ControlEmitFailing` route on; every
-    series is at 0 from the emitter's start."""
+    """The alerts `ControlEventsLost` and `ControlEmitFailing` route on the two labels of `catalog.control_emit.failed`, and
+    need every series present at 0 from the start."""
     from catalog import main
     from catalog.services.owed_control import OwedControlEmitter
 
@@ -300,8 +284,7 @@ _NOTHING = frozendict(
 
 
 class _Announcing(BaseModel):
-    """One case of a commit's announcement: whether the lane is on, the row can be written and the bus takes the publish,
-    and what follows: the announcements on the bus, the rows that hold one, and what is counted beyond 0."""
+    """One case of a commit's announcement: what works and what fails, and what then reaches the bus, the rows and the counts."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
@@ -344,11 +327,8 @@ def test_a_commits_announcement_is_published_held_and_counted_by_what_the_databa
     catalog_database: PostgresDatabase,
     case: _Announcing,
 ) -> None:
-    """A commit's announcement whose row the database refuses after the commit is published once with no row behind it,
-    as the catalog built it: named under the catalog's endpoint, at the version committed, for the caller, and counted as
-    one no row holds however its publish went. One the bus does not take is held by its row for the relay and counted so;
-    one whose event its schema refuses or that cannot be enveloped after the commit is withheld and counted; with emission off nothing is published or
-    held. The door answers as it would have in every case."""
+    """The commit has landed before its announcement can fail, so the door answers success in every case. An event with no row
+    behind it is published once and counted as unheld, since nothing would send it again."""
     from catalog.core.config import get_settings
 
     reader = InMemoryMetricReader()
@@ -405,8 +385,7 @@ def test_a_filed_marker_the_bus_did_not_take_is_held_and_counted_as_one_a_row_ho
     moto_url: str,
     catalog_database: PostgresDatabase,
 ) -> None:
-    """A drop's lifecycle marker, filed before the drop and published by its door after it, that the bus does not take
-    stays owed for the relay and is counted on the lineage lane as one a row holds."""
+    """The marker is a drop's, filed before the drop and published after it."""
     reader = InMemoryMetricReader()
     counting(monkeypatch, MeterProvider(metric_readers=[reader]))
     with _estate(openfga_store, dex_issuer, tmp_path, monkeypatch, moto_url, catalog_database, LANCE_LINEAGE_EMIT_ENABLED="true") as estate:
@@ -432,8 +411,9 @@ def test_one_lanes_outage_holds_back_nothing_of_the_others(  # noqa: PLR0913 —
     moto_url: str,
     catalog_database: PostgresDatabase,
 ) -> None:
-    """With the lineage topic's stream away and the control topic's taking publishes, a relay pass sends every control
-    event owed, though lineage rows written before them stay owed; once the lineage stream is back they go out too."""
+    """The lineage topic's stream is away, and more lineage rows than one batch holds were written before some of the control
+    events."""
+    monkeypatch.setattr(events_relay, "BATCH_LIMIT", 1)
     lineage_topic = "lineage.events.v1"
     with _estate(openfga_store, dex_issuer, tmp_path, monkeypatch, moto_url, catalog_database, LANCE_LINEAGE_EMIT_ENABLED="true") as estate:
         catalog, bus = estate.catalog, estate.bus
@@ -443,14 +423,18 @@ def test_one_lanes_outage_holds_back_nothing_of_the_others(  # noqa: PLR0913 —
         assert catalog.create_in_the_estate("root", "later").status_code == 200
 
         bus.failing_on = lineage_topic
-        while_lineage_is_away = estate.relay()
+        with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
+            rows = superuser.execute("SELECT event_id FROM rask.events_owed WHERE state = 'owed' AND topic = 'control' ORDER BY seq").fetchall()
+        control_owed = [event_id for (event_id,) in rows]
+        passes = [estate.relay() for _ in control_owed]
         control_sent = [sent.message_id for sent in bus.sent if sent.topic == CONTROL_TOPIC]
         lineage_sent = [sent for sent in bus.sent if sent.topic == lineage_topic]
         bus.failing = None
         estate.relay()
 
-    assert (while_lineage_is_away.stopped, lineage_sent) == (True, [])
-    assert len(control_sent) >= 3
+    assert len(control_owed) >= 3
+    assert control_sent == control_owed, "lineage rows at the head of what is owed held control events back"
+    assert ([ran.stopped for ran in passes], lineage_sent) == ([True] * len(passes), [])
     assert [sent.message_id for sent in bus.sent if sent.topic == CONTROL_TOPIC] == control_sent
     assert [sent for sent in bus.sent if sent.topic == lineage_topic] != []
 
@@ -464,8 +448,6 @@ def test_the_catalogs_timer_runs_the_relay_with_no_call_from_outside(  # noqa: P
     moto_url: str,
     catalog_database: PostgresDatabase,
 ) -> None:
-    """With a period in git, the catalog's timers keep the relay on a loop of the process: an event the bus did not take
-    at its door reaches it once the bus is back, with nothing calling the tick."""
     with _estate(openfga_store, dex_issuer, tmp_path, monkeypatch, moto_url, catalog_database, relay_period="0.2") as estate:
         estate.bus.failing = TimeoutError("the bus did not answer")
         assert estate.catalog.create_in_the_estate("root", "db").status_code == 200

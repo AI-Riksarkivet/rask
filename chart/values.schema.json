@@ -6,11 +6,11 @@
             "type": "object",
             "properties": {
                 "arenaMax": {
-                    "description": "MALLOC_ARENA_MAX set on every lakehouse container (lance.allocatorEnv) to cap glibc malloc arenas. Default 2.",
+                    "description": "MALLOC_ARENA_MAX of the catalog and maintenance.",
                     "type": "integer"
                 },
                 "arrowMemoryPool": {
-                    "description": "ARROW_DEFAULT_MEMORY_POOL on every lakehouse container; `system` routes Arrow through malloc so `arenaMax` bounds it.",
+                    "description": "ARROW_DEFAULT_MEMORY_POOL of the catalog and maintenance; `system` puts Arrow under `arenaMax`.",
                     "type": "string"
                 }
             },
@@ -20,92 +20,96 @@
             "type": "object",
             "properties": {
                 "audit": {
-                    "description": "Emit the structured authn/authz/credential-vending audit stream (RASK_AUDIT_ENABLED); takes effect only with auth on. false silences it.",
+                    "description": "Write the audit records: each sign-in, each authorization decision and each credential vended (RASK_AUDIT_ENABLED). Only with `auth.enabled`.",
                     "type": "boolean"
                 },
                 "bootstrapAdmin": {
-                    "description": "The person's principal (`\u003cidp-id\u003e~\u003cuser id\u003e`, e.g. `dex~\u003cuserID\u003e`) the catalog grants `owner` on the estate's own warehouse and `admin` on estate:rask from its declaration, moving both when it changes; a bare name fails the render. Empty = no administrator is declared.",
+                    "description": "The estate's administrator, as a person's principal (`\u003cidp-id\u003e~\u003cuser id\u003e`, e.g. `dex~\u003cuserID\u003e`): the catalog grants them `owner` on the estate's own warehouse and `admin` on `estate:rask`, moves both when this changes and revokes them when it is emptied. Anything but a person's principal fails the render, and a real deployment refuses it empty.",
                     "type": "string"
                 },
                 "enabled": {
-                    "description": "Govern the estate: authn on every door plus OpenFGA authz. On by default (fails closed); a bare install then needs `auth.oidc.issuer` or it refuses to render. A real deployment refuses it off.",
+                    "description": "Authenticate every request and authorize it with OpenFGA. Needs `oidc.issuer`. A real deployment refuses it off.",
                     "type": "boolean"
                 },
                 "fgaApiUrl": {
-                    "description": "The platform's OpenFGA HTTP API (e.g. `https://fga.internal:8080`), which the tuple writer (the catalog) and the openfga-model hook dial when `openfga.enabled` is false; the render refuses it empty then, and http on a real deployment. It must admit rask's projected `rask-openfga` tokens from exactly the subjects `lance.openfgaSubjects` lists: OIDC against the cluster's ServiceAccount issuer.",
+                    "description": "HTTP API of the platform's OpenFGA (e.g. `https://fga.internal:8080`), required while `openfga.enabled` is false; https on a real deployment. It must admit `rask-openfga` ServiceAccount tokens from the subjects `lance.openfgaSubjects` lists and from no other.",
                     "type": "string"
                 },
                 "fgaEgress": {
-                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the pods that dial `fgaApiUrl` (the catalog and the openfga-model hook) to it, at the port a policy sees. Required under networkPolicy.enabled while `openfga.enabled` is false.",
+                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the catalog and the openfga-model hook to `fgaApiUrl`. Required under networkPolicy.enabled while `openfga.enabled` is false.",
                     "type": "array"
                 },
-                "fgaListObjectsDeadline": {
-                    "description": "OpenFGA's ListObjects deadline in whole or decimal seconds with an `s` (RASK_FGA_LIST_OBJECTS_DEADLINE_SECONDS); must equal OpenFGA's own.",
+                "fgaListDeadline": {
+                    "description": "OpenFGA's deadline for ListObjects and ListUsers, in seconds with an `s` (RASK_FGA_LIST_DEADLINE_SECONDS). Must equal both deadlines OpenFGA itself runs with.",
                     "type": "string"
                 },
                 "fgaStoreId": {
-                    "description": "Pin the OpenFGA store id used by every service and the openfga-model hook. Empty = the newest store named `lance-catalog`.",
+                    "description": "OpenFGA store id the catalog and the openfga-model hook use. Empty: the newest store named `lance-catalog`.",
                     "type": "string"
                 },
-                "issuerMirror": {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {
-                            "description": "Render the issuer mirror (templates/issuer-mirror.yaml) that republishes the SA issuer's discovery and JWKS unauthenticated for OpenFGA and the development store; off only for a publicly served issuer.",
-                            "type": "boolean"
-                        }
-                    },
-                    "additionalProperties": false
+                "fgaTimeoutSeconds": {
+                    "description": "Seconds one OpenFGA request of the catalog may take (RASK_FGA_TIMEOUT_SECONDS); keep it above `fgaListDeadline`.",
+                    "type": "number",
+                    "minimum": 0.1
                 },
                 "oidc": {
                     "type": "object",
                     "properties": {
                         "audience": {
-                            "description": "The audience every governed door checks (`RASK_OIDC_AUDIENCE`); a client's own id is never it.",
+                            "description": "Audience every governed door checks (RASK_OIDC_AUDIENCE), so a token issued for another client is refused. Never a client's own id.",
                             "type": "string"
                         },
                         "audienceScope": {
-                            "description": "The scope a client asks the IdP for to obtain a token for `audience`; empty is Dex's cross-client scope, `audience:server:client_id:\u003caudience\u003e`.",
+                            "description": "Scope a client asks the IdP for to get a token for `audience`. Empty is Dex's cross-client scope, `audience:server:client_id:\u003caudience\u003e`.",
                             "type": "string"
                         },
                         "clientMarker": {
-                            "description": "How the issuer marks a token its client was issued for itself where its `sub` is not the client's id (`RASK_OIDC_CLIENT_MARKER`; `{claim: client_id}` for Keycloak's service accounts, `{claim: idtyp, value: app}` for Entra, an optional claim the tenant turns on, without which its apps read as people); never a claim every token carries; the client is named by the token's `client_id`, `azp` or `appid`. Empty, a token is a client's when its `sub` is the `client_id` it names (RFC 9068).",
+                            "description": "How the issuer marks a token issued to a client for itself, where `sub` is not the client's id (RASK_OIDC_CLIENT_MARKER): `{claim: client_id}` for Keycloak, `{claim: idtyp, value: app}` for Entra, whose tenant must turn that claim on or its apps read as people. Never a claim every token carries. Empty: a token is a client's when its `sub` is its `client_id` (RFC 9068).",
                             "type": "object",
                             "additionalProperties": true
                         },
                         "connectors": {
-                            "description": "The idp id each Dex connector's users are principals of, keyed by connector id (`RASK_OIDC_CONNECTORS`; `{ldap: corp}` makes user `u` of connector `ldap` the principal `corp~u`). An idp id is lower-case letters, digits and `-`, never `kubernetes` and never ending in `-client`. With `dex.enabled` and no `subjectClaims` the development Dex's `local` connector is `dex` unless named here. Under it `idpId` names the issuer's clients alone.",
+                            "description": "For a Dex that brokers several providers, the idp id of each connector's people, keyed by connector id (RASK_OIDC_CONNECTORS): `{ldap: corp}` makes user `u` of connector `ldap` the principal `corp~u`. Takes the same names as `idpId`, which then names the issuer's clients alone. The development Dex's `local` connector is `dex` unless named here.",
                             "type": "object",
                             "additionalProperties": true
                         },
                         "egress": {
-                            "description": "NetworkPolicy egress rules ({to, ports}) admitting the governed doors that verify a person's token (the catalog) to the platform's IdP at `issuer` and at each of `providers`, at the port a policy sees. Required under networkPolicy.enabled while `auth.enabled` and `dex.enabled` is false.",
+                            "description": "NetworkPolicy egress rules ({to, ports}) admitting the catalog to the platform's IdP at `issuer` and at each of `providers`. Required under networkPolicy.enabled while `auth.enabled` and `dex.enabled` is false.",
                             "type": "array"
                         },
                         "idpId": {
-                            "description": "The idp id of the issuer's people and clients (`RASK_OIDC_IDP_ID`; `corp` makes the person the issuer names `s` the principal `corp~s` and its client `etl` the machine `corp-client~etl`): lower-case letters, digits and `-`, never `kubernetes` and never ending in `-client`. Empty is `dex` with `dex.enabled`, and required otherwise. It names no rule: `connectors` or `subjectClaims` picks how people are read.",
+                            "description": "Prefix of the issuer's people and clients (RASK_OIDC_IDP_ID): with `corp`, the person `s` is `corp~s` and the client `etl` is `corp-client~etl`. Lower-case letters, digits and `-`, never `kubernetes`, never ending in `-client`. Empty is `dex` with `dex.enabled`, and refused otherwise.",
                             "type": "string"
                         },
                         "issuer": {
-                            "description": "The OIDC issuer every governed door trusts (`RASK_OIDC_ISSUER`; a token is accepted only when its `iss` equals it). Required when `auth.enabled`; https unless `dex.enabled`.",
+                            "description": "The OIDC issuer every governed door trusts (RASK_OIDC_ISSUER); a token is accepted only when its `iss` equals it. Required with `auth.enabled`; https unless `dex.enabled`.",
                             "type": "string"
                         },
                         "providers": {
-                            "description": "Further issuers people and clients sign in at beside `issuer` (`RASK_OIDC_PROVIDERS`), each `{issuer, idpId, discoveryUrl, subjectClaims, connectors, clientMarker}` read as the keys above: an https issuer named once, and idp ids no other issuer names. `egress` must admit each of them under `networkPolicy.enabled`.",
+                            "description": "Further issuers people and clients sign in at (RASK_OIDC_PROVIDERS), each `{issuer, idpId, discoveryUrl, subjectClaims, connectors, clientMarker}` read as the keys above. Each issuer is https and named once, and no two share an idp id. `egress` must admit them under networkPolicy.enabled.",
                             "type": "array"
                         },
                         "subjectClaims": {
-                            "description": "The claims a person's subject is read from, the first the token carries winning (`RASK_OIDC_SUBJECT_CLAIMS`); empty is `sub` alone. Name another first where the provider's `sub` is not the stable id a grant needs (Entra's `oid`). Never set beside `connectors`; with `dex.enabled`, setting it reads the development Dex's people by subject instead of by connector.",
+                            "description": "Claims a person's subject is read from, the first the token carries winning (RASK_OIDC_SUBJECT_CLAIMS); empty is `sub`. Name another where `sub` is not a stable id (Entra's `oid`). Never set beside `connectors`.",
                             "type": "array"
                         }
                     },
                     "additionalProperties": false
                 },
                 "serviceAccountIssuer": {
+                    "description": "Issuer of the cluster's ServiceAccount tokens, which every door verifies a service's token against (RASK_SA_ISSUER). Must equal OpenFGA's issuer alias, or the render fails. The default is k3s's.",
                     "type": "string"
                 },
+                "serviceAccountIssuerEgress": {
+                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the readers of a public ServiceAccount issuer to it. Required under networkPolicy.enabled with `serviceAccountIssuerPublic`.",
+                    "type": "array"
+                },
+                "serviceAccountIssuerPublic": {
+                    "description": "Whether the cluster serves `serviceAccountIssuer`'s discovery and keys to anyone over a publicly trusted certificate, as EKS, GKE and AKS do. False: only to a token, over the cluster's own CA, as k3s and kubeadm do.",
+                    "type": "boolean"
+                },
                 "serviceAccountMaxTokenSeconds": {
-                    "description": "The longest lifetime, in seconds, a ServiceAccount token presented at a door may have been minted with (RASK_SA_MAX_TOKEN_SECONDS).",
+                    "description": "Longest lifetime, in seconds, a ServiceAccount token presented at a door may have been minted with (RASK_SA_MAX_TOKEN_SECONDS). The chart's own pods project 600.",
                     "type": "integer",
                     "minimum": 1
                 }
@@ -116,30 +120,30 @@
             "type": "object",
             "properties": {
                 "enabled": {
-                    "description": "Renders a CPU-based HPA for the catalog, whose Deployment then renders no `replicas` (the HPA owns the count). Scaling past `minReplicas` needs metrics-server.",
+                    "description": "Render a CPU-based HorizontalPodAutoscaler for the catalog. Scaling past `minReplicas` needs metrics-server.",
                     "type": "boolean"
                 },
                 "maxReplicas": {
-                    "description": "HPA maximum replicas for the catalog; the render refuses one whose database connections do not fit `postgres.maxConnections`.",
+                    "description": "Most catalog replicas. Each keeps its database pool full while idle, so the render refuses a number whose connections do not fit `postgres.maxConnections`.",
                     "type": "integer"
                 },
                 "minReplicas": {
-                    "description": "HPA minimum replicas for the catalog.",
+                    "description": "Fewest catalog replicas. On one pod at its CPU limit, stock clients' appends can run out of Lance's 30 s commit retries.",
                     "type": "integer"
                 },
                 "scaleDownStabilizationSeconds": {
-                    "description": "HPA scale-down stabilization window in seconds; stops a spiky service oscillating.",
+                    "description": "Seconds the load must stay low before a replica is removed.",
                     "type": "integer"
                 },
                 "targetCPUUtilizationPercentage": {
-                    "description": "HPA target CPU as a percentage of the pod's CPU request (not its limit).",
+                    "description": "Target CPU as a percentage of the pod's CPU request, not its limit.",
                     "type": "integer"
                 }
             },
             "additionalProperties": false
         },
         "backendKeepAliveSeconds": {
-            "description": "Seconds uvicorn keeps an idle connection open in every pod the route reaches (--timeout-keep-alive); must exceed the Gateway's idle timeout for its backend connections.",
+            "description": "Seconds the catalog's uvicorn keeps an idle connection open (--timeout-keep-alive); must exceed the Gateway's idle timeout for its backend connections.",
             "type": "integer",
             "minimum": 1
         },
@@ -150,11 +154,11 @@
                     "type": "object",
                     "properties": {
                         "enabled": {
-                            "description": "Whether a branch delete hides the branch where its warehouse keeps drops (`LANCE_BRANCH_TRASH_ENABLED`, ADR 0229). The hiding stands on Lance behaviour its format does not describe, measured on the pinned pylance: `false` makes every branch delete final, and branches already hidden are still listed, restored and deleted at their deadline.",
+                            "description": "Whether a branch delete hides the branch until a deadline, where its warehouse keeps drops (LANCE_BRANCH_TRASH_ENABLED). `false` makes every branch delete final; branches already hidden can still be restored until their deadline.",
                             "type": "boolean"
                         },
                         "periodSeconds": {
-                            "description": "Seconds between two ticks of the timer that deletes for good each hidden branch past its deadline (`LANCE_BRANCH_TRASH_PERIOD_SECONDS`).",
+                            "description": "Seconds between two ticks of the timer that deletes hidden branches past their deadline (LANCE_BRANCH_TRASH_PERIOD_SECONDS).",
                             "type": "integer",
                             "minimum": 1
                         }
@@ -165,12 +169,12 @@
                     "type": "object",
                     "properties": {
                         "maxConcurrentPages": {
-                            "description": "Pages of the commit feed one catalog replica serves at once, seats of their own beside the writes' (LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES); a page past them is answered 429 + Retry-After.",
+                            "description": "Commit-feed pages one catalog replica serves at once (LANCE_COMMIT_FEED_MAX_CONCURRENT_PAGES); one more is answered 429 with Retry-After.",
                             "type": "integer",
                             "minimum": 1
                         },
                         "verdictsKept": {
-                            "description": "Verdicts on the commit topic's messages one catalog replica keeps, so each is parsed and its signature checked once a replica (LANCE_COMMIT_FEED_VERDICTS_KEPT): about the messages the stream holds at `nats.streamMaxAgeSeconds`.",
+                            "description": "Judged commit messages one catalog replica remembers, so it parses each and checks its signature once (LANCE_COMMIT_FEED_VERDICTS_KEPT). About what the stream holds at `nats.streamMaxAgeSeconds`.",
                             "type": "integer",
                             "minimum": 1
                         }
@@ -181,20 +185,20 @@
                     "type": "object",
                     "properties": {
                         "graceSeconds": {
-                            "description": "Seconds a committed version waits before the reconciler looks for its announcement (LANCE_COMMIT_RECONCILE_GRACE_SECONDS): longer than the inline publish and the catalog's relay of events owed take to deliver it.",
+                            "description": "Seconds after a commit before the timers look for its announcement (LANCE_COMMIT_RECONCILE_GRACE_SECONDS); longer than the events relay takes to deliver it.",
                             "type": "integer"
                         },
                         "horizonSeconds": {
-                            "description": "Seconds back the reconciler looks for a version's announcement (LANCE_COMMIT_RECONCILE_HORIZON_SECONDS); kept inside nats.streamMaxAgeSeconds.",
+                            "description": "Seconds back the timers look for unannounced versions (LANCE_COMMIT_RECONCILE_HORIZON_SECONDS); must be shorter than `nats.streamMaxAgeSeconds`, how long a follower can read the first announcement.",
                             "type": "integer"
                         },
                         "periodSeconds": {
-                            "description": "Seconds between two ticks of the timer on which the catalog announces every committed version it holds no record of announcing, on each table a door filed a commit for (`LANCE_COMMIT_RECONCILE_PERIOD_SECONDS`).",
+                            "description": "Seconds between two ticks of the timer that announces the unannounced versions of each table a door filed a commit for (LANCE_COMMIT_RECONCILE_PERIOD_SECONDS).",
                             "type": "integer",
                             "minimum": 1
                         },
                         "walkPeriodSeconds": {
-                            "description": "Seconds between two walks of every claimed table for a committed version the catalog holds no record of announcing (`LANCE_COMMIT_WALK_PERIOD_SECONDS`).",
+                            "description": "Seconds between two walks of every table for an unannounced version (LANCE_COMMIT_WALK_PERIOD_SECONDS); must be shorter than `horizonSeconds`.",
                             "type": "integer",
                             "minimum": 1
                         }
@@ -202,14 +206,14 @@
                     "additionalProperties": false
                 },
                 "controlEmit": {
-                    "description": "Publish catalog control events (catalog.control.v1) on the catalog's own bus connection, where every replica follows them; declares the CATALOG_CONTROL stream. Best-effort.",
+                    "description": "Publish the catalog's control events on `catalog.control.v1`, which the console's live refresh reads, and declare their stream. Off, changes are still audited.",
                     "type": "boolean"
                 },
                 "declarationConverge": {
                     "type": "object",
                     "properties": {
                         "periodSeconds": {
-                            "description": "Seconds between two ticks of the timer on which the catalog converges the estate's own grants onto the estate declaration (`LANCE_DECLARATION_CONVERGE_PERIOD_SECONDS`); lateness only delays a changed administrator or service role.",
+                            "description": "Seconds between two ticks of the timer that grants what the estate declaration names, the administrator and the services' roles (LANCE_DECLARATION_CONVERGE_PERIOD_SECONDS).",
                             "type": "integer",
                             "minimum": 1
                         }
@@ -220,15 +224,15 @@
                     "type": "object",
                     "properties": {
                         "deadlineDays": {
-                            "description": "Days after an erasure obligation is recorded that it is due; an obligation still open past it is shown overdue (LANCE_ERASURE_DEADLINE_DAYS). Required.",
+                            "description": "Days until a recorded erasure obligation is due (LANCE_ERASURE_DEADLINE_DAYS). GDPR Art. 12(3) allows one month. Required.",
                             "type": "integer"
                         },
                         "releaseGraceDays": {
-                            "description": "Days after an erasure blocked by a tag or branch pin, during which owners are told, before the pins are released (LANCE_ERASURE_RELEASE_GRACE_DAYS). Required.",
+                            "description": "Days the owners of a table have before the tags and branches that hold erased rows are released (LANCE_ERASURE_RELEASE_GRACE_DAYS): each tag is deleted, each branch recreated at main's head. Required.",
                             "type": "integer"
                         },
                         "releasePeriodSeconds": {
-                            "description": "Seconds between two ticks of the timer that runs due erasure pin releases (`LANCE_ERASURE_RELEASE_PERIOD_SECONDS`); lateness only costs time.",
+                            "description": "Seconds between two ticks of the timer that runs due releases (LANCE_ERASURE_RELEASE_PERIOD_SECONDS).",
                             "type": "integer",
                             "minimum": 1
                         }
@@ -239,14 +243,30 @@
                     "type": "object",
                     "properties": {
                         "periodSeconds": {
-                            "description": "Seconds between two ticks of the relay of events owed (`LANCE_EVENTS_RELAY_PERIOD_SECONDS`); bounds how long an event the bus did not take waits once the bus is back.",
+                            "description": "Seconds between two ticks of the relay of unpublished events (LANCE_EVENTS_RELAY_PERIOD_SECONDS).",
                             "type": "integer",
                             "minimum": 1
                         },
                         "sentRetentionDays": {
-                            "description": "Days a sent event's row is kept before the relay prunes it (`LANCE_EVENTS_SENT_RETENTION_DAYS`).",
+                            "description": "Days a published event's row is kept (LANCE_EVENTS_SENT_RETENTION_DAYS).",
                             "type": "integer",
                             "minimum": 1
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "lanceCache": {
+                    "type": "object",
+                    "properties": {
+                        "indexMb": {
+                            "description": "MiB of index pages one catalog process keeps in memory across requests (LANCE_INDEX_CACHE_MB).",
+                            "type": "integer",
+                            "minimum": 8
+                        },
+                        "metadataMb": {
+                            "description": "MiB of table metadata one catalog process keeps in memory across requests (LANCE_METADATA_CACHE_MB).",
+                            "type": "integer",
+                            "minimum": 8
                         }
                     },
                     "additionalProperties": false
@@ -255,12 +275,12 @@
                     "type": "object",
                     "properties": {
                         "periodSeconds": {
-                            "description": "Seconds between two ticks of the timer that removes each root's `__manifest` versions past retainSeconds (`LANCE_MANIFEST_RECLAIM_PERIOD_SECONDS`); lateness only keeps history longer.",
+                            "description": "Seconds between two ticks of the timer that removes old `__manifest` versions (LANCE_MANIFEST_RECLAIM_PERIOD_SECONDS).",
                             "type": "integer",
                             "minimum": 1
                         },
                         "retainSeconds": {
-                            "description": "Seconds a `__manifest` version is kept before the reclaim removes it (LANCE_MANIFEST_RETAIN_SECONDS); a dropped id stays readable in the history this long, and the catalog rebuilds each namespace connection after a quarter of it.",
+                            "description": "Seconds a `__manifest` version is kept (LANCE_MANIFEST_RETAIN_SECONDS); a dropped name stays readable in the history this long.",
                             "type": "integer",
                             "minimum": 0
                         }
@@ -268,16 +288,16 @@
                     "additionalProperties": false
                 },
                 "maxBodyBytes": {
-                    "description": "Maximum request-body bytes on the three Arrow-IPC writes, create, insert and merge_insert (LANCE_MAX_BODY_BYTES); larger bodies get 413 before buffering. Default 256 MiB.",
+                    "description": "Most request-body bytes on create, insert and merge_insert, which buffer the body in memory (LANCE_MAX_BODY_BYTES); a larger one is answered 413. Send larger data straight to the store on a vended credential.",
                     "type": "integer"
                 },
                 "maxConcurrentWrites": {
-                    "description": "Cap on concurrent in-flight Arrow-IPC writes; over it the catalog answers 429 + Retry-After. Peak buffer memory is this times `maxBodyBytes`.",
+                    "description": "Most Arrow writes one catalog replica admits at once; one more is answered 429 with Retry-After. They buffer up to this times `maxBodyBytes`.",
                     "type": "integer",
                     "minimum": 1
                 },
                 "maxJsonBodyBytes": {
-                    "description": "Maximum request-body bytes on every other catalog route (LANCE_MAX_JSON_BODY_BYTES); larger bodies get 413 before buffering. Default 8 MiB, and never more than `maxBodyBytes`: where that is set lower, it is the cap on every route.",
+                    "description": "Most request-body bytes on every other route, whose JSON is parsed on the serving loop (LANCE_MAX_JSON_BODY_BYTES); a larger one is answered 413. Default 8 MiB; a lower `maxBodyBytes` caps these routes too.",
                     "type": "integer",
                     "minimum": 1
                 },
@@ -285,19 +305,45 @@
                     "type": "object",
                     "properties": {
                         "dataBases": {
-                            "description": "Allowlist of bucket URIs one table's fragments may be spread across (`?data_base=` on create). Empty = multi-base off, single-location creates.",
+                            "description": "Bucket URIs a table's fragments may be spread across (`?data_base=` on create). A platform store's operator creates them. Empty: one location per table.",
                             "type": "array"
                         }
                     },
                     "additionalProperties": false
                 },
-                "requestDeadlineSeconds": {
-                    "description": "Seconds a catalog request may run before its caller is answered 503 (code 17) while it runs on to its end (LANCE_REQUEST_DEADLINE_SECONDS).",
+                "queryMaxResponseMb": {
+                    "description": "The most MiB one `/query` answer may carry (LANCE_QUERY_MAX_RESPONSE_MB); a query that could carry more is refused 400.",
                     "type": "integer",
                     "minimum": 1
                 },
+                "requestDeadlineSeconds": {
+                    "description": "Seconds a catalog request may run before its caller is answered 503; the request itself runs on to its end (LANCE_REQUEST_DEADLINE_SECONDS).",
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "store": {
+                    "type": "object",
+                    "properties": {
+                        "connectTimeoutSeconds": {
+                            "description": "Seconds a connection to the object store may take to open, for every call the catalog makes (LANCE_STORE_CONNECT_TIMEOUT_S).",
+                            "type": "number",
+                            "minimum": 0.1
+                        },
+                        "dataRequestTimeoutSeconds": {
+                            "description": "Seconds one request that moves rows may take, body included (LANCE_DATA_STORE_REQUEST_TIMEOUT_S).",
+                            "type": "number",
+                            "minimum": 0.1
+                        },
+                        "requestTimeoutSeconds": {
+                            "description": "Seconds one metadata request to the object store may take, a describe's or a listing's (LANCE_STORE_REQUEST_TIMEOUT_S).",
+                            "type": "number",
+                            "minimum": 0.1
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "trashGraceDays": {
-                    "description": "Days, a fraction allowed, a dropped table or namespace stays undroppable, where its warehouse names no delete profile (LANCE_TRASH_GRACE_DAYS). 0 makes every drop final at once: no undrop, and maintenance deletes the bytes.",
+                    "description": "Days a dropped table or namespace can be undropped, where its warehouse has no delete profile (LANCE_TRASH_GRACE_DAYS). 0 makes every drop final at once, and maintenance deletes the bytes.",
                     "type": "number",
                     "maximum": 365,
                     "minimum": 0
@@ -309,18 +355,18 @@
             "type": "object",
             "properties": {
                 "enabled": {
-                    "description": "Render the console: its Deployment, Service, `/config.json` ConfigMap, ServiceAccount and, with `route.enabled`, its `/` HTTPRoute.",
+                    "description": "Render the console, the lakehouse's own UI.",
                     "type": "boolean"
                 },
                 "oidc": {
                     "type": "object",
                     "properties": {
                         "clientId": {
-                            "description": "The IdP's public client the console signs in with (PKCE, no secret); the development Dex declares `rask-console` (deploy/fixtures/dex `console`).",
+                            "description": "The IdP's public client the console signs in with (PKCE, no secret).",
                             "type": "string"
                         },
                         "scopes": {
-                            "description": "Scopes the console asks for; the lakehouse's audience scope is always added, and `federated:id` whenever `auth.oidc.connectors` names a Dex's connectors. `offline_access` asks the issuer for a refresh token, which the console keeps in memory and renews its session with; the issuer must bound it by idleness and by age and rotate it at each use, and one that grants none ends the session at the access token's expiry.",
+                            "description": "Scopes the console asks for. The chart adds the audience scope, and `federated:id` with `auth.oidc.connectors`. `offline_access` asks for a refresh token, which the issuer must rotate at each use and bound by age and idleness; without one the session ends when the access token expires.",
                             "type": "array",
                             "items": {
                                 "type": "string"
@@ -338,7 +384,7 @@
                     "type": "integer"
                 },
                 "resources": {
-                    "description": "CPU/memory requests and limits for the console's static server.",
+                    "description": "CPU/memory of the console's static server.",
                     "type": "object",
                     "properties": {
                         "limits": {
@@ -369,7 +415,7 @@
                     "additionalProperties": false
                 },
                 "runAsUser": {
-                    "description": "The image's non-root uid and gid (`USER 10001` in .docker/frontend.dockerfile), named by number so `runAsNonRoot` can verify it.",
+                    "description": "The image's non-root uid and gid, given as a number so that `runAsNonRoot` can verify it.",
                     "type": "integer"
                 }
             },
@@ -379,7 +425,7 @@
             "type": "object",
             "properties": {
                 "enabled": {
-                    "description": "This estate uses the development Dex (deploy/fixtures/dex, Service `\u003crelease\u003e-dex`): the ingress serves it at /dex, and a real deployment refuses it. The chart renders no Dex.",
+                    "description": "Use the development Dex (deploy/fixtures/dex, Service `\u003crelease\u003e-dex`), served at /dex. A real deployment refuses it.",
                     "type": "boolean"
                 },
                 "port": {
@@ -393,7 +439,7 @@
             "type": "object",
             "properties": {
                 "enabled": {
-                    "description": "Serves /docs, /redoc and /openapi.json on every app in the release. Off by default; turn on only for a dev cluster.",
+                    "description": "Serve the catalog's /docs, /redoc and /openapi.json. For a dev cluster only.",
                     "type": "boolean"
                 }
             },
@@ -403,42 +449,42 @@
             "type": "object",
             "properties": {
                 "kubernetesAuthPath": {
-                    "description": "Mount path of the store's Kubernetes auth method, which ESO's SecretStore and every service log in through.",
+                    "description": "Mount path of the store's Kubernetes auth method.",
                     "type": "string"
                 },
                 "kvMount": {
-                    "description": "Vault/OpenBao KV mount path the SecretStore reads from.",
+                    "description": "Mount path of the store's KV engine.",
                     "type": "string"
                 },
                 "kvVersion": {
-                    "description": "KV engine version of `kvMount` (`v1` or `v2`).",
+                    "description": "Version of that engine (`v1` or `v2`).",
                     "type": "string"
                 },
                 "namespace": {
-                    "description": "Namespace of the External Secrets Operator ServiceAccount the Vault role is bound to.",
+                    "description": "Namespace of that ServiceAccount.",
                     "type": "string"
                 },
                 "refreshInterval": {
-                    "description": "How often each ExternalSecret re-syncs from the store (a duration, e.g. `1h`).",
+                    "description": "How often each ExternalSecret is read again (e.g. `1h`).",
                     "type": "string"
                 },
                 "role": {
-                    "description": "Vault role the operator's ServiceAccount assumes; also names its read policy.",
+                    "description": "Store role the operator logs in as, and the name of its policy.",
                     "type": "string"
                 },
                 "serviceAccount": {
-                    "description": "Name of the External Secrets Operator ServiceAccount the Vault role is bound to, so no other pod can assume it.",
+                    "description": "The operator's ServiceAccount, which the role is bound to.",
                     "type": "string"
                 }
             },
             "additionalProperties": false
         },
         "forwardedAllowIps": {
-            "description": "Peers whose x-forwarded-* headers uvicorn trusts in every pod the route reaches (--forwarded-allow-ips). Set to the Gateway data plane's pod CIDR; `*` is refused.",
+            "description": "Peers whose x-forwarded-* headers the catalog's uvicorn trusts (--forwarded-allow-ips). Set it to the Gateway data plane's pod CIDR (k3s: 10.42.0.0/16); `*` is refused.",
             "type": "string"
         },
         "fullnameOverride": {
-            "description": "Base name for every rendered object; pinned to `rask` so in-cluster Services resolve as `rask-\u003ccomponent\u003e`.",
+            "description": "Base name of every rendered object. Kept at `rask`, so in-cluster Services resolve as `rask-\u003ccomponent\u003e`.",
             "type": "string"
         },
         "global": {
@@ -453,7 +499,7 @@
             "type": "object",
             "properties": {
                 "catalog": {
-                    "description": "Lakehouse image (catalog, maintenance, and the chart's Jobs and hooks): `repository` is its name under image.repository; its tag or digest is `tags`/`digests` keyed by that name, else the global one.",
+                    "description": "Lakehouse image, run by the catalog, maintenance and the chart's Jobs and hooks: `repository` is its name under `image.repository`.",
                     "type": "object",
                     "properties": {
                         "repository": {
@@ -463,7 +509,7 @@
                     "additionalProperties": false
                 },
                 "console": {
-                    "description": "Console image: `repository` is its name under image.repository; its tag or digest is `tags`/`digests` keyed by that name, else the global one.",
+                    "description": "Console image: `repository` is its name under `image.repository`.",
                     "type": "object",
                     "properties": {
                         "repository": {
@@ -473,11 +519,11 @@
                     "additionalProperties": false
                 },
                 "digest": {
-                    "description": "Global digest pin (sha256:...) for every first-party image; wins over `tag`. Empty uses tags.",
+                    "description": "Digest (sha256:...) of every first-party image; wins over `tag`. Empty uses tags.",
                     "type": "string"
                 },
                 "digests": {
-                    "description": "Per-component digest map keyed by component name; beats `tags` and the global tag.",
+                    "description": "Digest per component; beats `tags` and the global tag.",
                     "type": "object",
                     "patternProperties": {
                         "^(lance-rest-catalog|web-console)$": {
@@ -487,23 +533,23 @@
                     "additionalProperties": false
                 },
                 "localImages": {
-                    "description": "Renders bare `\u003ccomponent\u003e:\u003ctag\u003e` references for images side-loaded into the node (k3s-import). Never for a remote cluster.",
+                    "description": "Render bare `\u003ccomponent\u003e:\u003ctag\u003e` references for images already side-loaded into the node (`make k3s-import`). Never for a remote cluster.",
                     "type": "boolean"
                 },
                 "pullPolicy": {
-                    "description": "imagePullPolicy for first-party containers.",
+                    "description": "imagePullPolicy of first-party containers.",
                     "type": "string"
                 },
                 "repository": {
-                    "description": "Registry prefix for every first-party image (e.g. ghcr.io/\u003corg\u003e/\u003crepo\u003e). Required unless localImages is true.",
+                    "description": "Registry prefix of every first-party image (e.g. ghcr.io/\u003corg\u003e/\u003crepo\u003e). Required unless `localImages`.",
                     "type": "string"
                 },
                 "tag": {
-                    "description": "Default tag for every first-party image when no per-component tag or digest is set.",
+                    "description": "Tag of every first-party image with no tag or digest of its own.",
                     "type": "string"
                 },
                 "tags": {
-                    "description": "Per-component tag map keyed by component name (lance-rest-catalog, web-console); beats the global tag.",
+                    "description": "Tag per component (lance-rest-catalog, web-console); beats the global tag.",
                     "type": "object",
                     "patternProperties": {
                         "^(lance-rest-catalog|web-console)$": {
@@ -516,26 +562,26 @@
             "additionalProperties": false
         },
         "imagePullSecrets": {
-            "description": "List of pull Secrets ({name: ...}) added to every first-party pod and hook Job. Empty pulls anonymously.",
+            "description": "Pull Secrets ({name: ...}) of every pod and Job the chart renders itself; OpenFGA's server takes `openfga.imagePullSecrets`. Empty pulls anonymously.",
             "type": "array"
         },
         "lifecycle": {
             "type": "object",
             "properties": {
                 "maintenanceTerminationGracePeriodSeconds": {
-                    "description": "Grace period in seconds for maintenance's worker pods, long enough that a stopping worker's running pass finishes (`maintenance.queue.drainSeconds`) rather than being SIGKILLed.",
+                    "description": "Grace period, in seconds, of maintenance's worker pods; it must hold `maintenance.queue.drainSeconds`.",
                     "type": "integer"
                 },
                 "preStopSeconds": {
-                    "description": "Seconds every pod sleeps in preStop before SIGTERM, so endpoint removal propagates first.",
+                    "description": "Seconds every pod sleeps before SIGTERM, so the Gateway stops sending to it first.",
                     "type": "integer"
                 },
                 "teardownSeconds": {
-                    "description": "Seconds reserved for the app's lifespan teardown; uvicorn's graceful-shutdown bound is grace - preStop - this.",
+                    "description": "Seconds of the grace period kept for the app's own teardown after its requests have drained.",
                     "type": "integer"
                 },
                 "terminationGracePeriodSeconds": {
-                    "description": "Grace period in seconds of the pods whose requests answer at no deadline (the console, the issuer mirror); uvicorn's graceful-shutdown bound is this minus preStopSeconds and teardownSeconds. The catalog's grace is derived instead: preStopSeconds + its `requestDeadlineSeconds` + teardownSeconds, so every request in flight when the pod is stopped is answered before SIGKILL.",
+                    "description": "Grace period, in seconds, of the console and the issuer mirror. The catalog's is derived: preStopSeconds + its `requestDeadlineSeconds` + teardownSeconds.",
                     "type": "integer"
                 }
             },
@@ -545,70 +591,86 @@
             "type": "object",
             "properties": {
                 "appId": {
-                    "description": "Maintenance's app id: its secret-store role (`\u003crelease\u003e-\u003cid\u003e`), the signing identity its events are verified as and its OTel service.",
+                    "description": "Maintenance's app id: its secret-store role (`\u003crelease\u003e-\u003cid\u003e`), the app that holds its signing key and its OTel service name.",
                     "type": "string"
                 },
                 "arrivalEnabled": {
-                    "description": "Run the write-event lane: queue the written table's pass on each announced commit.",
+                    "description": "Queue a table's pass on each announced commit. Off, a pass comes only from the table's schedule and the audit.",
                     "type": "boolean"
                 },
                 "controlEmit": {
-                    "description": "Announce each reclamation on the catalog control topic (catalog.control.v1), as a row the catalog's relay publishes. Off by default.",
+                    "description": "Announce each reclamation on the catalog's control topic (`catalog.control.v1`).",
                     "type": "boolean"
                 },
                 "discoveryMaxDepth": {
-                    "description": "How deep the bucket walk descends looking for a dataset's `_versions/`; a subtree it stops inside is an IncompleteScan that blocks the purge.",
+                    "description": "How deep the bucket walk looks for a dataset's `_versions/`. A subtree it stops inside counts as an incomplete scan, which blocks the trash purge.",
                     "type": "integer"
                 },
                 "driftRepair": {
-                    "description": "Revoke OpenFGA tuples whose object no registry or index names (ghost projects/warehouses/tables/namespaces), and for a ghost table or namespace end the records, row, policy, contract and fence the catalog keeps under its uuid; never a table's bytes. Off by default.",
+                    "description": "Revoke the OpenFGA tuples of projects, warehouses, namespaces and tables that no longer exist, and delete the records the catalog keeps under a gone table's or namespace's uuid. Never touches a table's bytes.",
                     "type": "boolean"
                 },
                 "driftRepairDryRun": {
-                    "description": "Plan and report drift repair without deleting any tuple. Defaults true.",
+                    "description": "Report the drift repair without revoking.",
                     "type": "boolean"
                 },
                 "driftRepairMaxPerTick": {
-                    "description": "Maximum objects drift repair revokes per reconcile tick; the remainder is reported as capped and taken next tick.",
+                    "description": "Most objects one audit repairs; the rest are reported as capped and wait for the next.",
                     "type": "integer",
                     "maximum": 500,
                     "minimum": 1
                 },
                 "enabled": {
-                    "description": "Deploy the maintenance service (its worker, the hourly audit and the write-event lane).",
+                    "description": "Deploy the maintenance worker.",
                     "type": "boolean"
                 },
+                "lanceCache": {
+                    "type": "object",
+                    "properties": {
+                        "indexMb": {
+                            "description": "MiB of index pages one worker keeps in memory across passes (MAINTENANCE_LANCE_INDEX_CACHE_MB).",
+                            "type": "integer",
+                            "minimum": 8
+                        },
+                        "metadataMb": {
+                            "description": "MiB of table metadata one worker keeps in memory across passes (MAINTENANCE_LANCE_METADATA_CACHE_MB).",
+                            "type": "integer",
+                            "minimum": 8
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "lineageEmit": {
-                    "description": "Emit a lineage event per dataset whose versions a pass reclaimed and a FAIL event per errored one; covers every table the catalog's `__manifest` names.",
+                    "description": "Report each pass that reclaimed versions, and each that failed, as an OpenLineage event. Off, a table whose pass keeps failing shows only in traces and logs.",
                     "type": "boolean"
                 },
                 "minVersionsToExpire": {
-                    "description": "Expiry runs on a table only once it has at least this many reclaimable versions.",
+                    "description": "Reclaimable versions a table must have before a pass expires them.",
                     "type": "integer"
                 },
                 "olderThanDays": {
-                    "description": "Days of version history kept by old-version GC.",
+                    "description": "Days of version history a table keeps where its policy names none.",
                     "type": "integer"
                 },
                 "orphanCheck": {
                     "type": "object",
                     "properties": {
                         "ceilingDays": {
-                            "description": "The longest a clean or an excluded table goes between two orphan checks, in days: a clean table's interval doubles up to it, and an excluded table waits it.",
+                            "description": "Most days between two checks of a table. A clean table's interval doubles up to it.",
                             "type": "integer",
                             "minimum": 1
                         },
                         "enabled": {
-                            "description": "Run each table's orphan check; off, none is scheduled and one already held ends when it fires.",
+                            "description": "Check each table for files no version references, and delete the stranded transaction and deletion files.",
                             "type": "boolean"
                         },
                         "maxSeconds": {
-                            "description": "One orphan check's bound, in seconds, as `queue.maxPassSeconds` is a pass's: past it the check is counted (`maintenance.passes.overran`, kind orphans), and at twice it its replica exits.",
+                            "description": "Seconds one check may run before it is counted as overrunning; at twice this its pod exits.",
                             "type": "integer",
                             "minimum": 60
                         },
                         "unreferencedGraceSeconds": {
-                            "description": "How old, by the store's clock, an unreferenced transaction or deletion file above the listing floor must be before the check deletes it, in seconds. Age is the only thing that tells an abandoned file from one an operation is still writing (lance_docs/lance/guide/read_and_write.md), so the default is Lance's own seven days, and less than an hour is refused: the catalog lets a commit attempt hold an uncommitted file that long.",
+                            "description": "Seconds old, by the store's clock, a stranded file must be before it is deleted. The default is Lance's own seven days; under an hour is refused, since a commit may hold an uncommitted file that long.",
                             "type": "integer",
                             "minimum": 3600
                         }
@@ -619,131 +681,147 @@
                     "type": "object",
                     "properties": {
                         "ackWaitSeconds": {
-                            "description": "Consumer ack wait, in seconds: how long a task a dead worker held waits before another replica gets it. A worker whose heartbeats the bus stops answering ends itself before the ack wait its last answered heartbeat restarted runs out, so its pass never runs beside the next.",
+                            "description": "Seconds before a task held by a dead worker goes to another. A worker whose heartbeats the bus stops answering ends itself sooner.",
                             "type": "integer",
                             "minimum": 3
                         },
                         "auditMaxSeconds": {
-                            "description": "The hourly audit's own bound, in seconds, as `maxPassSeconds` is a pass's. It reads one record per table (about 7 ms a table over moto, measured 2026-11-13); keep it under the hour, since an audit still running holds the claim it shares with the scan.",
+                            "description": "The same bound for the hourly audit. Keep it under an hour: a running audit blocks the daily scan.",
                             "type": "integer",
                             "minimum": 60
                         },
                         "auditSchedule": {
-                            "description": "The audit's NATS message schedule (ADR-51): the drift report without the storage walk, its repairs and the lost-task backstop, once per firing on one replica.",
+                            "description": "When the audit runs, as a NATS message schedule: the drift report without the storage walk, its repairs, and the tasks that were lost.",
                             "type": "string",
                             "pattern": "^(@(hourly|daily|weekly|monthly|yearly)|[^ ]+( [^ ]+){5})$"
                         },
                         "commitPassDelaySeconds": {
-                            "description": "How long the first commit of a burst holds its table's pass: the most often commits pass a table, each pass covering every commit before it.",
+                            "description": "Seconds a table's pass waits after the first commit of a burst, so one pass covers them all.",
                             "type": "integer",
                             "minimum": 1
                         },
                         "drainSeconds": {
-                            "description": "How long a stopping worker lets its running task finish, inside its pod's `lifecycle.maintenanceTerminationGracePeriodSeconds`. A pass still running when the drain ends ends its replica, since its heartbeat ends with the drain. The render refuses a drain the grace cannot hold after preStop and the teardown.",
+                            "description": "Seconds a stopping worker lets its running task finish. The render refuses one that `lifecycle.maintenanceTerminationGracePeriodSeconds` cannot hold after preStop and teardown.",
                             "type": "integer",
                             "minimum": 1
                         },
                         "heartbeatSeconds": {
-                            "description": "How often a running task tells JetStream it is still being worked on; well inside `ackWaitSeconds`.",
+                            "description": "Seconds between a running task's heartbeats; at most half of `ackWaitSeconds`.",
                             "type": "integer",
                             "minimum": 1
                         },
                         "maxDeliver": {
-                            "description": "Deliveries of one task before it is ended and counted (`maintenance.tasks.ended`); the consumer allows one more, on which a task that outlived its worker every time is ended without running.",
+                            "description": "Times a task is tried before it is ended and counted (`maintenance.tasks.ended`).",
                             "type": "integer",
                             "minimum": 1
                         },
                         "maxPassSeconds": {
-                            "description": "A pass running longer than this is logged and counted; at twice this its replica exits, Kubernetes restarts it, and the task is delivered again.",
+                            "description": "Seconds a table's pass may run before it is counted as overrunning; at twice this its pod exits and the task is delivered again.",
                             "type": "integer",
                             "minimum": 60
                         },
                         "recheckHours": {
-                            "description": "The longest a table goes without a pass: what bounds a lost commit event, and the versions a deleted tag or branch releases.",
+                            "description": "Hours a table goes at most without a pass, when no commit asks for one.",
                             "type": "integer",
                             "minimum": 1
                         },
                         "retrySeconds": {
-                            "description": "When a pass that could not decide, or found the table's history held, is tried again.",
+                            "description": "Seconds until a pass that could not decide is tried again.",
                             "type": "integer",
                             "minimum": 60
                         },
                         "scanMaxSeconds": {
-                            "description": "The daily scan's own bound, in seconds. Its storage walk grows with the estate (three store requests and about 54 ms a table over moto, measured 2026-11-13): past it the scan is counted (`maintenance.passes.overran`, kind scan), and at twice it its replica exits.",
+                            "description": "The same bound for the daily scan, whose storage walk grows with the estate.",
                             "type": "integer",
                             "minimum": 60
                         },
                         "scanSchedule": {
-                            "description": "The scan's NATS message schedule, a six-field cron (seconds first): the audit with the storage walk, which lists every bucket's directories, then the trash purge its report certifies. Off the hour, so it does not fire with the hourly audit: the two never run at once, and the later one waits out the other's claim.",
+                            "description": "When the scan runs, as a six-field cron (seconds first): the audit with the storage walk, then the trash purge. Keep it off the hour, since the two never run at once.",
                             "type": "string",
                             "pattern": "^(@(hourly|daily|weekly|monthly|yearly)|[^ ]+( [^ ]+){5})$"
                         },
                         "storeEventsMaxBytes": {
-                            "description": "The most STORE_EVENTS holds, in bytes, before it drops its oldest: each event is a hint of about 2 KB that the table's daily recheck backs up, and the stream shares the bus's JetStream disk with LINEAGE and the work queue.",
+                            "description": "Most bytes the STORE_EVENTS stream holds before it drops its oldest events. A dropped event is made up for by the table's daily recheck.",
                             "type": "integer",
                             "minimum": 1
                         }
                     },
                     "additionalProperties": false
                 },
+                "store": {
+                    "type": "object",
+                    "properties": {
+                        "connectTimeoutSeconds": {
+                            "description": "Seconds a connection to the object store may take to open, for every call a worker makes (MAINTENANCE_STORE_CONNECT_TIMEOUT_S).",
+                            "type": "number",
+                            "minimum": 0.1
+                        },
+                        "requestTimeoutSeconds": {
+                            "description": "Seconds one request to the object store may take, the read of a large manifest included (MAINTENANCE_STORE_REQUEST_TIMEOUT_S).",
+                            "type": "number",
+                            "minimum": 0.1
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "tombstoneSweep": {
-                    "description": "Clear trash records whose bytes a probe proves are gone; deletes bookkeeping rows, never bytes. Off by default.",
+                    "description": "Delete trash records whose location a listing shows to be empty. Never deletes bytes.",
                     "type": "boolean"
                 },
                 "tombstoneSweepDryRun": {
-                    "description": "Plan and report the tombstone sweep without clearing anything. Defaults true.",
+                    "description": "Report the tombstone sweep without deleting.",
                     "type": "boolean"
                 },
                 "tombstoneSweepMaxPerTick": {
-                    "description": "Maximum trash records the tombstone sweep probes and clears per tick; the remainder is reported as capped.",
+                    "description": "Most trash records one tick lists and clears; the rest are reported as capped and wait for the next.",
                     "type": "integer"
                 },
                 "trashPurge": {
-                    "description": "Delete the bytes of trash records past their grace deadline and revoke their grants, only when that scan's drift report is clean. Irreversible; off by default.",
+                    "description": "Delete the bytes of drops past their grace deadline, in a daily scan whose drift report is clean. Cannot be undone. Off, those drops are final but their bytes stay.",
                     "type": "boolean"
                 },
                 "trashPurgeDryRun": {
-                    "description": "Run the purge pass for real but perform no mutation, reporting `would_purge`; adds full read cost.",
+                    "description": "Report what the purge would delete (`would_purge`) and delete nothing, at the read cost of a real purge.",
                     "type": "boolean"
                 },
                 "trashPurgeMaxPerTick": {
-                    "description": "Maximum trash records purged per tick; the remainder is reported as capped and drained next tick.",
+                    "description": "Most trash records purged in one scan; the rest are reported as capped and wait for the next.",
                     "type": "integer"
                 },
                 "trashReleaseMaxPerTick": {
-                    "description": "Maximum drops past their deadline one audit's backstop releases; the remainder is reported as capped.",
+                    "description": "Most overdue drops one audit makes final, for drops whose own task was lost; the rest are reported as capped and wait for the next.",
                     "type": "integer",
                     "maximum": 5000,
                     "minimum": 1
                 },
                 "tupleRebuild": {
-                    "description": "Recreate OpenFGA tuples the control-plane registries still justify (project admin seed, warehouse tenancy); additive only. Off by default.",
+                    "description": "Write again the OpenFGA tuple that ties a warehouse to its project, where the drift report finds it missing. Grants nobody anything and deletes nothing.",
                     "type": "boolean"
                 },
                 "tupleRebuildDryRun": {
-                    "description": "Plan and report the tuple rebuild without writing. Defaults true.",
+                    "description": "Report the tuple rebuild without writing.",
                     "type": "boolean"
                 },
                 "tupleRebuildMaxPerTick": {
-                    "description": "Maximum tuples the rebuild writes per tick; the remainder is reported as capped.",
+                    "description": "Most tuples one audit writes; the rest are reported as capped and wait for the next.",
                     "type": "integer",
                     "maximum": 500,
                     "minimum": 1
                 },
                 "vendWriteCredentials": {
-                    "description": "Wire maintenance to the catalog's vending door, the only credential its rewrites are signed with; off, maintenance holds no maintain rung and refuses every rewrite.",
+                    "description": "Let maintenance ask the catalog for the per-table credential it deletes old versions with. Off, it reclaims nothing and only reports.",
                     "type": "boolean"
                 },
                 "worker": {
                     "type": "object",
                     "properties": {
                         "port": {
-                            "description": "Port a worker pod serves its probes on, for the kubelet.",
+                            "description": "Port of a worker pod's probes.",
                             "type": "integer",
                             "minimum": 1
                         },
                         "replicas": {
-                            "description": "Replicas of maintenance's worker pods; each runs one worker on the shared work queue.",
+                            "description": "Worker pods sharing the work queue. A table's task is taken by one at a time.",
                             "type": "integer",
                             "minimum": 1
                         }
@@ -754,7 +832,7 @@
             "additionalProperties": false
         },
         "nameOverride": {
-            "description": "Overrides the chart name used in `rask.name` labels when `fullnameOverride` is empty. Empty uses the chart name.",
+            "description": "Chart name used in `rask.name` labels when `fullnameOverride` is empty. Empty uses the chart's own.",
             "type": "string"
         },
         "nats": {
@@ -764,11 +842,11 @@
                     "type": "object",
                     "properties": {
                         "audience": {
-                            "description": "Audience of the ServiceAccount token each session user's pod projects and presents to the bus; the signer's TokenReview names it.",
+                            "description": "Audience of the ServiceAccount token a pod presents to the bus.",
                             "type": "string"
                         },
                         "flagged": {
-                            "description": "Extra user grants keyed by a values flag path, or several joined by `,` that must all be true, merged into `nats.auth.users` only while the key holds (lance.natsTable).",
+                            "description": "Grants merged into `users` only while a flag is on, keyed by the flag's value path, or by several joined by `,`.",
                             "type": "object",
                             "properties": {
                                 "catalog.controlEmit": {
@@ -811,17 +889,17 @@
                             "additionalProperties": true
                         },
                         "provisioned": {
-                            "description": "Attests the platform's signer admits each session user of `\u003crelease\u003e-nats-permissions` and its store holds each static user's `nats-user-\u003cuser\u003e`; required when the store is the platform's (`openbao.enabled` false).",
+                            "description": "Attest that the platform's signer admits each session user of `\u003crelease\u003e-nats-permissions` and that its store holds `nats-user-\u003cuser\u003e` for each static user. Required while `openbao.enabled` is false.",
                             "type": "boolean"
                         },
                         "sessionSeconds": {
-                            "description": "Longest a session the signer grants lives, in seconds: at least 60 and below the projected token's 600 s.",
+                            "description": "Longest a bus session lives, in seconds; below the 600 of the pod's token.",
                             "type": "integer",
                             "maximum": 599,
                             "minimum": 60
                         },
                         "users": {
-                            "description": "The bus user table, one user per connection a service opens (named by its app id) plus admin, monitor and object-store, each with publish and subscribe subject lists (never empty); a row supplied by values may name its `serviceAccount` to be a session user.",
+                            "description": "The bus users, each with the subjects it may publish and subscribe to, neither empty. A row you add may name its `serviceAccount` to be a session user.",
                             "type": "object",
                             "additionalProperties": {
                                 "type": "object",
@@ -852,31 +930,35 @@
                     "type": "object",
                     "properties": {
                         "configMap": {
-                            "description": "ConfigMap in the release's namespace holding the CA bundle the bus's TLS certificate chains to, mounted read-only into every pod that connects as a session user. Empty: the system trust store.",
+                            "description": "ConfigMap holding the CA bundle the bus's certificate chains to. Empty: the system trust store.",
                             "type": "string"
                         },
                         "key": {
-                            "description": "Key of `nats.ca.configMap` that holds the CA bundle.",
+                            "description": "Key of `nats.ca.configMap` that holds the bundle.",
                             "type": "string"
                         }
                     },
                     "additionalProperties": false
                 },
                 "egress": {
-                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the bus's clients (every pod whose service connects to it, the stream Job) to the platform's bus at `url`, at the port a policy sees. Required under networkPolicy.enabled on a real deployment, where the bus is the platform's.",
+                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the bus's clients to it. Required under networkPolicy.enabled on a real deployment.",
                     "type": "array"
                 },
+                "streamJobImage": {
+                    "description": "Image of the stream Job, for its nats CLI: a full reference.",
+                    "type": "string"
+                },
                 "streamMaxAgeSeconds": {
-                    "description": "Seconds a message is kept on the LINEAGE, DLQ and CATALOG_CONTROL streams before the stream drops it (max_age).",
+                    "description": "Seconds a message is kept on the LINEAGE, DLQ and CATALOG_CONTROL streams, which bounds how far back a follower can replay. A change reaches streams that already exist.",
                     "type": "integer",
                     "minimum": 1
                 },
                 "streamReplicas": {
-                    "description": "Raft replica count for every stream the stream Job provisions; must not exceed the bus's node count.",
+                    "description": "Raft replicas of every stream. A number above the bus's node count fails the stream Job.",
                     "type": "integer"
                 },
                 "url": {
-                    "description": "NATS JetStream address every service and the stream Job connect to (e.g. tls://nats.internal:4222; a comma-separated list for several servers). Required: empty fails the render, and a real deployment refuses any scheme but tls://, whose server must take the TLS handshake first.",
+                    "description": "Address of the platform's NATS JetStream (e.g. tls://nats.internal:4222; a comma-separated list for several servers). Required. A real deployment refuses any scheme but tls://, whose server must take the TLS handshake first.",
                     "type": "string"
                 }
             },
@@ -890,23 +972,23 @@
                     "type": "array"
                 },
                 "enabled": {
-                    "description": "Renders default-deny NetworkPolicies with explicit allows and exclusive client lists for the guarded stores. Needs a policy-enforcing CNI.",
+                    "description": "Render default-deny NetworkPolicies, the allows each pod needs, and an exclusive client list for each store. Needs a CNI that enforces them.",
                     "type": "boolean"
                 },
                 "extraEgress": {
-                    "description": "List of extra egress rules, verbatim NetworkPolicy entries, for every pod but the console, to an endpoint no egress value of its own names. Each rule names its `to` peers; the render refuses one that admits every destination.",
+                    "description": "Extra egress rules, verbatim, for every pod but the console, to an endpoint no egress value of its own names. Each rule names its `to` peers; the render refuses one that admits every destination.",
                     "type": "array"
                 },
                 "objectStoreExtraFrom": {
-                    "description": "List of extra NetworkPolicy `from` peers allowed to reach the object store.",
+                    "description": "Extra NetworkPolicy `from` peers allowed to reach the development object store.",
                     "type": "array"
                 },
                 "openbaoExtraFrom": {
-                    "description": "List of extra NetworkPolicy `from` peers allowed to reach the development store (`openbao.enabled`; e.g. the external-secrets namespace).",
+                    "description": "Extra NetworkPolicy `from` peers allowed to reach the development secret store, e.g. [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: external-secrets}}}].",
                     "type": "array"
                 },
                 "openfgaMetricsFrom": {
-                    "description": "List of NetworkPolicy `from` peers allowed to scrape the in-chart OpenFGA's metrics port (2112): the platform's collector, e.g. [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}}]. Empty admits none.",
+                    "description": "NetworkPolicy `from` peers allowed to scrape the in-chart OpenFGA's metrics port (2112), e.g. [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}}]. Empty admits none.",
                     "type": "array"
                 }
             },
@@ -916,48 +998,62 @@
             "type": "object",
             "properties": {
                 "accessKey": {
-                    "description": "Access key id of the store's root account (`rustfsadmin` is RustFS's built-in default id); its secret is `object-store-secret-key` in `\u003crelease\u003e-object-store-root`, which only the store and the provisioning hook mount. No workload presents it.",
+                    "description": "Access key id of the development store's root account. Its secret is in `\u003crelease\u003e-object-store-root`, which only the store and the provisioning hook mount.",
                     "type": "string"
                 },
                 "bucket": {
-                    "description": "The lakehouse root bucket (catalog `LANCE_REST_ROOT`, warehouse registry).",
+                    "description": "The lakehouse's root bucket (LANCE_REST_ROOT).",
                     "type": "string"
                 },
                 "buckets": {
-                    "description": "Extra platform buckets the provisioning hook creates on the dev store and the reconcile exempts from orphan_buckets; governed data only, not the root or feature buckets.",
+                    "description": "Further buckets of the platform's own, which no warehouse may claim and the orphan report leaves out. The provisioning hook creates them on the development store; a platform store's operator creates them there.",
                     "type": "array"
                 },
+                "ca": {
+                    "type": "object",
+                    "properties": {
+                        "configMap": {
+                            "description": "ConfigMap holding the CA bundle for a platform store under a private CA. It replaces the trust store of the catalog and maintenance (`SSL_CERT_FILE`), so it must hold the public roots too. Empty: the image's own roots. Refused beside `enabled`.",
+                            "type": "string"
+                        },
+                        "key": {
+                            "description": "Key of `ca.configMap` that holds the bundle, in PEM.",
+                            "type": "string"
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "egress": {
-                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the pods that hold a store session (the catalog, maintenance and its workers) to the platform's S3 at `externalEndpoint` and to its STS, at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.",
+                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the catalog and maintenance to the platform's S3 and its STS. Required under networkPolicy.enabled while `enabled` is false.",
                     "type": "array"
                 },
                 "enabled": {
-                    "description": "This estate uses the development object store (deploy/fixtures/rustfs, Service `\u003crelease\u003e-rustfs`): rask runs its provisioning hook against it (the platform buckets and every identity's policy), and the dev secret store issues its root credential. Off with `externalEndpoint` set uses the platform's S3. The chart renders no store server.",
+                    "description": "Use the development object store (deploy/fixtures/rustfs, Service `\u003crelease\u003e-rustfs`), and provision its buckets and policies. Off, set `externalEndpoint` to the platform's S3.",
                     "type": "boolean"
                 },
                 "events": {
                     "type": "object",
                     "properties": {
                         "provisioned": {
-                            "description": "Attests that the platform's store (`objectStore.enabled=false`) delivers every object write of every rask bucket (`s3:ObjectCreated:*`) to the bus subject `store.events`, kept through a bus outage; the render refuses a platform store without it.",
+                            "description": "Attest that the platform's store sends every object write of every rask bucket (`s3:ObjectCreated:*`), the warehouses' included, to the bus subject `store.events`. The render refuses a platform store without it.",
                             "type": "boolean"
                         }
                     },
                     "additionalProperties": false
                 },
                 "externalEndpoint": {
-                    "description": "S3 endpoint the apps use instead of the development store; pair with `objectStore.enabled=false`. Empty uses the development store. https on a real deployment: the render refuses an http one.",
+                    "description": "The platform's S3 endpoint, set with `enabled` false. https on a real deployment.",
                     "type": "string"
                 },
                 "identity": {
                     "type": "object",
                     "properties": {
                         "audience": {
-                            "description": "The audience every lakehouse workload's store token is projected for, which the object store trusts as its identity provider's client (the rustfs fixture's `identityProvider.clientId`; `sts.amazonaws.com` for AWS). Required.",
+                            "description": "Audience of the token each workload presents to the store's STS (`sts.amazonaws.com` for AWS; the rustfs fixture's `identityProvider.clientId`). Required.",
                             "type": "string"
                         },
                         "extra": {
-                            "description": "Store identities of the release's namespace outside the lakehouse's own workloads, as `{\u003cServiceAccount name\u003e: [\u003cpolicy statement\u003e, ...]}`: each ServiceAccount is rendered with no token mounted, and on the development store the provisioning hook writes its statements as the canned policy its token's subject names, beside the workloads' own, so the hook's prune keeps it. Empty: no other identity holds a store session.",
+                            "description": "Store identities of other ServiceAccounts in the release's namespace, as `{\u003cServiceAccount name\u003e: [\u003cpolicy statement\u003e, ...]}`. Each is rendered with no token mounted, and on the development store the provisioning hook writes its statements as its policy.",
                             "type": "object",
                             "additionalProperties": true
                         },
@@ -965,32 +1061,32 @@
                             "type": "object",
                             "properties": {
                                 "catalog": {
-                                    "description": "The role the catalog's token is exchanged for, for its own IO and every vend.",
+                                    "description": "Role the catalog's token is exchanged for, for its own reads and writes and for every vended credential.",
                                     "type": "string"
                                 },
                                 "maintenance": {
-                                    "description": "The role maintenance's token is exchanged for.",
+                                    "description": "Role maintenance's token is exchanged for.",
                                     "type": "string"
                                 }
                             },
                             "additionalProperties": false
                         },
                         "sessionSeconds": {
-                            "description": "How long a workload's session lasts (`*_S3_SESSION_SECONDS`, 900 to 43200 s): a service renews its own at half its life.",
+                            "description": "Seconds a workload's store session lasts, 900 to 43200. A service renews its own at half of it.",
                             "type": "integer"
                         }
                     },
                     "additionalProperties": false
                 },
                 "port": {
-                    "description": "S3 API port of the development store's Service.",
+                    "description": "S3 port of the development store's Service.",
                     "type": "integer"
                 },
                 "provisioning": {
                     "type": "object",
                     "properties": {
                         "clients": {
-                            "description": "A client's buckets and store identities on the development store, `{\u003cclient\u003e: {buckets: [\u003cbucket\u003e], policies: {\u003cname\u003e: {subject: system:serviceaccount:\u003cnamespace\u003e:\u003caccount\u003e, prefixes: [\u003cbucket\u003e/\u003ckey pattern\u003e], actions: [\u003cs3 action\u003e]}}}}`, each client keyed by an id its values file chooses so several files merge. A subject is a ServiceAccount outside the release's namespace, a bucket one the lakehouse neither owns nor declares, a prefix inside the client's own buckets, and an action one of `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts` and `s3:ListBucket` (granted on the prefix's keys only). The hook makes and marks each bucket as its client's and refuses one that stands without that mark, and the catalog reserves it from every warehouse. Empty: no client holds a bucket or a session on the store.",
+                            "description": "A client's own buckets and store identities on the development store, keyed by a client id so several values files merge: `{\u003cclient\u003e: {buckets: [\u003cbucket\u003e], policies: {\u003cname\u003e: {subject: system:serviceaccount:\u003cnamespace\u003e:\u003caccount\u003e, prefixes: [\u003cbucket\u003e/\u003ckey pattern\u003e], actions: [\u003cs3 action\u003e]}}}}`. A subject is outside the release's namespace, and a prefix is in one of the client's own buckets, which no warehouse may then use. A dropped entry loses its policy and keeps its bucket. Refused unless `enabled`.",
                             "type": "object",
                             "patternProperties": {
                                 "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$": {
@@ -1060,22 +1156,22 @@
             "type": "object",
             "properties": {
                 "enabled": {
-                    "description": "Turn on OTLP export from the lakehouse services to `export.endpoint`, and OpenFGA's tracing; needs `export.endpoint`.",
+                    "description": "Export the lakehouse services' traces, metrics and logs to `export.endpoint`.",
                     "type": "boolean"
                 },
                 "environment": {
-                    "description": "Value of the `deployment.environment.name` OTel resource attribute; empty falls back to the release namespace.",
+                    "description": "Value of the `deployment.environment.name` resource attribute. Empty: the release's namespace.",
                     "type": "string"
                 },
                 "export": {
                     "type": "object",
                     "properties": {
                         "egress": {
-                            "description": "NetworkPolicy egress rules ({to, ports}) admitting the exporting services to the gateway at `endpoint`, at the port a policy sees. Required under networkPolicy.enabled.",
+                            "description": "NetworkPolicy egress rules ({to, ports}) admitting the services to `endpoint`. Required under networkPolicy.enabled while `enabled`.",
                             "type": "array"
                         },
                         "endpoint": {
-                            "description": "OTLP/HTTP base URL every service exports traces, metrics and logs to (`/v1/traces` etc. are appended): the platform's gateway. Required while `enabled`: empty fails the render, and http on a real deployment.",
+                            "description": "OTLP/HTTP base URL of the platform's gateway (`/v1/traces` and so on are appended). Required while `enabled`; https on a real deployment.",
                             "type": "string"
                         }
                     },
@@ -1085,18 +1181,18 @@
                     "type": "object",
                     "properties": {
                         "audience": {
-                            "description": "Audience of the ServiceAccount token each service presents on every export; the platform's gateway admits a token for this audience from the cluster's issuer.",
+                            "description": "Audience of the ServiceAccount token each export presents as a bearer; the gateway verifies it against the cluster's issuer.",
                             "type": "string"
                         }
                     },
                     "additionalProperties": false
                 },
                 "lanceLog": {
-                    "description": "`LANCE_LOG` on the catalog and maintenance containers: Lance's per-file and per-dataset events, at env_logger's syntax; empty turns them off.",
+                    "description": "LANCE_LOG of the catalog and maintenance: one line for each file Lance creates or deletes and for each dataset it opens or commits. Empty turns them off. Keep `lance::error=off`: that logger prints a row's value.",
                     "type": "string"
                 },
                 "logLevel": {
-                    "description": "`RASK_LOG_LEVEL` on every lakehouse container (the catalog, the maintenance worker, the issuer mirror and the OpenFGA model Job): the level the lakehouse's own loggers write at, to stdout and the OTLP log copy alike. A library's records stay at INFO or above, and the audit trail is armed by `auth.audit`, not by this.",
+                    "description": "RASK_LOG_LEVEL of every lakehouse container: the level of the lakehouse's own loggers. Libraries stay at INFO or above, and `auth.audit` alone switches the audit records.",
                     "type": "string",
                     "enum": [
                         "DEBUG",
@@ -1116,30 +1212,30 @@
                     "type": "object",
                     "properties": {
                         "configMap": {
-                            "description": "The ConfigMap in the release's namespace holding the CA certificate the platform store's certificate chains to, for a store under a private CA (a trust-manager Bundle's target, for one). Mounted into each service and named to ESO's SecretStore; empty checks the certificate against public roots; refused beside `enabled`.",
+                            "description": "ConfigMap holding the CA certificate of a platform store under a private CA. Empty: public roots. Refused beside `enabled`.",
                             "type": "string"
                         },
                         "key": {
-                            "description": "The key of `ca.configMap` that holds the CA certificate, in PEM.",
+                            "description": "Key of `ca.configMap` that holds the certificate, in PEM.",
                             "type": "string"
                         }
                     },
                     "additionalProperties": false
                 },
                 "egress": {
-                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the store's readers to the platform's store. Required under networkPolicy.enabled when `enabled` is false.",
+                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the pods that log in to the platform's store. Required under networkPolicy.enabled while `enabled` is false.",
                     "type": "array"
                 },
                 "enabled": {
-                    "description": "This estate uses the development store (deploy/fixtures/openbao, Service `\u003crelease\u003e-openbao`): in memory, initialized and seeded by the scripts this chart renders (`\u003crelease\u003e-openbao-seed`), its administrator token generated in-cluster. A real deployment refuses it. False reads the platform's store at `externalAddr`.",
+                    "description": "Use the development store (deploy/fixtures/openbao, Service `\u003crelease\u003e-openbao`), which is in memory and which this chart's scripts initialize and seed. A real deployment refuses it. Off, set `externalAddr`.",
                     "type": "boolean"
                 },
                 "externalAddr": {
-                    "description": "The platform's Vault or OpenBao (https), which the services and ESO's SecretStore read when `enabled` is false; required then, and refused beside `enabled`.",
+                    "description": "The platform's Vault or OpenBao, https only. Required while `enabled` is false; refused beside it.",
                     "type": "string"
                 },
                 "externalReaders": {
-                    "description": "A client that reads the store under a role of its own, keyed by its app id `\u003capp\u003e`: `{serviceAccount, secrets}`, its ServiceAccount in this namespace and the secrets its role may read, supplied from the client's own values so the lakehouse names none. An allowlist: a reader holds only `nats-user-\u003capp\u003e`, names of its own (`\u003capp\u003e-\u003cname\u003e`) and `signing-public-\u003cname\u003e`; the render refuses an app id that is no lowercase name, a lakehouse app, one whose own names would cover a store-issued family (`nats-user-\u003cname\u003e`, `signing-key-\u003cname\u003e`, `signing-public-\u003cname\u003e`) or a name a lakehouse identity, ESO, the dev store's seed or another reader holds, or one whose role `\u003crelease\u003e-\u003capp\u003e` is ESO's; and a ServiceAccount the lakehouse renders or `default`.",
+                    "description": "Clients that read the store, keyed by app id: `{\u003capp\u003e: {serviceAccount: \u003cname\u003e, secrets: [\u003cname\u003e]}}`, each under a role of its own bound to its ServiceAccount. A reader may hold `nats-user-\u003capp\u003e`, names of its own (`\u003capp\u003e-\u003cname\u003e`) and `signing-public-\u003cname\u003e`; the render refuses anything else, and an app id or ServiceAccount of the lakehouse's.",
                     "type": "object",
                     "additionalProperties": true
                 },
@@ -1147,15 +1243,15 @@
                     "type": "object",
                     "properties": {
                         "audience": {
-                            "description": "Audience of the token projected into each pod for its store login; every app's role accepts only this one.",
+                            "description": "Audience of the token a pod logs in to the store with.",
                             "type": "string"
                         },
                         "tokenMaxTtl": {
-                            "description": "The store's cap on a token a role issues, at most `1h` and no shorter than `tokenTtl`, in the same forms. A lakehouse service never renews (it logs in again, and its policy grants no renewal); the cap bounds a token an external reader or the secrets operator renews.",
+                            "description": "Longest a renewed store token lives, at most `1h` and no shorter than `tokenTtl`. Only an external reader or the secrets operator renews one.",
                             "type": "string"
                         },
                         "tokenTtl": {
-                            "description": "Lifetime of the store token a login returns, from `1m` to `1h`, written as `\u003cn\u003es`, `\u003cn\u003em` or `\u003cn\u003eh`: the render refuses any other, as a service refuses a login with a lease outside it. A service logs in again once half of it is used and uses a token for at most nine tenths of it.",
+                            "description": "Lifetime of the store token a login returns, `1m` to `1h`, as `\u003cn\u003es`, `\u003cn\u003em` or `\u003cn\u003eh`. A service logs in again at half of it.",
                             "type": "string"
                         }
                     },
@@ -1176,18 +1272,18 @@
             "type": "object",
             "properties": {
                 "enabled": {
-                    "description": "Declare the estate role `operator` for the rask operator's ServiceAccount. Off, no account holds it and the catalog revokes the one a previous revision declared.",
+                    "description": "Declare the estate role `operator` for the rask operator's ServiceAccount. Off, the catalog revokes the one it granted.",
                     "type": "boolean"
                 },
                 "serviceAccount": {
                     "type": "object",
                     "properties": {
                         "name": {
-                            "description": "The operator's ServiceAccount, required with `operator.enabled`.",
+                            "description": "The operator's ServiceAccount. Required with `operator.enabled`.",
                             "type": "string"
                         },
                         "namespace": {
-                            "description": "The namespace of the operator's ServiceAccount; empty means the release's own.",
+                            "description": "Namespace of the operator's ServiceAccount. Empty: the release's own.",
                             "type": "string"
                         }
                     },
@@ -1200,7 +1296,7 @@
             "type": "object",
             "properties": {
                 "enabled": {
-                    "description": "Renders a PodDisruptionBudget for each service running more than one replica.",
+                    "description": "Render a PodDisruptionBudget for each service that runs more than one replica, and for OpenFGA.",
                     "type": "boolean"
                 },
                 "minAvailable": {
@@ -1220,29 +1316,29 @@
                             "type": "object",
                             "properties": {
                                 "mount": {
-                                    "description": "Mount of the store's database secrets engine, which issues the catalog's, maintenance's and the migration Job's credentials (`\u003cmount\u003e/creds/\u003crelease\u003e-\u003ccatalog|maintenance|migrator\u003e`).",
+                                    "description": "Mount of the store's database engine; credentials are read at `\u003cmount\u003e/creds/\u003crelease\u003e-\u003ccatalog|maintenance|migrator\u003e`.",
                                     "type": "string"
                                 },
                                 "refreshSeconds": {
-                                    "description": "Seconds between the credentials ESO issues the catalog and maintenance (each ExternalSecret's `refreshInterval`); the render refuses `pool.recycleSeconds + refreshSeconds + 120 + catalog.requestDeadlineSeconds \u003e= ttlSeconds`.",
+                                    "description": "Seconds between two credentials issued to the catalog or maintenance. The render refuses values under which a connection could outlive its credential: `pool.recycleSeconds` + this + 120 + `catalog.requestDeadlineSeconds` must stay under `ttlSeconds`.",
                                     "type": "integer"
                                 },
                                 "ttlSeconds": {
-                                    "description": "Seconds a credential the engine issues the catalog or maintenance lives (their engine roles' `default_ttl` and `max_ttl`): it is never renewed, and the role is dropped at its end. The migration Job's lives the Job's deadline (1800 s), issued for the one migration.",
+                                    "description": "Seconds a credential of the catalog or maintenance lives; it is never renewed. The migration Job's lives as long as the Job may run, 1800.",
                                     "type": "integer"
                                 }
                             },
                             "additionalProperties": false
                         },
                         "database": {
-                            "description": "Name of the catalog's own database, owned by the migrator role; its schema `rask` holds the catalog's records.",
+                            "description": "The catalog's own database, owned by the migrator role; its records are in schema `rask`.",
                             "type": "string"
                         },
                         "issuer": {
                             "type": "object",
                             "properties": {
                                 "secret": {
-                                    "description": "Secret in the store holding the issuer role's password (field `password`): the development store writes its engine's connection from it, and the development Postgres's provisioning Job sets it. No rask pod reads it.",
+                                    "description": "Secret in the store holding the issuer's password (field `password`). No rask pod reads it.",
                                     "type": "string"
                                 }
                             },
@@ -1252,28 +1348,28 @@
                             "type": "object",
                             "properties": {
                                 "acquireTimeoutSeconds": {
-                                    "description": "Seconds a request, or a maintenance pass's policy read, waits for a pooled connection before it is answered unavailable.",
+                                    "description": "Seconds to wait for a pooled connection before the request is answered unavailable.",
                                     "type": "integer"
                                 },
                                 "idleInTransactionTimeoutSeconds": {
-                                    "description": "Seconds the database lets a session of the catalog's or maintenance's pool sit idle inside a transaction before it ends the session and its locks: a bound on a process that stopped driving its transaction, far above any wait a transaction makes between two statements (a grant or a revoke in OpenFGA).",
+                                    "description": "Seconds a session may sit idle inside a transaction before the database ends it and frees its locks. Keep it far above an OpenFGA call, which a transaction may wait for.",
                                     "type": "integer"
                                 },
                                 "maintenanceSize": {
-                                    "description": "Connections each maintenance worker replica holds open at most to the catalog's database: it runs one task at a time, and a task reads its table's policy in one transaction.",
+                                    "description": "Most connections one maintenance worker holds; it runs one task at a time.",
                                     "type": "integer"
                                 },
                                 "recycleSeconds": {
-                                    "description": "Seconds after which a pooled connection, the catalog's or maintenance's, is replaced at its next use, inside the life of the credential it opened with (`credentials`).",
+                                    "description": "Seconds after which a connection is replaced at its next use.",
                                     "type": "integer"
                                 },
                                 "size": {
-                                    "description": "Connections each catalog replica holds open at most to its database; 0 derives it as `catalog.maxConcurrentWrites` + 4 (one for each write admitted at once, which announces through the database after its commit, and four for read doors and timers). The server's connection limit covers every catalog replica's, every maintenance worker's (`maintenanceSize`), and a readiness login of each pod beside them.",
+                                    "description": "Most connections one catalog replica holds. 0 derives `catalog.maxConcurrentWrites` + 4: one for each admitted write, four for reads and timers.",
                                     "type": "integer",
                                     "minimum": 0
                                 },
                                 "statementTimeoutSeconds": {
-                                    "description": "Seconds the database lets one statement of the catalog's or maintenance's pool run before it cancels it, answered as the outage a retry may heal (503): a bound on a statement nothing waits for any more, since a request answered at its deadline leaves its statement running. Above the ten seconds a write waits on a row lock, so a lock wait still answers its conflict first. The migration Job's statements are bounded by its deadline instead.",
+                                    "description": "Seconds one statement may run before the database cancels it and the request is answered 503. Keep it above the ten seconds a write waits for a row lock, or the wait would end as an outage instead of a conflict.",
                                     "type": "integer"
                                 }
                             },
@@ -1283,58 +1379,58 @@
                             "type": "object",
                             "properties": {
                                 "catalog": {
-                                    "description": "Base role the catalog acts as: what each revision grants it, and no more; it logs in as nobody.",
+                                    "description": "Role the catalog acts as.",
                                     "type": "string"
                                 },
                                 "issuer": {
-                                    "description": "Role the store's database engine logs in as to issue and revoke each credential: `CREATEROLE`, `ADMIN` on the three base roles without acting as one, and `EXECUTE` on the one function that ends sessions of dropped roles (`rask_revocation.end_sessions_of_dropped_roles()`, owned by a role nobody logs in as, the one holder of `pg_signal_backend`); nothing else.",
+                                    "description": "Role the store's database engine logs in as: `CREATEROLE`, `ADMIN` on the three roles without acting as one, and `EXECUTE` on `rask_revocation.end_sessions_of_dropped_roles()`.",
                                     "type": "string"
                                 },
                                 "maintenance": {
-                                    "description": "Base role maintenance acts as: what each revision grants it, and no more; it logs in as nobody.",
+                                    "description": "Role maintenance acts as.",
                                     "type": "string"
                                 },
                                 "migrator": {
-                                    "description": "Base role the migration Job acts as (`SET ROLE` at each connection): it owns the database and every object of schema `rask`; it logs in as nobody.",
+                                    "description": "Role the migration Job acts as; it owns the database and schema `rask`.",
                                     "type": "string"
                                 }
                             },
                             "additionalProperties": false
                         },
                         "schemaWaitSeconds": {
-                            "description": "Seconds a new catalog pod's init step waits for the migration Job to bring the schema to its image's revision before it refuses; inside the release's own timeout.",
+                            "description": "Seconds a new pod waits for the migration Job before it gives up; inside the release's own timeout.",
                             "type": "integer"
                         }
                     },
                     "additionalProperties": false
                 },
                 "database": {
-                    "description": "Name of the database OpenFGA keeps its store in.",
+                    "description": "OpenFGA's database.",
                     "type": "string"
                 },
                 "egress": {
-                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the pods that dial the platform's Postgres at `externalHost` (the catalog, its migration Job, maintenance's worker, and OpenFGA with its migrate Job while the chart runs OpenFGA), at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.",
+                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the catalog, its migration Job, maintenance and the chart's own OpenFGA to the platform's Postgres. Required under networkPolicy.enabled while `enabled` is false.",
                     "type": "array"
                 },
                 "enabled": {
-                    "description": "This estate uses the development Postgres (deploy/fixtures/postgres, Service `\u003crelease\u003e-postgres`), and a real deployment refuses it. The chart renders no Postgres. False reads the platform's at `externalHost`.",
+                    "description": "Use the development Postgres (deploy/fixtures/postgres, Service `\u003crelease\u003e-postgres`). A real deployment refuses it. Off, set `externalHost`.",
                     "type": "boolean"
                 },
                 "externalHost": {
-                    "description": "Host of the platform's Postgres, which carries the catalog's database (and OpenFGA's while the chart runs OpenFGA); the render refuses it empty with `enabled` false, and refuses both set.",
+                    "description": "Host of the platform's Postgres. Required while `enabled` is false; refused beside it.",
                     "type": "string"
                 },
                 "maxConnections": {
-                    "description": "The server's `max_connections`, the development fixture's and a stock server's 100. The render refuses values whose worst case (every Deployment at its most replicas plus a rollout's surge, each pod's pool full, a readiness login per pod, one lock login per catalog timer, the migration Jobs) exceeds it less `reservedConnections` (`lance.databaseConnections`). A platform with a larger server, or a pooler in front, declares its own.",
+                    "description": "The server's `max_connections`, or the limit of the pooler in front of it. The render refuses values whose worst case, every replica plus a rollout's surge with its pool full, exceeds it less `reservedConnections`.",
                     "type": "integer",
                     "minimum": 1
                 },
                 "port": {
-                    "description": "Port of the Postgres the catalog, its migration Job, OpenFGA and its migrate Job dial.",
+                    "description": "Port of the Postgres.",
                     "type": "integer"
                 },
                 "reservedConnections": {
-                    "description": "Connections the render leaves to what it cannot count: the server's `superuser_reserved_connections` (3 by default), an operator's session, the secret store's issuer login, a fixture's provisioning Job, and the logins catalog replicas take for a moment while racing for one timer's window.",
+                    "description": "Connections left for what the render cannot count: superuser slots, an operator's session, the secret store's issuer and provisioning Jobs.",
                     "type": "integer",
                     "minimum": 0
                 },
@@ -1345,11 +1441,11 @@
                             "type": "object",
                             "properties": {
                                 "configMap": {
-                                    "description": "ConfigMap holding the CA certificate the platform's Postgres presents a chain to, when no root in the image's trust store signs it. Every pod that dials the catalog's database verifies the server's certificate for `externalHost` (`verify-full`) against it, or against the image's trust store when it is empty. Refused with `enabled`, whose development Postgres serves no TLS inside the namespace (ADR 0220), and beside the chart's own OpenFGA or the development store, which cannot mount it.",
+                                    "description": "ConfigMap holding the CA certificate of a platform Postgres that no root in the image's trust store signs. The server's certificate is always verified for `externalHost`. Refused with `enabled`, and beside the chart's own OpenFGA or the development secret store, which cannot mount it.",
                                     "type": "string"
                                 },
                                 "key": {
-                                    "description": "Key of `tls.ca.configMap` that holds the CA certificate.",
+                                    "description": "Key of `tls.ca.configMap` that holds the certificate.",
                                     "type": "string"
                                 }
                             },
@@ -1359,7 +1455,11 @@
                     "additionalProperties": false
                 },
                 "user": {
-                    "description": "Role OpenFGA connects as; its password is the store's `postgres` secret (field `password`), never a value.",
+                    "description": "Role OpenFGA connects as. Its password is the store's `postgres` secret.",
+                    "type": "string"
+                },
+                "waitImage": {
+                    "description": "Image whose `nc` OpenFGA's migrate Job waits for the Postgres with: a full reference.",
                     "type": "string"
                 }
             },
@@ -1369,21 +1469,21 @@
             "type": "object",
             "properties": {
                 "topic": {
-                    "description": "Topic OpenLineage events are published on and each consumer of them is filtered to (RASK_LINEAGE_TOPIC).",
+                    "description": "Topic the commit announcements and maintenance's run reports are published on (RASK_LINEAGE_TOPIC).",
                     "type": "string"
                 }
             },
             "additionalProperties": false
         },
         "readOnlyWindow": {
-            "description": "Puts the whole lakehouse in a read-only window: the catalog refuses writes and holds its timers, and maintenance's worker takes no task. Flipping it rolls both services.",
+            "description": "Read-only window: the catalog refuses every write with 503 and Retry-After, vends read credentials only and holds its timers, and maintenance's worker takes no task. A change rolls both services.",
             "type": "boolean"
         },
         "resources": {
             "type": "object",
             "properties": {
                 "catalog": {
-                    "description": "CPU/memory requests and limits for the catalog: CPU requests sized so the HPA CPU target is meaningful, memory from the catalog's measured peak.",
+                    "description": "CPU/memory of the catalog.",
                     "type": "object",
                     "properties": {
                         "limits": {
@@ -1414,7 +1514,7 @@
                     "additionalProperties": false
                 },
                 "default": {
-                    "description": "CPU/memory requests and limits for every lakehouse app container that names no tier of its own (lance.resources).",
+                    "description": "CPU/memory of a lakehouse app container that has no tier of its own below.",
                     "type": "object",
                     "properties": {
                         "limits": {
@@ -1445,7 +1545,7 @@
                     "additionalProperties": false
                 },
                 "maintenanceWorker": {
-                    "description": "CPU/memory requests and limits for maintenance's queue worker pods (`maintenance.worker`); the web pods keep the default tier.",
+                    "description": "CPU/memory of maintenance's worker pods.",
                     "type": "object",
                     "properties": {
                         "limits": {
@@ -1482,15 +1582,15 @@
             "type": "object",
             "properties": {
                 "enabled": {
-                    "description": "Renders the HTTPRoutes publishing each `/api/*` prefix, and `/dex` with the development Dex, on the Gateway `parentRefs` names.",
+                    "description": "Render the HTTPRoutes that publish `/api/*`, the console's `/` and, with the development Dex, `/dex`.",
                     "type": "boolean"
                 },
                 "hostnames": {
-                    "description": "Hostnames the platform's Gateway routes to this release. Required while `enabled` on a real deployment; empty, on a development estate, the routes match every host the Gateway's listener accepts.",
+                    "description": "Hostnames routed to this release. Required on a real deployment. Empty: every host the listener accepts.",
                     "type": "array"
                 },
                 "parentRefs": {
-                    "description": "Gateways the routes attach to, as Gateway API parentRefs ([{name, namespace, sectionName}]). Required while `enabled`.",
+                    "description": "Gateways the routes attach to ([{name, namespace, sectionName}]). Required while `enabled`.",
                     "type": "array"
                 }
             },
@@ -1500,11 +1600,11 @@
             "type": "object",
             "properties": {
                 "readOnlyRootFilesystem": {
-                    "description": "Read-only root filesystem for every first-party app container; each gets a writable /tmp emptyDir.",
+                    "description": "Read-only root filesystem of every first-party app container; each has a writable /tmp emptyDir.",
                     "type": "boolean"
                 },
                 "tmpSizeLimit": {
-                    "description": "sizeLimit of each app's /tmp emptyDir (upload spool, Lance spill, OTel queue); stops one pod filling the node's disk.",
+                    "description": "Size limit of each app's /tmp emptyDir, where Lance spills and the OTel queue is kept. Raise it for a workload that spills more.",
                     "type": "string"
                 }
             },
@@ -1517,29 +1617,29 @@
                     "type": "object",
                     "properties": {
                         "appId": {
-                            "description": "The catalog's app id: its secret-store role (`\u003crelease\u003e-\u003cid\u003e`), its bus user and its OTel service.",
+                            "description": "The catalog's app id: its secret-store role (`\u003crelease\u003e-\u003cid\u003e`), its bus user and its OTel service name.",
                             "type": "string"
                         },
                         "module": {
-                            "description": "uvicorn import path the catalog Deployment runs (templates/services.yaml).",
+                            "description": "uvicorn import path the catalog runs.",
                             "type": "string"
                         },
                         "port": {
-                            "description": "Container and Service port of the Lance catalog.",
+                            "description": "Container and Service port of the catalog.",
                             "type": "integer"
                         },
                         "probesPort": {
-                            "description": "Container port the catalog answers the kubelet's `/livez` and `/readyz` on, from a thread of its own, so a probe does not wait behind requests (LANCE_PROBES_PORT). On no Service.",
+                            "description": "Container port of the catalog's `/livez` and `/readyz`, answered from a thread of their own so a probe does not wait behind requests (LANCE_PROBES_PORT). On no Service.",
                             "type": "integer",
                             "maximum": 65535,
                             "minimum": 1
                         },
                         "replicas": {
-                            "description": "Replica count of the catalog where `autoscaling.enabled` is off. Not rendered while it is on: the HPA owns the count.",
+                            "description": "Replicas of the catalog while `autoscaling.enabled` is off. Not rendered while it is on.",
                             "type": "integer"
                         },
                         "requestThreads": {
-                            "description": "The most threads the catalog's blocking calls (store reads, Lance commits) run on at once (LANCE_REQUEST_THREADS).",
+                            "description": "Most threads the catalog's blocking calls (store reads, Lance commits) run on at once (LANCE_REQUEST_THREADS).",
                             "type": "integer",
                             "maximum": 256,
                             "minimum": 6
@@ -1554,11 +1654,11 @@
             "type": "object",
             "properties": {
                 "doors": {
-                    "description": "Mode of the bus doors' signature check: \"off\", \"observe\" (count would-refuse) or \"enforce\" (ack and refuse). Always quoted.",
+                    "description": "What a door does with an event whose signature does not verify: \"enforce\" drops and counts it, \"observe\" only counts it, \"off\" does not check. Keep the quotes: YAML reads a bare off as false.",
                     "type": "string"
                 },
                 "provisioned": {
-                    "description": "Attest that signing keys exist for every identity in the platform's store; the render fails until it is true there.",
+                    "description": "Attest that the platform's store holds `signing-public-\u003cname\u003e` and `signing-key-\u003cname\u003e` for every signer. The render names the missing attestation and fails until it is true.",
                     "type": "boolean"
                 }
             },
@@ -1568,16 +1668,16 @@
             "type": "object",
             "properties": {
                 "encryption": {
-                    "description": "Server-side encryption for direct writes, carried in vended storage options: `algorithm` (AES256, aws:kms, aws:kms:dsse) and `kmsKeyId` (kms only, the key ARN under web_identity vending). Empty = bucket default.",
+                    "description": "Server-side encryption of direct writes: `algorithm` (AES256, aws:kms or aws:kms:dsse) and, with a kms value only, `kmsKeyId` (the key's ARN under `web_identity`). Empty: the bucket's default.",
                     "type": "object",
                     "additionalProperties": true
                 },
                 "endpoint": {
-                    "description": "Object-store endpoint every vended credential names (LANCE_S3_VENDED_ENDPOINT). Empty = the catalog's own store endpoint. https on a real deployment: the render refuses an http one.",
+                    "description": "Object-store endpoint every vended credential names (LANCE_S3_VENDED_ENDPOINT). Empty: the catalog's own. https on a real deployment.",
                     "type": "string"
                 },
                 "externalBlobBases": {
-                    "description": "Approved external blob bases, each with the warehouse ids whose tables may register a base inside it (LANCE_EXTERNAL_BLOB_BASES). Empty approves none.",
+                    "description": "Base URIs a blob column's external pointers may lead to, each with the warehouse ids whose tables may register it (LANCE_EXTERNAL_BLOB_BASES). Empty approves none.",
                     "type": "object",
                     "additionalProperties": {
                         "type": "array",
@@ -1588,12 +1688,14 @@
                     }
                 },
                 "mode": {
-                    "description": "How the catalog vends storage credentials for direct object I/O: `web_identity` (default, its own token exchanged for a per-table session) or `mode_b` (none, server-mediated).",
+                    "description": "How a client reaches a table's objects: `web_identity` vends a short-lived credential scoped to one table and tier; `mode_b` vends none, and bytes go through the catalog.",
                     "type": "string"
                 },
                 "ttlSeconds": {
-                    "description": "Lifetime in seconds of a vended STS / web-identity credential (LANCE_VENDING_TTL_SECONDS).",
-                    "type": "integer"
+                    "description": "Lifetime, in seconds, of a vended credential (LANCE_VENDING_TTL_SECONDS); an STS exchange takes 900 to 43200. Version cleanup keeps every version that was current within it.",
+                    "type": "integer",
+                    "maximum": 43200,
+                    "minimum": 900
                 }
             },
             "additionalProperties": false

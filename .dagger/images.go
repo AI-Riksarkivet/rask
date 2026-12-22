@@ -1,39 +1,3 @@
-// Building the deployable IMAGES, as opposed to running the gates.
-//
-// Until 2026-07-29 this module ran only CI gates (test, lint, typecheck, openapi, charts, frontend,
-// e2e) and every image in the repo was built by `docker buildx` — from the Makefile (`k3s-build`,
-// `frontend-images`) and from ci.yml. Dagger being "the build system"
-// was therefore true of the checks and not of the artefacts.
-//
-// These functions close that gap WITHOUT forking the build definition: they hand the same
-// `.docker/*.dockerfile` to BuildKit through Dagger, so the dockerfile stays the single source of truth
-// and `dagger call image` produces the same layers `docker buildx build` does. Nothing here reimplements
-// a build; it changes who drives it.
-//
-//	dagger call image --name=rest-catalog
-//	dagger call image --name=rest-catalog publish --address=172.17.0.1:5000/lance-rest-catalog:dev
-//	dagger call image --name=frontend publish --address=172.17.0.1:5000/web-console:dev
-//
-// ── The one host requirement ────────────────────────────────────────────────────────────────────
-// Dagger's engine runs in a container, so `localhost:5000` inside it is the ENGINE, not the host
-// registry — and Dagger always speaks HTTPS to a registry, while the dev registry is plain HTTP:
-//
-//	failed to do request: Head "https://172.17.0.1:5000/v2/…":
-//	http: server gave HTTP response to HTTPS client
-//
-// There is no `--insecure` flag on publish. The fix is an engine that has been TOLD the registry is
-// http, which is what `make dagger-engine` provisions (scripts/dagger-engine.sh). Address the registry
-// by the bridge gateway (172.17.0.1), never `localhost`.
-// NOTE ON THE IGNORE LISTS BELOW. They are not only about context size. Dagger snapshots the host
-// directory, and a file that CHANGES DURING that snapshot aborts the whole build:
-//
-//	failed to sync: conflict at "frontend/console/e2e/admin/access.spec.ts":
-//	size changed from "24995" to "21182" during sync
-//
-// On a repo with a second editor active — another agent session, a watch task, a Playwright run writing
-// artefacts — that turns into intermittent `exit status 1` builds with no other explanation. Excluding
-// the trees an image does not need (tests, e2e specs, build output) shrinks both the context and the
-// window in which someone else's write can kill the build.
 package main
 
 import (
@@ -43,13 +7,8 @@ import (
 	"dagger/rask/internal/dagger"
 )
 
-// provenance turns the OCI label args into BuildArgs, dropping empties.
-//
-// These are NOT computed here on purpose. A Dagger Function is sandboxed and has no host access, so it
-// cannot read git — but more importantly, stamping `time.Now()` inside the module would change the build
-// args on every single invocation and defeat the layer cache the whole exercise exists to keep. The
-// caller (the Makefile, CI) supplies them; an unset value is simply omitted so the dockerfile's own
-// default applies rather than an empty label being baked in.
+// provenance turns the OCI label values into build args, leaving out the empty ones so the dockerfile's default applies.
+// The caller supplies the date: a timestamp taken here would change on every call and defeat the layer cache.
 func provenance(buildDate, vcsRef, version string) []dagger.BuildArg {
 	out := []dagger.BuildArg{}
 	for _, a := range []dagger.BuildArg{
@@ -64,10 +23,7 @@ func provenance(buildDate, vcsRef, version string) []dagger.BuildArg {
 	return out
 }
 
-// extraArgs parses KEY=VALUE strings so ANY dockerfile is buildable through this one function —
-// each image names the build args it needs, and a future image will need others. Without this the
-// module would need a new Go function per dockerfile, which is how a build system drifts back into
-// special cases. A token with no "=" is ignored rather than silently becoming an empty-valued arg.
+// extraArgs parses KEY=VALUE strings into build args and ignores one with no "=".
 func extraArgs(kv []string) []dagger.BuildArg {
 	out := []dagger.BuildArg{}
 	for _, s := range kv {
@@ -78,9 +34,16 @@ func extraArgs(kv []string) []dagger.BuildArg {
 	return out
 }
 
-// Image builds ANY deployable from its own dockerfile under .docker/.
+// Image builds a deployable from its dockerfile under .docker/: rest-catalog, frontend (the console), operator or
+// bus-signer.
 //
-// `name` is the dockerfile stem: rest-catalog, frontend (the console), operator, bus-signer.
+//	dagger call image --name=rest-catalog publish --address=172.17.0.1:5000/lance-rest-catalog:dev
+//
+// Dagger speaks HTTPS to a registry, so publishing to the plain-HTTP development registry needs the engine
+// `make dagger-engine` starts. Address that registry by the bridge gateway: `localhost` is the engine's own container.
+//
+// The ignore list also keeps out files that change while Dagger reads the source, such as a test run's output, since one
+// that does aborts the build with "failed to sync: conflict".
 func (m *Rask) Image(
 	// +ignore=["**/.venv", ".git", "**/node_modules", "**/.svelte-kit", "**/.turbo",
 	//          ".localbin", ".playwright-cli", "**/e2e", "**/test-results", "**/playwright-report", "**/*.spec.ts",
@@ -96,11 +59,10 @@ func (m *Rask) Image(
 	vcsRef string,
 	// +optional
 	version string,
-	// Extra build args as KEY=VALUE (e.g. AGE_REF=..., CNPG_BASE=...).
+	// Extra build args as KEY=VALUE.
 	// +optional
 	buildArg []string,
-	// The platform to build for (linux/amd64, linux/arm64); the engine's own by default. A foreign one runs under
-	// the engine's built-in emulation, so no host setup is needed.
+	// The platform to build for (linux/amd64, linux/arm64); the engine's own by default.
 	// +optional
 	platform dagger.Platform,
 ) *dagger.Container {

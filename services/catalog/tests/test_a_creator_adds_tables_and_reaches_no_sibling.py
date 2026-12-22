@@ -1,12 +1,6 @@
-"""A creator adds tables and namespaces where it was granted, and reaches no table it did not make ([[LH-633]]).
+"""A creator adds tables and namespaces where it was granted, owns them, and reaches no table it did not make.
 
-A pipeline that only adds tables needs no reader's or writer's rung: `creator` on a namespace or a warehouse lets it
-create there and beneath, and see those containers, and reads, writes and sees no sibling table. What it makes it owns,
-as every create's caller does. It is granted at the access doors like any rung.
-
-Against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's
-own: alice makes `lance_catalog$db` and its table `t` through their doors, so she owns both, and grants pat `creator` on
-the namespace at its access door.
+It is the rung for a pipeline that only adds tables. Here alice owns the namespace and grants pat `creator` on it.
 """
 
 from typing import Any
@@ -16,7 +10,7 @@ import pyarrow as pa
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
 
-#: The Lance Namespace spec's code for a refused caller (`lance_docs/ns_catalog/spec.yaml`).
+#: The Lance Namespace spec's code for a refused caller.
 PERMISSION_DENIED = 15
 #: Its code for a table that is not there.
 TABLE_NOT_FOUND = 4
@@ -46,17 +40,15 @@ def test_a_creator_makes_and_owns_its_tables_and_neither_sees_nor_reads_nor_writ
 
     assert (made.status_code, nested.status_code, container.status_code, own.text) == (200, 200, 200, "1"), (made.text, nested.text, container.text)
     refusals = [(answer.status_code, answer.json().get("code")) for answer in (seen, read, written, regrant)]
-    # A sibling's read doors answer one who sees its namespace as they answer an absent name ([[LH-236]]).
+    # A table's read doors answer a caller who may not see it as they answer an absent name.
     assert refusals == [*[(404, TABLE_NOT_FOUND)] * 2, *[(403, PERMISSION_DENIED)] * 2], [answer.text for answer in (seen, read, written, regrant)]
     after = catalog.client.post("/v1/table/lance_catalog$db$t/count_rows", json={}, headers=alice)
     assert after.text == "1", "the refused insert must have written nothing"
 
 
 def test_a_creator_neither_writes_a_siblings_declared_table_nor_learns_where_a_kept_one_lives(governed_catalog: Any) -> None:  # noqa: ANN401
-    """A create that meets alice's table under the name decides nothing of it for pat: one she only declared is written
-    by its writer alone, so pat's create of rows into it is refused with nothing written; one she wrote is kept by an
-    ExistOk, whose answer names its location and version, which describe hides, so pat is told what a ``Create`` of the
-    name tells him, that the name is taken."""
+    """A create of rows into a table alice only declared is a write to it, which pat may not do. An `ExistOk` that keeps a
+    table answers its location and version, which describe hides from pat, so he is told only that the name is taken."""
     catalog, alice, pat = governed_catalog, governed_catalog.bearer("alice"), governed_catalog.bearer("pat")
     rows, arrow = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())})), {"Content-Type": ARROW_STREAM_MEDIA_TYPE}
     assert catalog.create_in_the_estate("alice", "db").status_code == 200

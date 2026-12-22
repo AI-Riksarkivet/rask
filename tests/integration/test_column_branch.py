@@ -1,16 +1,6 @@
-"""``branch`` on the column ops targets the BRANCH — it used to be accepted and silently ignored (#100).
+"""A column change or a restore that names a branch changes that branch and leaves main alone.
 
-The spec puts an optional ``branch`` on all four schema-evolution requests. ``catalog.core.namespace``'s
-``open_dataset`` had no branch parameter, so every one of them opened main: a ``POST .../add_columns`` with
-``{"branch": "dev"}`` answered **200** with the column on MAIN and ``dev`` untouched. A silent wrong-target
-write is the worst shape of defect available here — the caller is told it worked, and the evidence that it
-did not is in a ref they were not looking at.
-
-Driven against the real ``dir`` backend, and the assertions read the BYTES back with pylance rather than
-trusting the response: the whole failure mode was a response that looked right. ``dev`` is checked for the
-new column, ``main`` is checked for its ABSENCE, and the reported version is checked against the branch's
-own sequence — the version is the part that silently reverts if only the write is threaded and the read-back
-is not.
+A change made on main by mistake would answer 200 as well, so both are read back from disk with pylance.
 """
 
 import lance
@@ -31,7 +21,7 @@ def _location(client: TestClient) -> str:
 
 
 def _names(location: str, branch: str | None = None) -> list[str]:
-    """The column names actually on disk for the given ref — main when ``branch`` is None."""
+    """The column names on disk, of main when `branch` is `None`."""
     dataset = lance.dataset(location)
     if branch is not None:
         dataset = dataset.checkout_version((branch, None))
@@ -40,7 +30,7 @@ def _names(location: str, branch: str | None = None) -> list[str]:
 
 @pytest.fixture
 def branched(real_ns_client: TestClient) -> tuple[TestClient, str]:
-    """A real table at ``b1$t`` with a ``dev`` branch, plus its storage location."""
+    """A client with the table `b1$t`, which has a branch `dev`, and the table's location."""
     assert real_ns_client.post("/v1/namespace/lance_catalog$b1/create", json={}).status_code == 200
     rows = pa.table({"id": pa.array([1, 2, 3], pa.int64()), "v": ["a", "b", "c"]})
     created = real_ns_client.post("/v1/table/lance_catalog$b1$t/create?mode=overwrite", content=encode_arrow_stream(rows), headers=ARROW)
@@ -57,15 +47,12 @@ def test_add_columns_on_a_branch_lands_on_the_branch_and_not_on_main(branched: t
 
     assert "on_dev" in _names(location, "dev")
     assert "on_dev" not in _names(location), "the write landed on main — branch was ignored"
-    # The response's version must be the BRANCH's (2, one commit past the branch point), not main's (1).
-    # This is the half that silently reverts when only the write is threaded and the read-back is not.
+    # The version must be the branch's, 2, and main is at 1.
     assert r.json()["version"] == 2, r.text
     assert lance.dataset(location).version == 1
 
 
 def test_alter_and_drop_on_a_branch_leave_main_alone(branched: tuple[TestClient, str]) -> None:
-    """The same threading on the other two schema ops — each one opens its own dataset, so each one is its
-    own chance to forget."""
     client, location = branched
     added = client.post("/v1/table/lance_catalog$b1$t/add_columns", json={"branch": "dev", "new_columns": [{"name": "tmp", "expression": "id + 1"}]})
     assert added.status_code == 200, added.text
@@ -92,9 +79,7 @@ def test_field_metadata_on_a_branch_stays_on_the_branch(branched: tuple[TestClie
 
 
 def test_an_unknown_branch_is_a_404_naming_the_branch(branched: tuple[TestClient, str]) -> None:
-    """pylance reports a missing branch as a bare ``ValueError`` whose text is a STORAGE PATH
-    (``Not found: <root>/tree/nope/_versions``) — unusable twice over: it answers 500, and it publishes the
-    bucket layout doing it. The spec has code 22 ``TableBranchNotFound`` for exactly this."""
+    """pylance reports a missing branch by its path in the store, which must not reach a caller."""
     client, location = branched
     r = client.post("/v1/table/lance_catalog$b1$t/add_columns", json={"branch": "nope", "new_columns": [{"name": "x", "expression": "id + 1"}]})
     assert r.status_code == 404, r.text
@@ -106,12 +91,8 @@ def test_an_unknown_branch_is_a_404_naming_the_branch(branched: tuple[TestClient
 
 
 def test_restore_on_a_branch_rewinds_the_branch_and_stamps_its_lineage(branched: tuple[TestClient, str], monkeypatch: pytest.MonkeyPatch) -> None:
-    """``restore`` honours ``branch``: the branch rewinds, main stays put, and the RESTORE edge names the branch.
-
-    The upstream ``dir`` op restores the named ref (measured on pylance 12.0.0: a branch at v3 restored to
-    v2 went to v4 and main stayed at its version), so what the door adds is the read-back. Read off main,
-    the edge records main's version for a commit main never received.
-    """
+    """The event of the restore must name the branch's new version. One read from main would name a commit main never
+    had."""
     client, location = branched
     deleted = client.post("/v1/table/lance_catalog$b1$t/delete", json={"branch": "dev", "predicate": "id = 1"})
     assert deleted.status_code == 200, deleted.text
@@ -132,8 +113,6 @@ def test_restore_on_a_branch_rewinds_the_branch_and_stamps_its_lineage(branched:
 
 
 def test_omitting_branch_still_writes_main(branched: tuple[TestClient, str]) -> None:
-    """The negative twin: branch is OPTIONAL, and the default target is main. Without this, threading the
-    parameter as a required value — or defaulting it to a branch — would pass every test above."""
     client, location = branched
     r = client.post("/v1/table/lance_catalog$b1$t/add_columns", json={"new_columns": [{"name": "on_main", "expression": "id * 2"}]})
     assert r.status_code == 200, r.text

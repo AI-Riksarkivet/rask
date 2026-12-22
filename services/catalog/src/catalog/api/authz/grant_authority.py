@@ -1,6 +1,7 @@
 """Who may grant or revoke what."""
 
 import logging
+from collections.abc import Collection
 from functools import lru_cache
 from typing import Final
 
@@ -9,11 +10,13 @@ from lance_namespace import InvalidInputError, PermissionDeniedError, ServiceUna
 from openfga_sdk import OpenFgaClient
 
 from catalog.api.authz.context import AuthzContext
-from catalog.api.authz.decisions import authorization, check_recording_outage, require_rung
-from catalog.api.authz.objects import resolve_rung, rung_on
+from catalog.api.authz.decisions import authorization, check_recording_outage, require_rung, require_trashed
+from catalog.api.authz.objects import resolve_rung, rung_label, rung_on
 from catalog.api.authz.request_reads import json_body_or_400
 from catalog.api.authz.rungs import TENANT_HELD
 from catalog.api.dependencies import Resolver
+from catalog.core.identifiers import is_spelled_as_a_uuid
+from catalog.core.not_found import RoleNotFoundError
 from lakehouse.governed import fga_ids, fga_model, fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
@@ -27,7 +30,11 @@ __all__ = [
     "authorize_revoke",
     "declares_grants",
     "grant_actions",
+    "projects_of_role",
+    "recorded_grantee",
     "refuse_a_cross_tenant_role_grant",
+    "refuse_a_role_of_another_project",
+    "refuse_a_subject_the_model_does_not_name",
     "refuse_self_elevation",
     "require_grant_authority",
     "require_revoke_authority",
@@ -36,20 +43,20 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-#: The kinds of object the declaring identity hands rungs out on (ADR 0235 §8). A table, a view and a classification
-#: label are not declared, so a rung on one is granted by whoever its own model admits.
+#: The kinds of object git declares grants on.
 DECLARED_ON: Final = frozenset({"project", "warehouse", "namespace"})
-#: The verb the declaring identity holds on the estate root, in place of each object's own grant rungs.
+#: What the declaring identity holds on the estate root, in place of each object's own grant rungs.
 DECLARE_GRANTS: Final = "can_declare_grants"
+#: The most characters an audit record keeps of a grantee that names nobody.
+_RECORDED_CHARS: Final = 200
 
 
 @lru_cache
 def grant_actions(fga_type: str) -> frozenset[str]:
-    """Every ``can_grant_*`` the compiled model defines on ``fga_type``.
+    """Every `can_grant_*` the loaded model defines on `fga_type`.
 
-    Read from ``model.json`` (what the app loads), never a hand-kept list: a relation named here but
-    absent there is an OpenFGA 400 that fails CLOSED to a 503 for every caller, which is an outage
-    wearing a permission error's clothes."""
+    OpenFGA refuses a check of a relation the model lacks, which a gate would answer as a 503.
+    """
     for td in fga_model.load_model()["type_definitions"]:
         if td["type"] == fga_type:
             return frozenset(r for r in (td.get("relations") or {}) if r.startswith("can_grant_"))
@@ -58,11 +65,10 @@ def grant_actions(fga_type: str) -> frozenset[str]:
 
 @lru_cache
 def _holding_relation(fga_type: str, rung: str) -> str:
-    """The relation that answers "does a subject hold ``rung`` on an object of ``fga_type``".
+    """The relation that says whether a subject holds `rung` on an object of `fga_type`.
 
-    A data rung is stored under its bare name, which holds only what was granted on the object, and held through its
-    ``_effective`` twin, which adds what implies it and what is inherited ([[LH-222]]). A rung with no twin (``apply``,
-    ``manage_grants``) is held as it is stored.
+    That is its `_effective` twin, which adds what implies the rung and what is inherited; the bare name holds only what
+    was granted on the object. A rung with no twin is asked under its own name.
     """
     twin = f"{rung}_effective"
     for td in fga_model.load_model()["type_definitions"]:
@@ -72,10 +78,10 @@ def _holding_relation(fga_type: str, rung: str) -> str:
 
 
 def _is_a_tenants(context: AuthzContext, fga_type: str, segments: list[str]) -> bool:
-    """Whether ``segments`` name a project, a tenant's warehouse or a namespace in one: what git declares grants on.
+    """Whether `segments` name a project, a tenant's warehouse or a namespace in one: what git declares grants on.
 
-    The estate's own warehouse and every name in it are the catalog's to grant on, and a namespace door given a
-    warehouse's bare name reaches that warehouse without the hold its own door writes under.
+    The estate's own warehouse and every name in it are the catalog's to grant on. A one-segment namespace name is a
+    warehouse, which the namespace endpoint would reach without holding its row.
     """
     if fga_type not in DECLARED_ON:
         return False
@@ -85,14 +91,10 @@ def _is_a_tenants(context: AuthzContext, fga_type: str, segments: list[str]) -> 
 
 
 async def declares_grants(context: AuthzContext, fga_type: str, segments: list[str]) -> bool:
-    """Whether the caller grants and revokes on the ``fga_type`` named ``segments`` as the declaring identity
-    (ADR 0235): the holder of ``can_declare_grants`` on the estate root, on a tenant's object of a kind git declares
-    grants on.
+    """Whether the caller acts on the `fga_type` named `segments` as the identity that applies git's declaration.
 
-    That caller's grant is git's: a grant door records it and its revoke takes back only what was recorded
-    (``catalog.api.declared_grants``). Asked once per request, by the gate, which audits the admission; an access door
-    writes by the gate's answer (:func:`admitted_as_declaring`). Nobody is the declaring identity where authorization
-    is off.
+    It holds `can_declare_grants` on the estate root. A grant it makes is recorded as git's, and its revoke takes back
+    only what was recorded. False for everybody where authorization is off.
 
     Raises:
         ServiceUnavailableError: FGA is on and unwired, or OpenFGA could not decide.
@@ -108,14 +110,17 @@ _ADMITTED_AS_DECLARING: Final = "admitted_as_declaring"
 
 
 async def admitted_as_declaring(request: Request) -> bool:
-    """Whether this request's gate admitted its caller as the declaring identity: the one answer its door writes by,
-    since a second question to the store could differ from the one the gate skipped the object's own rung on."""
-    return getattr(request.state, _ADMITTED_AS_DECLARING, False)
+    """Whether this request's gate admitted its caller as the declaring identity.
+
+    Handlers read this and do not ask OpenFGA again: a second answer could differ from the one the gate admitted on.
+    """
+    return getattr(request.state, _ADMITTED_AS_DECLARING, False) is True
 
 
 async def admit_the_declaring_identity(request: Request, context: AuthzContext, *, fga_type: str, segments: list[str]) -> bool:
-    """Whether the gate admits the caller as the declaring identity, audited when it does and kept on the request
-    either way. A caller who is not is judged, and audited, by the object's own rung.
+    """Whether the caller is the declaring identity: audited when it is, and kept on the request either way.
+
+    Anybody else is still to be judged by the object's own rung.
 
     Raises:
         ServiceUnavailableError: FGA is on and unwired, or OpenFGA could not decide.
@@ -145,59 +150,27 @@ async def authorize_grant(
     fga_type: str,
     segments: list[str],
 ) -> None:
-    """Authorize a grant on the RUNG in the body — ``can_grant_<relation>``, not a blanket bar.
+    """Authorize a grant by the rung its body names (`can_grant_<relation>`), and refuse one that raises the caller's own access.
 
-    Handing out access is its own axis in the model (``manage_grants`` / ``pass_grants``), apart from
-    owning the data, so someone may administer access without holding everything; an owner-tier bar
-    (``can_drop`` / ``can_delete``) would weld the two together. The gate reads the body because the path
-    says only *that* a grant is happening, and the body says *which rung*. Same shape as :func:`catalog.api.authz.route_guard.authorize_batch`, and ``request.json()`` is cached by
-    Starlette so the endpoint re-parses the same bytes.
-
-    Fails CLOSED on anything unexpected. The body is client-controlled and this runs BEFORE Pydantic,
-    so a non-dict or a non-string relation is the caller's malformed request (400, before any permission is asked,
-    ADR 0173 §4), and a rung the model has no ``can_grant_*`` for is a 403 — never a 500, and never a check on a
-    phantom relation.
-
-    **REVOKE IS NOT GATED IDENTICALLY TO GRANT.** Gating a revoke on the rung's own ``can_grant_*`` would
-    hold for ``owner`` and fail for everything at or below a delegate's rung: ``can_grant_reader`` is
-    ``manage_grants or (reader and pass_grants)``, so kevin (``writer`` + ``pass_grants``, the fixture's
-    "delegate and no more") could delete carol's reader tuple, and every other reader/writer tuple on the
-    object including the owner's.
-    Revoke goes to ``can_revoke_grant``, which every type the door serves defines stricter than its grants:
-    ``manage_grants`` alone on a table or a namespace, ``curator`` alone on a classification label.
-
-    SQL's WITH GRANT OPTION — which this axis is modelled on — lets a delegate revoke the grants THEY
-    made. That needs the granting actor recorded ON the tuple, which this store does not carry, so
-    the conservative bar is the honest one until it does.
-
-    **AND A GRANT MAY NOT BE SELF-DIRECTED UNLESS IT IS A NO-OP.** ``can_grant_owner`` is
-    ``manage_grants``, so the C2 headline persona — "administers access, cannot read the data" — was
-    a state its holder could leave in one authorized call: judy POSTs herself ``owner`` and now holds
-    ``can_read_data`` on data she was deliberately never given, leaving one audit row identical to a
-    legitimate delegation. OpenFGA cannot express "grantee is not the caller" — there is no such
-    construct — so this separation of duties belongs HERE, at the only layer that knows both. A
-    caller who ALREADY holds the rung is unaffected (re-granting yourself what you have changes
-    nothing), which is what keeps an owner's ordinary self-referential grant working. The declaring identity is held
-    to it too: it hands out what git declares and may not name itself.
-
-    The userset form is covered too, and has to be: refusing only a literal ``user:<principal>`` would leave
-    ``role:x#assignee`` as the same escalation one indirection away, for any userset the caller is
-    already inside.
+    A grant made here has no time limit, so both questions are asked past every time box: a rung held for a while must not
+    be handed on for good. The declaring identity is held to the second question too.
 
     Raises:
-        InvalidInputError: The body is not JSON, not an object, or names no relation as a string.
+        InvalidInputError: The body is not JSON, not an object, or names no relation as a string, refused before any
+            permission is asked. Or the relation cannot name the grantee, refused to a caller who may grant it.
         PermissionDeniedError: The relation is no grantable rung on the type, or the caller may not grant it.
     """
-    body, relation = await _grantable_rung(request, fga_type)
+    relation, grantee = await _grantable_rung(request, fga_type)
     rung = rung_on(f"can_grant_{relation}", fga_type, segments)
     if await admit_the_declaring_identity(request, context, fga_type=fga_type, segments=segments):
-        # A name that holds no object is the door's to answer: the identity is told the namespace is absent, which it
-        # reports as a grant waiting for its object.
+        # The endpoint answers a name that holds no object.
         if (obj := await resolve_rung(resolver, rung)) is None:
             return
     else:
-        obj = await require_rung(client, resolver, user=user, rung=rung)
-    await refuse_self_elevation(client, user=user, grantee=body.get("user"), relation=relation, obj=obj)
+        obj = await require_rung(client, resolver, user=user, rung=rung, context=fga_reads.PAST_EVERY_BOX, grantee=recorded_grantee(grantee))
+    if isinstance(grantee, str) and grantee:
+        refuse_a_subject_the_model_does_not_name(fga_ids.grantee_object(grantee), fga_type=fga_type, relation=relation)
+    await refuse_self_elevation(client, user=user, grantee=grantee, relation=relation, obj=obj)
 
 
 async def authorize_revoke(
@@ -210,24 +183,51 @@ async def authorize_revoke(
     fga_type: str,
     segments: list[str],
 ) -> None:
-    """Authorize a revoke of the RUNG in the body on ``can_revoke_grant``, the stricter bar :func:`authorize_grant` gives
-    taking a rung away. The declaring identity is admitted in its place, and its door removes only a rung it recorded.
+    """Authorize a revoke on `can_revoke_grant`, whatever rung the body names, or for the declaring identity.
+
+    The rung's own `can_grant_*` would admit a holder of `pass_grants`, who could then take away the owner's grants.
+
+    A dropped object keeps its grants for its undrop, so a revoke reaches it too, and each object the name may mean is
+    asked. The declaring identity is admitted to every one dropped under the name: a declaration names no uuid.
 
     Raises:
         InvalidInputError: The body is not JSON, not an object, or names no relation as a string.
         PermissionDeniedError: The relation is no grantable rung on the type, or the caller may not revoke it.
     """
-    await _grantable_rung(request, fga_type)
+    _, grantee = await _grantable_rung(request, fga_type)
+    rung = rung_on("can_revoke_grant", fga_type, segments)
     if await admit_the_declaring_identity(request, context, fga_type=fga_type, segments=segments):
+        if not isinstance(rung.on, str):
+            resolver.admit_trashed(rung.on.kind, segments, await resolver.trashed(rung.on.kind, segments))
         return
-    await require_rung(client, resolver, user=user, rung=rung_on("can_revoke_grant", fga_type, segments))
+    dropped = await resolver.dropped_to_revoke_on(fga_type, segments)
+    of = recorded_grantee(grantee)
+    if dropped and not isinstance(rung.on, str):
+        await require_trashed(client, resolver, user=user, relation=rung.relation, named=rung.on, label=rung_label(rung), trashed=dropped, grantee=of)
+        return
+    await require_rung(client, resolver, user=user, rung=rung, grantee=of)
 
 
-async def _grantable_rung(request: Request, fga_type: str) -> tuple[dict[str, object], str]:
-    """The access request's body and the rung it names, refused unless the model can grant that rung on ``fga_type``.
+def recorded_grantee(grantee: object) -> str:
+    """The grantee a request names, for the audit record of its decision, spelled as a tuple spells it.
 
-    A revoke is shape-checked against the GRANT actions too: the set of rungs that may be taken away is the set that
-    may be handed out. Only the AUTHORITY differs.
+    The decision is made before the value is judged, so one that names nobody is recorded as it was sent, cut short, and one
+    that is no string by its type.
+    """
+    if not isinstance(grantee, str):
+        return type(grantee).__name__
+    try:
+        return fga_ids.grantee_object(grantee)
+    except InvalidInputError:
+        return grantee[:_RECORDED_CHARS]
+
+
+async def _grantable_rung(request: Request, fga_type: str) -> tuple[str, object]:
+    """The rung and the grantee the body of a grant or a revoke names, the grantee as it was sent.
+
+    Raises:
+        InvalidInputError: The body is not JSON, not an object, or names no relation as a string.
+        PermissionDeniedError: The model grants no such rung on `fga_type`.
     """
     body = await json_body_or_400(request)
     if not isinstance(body, dict):
@@ -237,7 +237,7 @@ async def _grantable_rung(request: Request, fga_type: str) -> tuple[dict[str, ob
         raise InvalidInputError("malformed access request body: 'relation' must be a string")
     if f"can_grant_{relation}" not in grant_actions(fga_type):
         raise PermissionDeniedError(f"{relation!r} is not a grantable rung on {fga_type}")
-    return body, relation
+    return relation, body.get("user")
 
 
 async def require_grant_authority(
@@ -248,10 +248,14 @@ async def require_grant_authority(
     fga_type: str,
     segments: list[str],
 ) -> None:
-    """Gate a grant door the router leaves to its handler exactly as :func:`authorize` gates the table and namespace
-    ones, through :func:`authorize_grant`: ``can_grant_<rung>`` from the body, and no grant that raises the caller's own
-    access ([[LH-555]]). A no-op with FGA off; with it on, no client is 503 and no caller 401 (:func:`authorization`),
-    since nothing before the handler decided."""
+    """Ask `authorize_grant` for a route the router's guard leaves to its handler; allows where authorization is off.
+
+    Raises:
+        InvalidInputError: The body is not JSON, not an object, or names no relation as a string.
+        PermissionDeniedError: The relation is no grantable rung on the type, or the caller may not grant it.
+        ServiceUnavailableError: Authorization is on and unwired, or OpenFGA could not decide.
+        UnauthenticatedError: Authorization is on and nobody is signed in.
+    """
     if (authz := authorization(context)) is None:
         return
     await authorize_grant(request, authz.client, resolver, context=context, user=authz.subject, fga_type=fga_type, segments=segments)
@@ -265,48 +269,42 @@ async def require_revoke_authority(
     fga_type: str,
     segments: list[str],
 ) -> None:
-    """Gate a revoke door the router leaves to its handler as :func:`require_grant_authority` gates a grant, through
-    :func:`authorize_revoke`: ``can_revoke_grant``."""
+    """Ask `authorize_revoke` as `require_grant_authority` asks `authorize_grant`, with the same refusals."""
     if (authz := authorization(context)) is None:
         return
     await authorize_revoke(request, authz.client, resolver, context=context, user=authz.subject, fga_type=fga_type, segments=segments)
 
 
 async def refuse_self_elevation(client: OpenFgaClient, *, user: str, grantee: object, relation: str, obj: str) -> None:
-    """Refuse a grant that would hand the CALLER a rung they do not already hold.
+    """Refuse a grant that would give the caller a rung it does not hold for good, by name or through a role it is in.
 
-    Separation of duties, enforced at the only layer that can see both sides. See
-    :func:`authorize_grant` for why it cannot live in the model.
+    Whoever administers grants could otherwise give itself the data. OpenFGA cannot express "the grantee is not the
+    caller", so the rule is asked here, after the `can_grant_*` check. The grantee must be resolved as the code that writes
+    the tuple resolves it (`fga_ids.grantee_object`), or this would judge another grant than the one made.
 
-    Reads the grantee the same way :func:`~catalog.api.v1.endpoints.access._change_access` does
-    (:func:`fga_ids.grantee_object`) — because a guard that resolved it
-    DIFFERENTLY from the code that writes the tuple would be guarding a grant nobody makes.
-
-    Order matters: this runs AFTER the ``can_grant_*`` check, so a caller who may not grant the rung
-    at all is refused for that reason and never learns whether the self-grant rule would also have
-    caught them.
+    Raises:
+        PermissionDeniedError: The caller is the grantee and does not hold the rung for good.
+        ServiceUnavailableError: OpenFGA did not answer.
     """
     if not isinstance(grantee, str) or not grantee:
-        return  # not a grant this guard can reason about; the endpoint's own validation owns the shape
+        return  # The endpoint's own validation refuses it.
     subject = fga_ids.user_object(user)
     resolved = fga_ids.grantee_object(grantee)
     if resolved != subject:
         if "#" not in resolved:
-            return  # a plain grant to somebody else
-        # A USERSET. `role:stewards#assignee` names everyone holding `assignee` on that role, so a
-        # caller already inside it is granting themselves by indirection. One check, and only on the
-        # userset path — the common case costs nothing.
+            return
         userset_object, _, userset_relation = resolved.partition("#")
         try:
             inside = await fga_reads.check_fga_user(client, fga_user=subject, relation=userset_relation, obj=userset_object)
-        except ServiceUnavailableError:  # authz layer down mid-decision — fail closed, like every other door
+        except ServiceUnavailableError:
             audit(AuditAction.AUTHZ, AuditOutcome.FAILURE, relation="can_grant_self", subject=user, resource=obj, reason="authz_unavailable")
             raise
         if not inside:
             return
-    # The caller is the grantee. Allowed only when it changes nothing they do not already have.
+    # The caller is the grantee.
+    holding = _holding_relation(obj.partition(":")[0], relation)
     try:
-        already = await fga_reads.check_fga_user(client, fga_user=subject, relation=_holding_relation(obj.partition(":")[0], relation), obj=obj)
+        already = await fga_reads.check_fga_user(client, fga_user=subject, relation=holding, obj=obj, context=fga_reads.PAST_EVERY_BOX)
     except ServiceUnavailableError:
         audit(AuditAction.AUTHZ, AuditOutcome.FAILURE, relation="can_grant_self", subject=user, resource=obj, reason="authz_unavailable")
         raise
@@ -314,45 +312,76 @@ async def refuse_self_elevation(client: OpenFgaClient, *, user: str, grantee: ob
         return
     audit(AuditAction.AUTHZ, AuditOutcome.DENY, relation="can_grant_self", subject=user, resource=obj, grantee=resolved, granted_relation=relation)
     log.info("self_elevation_refused", extra={"relation": relation, "object": obj})
-    raise PermissionDeniedError(f"a grant may not raise your own access: you do not hold {relation} on {obj}")
+    raise PermissionDeniedError(f"a grant may not raise your own access: you do not hold {relation} on {obj} for good")
+
+
+def refuse_a_subject_the_model_does_not_name(grantee: str, *, fga_type: str, relation: str, condition: str | None = None) -> None:
+    """Refuse a tuple whose subject the model does not let the relation name. `decider`, for one, names a user and never a role.
+
+    OpenFGA refuses such a tuple itself, and refuses a question about a userset its model does not define; both refusals
+    read as an outage. So ask this first.
+
+    Raises:
+        InvalidInputError: It names the subjects the relation takes.
+    """
+    if fga_model.admits(fga_type, relation, grantee, condition=condition):
+        return
+    held = f"{relation!r} on {fga_type}" + (f" with {condition}" if condition else "")
+    admitted = ", ".join(sorted(fga_model.type_restrictions(fga_type, relation)))
+    raise InvalidInputError(f"{held} cannot name {grantee}: the model lets it name {admitted}")
+
+
+async def projects_of_role(client: OpenFgaClient, resolver: Resolver, role_id: str) -> frozenset[str]:
+    """The projects whose managers fill a role: the one its row names, and any a `project` edge names.
+
+    The edge alone would not do, since the estate's tuple editor can delete it. Empty for an estate-wide role, which has a
+    name and no row.
+
+    Raises:
+        RoleNotFoundError: The id is a uuid and no role has it.
+        ServiceUnavailableError: OpenFGA or the catalog's database did not answer.
+    """
+    recorded = await resolver.role_project(role_id) if is_spelled_as_a_uuid(role_id) else None
+    if recorded is None and is_spelled_as_a_uuid(role_id):
+        raise RoleNotFoundError(f"role not found: {role_id}")
+    edges = {
+        tup.user.removeprefix("project:")
+        for tup in await fga_reads.read_object_tuples(client, f"role:{role_id}")
+        if tup.relation == "project" and tup.user.startswith("project:")
+    }
+    return frozenset(edges if recorded is None else edges | {recorded})
 
 
 async def refuse_a_cross_tenant_role_grant(client: OpenFgaClient, grantee: str, *, fga_type: str, segments: list[str], resolver: Resolver) -> None:
-    """Refuse granting a role from one tenant a rung on another tenant's object: a namespace's, a table's or a view's
-    tenant is the project of the warehouse its name begins with ([[LH-593]]), a warehouse's is named by its own record
-    ([[LH-555]]), a project's is its own id, and a role's the project its own edge names ([[LH-557]]).
+    """Refuse a grant to a project's role on an object of another project, or of none.
 
-    A role name is estate-global unless the model says otherwise, so `role:analyst#assignee` minted in
-    one project could be granted on any other project's namespace and every layer below would honour
-    it: the tuple is well-formed, the rung is real, and the grantor holds the owner rung on the object
-    they are granting. Nothing downstream can tell the role came from somewhere else.
-
-    FAIL-OPEN FOR AN UNSCOPED ROLE, DELIBERATELY. A role carrying no `project` edge is estate-wide and
-    keeps exactly the reach it has today, so this refuses something that was previously possible only
-    where the model now carries the fact to refuse it on. The alternative — refusing every role whose
-    tenant is unknown — would break every existing grant on the day the edge landed, which is how a
-    security control gets reverted rather than adopted.
-
-    A SCOPED ROLE IS REFUSED ON AN OBJECT NO PROJECT OWNS ([[LH-572]]): the estate's own warehouse, a warehouse with no
-    record and every name in either belong to no tenant, so a grant there would reach the object, and everything beneath
-    it, for one project's assignees. A registry read that fails raises as what it is, never as an
-    object with no tenant.
-
-    InvalidInput (13 -> 400), matching the bad-rung refusal above and lance-ns's own vocabulary: the
-    grantor may well hold every rung this needs, so it is a malformed request rather than a denial.
+    Raises:
+        InvalidInputError: The role belongs to another project than the object, or no role has its uuid.
     """
     if not grantee.startswith("role:") or fga_type not in TENANT_HELD or not segments:
         return
-    role_object = grantee.split("#", 1)[0]
-    owned_by = {
-        tup.user.removeprefix("project:")
-        for tup in await fga_reads.read_object_tuples(client, role_object)
-        if tup.relation == "project" and tup.user.startswith("project:")
-    }
-    if not owned_by:
+    held_by = segments[0] if fga_type == "project" else await resolver.project_of(segments[0])
+    await refuse_a_role_of_another_project(client, resolver, grantee, named=segments[0], held_by=frozenset({held_by}))
+
+
+async def refuse_a_role_of_another_project(
+    client: OpenFgaClient, resolver: Resolver, grantee: str, *, named: str, held_by: Collection[str | None], instead: str = ""
+) -> None:
+    """Refuse a grant to a project's role on what other projects, or none, hold.
+
+    OpenFGA would honour such a tuple, and the role's own managers would then decide who has the access. An estate-wide
+    role, which no project's managers fill, may be granted anywhere. `held_by` holds the projects `named` belongs to, or
+    `None` where it belongs to none. `instead` ends the refusal with what the caller can do in its place.
+
+    Raises:
+        InvalidInputError: The role belongs to another project than the object, or no role has its uuid.
+    """
+    role_id = grantee.partition("#")[0].removeprefix("role:")
+    try:
+        filled_by = await projects_of_role(client, resolver, role_id)
+    except RoleNotFoundError as exc:
+        raise InvalidInputError(f"{grantee!r} names no role: none has the id {role_id!r}") from exc
+    if not filled_by or filled_by == set(held_by):
         return
-    target = segments[0] if fga_type == "project" else await resolver.project_of(segments[0])
-    if target in owned_by:
-        return
-    held_by = f"project {target!r}" if target is not None else "no project"
-    raise InvalidInputError(f"{grantee!r} belongs to project {min(owned_by)!r} and cannot be granted on {segments[0]!r}, which belongs to {held_by}")
+    holders = ", ".join(sorted("no project" if project is None else f"project {project!r}" for project in held_by))
+    raise InvalidInputError(f"{grantee!r} belongs to project {min(filled_by)!r} and cannot be granted on {named!r}, which belongs to {holders}{instead}")

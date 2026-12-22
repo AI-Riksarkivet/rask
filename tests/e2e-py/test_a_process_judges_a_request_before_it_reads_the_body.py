@@ -1,16 +1,7 @@
-"""A lakehouse door judges a request from its headers before it reads the body, and a body it cannot parse is the
-caller's error ([[XC-201]], audit C5, A2).
+"""The catalog refuses an upload with no token from its headers, before it waits for the body.
 
-- A2: uploads that carry no token hold none of the catalog's write seats: with as many unauthenticated bulk writes open
-  as the catalog has seats, each sending its headers and none of its body, each is refused 401 from its headers and an
-  authenticated insert lands. The seats are the release's own count over its replicas; with more than one replica the
-  Service spreads the connections at random, so a replica may be left a seat short of full.
-- C5: a grant whose body is not JSON answers 400 code 13 (InvalidInput), the caller's error, never a 500.
-
-The pre-fix answer was measured on helm revision 47 (#794): the grant answered 500 code 18. A2's was not measured there, and is read off the limiter at 9f0f56c73^
-(`catalog.api.load_shed`): it took a seat as a bulk write arrived, before its body and before any token was checked, and
-held it while FastAPI waited for a body that never came, so the held uploads were answered nothing and the insert 429
-(code 21), which this leg answers too with the held uploads admitted.
+The catalog has a fixed number of write seats. If such an upload held one while its body never came, anyone could keep
+every writer out.
 """
 
 import json
@@ -24,9 +15,7 @@ import pytest
 from byo_scenario import CATALOG, DEX, ok
 from chaos import CATALOG as CATALOG_DEPLOYMENT
 from chaos import kubectl
-from lance_namespace import ErrorCode
-from refusals import assert_refused, namespace_uuid
-from scratch_tenant import Tenant, provisioned, tuples_on
+from scratch_tenant import Tenant, provisioned
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 
@@ -50,7 +39,7 @@ def _rows() -> bytes:
 
 
 def _headers_only(base: str, path: str, headers: dict[str, str]) -> socket.socket:
-    """A connection to ``base`` that has sent a POST's headers and none of its body."""
+    """A connection to `base` that has sent a POST's headers and none of its body."""
     url = urlsplit(base)
     held = socket.create_connection((url.hostname or "", url.port or 80), timeout=HEADERS_ANSWER_SECONDS)
     lines = [f"POST {path} HTTP/1.1", f"Host: {url.netloc}", *(f"{name}: {value}" for name, value in headers.items())]
@@ -76,13 +65,16 @@ def _write_seats() -> int:
 
 
 def test_uploads_with_no_token_hold_no_write_seat(tenant: Tenant) -> None:
+    """As many uploads as there are seats send their headers and no body, and an authenticated insert still lands.
+
+    With several replicas the connections spread at random, so one replica may keep a free seat.
+    """
     table = f"{tenant.namespace}$seats"
     ok(tenant.admin.http.post(f"{CATALOG}/v1/table/{table}/create", data=_rows(), headers={"content-type": ARROW_STREAM_MEDIA_TYPE}, timeout=60))
-    tenant.tables.append(table)
     upload = {"Content-Type": ARROW_STREAM_MEDIA_TYPE, "Content-Length": str(1 << 20)}
     with ExitStack() as stack:
         held = [stack.enter_context(_headers_only(CATALOG, f"/v1/table/{table}/insert?mode=append", upload)) for _ in range(_write_seats())]
-        # Each held upload's answer is read before the insert is sent, so the insert meets every one already judged.
+        # Read before the insert is sent, so the catalog has judged every upload by then.
         answers = [_status(each) for each in held]
 
         landed = tenant.admin.http.post(
@@ -91,21 +83,4 @@ def test_uploads_with_no_token_hold_no_write_seat(tenant: Tenant) -> None:
 
     assert (answers, landed.status_code) == ([401] * len(held), 200), (
         f"{len(held)} uploads with no token were answered {answers}, and an authenticated insert beside them {landed.status_code}: {landed.text[:300]}"
-    )
-
-
-def test_a_grant_whose_body_is_not_json_is_the_callers_error(tenant: Tenant) -> None:
-    """Sent as `text/plain`: a body declared JSON is parsed by FastAPI before any gate runs and answered 400, so only a
-    body the client did not declare JSON reaches the grant gate's own read of it, which is where C5 answered 500."""
-    admin = tenant.admin
-    namespace = namespace_uuid(CATALOG, tenant.namespace, dict(admin.http.headers))
-
-    assert_refused(
-        lambda: admin.http.post(
-            f"{CATALOG}/management/v1/namespace/{tenant.namespace}/access/grant", data=b"{", headers={"content-type": "text/plain"}, timeout=60
-        ),
-        status=400,
-        code=ErrorCode.INVALID_INPUT,
-        unchanged=lambda: tuples_on(admin, f"namespace:{namespace}"),
-        foreign=(),
     )

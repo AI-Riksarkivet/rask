@@ -1,8 +1,4 @@
-"""[[XC-199]] The worker holds no bus credential (ADR 0198 decision 5): its queue connection presents its pod's own token
-for the bus, as `maintenance-worker`, and a bus named without that token is refused when the settings are read, so no
-worker dials the bus with nothing to show for itself. What the bus does with the token (the session it grants, its
-scope, its end) is the bus lane's.
-"""
+"""The worker signs in to the bus with its pod's own token, and holds no other credential for it."""
 
 from pathlib import Path
 
@@ -19,7 +15,7 @@ from maintenance.services.queue import TaskQueue
 
 
 class _Connected(Exception):  # noqa: N818 — a signal that stops the worker at its connection, not an error
-    """Raised by the bus's stand-in, so the worker stops at its connection with what it connected with."""
+    """Raised in place of a connection, with what the worker connected with."""
 
     def __init__(self, token: str, name: str) -> None:
         super().__init__(name)

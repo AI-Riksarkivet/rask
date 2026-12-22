@@ -1,4 +1,4 @@
-"""A project's standing roles: one row each, inserted when a role is made, deleted when it ends, never updated.
+"""The roles of each project.
 
 Revision ID: 0002
 """
@@ -29,8 +29,6 @@ def upgrade() -> None:
         sa.UniqueConstraint("project", "name", name=ROLE_NAME_IN_PROJECT),
         schema=SCHEMA,
     )
-    # Least privilege, reviewed with the table: the catalog makes a role, reads it and ends it, and changes none, so it
-    # holds no UPDATE; maintenance reads no role.
     grant("SELECT, INSERT, DELETE", "roles", to="catalog")
 
 

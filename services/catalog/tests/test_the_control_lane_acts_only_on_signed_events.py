@@ -1,15 +1,7 @@
-"""[[CTL-32]] Each catalog replica judges every control event it follows, and counts what no control signer signed (ADR 0171).
+"""Each catalog replica checks the signature of every control event it follows and counts the ones it refuses.
 
-Every user the bus lets publish on `catalog.control.v1` reaches the stream, so the actor an event names is a claim until
-its signature proves it. The console's feed serves only what the enforcing door admits
-(`test_any_replica_answers_the_events_poll.py`); the lane is the alarm: each replica judges each event it follows and
-counts a refusal in `catalog.signature.refused`, which pages whether or not a console polls. A message that is no
-control event is passed over. An event whose signers' keys cannot be read is judged again a bounded number of times,
-then given up as not handled; and the lane waits that way once in a while, not for every event, since a wait holds back
-every event behind it.
-
-Driven through the catalog's own handling of one followed event (`catalog.api.control_lane.ControlLane.handle`) on the
-app's loop. The keys are read from the secret store, which the suite's double answers.
+Anyone the bus lets publish on `catalog.control.v1` can name any actor, so an event is a claim until its signature
+verifies. The count in `catalog.signature.refused` raises the alarm whether or not a console is polling the feed.
 """
 
 import json
@@ -39,7 +31,7 @@ from tests.secret_store_double import SecretStoreDouble
 CATALOG = "kubernetes~system:serviceaccount:default:rask-sa-catalog"
 MAINTENANCE = "kubernetes~system:serviceaccount:default:rask-sa-maintenance"
 
-#: Deletes warehouse `wh-acme`: fed to the console, it tells every reader the warehouse is gone.
+#: Says warehouse `wh-acme` is gone, which a forged event would tell every reader of the feed.
 FORGED_DELETE: dict[str, Any] = {
     "event_id": "forged-delete",
     "occurred_at": "2026-10-18T12:00:00+00:00",
@@ -50,7 +42,7 @@ FORGED_DELETE: dict[str, Any] = {
     "extra": {"namespaces_dropped": ["wh-acme$sales"], "project": "acme"},
 }
 
-#: What the catalog itself announced: `beta` was dropped, named by its uuid and its name (ADR 0173 §8).
+#: The catalog's own announcement that `beta` was dropped, naming it by its uuid and its name.
 GENUINE_DROP: dict[str, Any] = {
     "event_id": "genuine-drop",
     "occurred_at": "2026-10-18T12:00:01+00:00",
@@ -75,7 +67,7 @@ class _Lane:
         self._handed = 0
 
     def hand(self, event: dict[str, Any]) -> None:
-        """Hand ``event`` to the lane on the app's loop, in the envelope the bus carries it in."""
+        """Hand `event` to the lane on the app's loop, in the envelope the bus carries it in."""
         self._handed += 1
         delivery = Delivery(subject=TOPIC, body=json.dumps({"data": event}).encode(), sequence=self._handed, attempt=1)
         portal = self.client.portal
@@ -101,8 +93,7 @@ def _unsigned(_catalog: Any, _maintenance: Any) -> dict[str, Any]:
 
 
 def _signed_by_a_signer_whose_role_is_not_this_actions(_catalog: Any, maintenance: Any) -> dict[str, Any]:
-    """Maintenance announces the delete as its own act: an event that names no person needs no delegation, so the role
-    its action is signed under is the one rule that refuses it."""
+    """Maintenance announces the delete as its own act. It names no person, so only the signer's role can refuse it."""
     return maintenance.sign_control({**FORGED_DELETE, "actor": None})
 
 
@@ -110,12 +101,11 @@ def _signed_by_a_signer_whose_role_is_not_this_actions(_catalog: Any, maintenanc
 def lane(
     monkeypatch: pytest.MonkeyPatch, event_signer: Any, secret_store: SecretStoreDouble, secret_session: SecretStore, respx_allows_unused_routes: None
 ) -> Iterator[_Lane]:
-    """A catalog app carrying the lane, both signers, each one's key list held by the store, and a reader of what the lane
-    counts."""
+    """A catalog app following the control topic, with both signers' keys in the secret store."""
     monkeypatch.setenv("LANCE_S3_ACCESS_KEY_ID", "k")
     monkeypatch.setenv("LANCE_S3_SECRET_ACCESS_KEY", "s")
     monkeypatch.setenv("LANCE_CONTROL_EMIT_ENABLED", "true")
-    # The bus the chart names a catalog that emits; nothing here publishes on it.
+    # A catalog that emits must be given a bus address. Nothing here publishes on it.
     monkeypatch.setenv("RASK_BUS_URL", "nats://bus.test:4222")
     monkeypatch.setenv("RASK_BUS_USER", "catalog")
     get_settings.cache_clear()
@@ -143,7 +133,7 @@ def lane(
 
 
 def test_a_message_that_is_no_control_event_is_passed_over(lane: _Lane) -> None:
-    """A follower is handed each message once, so one it cannot read must not stop the events behind it."""
+    """A message the lane cannot read must not stop the events behind it."""
     lane.hand({"event_id": "not-an-event", "action": "no_such_action"})
     lane.hand(lane.catalog.sign_control(GENUINE_DROP, on_behalf_of=GENUINE_DROP["actor"]))
 
@@ -152,8 +142,7 @@ def test_a_message_that_is_no_control_event_is_passed_over(lane: _Lane) -> None:
 
 @pytest.fixture
 def keys_unread_for(lane: _Lane, secret_store: SecretStoreDouble, monkeypatch: pytest.MonkeyPatch) -> Callable[[int], respx.Route]:
-    """`keys_unread_for(n)`: the catalog's key list answers 503 to its first ``n`` reads and its keys after; the lane's
-    wait between reads shrunk to nothing."""
+    """`keys_unread_for(n)` makes the first `n` reads of the catalog's keys fail, and the lane wait no time between reads."""
     monkeypatch.setattr(control_lane, "_KEY_READ_SECONDS", 0.0)
 
     def _unread(reads: int) -> respx.Route:
@@ -174,8 +163,10 @@ def keys_unread_for(lane: _Lane, secret_store: SecretStoreDouble, monkeypatch: p
 def test_an_event_whose_keys_are_read_on_the_lanes_last_try_is_judged_and_counted(
     lane: _Lane, keys_unread_for: Callable[[int], respx.Route], forge: Callable[[Any, Any], dict[str, Any]], reason: str
 ) -> None:
-    """A store that is away says nothing about the signature, so the event is judged again until its keys are read: a
-    made-up key id is refused only on a read of the list after the one that did not hold it."""
+    """A secret store that is away says nothing about the signature, so the event is judged again until its keys are read.
+
+    An unknown key id is refused only after the list was read once more.
+    """
     keys_unread_for(control_lane._KEY_READS - 1)
 
     lane.hand(lane.catalog.sign_control(GENUINE_DROP, on_behalf_of=GENUINE_DROP["actor"]))
@@ -194,8 +185,10 @@ def test_an_event_whose_keys_are_read_on_the_lanes_last_try_is_judged_and_counte
 def test_the_lane_waits_for_keys_once_in_a_while_not_for_every_event(  # noqa: PLR0913 — the case, and what drives and reads the lane
     lane: _Lane, keys_unread_for: Callable[[int], respx.Route], monkeypatch: pytest.MonkeyPatch, wait_again_seconds: float, reads: int, given_up: str
 ) -> None:
-    """The follow hands on one event at a time, so a wait for keys holds back every event behind it: an event whose
-    keys cannot be read moments after the lane waited is given up on its one judgement."""
+    """The lane takes one event at a time, so a wait for keys holds back every event behind it.
+
+    An event that comes soon after such a wait, and whose keys cannot be read, is judged once and given up.
+    """
     monkeypatch.setattr(control_lane, "_WAIT_AGAIN_SECONDS", wait_again_seconds)
     keys = keys_unread_for(reads)
     with pytest.raises(KeysUnavailableError, match="could not be read on 5 tries"):

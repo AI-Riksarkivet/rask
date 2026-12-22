@@ -1,21 +1,8 @@
-"""An erasure finds every table derived from a subject's source, from the catalog's own provenance rows ([[LH-628]], ADR 0231).
+"""Erasing somebody from a table is not done while a table written from it may still hold them.
 
-The verification names every table a commit declared written from the erased one, or from a table derived from it, by
-uuid, and holds the obligation open until each has an obligation of its own following it ([[LH-332]], ADR 0178), since
-the source's predicate cannot judge another table's columns. It reads the links each announced commit confirmed and the
-inputs each door declared just before it filed its pending commit (ADR 0183), so a table is named the moment its commit
-can land: written while nothing else runs, or by a door that stopped after its commit and never announced it. A
-declaration is kept for good: one whose commit failed holds the erasure through every reconcile pass, and confirms no
-link a lineage door would name. A table first
-declared before a release and found only after it is listed on the released obligation by the reconcile's tick. Every
-row keys a table by its uuid, so a rename keeps what the source fed, as the downstream door answers it
-(`test_a_tables_lineage_is_answered_from_the_commits_that_declared_it.py`); a derived table the reader may not see is
-counted, never named (`services/catalog/tests/test_an_erasure_is_an_obligation_the_catalog_verifies.py`).
-
-Driven through the catalog's doors over HTTP on a real Postgres and the catalog's real emitter on a bus double: with
-authorization on (a real OpenFGA) where the claim is what one door did, and over a live socket with authorization off
-where every outcome must be named (a table no grant shows any more), a stock client commits, or the reconcile reads a
-table, judged by the catalog's own rows alone.
+The catalog finds those tables from the inputs each write declares, and keeps the erasure open until each has an
+obligation of its own, because the source's predicate cannot judge another table's columns. An input is recorded before
+the commit, so a door that stops after its commit hides nothing.
 """
 
 import json
@@ -40,6 +27,7 @@ from lance_namespace import ServiceUnavailableError
 from catalog.services.owed_lineage import LineageWiring, make_emitter
 from catalog.services.owed_publisher import Delivery, OwedPublisher
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.naming import UUID_PROPERTY
 from tests.app_state import app_of
 from tests.bus_double import BusDouble
@@ -52,8 +40,7 @@ from tests.postgres_server import PostgresDatabase
 _ARROW: Final = {"Content-Type": ARROW_STREAM_MEDIA_TYPE}
 _RAW, _CLEANED = "lance_catalog$db$raw", "lance_catalog$db$cleaned"
 
-#: A subject no table holds a row of (`_rows` writes ids 0 to 2), as the erasure job leaves every table it rewrote: the
-#: claims below are about what the derived tables hold the obligation to, not about any table's bytes.
+#: A subject no table holds a row of (`_rows` writes ids 0 to 2), so only derived tables can keep an erasure open.
 _GONE: Final = "id = 99"
 
 
@@ -62,7 +49,7 @@ def _rows() -> bytes:
 
 
 def _run(label: str, *inputs: str) -> dict[str, str]:
-    """The Context a pipeline's write names its run in, the run's UUID derived from ``label``: each input read at version 1."""
+    """The headers that name a write's run, its UUID derived from `label`, and its `inputs`, each read at version 1."""
     named = [{"table": name.split("$"), "version": 1} for name in inputs]
     run = {"x-rask-run-id": str(uuid.uuid5(uuid.NAMESPACE_URL, label)), "x-rask-job-namespace": "pipelines", "x-rask-job": "daily"}
     return {**_ARROW, **run, **({"x-rask-inputs": json.dumps(named)} if named else {})}
@@ -70,14 +57,13 @@ def _run(label: str, *inputs: str) -> dict[str, str]:
 
 @pytest.fixture
 def bus() -> BusDouble:
-    """The bus the catalog publishes its announcements on, which nothing consumes."""
+    """The bus the catalog publishes on. Nothing consumes it."""
     return BusDouble()
 
 
 @pytest.fixture
 def catalog(governed_catalog: GovernedCatalog, bus: BusDouble, monkeypatch: pytest.MonkeyPatch) -> Iterator[GovernedCatalog]:
-    """The governed catalog announcing every write through its real emitter, which owes each as a row, on ``bus``;
-    alice holds namespace ``lance_catalog$db``."""
+    """The catalog with authorization on, announcing its writes on `bus`. alice owns namespace `lance_catalog$db`."""
     state = app_of(governed_catalog.client).state
     publisher = OwedPublisher(bus, state.database, timeout_seconds=5.0, lineage_topic="lineage.events.v1")
     wiring = LineageWiring(job_namespace="lance-catalog", dataset_namespace="lance-namespace://localhost/api/catalog")
@@ -92,7 +78,7 @@ def _create(catalog: GovernedCatalog, table: str, headers: dict[str, str] | None
 
 
 def _obligation(catalog: GovernedCatalog, table: str, *, follows: str | None = None) -> str:
-    """Record, as alice, an erasure obligation on ``table`` for the subject :data:`_GONE` names, following ``follows``."""
+    """Record, as alice, an erasure obligation on `table`, following `follows`, and return its id."""
     recorded = catalog.client.post(
         f"/management/v1/table/{table}/erasure", json={"predicate": _GONE, **({"follows": follows} if follows else {})}, headers=catalog.bearer("alice")
     )
@@ -120,40 +106,43 @@ _ACME_RAW, _ACME_CLEANED, _ACME_SERVED = "lance_catalog$acme$raw", "lance_catalo
 
 
 def _recorded(catalog: httpx.Client, table: str, *, follows: str | None = None) -> str:
-    """Record an erasure obligation on ``table`` for the subject :data:`_GONE` names, following ``follows``; answer its id."""
+    """Record an erasure obligation on `table`, following `follows`, and return its id."""
     recorded = catalog.post(f"/management/v1/table/{table}/erasure", json={"predicate": _GONE, **({"follows": follows} if follows else {})})
     assert recorded.status_code == 202, recorded.text
     return str(recorded.json()["obligation_id"])
 
 
 def _served_holds_none(catalog: httpx.Client, cleaned: str) -> None:
-    """Nobody has recorded an obligation on served."""
+    """Nobody has recorded an obligation on `served`."""
 
 
 def _served_follows_cleaned(catalog: httpx.Client, cleaned: str) -> None:
-    """Served's obligation follows cleaned's, which follows raw's: served was derived from raw through cleaned."""
+    """The obligation on `served` follows the one on `cleaned`, which follows the one on `raw`."""
     _recorded(catalog, _ACME_SERVED, follows=cleaned)
 
 
 def _served_is_dropped(catalog: httpx.Client, cleaned: str) -> None:
-    """Served is dropped with its bytes, which no request deletes: they wait for the purge, and may hold the subject."""
+    """`served` is dropped. Its bytes wait for the purge and may still hold the subject."""
     assert catalog.post(f"/v1/table/{_ACME_SERVED}/drop", json={}).status_code == 200
 
 
 def _served_is_dropped_and_purged(catalog: httpx.Client, cleaned: str) -> None:
-    """Served is dropped and its record released and ended at the catalog's own doors, its bytes deleted between the two:
-    where the table's trash task leaves it (``test_moto_s3.py`` runs that task; this catalog's store is a directory, which
-    vends it no session). Nothing of it is left to hold the subject or an obligation."""
+    """`served` is dropped and purged, so nothing of it is left to hold the subject.
+
+    The purge's steps are taken here, since a catalog on a directory gives maintenance no credentials to run it.
+    """
     described = catalog.post(f"/v1/table/{_ACME_SERVED}/describe", json={}).json()
     _served_is_dropped(catalog, cleaned)
-    door = f"/management/v1/trash/table/{described['properties'][UUID_PROPERTY]}"
+    table_uuid = described["properties"][UUID_PROPERTY]
+    door = f"/management/v1/trash/table/{table_uuid}"
     assert catalog.post(f"{door}/release").status_code == 200
     shutil.rmtree(urlsplit(str(described["location"])).path)
-    assert catalog.delete(door).status_code == 200
+    purged = CatalogControlEvent(action="table_purged", object_type="table", object_id=f"table:{table_uuid}")
+    assert catalog.request("DELETE", door, json={"event": purged.model_dump(mode="json")}).status_code == 200
 
 
 def _served_is_deregistered(catalog: httpx.Client, cleaned: str) -> None:
-    """Served is deregistered: no obligation can be recorded on it any more, and its bytes stay where they were."""
+    """`served` is deregistered. Its bytes stay, and no obligation can be recorded on it."""
     assert catalog.post(f"/v1/table/{_ACME_SERVED}/deregister", json={}).status_code == 200
 
 
@@ -170,8 +159,10 @@ def _served_is_deregistered(catalog: httpx.Client, cleaned: str) -> None:
 def test_an_erasure_is_held_until_every_table_derived_from_its_source_has_an_obligation_following_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arrange: _Served, served: str, state: str
 ) -> None:
-    """Raw feeds cleaned, which feeds served; ``other`` is written from a source raw never fed, and is never named. With
-    authorization off, so a table no grant shows any more (dropped, deregistered) is named with its outcome."""
+    """`raw` feeds `cleaned`, which feeds `served`. `other` has another source and is never named.
+
+    Authorization is off, since a dropped or deregistered table has no grant left through which to see it.
+    """
     catalog_bus(monkeypatch)
     with live_catalog(tmp_path / "catalog", monkeypatch) as catalog_url, httpx.Client(base_url=catalog_url, timeout=60) as catalog:
         assert catalog.post("/v1/namespace/lance_catalog$acme/create", json={}).status_code == 200
@@ -218,8 +209,7 @@ def _cleaned_merged(catalog: httpx.Client, url: str) -> None:
 
 
 def _cleaned_appended_by_a_stock_client(catalog: httpx.Client, url: str) -> None:
-    """Stock pylance on the catalog's namespace doors, committing through ``version/create`` with its run in the
-    transaction properties (ADR 0157)."""
+    """Append with stock pylance through the catalog, naming the run in the transaction's properties."""
     assert catalog.post("/v1/table/lance_catalog$acme$cleaned/create", content=_rows(), headers=_ARROW).status_code == 200
     lance.write_dataset(
         pa.table({"id": pa.array([7], pa.int64())}),
@@ -247,8 +237,7 @@ def _cleaned_appended_by_a_stock_client(catalog: httpx.Client, url: str) -> None
 def test_a_table_written_from_the_source_while_nothing_else_runs_holds_the_erasure_at_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write: Callable[[httpx.Client, str], None]
 ) -> None:
-    """The catalog alone, announcing on a bus nothing consumes: the verification right after the write names cleaned from
-    what that write declared, through each door a write declares its inputs at."""
+    """Nothing reads the bus, so only what the write itself declared can name `cleaned`."""
     catalog_bus(monkeypatch)
     with live_catalog(tmp_path / "catalog", monkeypatch) as catalog_url, httpx.Client(base_url=catalog_url, timeout=60) as catalog:
         assert catalog.post("/v1/namespace/lance_catalog$acme/create", json={}).status_code == 200
@@ -268,8 +257,7 @@ def test_a_table_written_from_the_source_while_nothing_else_runs_holds_the_erasu
 
 @contextmanager
 def _doors_stop_after_their_commits(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
-    """While the block runs, each door's commit lands and the door stops before it writes the announcement the commit
-    owes, so no link is confirmed: only the declaration it filed before the commit names its inputs."""
+    """While the block runs, each door stops after its commit, before it records the commit's announcement and links."""
 
     async def stopped(self: OwedPublisher, *args: object) -> Delivery:
         return Delivery(owing=False)
@@ -280,8 +268,7 @@ def _doors_stop_after_their_commits(monkeypatch: pytest.MonkeyPatch) -> Generato
 
 
 def test_a_table_whose_door_stopped_after_its_commit_holds_the_erasure(catalog: GovernedCatalog, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Cleaned's commit lands and its door stops before it writes the announcement the commit owes, so no link is
-    confirmed: the declaration its door filed before the commit names cleaned all the same."""
+    """No link from `raw` to `cleaned` was recorded. The inputs the door wrote down before its commit still name it."""
     _create(catalog, _RAW)
     with _doors_stop_after_their_commits(monkeypatch):
         _create(catalog, _CLEANED, _run("cleaned-1", _RAW))
@@ -294,12 +281,12 @@ def test_a_table_whose_door_stopped_after_its_commit_holds_the_erasure(catalog: 
 
 @pytest.fixture
 def two_connections(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A pool of two connections on the catalog's database, for two requests at once; requested before the catalog."""
+    """Two connections in the catalog's pool, for two requests at once. Ask for it before the catalog."""
     monkeypatch.setenv("RASK_DATABASE_POOL_SIZE", "2")
 
 
 class _Counter:
-    """The paging counter's instrument, recording what it is handed."""
+    """Stands in for a counter and keeps what each `add` counted."""
 
     def __init__(self) -> None:
         self.added: list[int] = []
@@ -310,8 +297,7 @@ class _Counter:
 
 @pytest.fixture
 def late_derived_counter(monkeypatch: pytest.MonkeyPatch) -> _Counter:
-    """``catalog.erasure.late_derived`` as a counter that records what it is handed; requested before the catalog, whose
-    start creates the series at 0."""
+    """The counter `catalog.erasure.late_derived`. Ask for it before the catalog, whose start counts 0 on it."""
     from catalog.api import commit_reconcile
 
     counted = _Counter()
@@ -322,14 +308,12 @@ def late_derived_counter(monkeypatch: pytest.MonkeyPatch) -> _Counter:
 def test_a_table_declared_before_the_release_and_found_after_it_is_listed_late(
     two_connections: None, late_derived_counter: _Counter, catalog: GovernedCatalog, catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cleaned's door declares raw while the verification reads, so the verification does not see the declaration and
-    releases the obligation; the declaration was made before the release, so the reconcile's tick lists cleaned on the
-    released obligation once, pages, and the tick after it finds nothing new. ``after`` is written from raw after the
-    release, from what the erasure had already removed, and is never listed. Both doors stop after their commits, so each
-    table is named by its declaration alone, which is what dates it.
+    """`cleaned` declares `raw` as its input while the erasure is verified, too late to be seen, and the erasure is released.
+    The reconcile timer then lists `cleaned` on it, once, and raises the alert's counter.
 
-    The declaration is held open on the database, never with a sleep: the test holds a lock its insert waits on, until the
-    verification has answered."""
+    `after` is written once the subject is gone from `raw`, so it is never listed. A lock on the database keeps the
+    declaration waiting until the verification has answered.
+    """
     from catalog import main
     from catalog.api import commit_reconcile
     from catalog.api.ticks import Tick
@@ -361,14 +345,13 @@ def test_a_table_declared_before_the_release_and_found_after_it_is_listed_late(
     ticks = [portal.call(commit_reconcile.tick, Tick(main.app, get_settings())).late_derived for _ in range(2)]
     listed = catalog.client.get("/management/v1/erasures", headers=catalog.bearer("alice")).json()["obligations"]
 
-    # The catalog creates the series at 0 when it starts, so the find is an increase the alert reads.
+    # The catalog counts 0 when it starts, since the alert needs a series to see an increase in.
     assert (ticks, late_derived_counter.added) == ([1, 0], [0, 1])
     assert [(entry["obligation_id"], entry["late_derived"]) for entry in listed] == [(source, [catalog.uuid("table", _CLEANED, "alice")])]
 
 
 def _aged_declarations(database_url: str) -> None:
-    """Make every declaration on the catalog's database older than a door's lease and the grace together, as a door that
-    declared that long ago would have left it; the reconcile reads a declaration's age off the database's clock."""
+    """Make every declaration older than a door's lease and the grace together."""
     with psycopg.connect(database_url, autocommit=True) as superuser:
         superuser.execute("UPDATE rask.provenance_declared SET declared_at = declared_at - %s", (timedelta(hours=1),))
 
@@ -376,10 +359,8 @@ def _aged_declarations(database_url: str) -> None:
 def test_a_commit_that_failed_after_declaring_confirms_no_link_and_holds_the_erasure_through_every_tick(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
-    """The insert declares raw and files its pending entry, and Lance's commit then fails. No commit confirms the link, so
-    neither lineage door names it; the declaration is kept for good, since no door or pass can tell every failed commit
-    from one that landed with its answer lost, so raw's erasure stays held, however old the declaration and whatever
-    reconcile passes have read cleaned since."""
+    """The lineage doors name no link for a commit that failed. The declaration is kept for good, because a commit that
+    failed cannot always be told from one that landed with its answer lost."""
     from catalog.api import commit_reconcile
 
     catalog_bus(monkeypatch)

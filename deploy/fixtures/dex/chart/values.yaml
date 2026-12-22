@@ -1,81 +1,54 @@
 # NOT FOR PRODUCTION (deploy/fixtures/README.md).
 
-# -- The Service and Deployment name: what rask's `lance.dexHost` dials for release `rask`.
+# -- The Service and Deployment name, which rask's `lance.dexHost` dials for release `rask`.
 name: rask-dex
-# v2.46.0 is the first release serving the client-credentials grant a machine client signs in with (ADR 0181).
+# The client-credentials grant needs v2.46.0 or later.
 image: ghcr.io/dexidp/dex:v2.46.1
 port: 5556
-# The issuer Dex serves, rask's `auth.oidc.issuer`; `make k3s-fixtures` passes DEV_ISSUER, as it does to rask.
+# Must equal rask's `auth.oidc.issuer`; `make k3s-fixtures` passes both.
 issuer: http://rask-dex:5556/dex
-# -- The browser origins Dex answers CORS for (`web.allowedOrigins`) on every door it serves with CORS (v2.46.1: discovery,
-# `/keys`, `/token`, `/token/introspect`, `/userinfo` and its landing page `/`), with no credentials and only gorilla's
-# default request headers (`web.allowedHeaders` unset); empty answers none. A browser app served from another origin than
-# the issuer's lists its origin from its own tree; the console's dev-server origin is `console.allowedOrigins`.
+# -- Browser origins Dex answers CORS for (`web.allowedOrigins`), beside the console's and each client's own; empty answers none.
 allowedOrigins: []
-# The fixture's own sign-in client, which the live lanes sign in as with the password grant, and its secret: confidential,
-# with no redirect, so no browser signs in through it.
+# The client the live lanes sign in as with the password grant. It has no redirect, so no browser signs in through it.
 clientId: rask-web
 clientSecret: lance-catalog-secret
-# The lakehouse's audience: rask's `auth.oidc.audience`, which every governed door checks. Declared as a client that trusts
-# the sign-in client: Dex issues a token for it only to a trusted client asking for `audience:server:client_id:<audience>`
-# (measured on Dex v2.42.0, [[LH-515]]). It is confidential, with a secret no client is given: Dex refuses a confidential
-# client with no secret, and a public one would let anyone sign in as the audience and skip the trust.
+# rask's `auth.oidc.audience`, declared as a client that trusts the sign-in clients: Dex issues a token for it only to a
+# trusted client asking for `audience:server:client_id:<audience>`. Dex refuses a confidential client with no secret, and a
+# public one would let anyone sign in as the audience.
 audience: rask-lakehouse
 audienceSecret: rask-lakehouse-held-by-no-client
-# Pipelines outside Kubernetes, each a confidential client signing in for itself with the client-credentials grant: the
-# machine `dex-client~<id>`, `<idp id>-client` for the development Dex's idp id `dex` (ADR 0181, ADR 0208). The audience client trusts each, so its token is issued for the lakehouse.
+# Pipelines outside Kubernetes, each signing in as itself with the client-credentials grant. The catalog knows one as
+# `dex-client~<id>`.
 machineClients:
   - { id: rask-pipeline, secret: rask-pipeline-dev-secret }
-# The lakehouse console's sign-in client (the product chart's `console.oidc.clientId`): public, holding no secret and
-# signing in with PKCE (S256, which this Dex enforces), redirected to the console's callback on the origin the dev
-# Gateway is forwarded to (:8080) and on the Vite dev server's (:5173, `make dev` and `make dev-k3s`). The audience client
-# trusts it, so the person's token is issued for the lakehouse. Its own key, so no values file's `clients` or
-# `allowedOrigins` can drop it. The Vite dev server is an origin of its own, so its discovery read, key read
-# and code exchange are cross-origin and Dex answers CORS for `allowedOrigins`; the console served through the Gateway is
-# same-origin with Dex and needs none. A platform's IdP registers the same client by the platform's means.
+# The console's public client (`console.oidc.clientId`): PKCE and no secret. :8080 is the forwarded Gateway, :5173 the Vite
+# dev server, whose calls to Dex are cross-origin. It is a key of its own, since another values file's `allowedOrigins` list
+# replaces the one above.
 console:
   clientId: rask-console
   redirectURIs: [http://localhost:8080/auth/callback, http://localhost:5173/auth/callback]
-  # Where the console's sign-out may land: its own origin's root, on each origin it is served from.
+  # Where a sign-out may land.
   postLogoutRedirectURIs: [http://localhost:8080/, http://localhost:5173/]
   allowedOrigins: [http://localhost:5173]
-# The login session Dex keeps for a person who signed in ([[XC-223]]), as a platform's issuer keeps one: Dex answers
-# `prompt=none` from it (a code with no form, or `login_required` with none), reads `prompt=login`, and serves an
-# end-session endpoint that ends it and refuses a redirect its client did not register. A session is not shared between
-# clients (Dex's default). It needs Dex's `DEX_SESSIONS_ENABLED` feature flag, which the fixture sets (v2.46.1
-# `pkg/featureflags/set.go`, `cmd/dex/config.go`). The cookie is not encrypted here: its key would be a secret in a
-# values file, and the store is in memory, so a restart ends every session anyway. Dex's own defaults, stated.
+# The login session Dex keeps per person and client, which lets it answer `prompt=none`. It is in memory, so a restart ends
+# every session, and its cookie is not encrypted.
 sessions:
   absoluteLifetime: 24h
   validIfNotUsedFor: 1h
-# How long what Dex issues lasts. The console asks for a refresh token (`offline_access`) and renews its session with
-# it, so the refresh token is bounded as the login session is: Dex's own default bounds it by neither idleness nor age,
-# and an open tab would then renew for ever. Each refresh rotates the token (Dex's default). An id token, which is
-# what a door is shown, lasts two hours: the live lanes sign in once per session and their longest runs most of an
-# hour (measured on CI 2026-11-23: e2e-stack, three sessions in 56 minutes).
+# Dex sets no end to a refresh token by default, so an open tab would renew for ever. An id token must outlast a live lane's
+# longest session, most of an hour.
 expiry:
   idTokens: 2h
   refreshTokens:
     validIfNotUsedFor: 1h
     absoluteLifetime: 24h
-# A client release's own sign-in clients, each an entry keyed by its client id ([[XC-221]]): `<id>: {secret,
-# redirectURIs}`, or `<id>: {public: true, redirectURIs}` for a browser app that holds no secret and signs in with PKCE
-# (S256, which this Dex enforces). A map, so the values files of several repositories merge: a list would replace every
-# other file's clients. An entry's own `allowedOrigins` join the origins Dex answers CORS for, so a browser app served
-# from an origin of its own names it beside its client, and its `postLogoutRedirectURIs` are where its sign-out may
-# land, and its `trustedPeers` the ids of clients this Dex declares that may sign in on its behalf, so their tokens can
-# name it as an audience (`audience:server:client_id:<id>`) beside the lakehouse's. A person signs in to that
-# client through it, and the audience client trusts it, so the person's token is issued for the lakehouse. A public
-# client's residual is this fixture's: Dex serves the password grant to every client (`oauth2.grantTypes` is global, and
-# a client has no grant list of its own), so anyone holding a public client's id may trade a password at /token for a
-# lakehouse token without a browser; the console's client carries the same residual. A platform's IdP that limits grants
-# per client closes it. Empty here: a client supplies its own entry from its own repository with `-f`, and the pinned
-# lakehouse a client's e2e stands up (`Lakehouse` in .dagger/release.go) registers the client it is given ([[XC-189]]).
+# Other releases' sign-in clients, keyed by client id: `<id>: {secret, redirectURIs}`, or `<id>: {public: true, redirectURIs}`
+# for a browser app, which signs in with PKCE. An entry may add `allowedOrigins` (CORS), `postLogoutRedirectURIs`, and
+# `trustedPeers`: clients of this Dex whose tokens may name it as an audience. The lakehouse's audience trusts every entry.
+# Dex serves the password grant to every client, so whoever knows a public client's id may trade a password for a lakehouse
+# token without a browser.
 clients: {}
-# Demo identities with one password. The hash is bcrypt of "password". alice and bob make the governed demo's allow and
-# deny: alice creates a table and is granted it, bob is refused reading it. carol, dave and erin are the writer, the
-# reader and the outsider of criterion 2's principal matrix (tests/e2e-py/test_the_catalog_is_correct.py), so each rung
-# there is held by a different person.
+# The hash is bcrypt of "password". The live suites use carol, dave and erin as the writer, the reader and the outsider.
 users:
   - { email: alice@example.com, username: alice, userID: 08a8684b-db88-4b73-90a9-3cd1661f5466 }
   - { email: bob@example.com, username: bob, userID: 1b6e2f5a-7c4d-4e9b-9f1a-2d3c4b5a6e7f }
@@ -83,8 +56,7 @@ users:
   - { email: dave@example.com, username: dave, userID: a7d3182d-0d75-4ce6-930f-dcb5c0d9f8ad }
   - { email: erin@example.com, username: erin, userID: bbca9aad-6c7c-4bcd-a88e-f74abbae1185 }
 passwordHash: "$2b$10$TsVVN0.5g.XntmJAGNuXF.gyhwQZgmgjmkevKxTa48M7k06J./53G"
-# A user bound to no team and granted nothing: the live lanes' job identity and their outsider (tests/e2e-py
-# scratch_tenant.py, byo_scenario.py, topology.py), who sign in with the static users' password.
+# A user who must hold no grant: the live lanes' job identity and their outsider.
 publisher:
   username: publisher@rask.internal
   userID: 7f2a9c41-5b8e-4d16-a3f7-9e0c1d2b3a45

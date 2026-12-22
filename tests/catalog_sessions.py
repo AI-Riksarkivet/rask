@@ -1,9 +1,5 @@
-"""The catalog's own sessions on a test's database, as the server shows them in ``pg_stat_activity``.
-
-Each is named by the application name every connection of the catalog's pool reports
-(:data:`catalog.core.config.DATABASE_APPLICATION_NAME`), so a test stages a race or a held connection on the database by
-waiting for the server to show the catalog's sessions where the test holds them, never by sleeping.
-"""
+"""The catalog's sessions on a test's database, found by application name, so a test stages a race by waiting until the
+server shows them blocked instead of sleeping."""
 
 import time
 from collections.abc import Callable
@@ -23,10 +19,13 @@ def until_waiting_on_a_lock(
     event: str | None = None,
     application: str = DATABASE_APPLICATION_NAME,
 ) -> None:
-    """Return once ``count`` of the catalog's sessions on ``database`` (or those reporting ``application``, another
-    service's pool) wait on a lock (of the kind ``event`` names, the ``wait_event`` of ``pg_stat_activity``: ``relation``,
-    ``advisory``; any kind where none), or as soon as ``unless`` holds (a request that would wait has its answer instead),
-    or fail after 20 s."""
+    """Wait until exactly `count` sessions of the catalog wait on a lock, or fail after 20 s.
+
+    Args:
+        unless: Return early once this holds, for a request that may be answered without waiting.
+        event: The `wait_event` of `pg_stat_activity` to count (`relation`, `advisory`); any when None.
+        application: The application name of another service's pool to watch instead.
+    """
     deadline = time.monotonic() + 20
     with psycopg.connect(database.url, autocommit=True) as watcher:
         while time.monotonic() < deadline:
@@ -42,8 +41,7 @@ def until_waiting_on_a_lock(
 
 
 def until_blocked_by(database: PostgresDatabase, among: set[int]) -> int:
-    """Return the one of the backends ``among`` (each a connection the test holds a lock on, by its ``backend_pid``) a
-    session of the catalog's waits on, once one does, or fail after 20 s: which of several held locks a request reached."""
+    """The one of the test's own backend pids `among` that a session of the catalog waits on; fails after 20 s."""
     deadline = time.monotonic() + 20
     with psycopg.connect(database.url, autocommit=True) as watcher:
         while time.monotonic() < deadline:
@@ -59,8 +57,7 @@ def until_blocked_by(database: PostgresDatabase, among: set[int]) -> int:
 
 
 def end_open_transactions(database: PostgresDatabase) -> int:
-    """End every session of the catalog's on ``database`` that holds a transaction open between its statements, as a lost
-    connection or the server's idle-in-transaction timeout ends one; how many it ended."""
+    """End every session of the catalog that is idle in a transaction, as a lost connection would; returns how many."""
     with psycopg.connect(database.url, autocommit=True) as ender:
         ended = ender.execute(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"

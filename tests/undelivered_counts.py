@@ -1,6 +1,5 @@
-"""What an emitter counts of the events it did not get onto the bus (`lakehouse.events.undelivered`), read on a meter
-provider of the test's own: every lane counts on ``<service>.<lane>_emit.failed`` by reason, and a lane that also publishes
-by whether a row holds the event."""
+"""The metric that counts events an emitter did not get onto the bus, `<service>.<lane>_emit.failed`, read on a meter
+provider of the test's own."""
 
 import pytest
 from opentelemetry.sdk.metrics import MeterProvider
@@ -11,7 +10,7 @@ from lakehouse.events import undelivered
 
 
 def counting(monkeypatch: pytest.MonkeyPatch, provider: MeterProvider) -> None:
-    """Build every undelivered counter made from now on on ``provider``: an emitter builds its own when it is built."""
+    """Make every emitter built after this call count on `provider`."""
     monkeypatch.setattr(undelivered.metrics, "get_meter", lambda name, *_args, **_kwargs: provider.get_meter(name))
 
 
@@ -29,8 +28,7 @@ def _points(reader: InMemoryMetricReader, *, service: str, lane: str) -> list[tu
 
 
 def undelivered_counts(reader: InMemoryMetricReader, *, service: str, lane: str) -> dict[tuple[str, str], int]:
-    """``<service>.<lane>_emit.failed`` of a lane that publishes as well as writing rows, as ``reader`` exports it, by
-    reason and by whether a row holds the event."""
+    """The counts of a lane that writes rows and publishes, by reason and by whether a row still holds the event."""
     return {
         (str((attributes or {})[f"lance.{service}.reason"]), str((attributes or {})[f"lance.{service}.staged"])): value
         for attributes, value in _points(reader, service=service, lane=lane)
@@ -38,8 +36,7 @@ def undelivered_counts(reader: InMemoryMetricReader, *, service: str, lane: str)
 
 
 def lost_counts(reader: InMemoryMetricReader, *, service: str, lane: str) -> dict[str, int]:
-    """``<service>.<lane>_emit.failed`` of a lane that only writes rows, as ``reader`` exports it: by reason, and by
-    nothing else, since every event it counts is one no row holds."""
+    """The counts of a lane that only writes rows, by reason. Every event it counts is lost: no row holds it."""
     counts: dict[str, int] = {}
     for attributes, value in _points(reader, service=service, lane=lane):
         assert set(attributes or {}) == {f"lance.{service}.reason"}, f"a lane that only writes rows counts by reason alone: {attributes}"

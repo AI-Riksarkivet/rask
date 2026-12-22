@@ -1,14 +1,8 @@
-"""The chart runs no Postgres: it names the one the catalog keeps its database in and its OpenFGA its store in
-([[LH-496]], ADR 0228, ADR 0230).
+"""The chart runs no Postgres: it dials the development fixture's (`postgres.enabled`) or the platform's
+(`postgres.externalHost`), and refuses a render that names both or neither.
 
-A Postgres is a platform service. The chart dials one at the host `postgres` names: the development fixture's
-(`postgres.enabled`, deploy/fixtures/postgres) or the platform's (`postgres.externalHost`). The catalog always keeps its
-database there, so a render naming neither is refused whichever OpenFGA it runs. OpenFGA's connection string is
-assembled by the ExternalSecret from that host and the store's `postgres` secret, so no render carries the password, and
-it dials the platform's server over TLS it verifies and the fixture, which serves none inside the namespace, plain
-(ADR 0220).
-The fixture is one stock PostgreSQL server, its image named by digest because a tag is mutable and the server holds
-every grant of the estate it serves; its provisioning Job runs the same image.
+The catalog always keeps its database there, so one is needed even beside an external OpenFGA. The chart's own OpenFGA
+verifies the platform's certificate, and its password is only ever a reference in the render.
 """
 
 import re
@@ -93,7 +87,7 @@ def test_a_real_deployment_is_refused_the_development_postgres() -> None:
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_text(*PROD_ARGS, "--set", "postgres.enabled=true", "--set-string", "postgres.externalHost=")
 
-    assert "postgres.enabled=true — the development Postgres (deploy/fixtures/postgres), one server on one volume with no backup" in refused.value.stderr
+    assert "postgres.enabled=true: the development Postgres" in refused.value.stderr
 
 
 def test_the_development_postgres_is_one_stock_server_named_by_digest_whose_password_is_the_stores() -> None:

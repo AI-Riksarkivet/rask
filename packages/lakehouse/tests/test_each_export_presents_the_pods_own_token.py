@@ -1,11 +1,6 @@
-"""A service's telemetry reaches the platform's OTLP endpoint as the service itself.
+"""Each telemetry export carries the pod's ServiceAccount token as its file holds it when the export is sent.
 
-The chart names the endpoint and the credential provider in the environment, and `opentelemetry-instrument` builds the
-exporters from it. Each export then carries the pod's projected ServiceAccount token as a bearer, read when the export
-is sent: the kubelet replaces the file at 80% of the token's lifetime, so a token read once would be refused within
-minutes. No secret is configured; the platform's gateway verifies the token against the cluster's issuer.
-
-The exporter is the SDK's own, built the way auto-configuration builds it, against a server that records what arrives.
+The kubelet replaces the file at 80% of the token's lifetime, so a token read once would be refused within minutes.
 """
 
 import threading

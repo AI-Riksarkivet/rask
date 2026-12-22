@@ -9,29 +9,20 @@ import (
 	"dagger/rask/internal/dagger"
 )
 
-// postgresValues is where the development fixture pins its Postgres image, the one pin the suite's server is read from
-// too, so the server a test runs against and the server the estate runs cannot drift apart.
+// postgresValues is where the Postgres fixture pins its image, which the suite's server is read from too.
 const postgresValues = "deploy/fixtures/postgres/chart/values.yaml"
 
 // postgresPin reads the fixture's `image:` line: `postgres:<major>.<minor>@sha256:<digest>`.
 var postgresPin = regexp.MustCompile(`(?m)^image:[ \t]*(postgres:([0-9]+)\.[0-9]+@sha256:[0-9a-f]{64})[ \t]*$`)
 
 // postgresAssembly lays the image's server out as one directory that runs from wherever it is copied, as an ordinary
-// user, with no package manager. Measured 2026-11-26 on aarch64 (glibc 2.39, ICU 74 on the host): the exported server
-// ran initdb in 0.23 s and started in 0.10 s as uid 1001, from a directory other than the image's paths.
+// user, on a host with glibc 2.39 or newer (Ubuntu 22.04 has 2.35).
 //
-//   - Debian's bin and share directories keep their relative layout (`lib/postgresql/<major>/bin` beside
-//     `share/postgresql/<major>`), which is how the server finds its share directory from its own path.
-//   - The share directory is copied with its symlinks resolved: `postgresql.conf.sample` there is a link one level up,
-//     and initdb fails without it.
-//   - `libs/` holds every shared library the server's programs and modules load that glibc does not provide, read off
-//     ldd in the image, so the install runs where those libraries are absent or another version (the host's ICU is 74,
-//     the image's 76; the trixie-slim lane image has no libxml2, libldap or Kerberos). The libraries are the image's
-//     own, for the image's architecture, so the same assembly serves aarch64 and x86_64 (x86_64 unmeasured). They need
-//     glibc 2.39 or newer (libsystemd's highest symbol version, read with objdump on 2026-11-26 from the image's arm64
-//     build): a host with an older glibc, Ubuntu 22.04's 2.35 among them, cannot run the export.
-//   - The JIT provider and its bitcode are left out: they pull in LLVM and Z3 (144 MB of the 250 MB the libraries come
-//     to with them), and the suite's server runs with `jit=off`.
+//   - The bin and share directories keep their relative layout, by which the server finds the second from the first.
+//   - The share directory's symlinks are resolved: `postgresql.conf.sample` links one level up, and initdb needs it.
+//   - `libs/` holds every shared library the server loads that glibc does not provide, since the host may lack it or
+//     have another version.
+//   - The JIT provider is left out: it pulls in LLVM, and the suite's server runs with `jit=off`.
 const postgresAssembly = `set -eu
 major="$1"
 mkdir -p /out/lib/postgresql /out/share/postgresql /out/libs
@@ -60,9 +51,8 @@ func postgresImage(ctx context.Context, values *dagger.File) (image string, majo
 	return pin[1], pin[2], nil
 }
 
-// postgresInstall is the fixture's pinned Postgres server as one relocatable directory: what `make postgres` exports to
-// `.localbin/postgres` and what Test copies into its container at the same path, so root `conftest.py::postgres` finds
-// the server in one place everywhere.
+// postgresInstall is the fixture's pinned Postgres server as one relocatable directory. Root conftest.py looks for it at
+// `.localbin/postgres`.
 func postgresInstall(ctx context.Context, values *dagger.File) (*dagger.Directory, error) {
 	image, major, err := postgresImage(ctx, values)
 	if err != nil {

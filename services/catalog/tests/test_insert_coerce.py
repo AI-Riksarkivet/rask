@@ -1,8 +1,6 @@
-"""#64 insert robustness: the catalog casts Arrow-IPC insert rows to the table schema before the append.
+"""An insert's Arrow rows are cast to the table's schema before the append.
 
-A browser's apache-arrow infers float64 for every JS number, so an insert into an int64 column otherwise
-500s at the native append (browser-driven find 2026-07-21). ``coerce_insert_arrow`` casts float64→int64 and
-turns a genuinely incompatible payload into a clean 400 (InvalidInputError), never a 500.
+A browser's Arrow library sends every number as float64, which an append to an int64 column would refuse.
 """
 
 from typing import Any, ClassVar, cast
@@ -19,7 +17,7 @@ from tests.door_tables import BODY_LIMIT
 
 
 class _Table:
-    """The door's table, answering the schema the coercion aligns to: the only thing the coercion reads of it."""
+    """The door's table, answering only the schema the coercion aligns to."""
 
     segments: ClassVar[list[str]] = ["hunt", "t"]
 
@@ -27,7 +25,7 @@ class _Table:
         self._schema = schema
 
     def open(self, so: Any, *, version: int | None = None, branch: str | None = None) -> lance.LanceDataset:  # noqa: ANN401 — the store options are not read
-        """A handle with the dataset's whole signature (``create_autospec``) whose schema is the table's."""
+        """A dataset double whose schema is the table's."""
         handle = create_autospec(lance.LanceDataset, instance=True)
         handle.schema = self._schema
         return handle
@@ -40,7 +38,6 @@ def _coerce(table: _Table, data: bytes) -> pa.Table:
 
 def test_reorders_columns_by_name() -> None:
     table = _Table(pa.schema([("id", pa.int64()), ("tag", pa.string())]))
-    # columns out of order → aligned by name and cast to the table's types
     incoming = pa.table(
         {
             "tag": pa.array(["a"], pa.string()),
@@ -54,21 +51,20 @@ def test_reorders_columns_by_name() -> None:
 
 def test_non_integral_value_is_400_not_500() -> None:
     table = _Table(pa.schema([("id", pa.int64())]))
-    incoming = pa.table({"id": pa.array([4.5], pa.float64())})  # 4.5 can't become an int
+    incoming = pa.table({"id": pa.array([4.5], pa.float64())})
     with pytest.raises(InvalidInputError):
         _coerce(table, encode_arrow_stream(incoming))
 
 
 def test_missing_column_is_400() -> None:
     table = _Table(pa.schema([("id", pa.int64()), ("score", pa.int64())]))
-    incoming = pa.table({"id": pa.array([1], pa.int64())})  # no 'score'
+    incoming = pa.table({"id": pa.array([1], pa.int64())})
     with pytest.raises(InvalidInputError):
         _coerce(table, encode_arrow_stream(incoming))
 
 
 def test_matching_names_with_differing_nullability_still_coerces() -> None:
-    """Same names+types but a non-nullable target field ⇒ NOT the fast path — the cast must run so
-    the declared nullability lands (the native append checks the schema, not the values)."""
+    """Lance's append compares schemas, nullability included, so matching names and types are not enough to skip the cast."""
     table = _Table(pa.schema([pa.field("id", pa.int64(), nullable=False)]))
     data = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))  # incoming field is nullable=True
     out = writes.coerce_insert_arrow(cast(Any, table), cast(Any, {}), data, max_bytes=BODY_LIMIT)

@@ -1,29 +1,6 @@
-"""A maintainer may obtain the credential its own rewrite needs, and each writing tier opens to its own rung only.
+"""A credential to maintain a table is given only to maintenance, and one to write only to a writer.
 
-the lakehouse register, row H13 (drained 2026-09-10; in git history). MEASURED LIVE 2026-09-08: of 285 rewrite attempts in one sweep
-tick, 207 were refused a vended credential and fell back to the deployment's ROOT key, as that build's maintenance
-read a refused vend as a reason to reach for the ambient credential, and the pod said so itself ("this rewrite is
-signed by the root key"). Checking the live store
-explained the split exactly: `user:service-maintenance` holds `can_write_data` on some tables ad hoc
-and none on the rest, while `can_maintain` was false everywhere because no `maintainer` tuple had ever
-been written.
-
-THE TWO RUNGS MEAN DIFFERENT THINGS and the model keeps them apart — a maintainer is denied read,
-write, drop and promote (`model.fga.yaml`'s own test block asserts all four). What they share is the
-STORAGE verb: compaction, index optimization and reclamation rewrite files, and an object store cannot
-express "rewrite but do not change content" — both are `PutObject`. So a maintainer receives a
-whole-prefix credential scoped to its own table for 900 s, which is the narrower of the two available
-postures by an enormous margin; the other is the root key.
-
-ONE RUNG PER TIER ([[LH-202]]). The maintain tier reaches `_versions/` and deletes, the write tier only
-`data/`, so a door that accepted either rung for either tier would hand a writer the policy that commits
-any transaction around `version/create`.
-
-Owner ruling 2026-09-08. Driven through the REAL route rather than a helper, because what is being
-pinned is a credential-vending authorization decision, against the catalog as deployed with every decision the real
-model's on an OpenFGA store of the test's own. The maintenance identity holds ``maintenance`` on the estate's warehouse,
-the only rung that opens ``can_vend_maintain``; a maintainer, a writer and a reader each hold their rung on the table.
-The caller is authenticated as the maintenance identity, and the vendor mints a fixed credential.
+The maintain credential reaches `_versions/` and may delete. With it, a writer could commit past the catalog.
 """
 
 from collections.abc import Iterator
@@ -37,15 +14,14 @@ from tests.governed_catalog import GovernedCatalog
 from tests.vendor_double import RecordingVendor
 
 
-#: The maintenance service's own principal, the caller every test here vends as.
+#: The maintenance service, which is the caller in every case.
 _MAINTENANCE = ServicePrincipal.for_account("system:serviceaccount:rask:maintenance")
 TABLE = "lance_catalog$db$t"
 
 
 @pytest.fixture
 def governed(governed_catalog: GovernedCatalog) -> Iterator[tuple[GovernedCatalog, str]]:
-    """bob's ``db$t``, made through the doors; every later request is the maintenance identity's. Yields the catalog and
-    the table's object."""
+    """Bob makes the table `db$t`, and then the maintenance service is the caller. Gives the catalog and the table's OpenFGA object."""
     from catalog.api import security
     from catalog.api.dependencies import get_vendor
 
@@ -75,9 +51,10 @@ _CREDENTIALS = f"/management/v1/table/{TABLE}/credentials"
     ],
 )
 def test_each_writing_tier_opens_to_its_own_rung_only(governed: tuple[GovernedCatalog, str], held: dict[str, str], door: str, status: int) -> None:
-    """A maintainer holds no read rung, so the route opening to the maintain tier without one is what lets the
-    maintenance identity reach it at all (measured 2026-09-08: the route asked `can_read_data` and refused every rewrite);
-    `query` is a data read like `credentials`, and a maintainer must not gain it."""
+    """Maintenance may not read a table's rows, so the credentials door must not ask it for the right to read.
+
+    A query does read rows, and stays closed to it.
+    """
     catalog, table = governed
     if held:
         catalog.store.write(*((user_object(_MAINTENANCE.subject), rung, table if on == "table" else on) for rung, on in held.items()))

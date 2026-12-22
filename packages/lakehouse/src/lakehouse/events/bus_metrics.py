@@ -1,25 +1,7 @@
-"""The bus instruments the lakehouse owns: how long each publish took and how it ended, each publish refused before
-anything was sent, and how each message a process followed was handled and how long its handling took.
+"""The bus instruments: each publish, each publish refused before it was sent, and each followed message's handling.
 
-A PUBLISH IS MEASURED WHERE IT IS MADE (`lakehouse.events.bus.publish_event`). The process publishes on its own connection, so
-nothing else counts it. One histogram carries what an operator reads for a boundary: its count is the traffic, its
-`error.type` attribute the failures, its buckets the latency. It is named and labelled by OpenTelemetry's messaging
-conventions (`messaging.client.operation.duration`), so a backend's stock messaging views read it.
-
-A PUBLISH REFUSED BEFORE ANYTHING IS SENT is counted on its own as well (`bus.publish.refused`), by the rule that
-refused it: the claim-check guard is a contract an alert names, where the histogram would show only a `ValueError`.
-
-A DELIVERY IS COUNTED BY HOW ITS HANDLING ENDED (`bus.deliveries`), under the subject a process follows: taken, or
-failed. Each series is created at 0 when the follow starts
-(:func:`create_delivery_series`), since an alert over a counter reads its increase, and a series whose first sample is
-1 shows none. How long each handling took is its own histogram, under the messaging conventions' name for it
-(`messaging.process.duration`).
-
-A READ THE BUS REFUSED IS COUNTED (`bus.pulls.failed`), under the followed subject. A follow reads a stream the chart's
-stream Job declares and creates none, so a stream the Job did not converge, or a permission the bus does not grant,
-shows only here: the follow asks again without end and takes nothing.
-
-NAMED `bus.*`: the instruments say what the lakehouse did, whichever client and broker carry it.
+Label values come from settings, constants or a closed set, never from a message, or a publisher could create series
+without a limit.
 """
 
 from collections.abc import Iterable, Mapping
@@ -42,8 +24,8 @@ _duration = _meter.create_histogram(
         "How long each publish to the bus took, from the call to the stream's acknowledgement or the failure; "
         "`error.type` is set on a publish that was not delivered."
     ),
-    # The boundaries OpenTelemetry's messaging conventions advise for this instrument, in seconds. Without them the
-    # SDK's defaults apply, which are spaced for milliseconds (0, 5, 10, 25, ...), and every publish lands in the first.
+    # The boundaries OpenTelemetry's messaging conventions advise, in seconds. The SDK's defaults are spaced for
+    # milliseconds, and every publish would land in the first bucket.
     explicit_bucket_boundaries_advisory=[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10],
 )
 
@@ -69,16 +51,17 @@ _processing = _meter.create_histogram(
 
 
 def create_delivery_series(consumer: str, outcomes: Iterable[str]) -> None:
-    """Create ``consumer``'s series of `bus.deliveries` at 0, one per outcome its handling can end with, and its series
-    of `bus.pulls.failed`."""
+    """Create `consumer`'s delivery and failed-read series at 0.
+
+    An alert reads a counter's increase, and a series whose first sample is 1 shows none.
+    """
     for outcome in outcomes:
         _deliveries.add(0, {"lance.bus.consumer": consumer, "lance.bus.outcome": outcome})
     _pulls_failed.add(0, {"lance.bus.consumer": consumer})
 
 
 def record_pull_failed(consumer: str) -> None:
-    """Count one read the bus refused or dropped: a stream it does not hold as the chart declares it, a permission it
-    does not grant, or a bus that did not answer. ``consumer`` as :func:`record_delivery` takes it."""
+    """Count one read of the subject `consumer` that the bus refused, dropped or did not answer."""
     _pulls_failed.add(1, {"lance.bus.consumer": consumer})
 
 
@@ -86,8 +69,8 @@ def record_delivery(consumer: str, outcome: str) -> None:
     """Count one followed message handled.
 
     Args:
-        consumer: The subject a process follows: a chart value or a constant, never a value off a message.
-        outcome: How its handling ended, a closed set: ``taken``, or ``failed`` for one whose handling raised.
+        consumer: The subject the process follows.
+        outcome: `taken`, or `failed` when the handling raised.
     """
     _deliveries.add(1, {"lance.bus.consumer": consumer, "lance.bus.outcome": outcome})
 
@@ -98,23 +81,17 @@ def record_processing(attributes: Mapping[str, str], seconds: float) -> None:
 
 
 def record_refusal(topic: str, reason: str) -> None:
-    """Count one pre-I/O refusal.
-
-    Both labels are bounded by construction, which is the rule this estate has already been burned by
-    breaking: `topic` must be a named settings field or constant, never an inline literal, and
-    `reason` is a closed set owned by this module. Never label with anything off the payload — the refused payload's SIZE is a log field, where
-    it already is; as a label it would be one series per byte count.
-    """
+    """Count one publish refused before anything was sent, by the rule that refused it."""
     _refused.add(1, {"lance.bus.topic": topic, "lance.bus.reason": reason})
 
 
 def record_publish(attributes: Mapping[str, str], seconds: float, *, failure: str | None) -> None:
-    """Record one publish: how long it took and, when it was not delivered, the type of what it raised.
+    """Record one publish.
 
     Args:
-        attributes: The messaging attributes of the publish, its topic among them. Bounded, like `record_refusal`'s.
+        attributes: The messaging attributes of the publish, its topic among them.
         seconds: From the call to the acknowledgement or the failure.
-        failure: The exception's class name, a closed set by construction; None for a delivered publish.
+        failure: The class name of what it raised; `None` for a delivered publish.
     """
     _duration.record(seconds, {**attributes, "error.type": failure} if failure is not None else attributes)
 

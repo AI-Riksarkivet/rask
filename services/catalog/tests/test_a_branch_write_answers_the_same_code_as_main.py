@@ -1,28 +1,5 @@
-"""A write that fails must answer the same spec code whether or not it named a branch.
-
-the lakehouse register, row A5 (drained 2026-09-10; in git history), the "column/data ops never mint 20" half.
-
-THE DEFECT IS AN ASYMMETRY, not a missing feature, and that is what makes it worth a test of this
-shape. `insert_into_table` and `merge_insert_into_table` split on `branch`: without one they delegate
-to the native backend, which maps a schema mismatch to `TableSchemaValidationError` (20 -> 400); with
-one they run pylance in-process, where the identical mismatch escaped as a bare `OSError` and was
-reported `Internal 18` (500). Measured 2026-09-07 across three payload shapes — a wrong Arrow type, an
-extra column, a wholly unrelated schema — main answered 20 for all three and the branch answered 500
-for all three.
-
-A second one sat beside it: `dataset.merge_insert(on)` is where Lance rejects a key column that does
-not exist, and it was constructed OUTSIDE `caller_sql`'s guard — so the one door whose entire job is
-matching on that column reported `Internal 18` for naming it wrongly, while the branchless path
-answered 13.
-
-THE ASSERTION IS PARITY, DELIBERATELY, rather than a hard-coded code per case. Which code a schema
-failure deserves was already decided by the branchless door, so pinning the two together states the
-real contract — a caller must not get a different answer for the same mistake because they staged it
-on a branch — and it cannot drift into disagreement with the native backend the way a literal `20`
-would if upstream ever revised it.
-
-A branch path that behaves worse than main's is caught only by comparing the two, which is what this file does.
-"""
+"""A merge that fails answers its spec code on main and on a branch: a schema mismatch is 20, a key column the table
+lacks is 13."""
 
 from pathlib import Path
 
@@ -40,9 +17,6 @@ from lakehouse.database import Database
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import BODY_LIMIT, door_table
-
-
-lance = pytest.importorskip("lance")
 
 
 TABLE_ID = ["db", "rows"]
@@ -70,36 +44,29 @@ def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN
 
 
 def _code(table: DoorTable, *, branch: str | None, on: str, payload: pa.Table) -> int | None:
-    """Drive merge_insert and return the spec code it answered, or None if it did not fail."""
+    """The spec code a merge answered, or None if it did not fail."""
     request = MergeInsertIntoTableRequest(id=TABLE_ID, on=[on], when_matched_update_all=True, branch=branch)
     try:
         merge_insert_into_table(table, StorageOptions(), request, data=encode_arrow_stream(payload), max_bytes=BODY_LIMIT, transaction_properties={})
-    except Exception as exc:  # noqa: BLE001 — the CODE is the subject; the class is only how it carries one
+    except Exception as exc:  # noqa: BLE001 — any class may carry the code
         return getattr(exc, "code", None)
     return None
 
 
+@pytest.mark.parametrize("branch", [pytest.param(None, id="main"), pytest.param(BRANCH, id="a-branch")])
 @pytest.mark.parametrize(
-    ("shape", "on", "payload"),
+    ("on", "payload", "code"),
     [
-        ("a column of the right name but the wrong Arrow type", "id", pa.table({"id": pa.array([1], pa.int64()), "s": pa.array([9], pa.int64())})),
-        # Not a schema failure — the KEY column. Included because it is the same asymmetry through a
-        # different guard, and because a door that matches on a column must say so when it is absent.
-        ("an `on` key column that does not exist", "nosuchcol", _base()),
+        pytest.param("id", pa.table({"id": pa.array([1], pa.int64()), "s": pa.array([9], pa.int64())}), 20, id="a-wrong-arrow-type"),
+        pytest.param("nosuchcol", _base(), 13, id="a-key-column-that-does-not-exist"),
     ],
 )
-def test_a_failed_merge_insert_answers_one_code_on_both_paths(table: DoorTable, shape: str, on: str, payload: pa.Table) -> None:
-    """The headline: branch and main must agree, and must both be a real code rather than Internal."""
-    main = _code(table, branch=None, on=on, payload=payload)
-    branch = _code(table, branch=BRANCH, on=on, payload=payload)
-
-    assert main is not None and branch is not None, f"{shape}: a bad write SUCCEEDED (main={main}, branch={branch})"
-    assert branch == main, f"{shape}: branch answered code {branch} where main answered {main} — the same mistake, two answers"
-    assert branch != 18, f"{shape}: both paths answered Internal 18 — a client cannot tell a server fault from its own bad payload"
+def test_a_failed_merge_insert_answers_its_spec_code_on_every_ref(table: DoorTable, branch: str | None, on: str, payload: pa.Table, code: int) -> None:
+    assert _code(table, branch=branch, on=on, payload=payload) == code
 
 
 @pytest.mark.parametrize("branch", [pytest.param(None, id="main"), pytest.param(BRANCH, id="a-branch")])
 def test_a_table_whose_dataset_is_gone_is_not_found_on_either_ref(tmp_path: Path, branch: str | None) -> None:
-    """A registration whose bytes are gone is the table not found (4), whichever ref the read names."""
+    """A registration whose bytes are gone answers table not found (4)."""
     with pytest.raises(TableNotFoundError):
         open_resolved_dataset_unchecked(str(tmp_path / "gone.lance"), StorageOptions(), TABLE_ID, branch=branch)

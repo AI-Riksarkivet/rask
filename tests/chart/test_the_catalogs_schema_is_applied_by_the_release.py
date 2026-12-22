@@ -1,14 +1,8 @@
-"""The release applies the catalog's database schema, and a pod that reads the catalog's database works only once it is
-applied (ADR 0230 §11, [[LH-613]], [[LH-616]]).
+"""The release applies the catalog's database schema in a Job, and each pod that reads the database waits for it first.
 
-The migration is a plain Job named by the release revision, applied with the release so `--wait-for-jobs` waits for it
-beside the pods (a Helm hook would deadlock that wait), and an Argo CD `Sync` hook. It runs the catalog's own image as
-the migrator role, on a credential the store's database engine issues the Job itself for the one migration
-([[LH-614]]): the Job logs in to the store as its own ServiceAccount, holds the credential in memory, and no Secret,
-generator or mount carries it; the credential and the Job's store login live the Job's deadline at most. Each catalog
-pod's init step waits for the schema as the catalog's role, and each maintenance pod's as maintenance's, from a mounted
-file. Each file is readable by its owner and the pod's group, which the pod names as the image's user, and by no other
-account; no database credential rides any environment.
+The Job is no Helm hook, since the pods wait for the schema and `--wait` would then wait for the pods before running it.
+It takes its credential from the secret store itself and holds it in memory, for at most the Job's deadline. Every other
+pod reads its own from a mounted file only root and the pod's group may read, and none takes one through its environment.
 """
 
 import json
@@ -36,7 +30,7 @@ def _workload(docs: tuple[dict, ...], kind: str, name: str) -> dict:
 
 def _credential(pod: dict, container: dict) -> tuple[str | None, int | None, int | None, list[str]]:
     """The Secret the pod's `database-credential` volume mounts, its files' mode, the pod's fsGroup, and where
-    ``container`` mounts it."""
+    `container` mounts it."""
     secrets = [volume["secret"] for volume in pod.get("volumes") or [] if volume["name"] == "database-credential"]
     mounts = [mount["mountPath"] for mount in container.get("volumeMounts") or [] if mount["name"] == "database-credential"]
     fs_group = (pod.get("securityContext") or {}).get("fsGroup")
@@ -91,7 +85,7 @@ def test_the_release_migrates_the_catalogs_schema_and_each_pod_reading_it_waits_
         f"{deadline}s",
         str(deadline),
     )
-    # The Job's token issues its credential and nothing else, and may end itself, which ends the credential with it.
+    # A token that ends itself ends the credential it issued.
     assert json.loads(identities["policy-rask-database-migrator.json"]) == {
         "path": {
             "database/creds/rask-migrator": {"capabilities": ["read"]},

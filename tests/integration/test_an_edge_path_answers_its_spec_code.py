@@ -1,20 +1,7 @@
-"""[[LH-258]] Each edge path a stock client reaches answers the spec's code, on the real catalog app over real pylance.
+"""A caller's mistake gets the spec's error code, and a request the catalog can serve only in part is refused.
 
-A generated Lance client dispatches on `code` (`lance_docs/ns_catalog/spec.yaml` ErrorResponse), so a caller's mistake
-answered 500 code 18 tells it the server broke, and a request answered 200 with part of it dropped tells it nothing.
-Each case below is one path that did one of those (measured 2026-10-25 against main 1585bf91): a pinned
-TableExists answered for the latest version, a namespace listing served `limit=0`, a `virtual_column` alter, a typo in a
-query's filter and a list_view column each answered 500, a detailed describe left out `stats`, and a branch Overwrite's
-row count is the one a client reads to confirm the replace. A query refusal's detail names no storage location.
-An add_columns entry is added as it declares or the request is refused ([[LH-537]]): an entry declaring `computed` or
-`virtual_column` beside an `expression` asks for a column the backend cannot make (406), and an entry declaring nothing
-or a column named twice is malformed (400), since filling the first from its expression or dropping the others answers
-success for a request the door did not serve. An empty merge key is the caller's mistake (400). A query's
-`minimum_nprobes` and `maximum_nprobes` reach the plan as asked ([[LH-595]]), and a query body that is not JSON keeps
-the door's own 400 ([[LH-573]]).
-
-The races and the panic are driven where they happen: a competing ExistOk create lands between the door's probe and its
-declaration, and Lance panics inside the first write.
+A generated Lance client acts on `code`, so a 500 would tell it the server broke, and a 200 would hide the part that was
+dropped.
 """
 
 import re
@@ -38,7 +25,9 @@ from tests.postgres_server import PostgresDatabase
 
 
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
+JSON = {"content-type": "application/json"}
 T = "/v1/table/lance_catalog$g$t"
+M = "/management/v1/table/lance_catalog$g$t"
 _VECTOR: dict[str, Any] = {}
 
 
@@ -123,7 +112,7 @@ _ADD_COLUMNS_VIRTUAL = {
             0,
             id="merge-a-timeout-the-catalog-does-not-hold",
         ),
-        # Table properties the door would keep nowhere: only a create keeps them, on the table's schema metadata.
+        # Only a create keeps table properties, in the schema metadata.
         pytest.param(
             lambda c: c.post("/v1/table/lance_catalog$g$d/declare", json={"properties": {"owner": "alice"}}), 406, 0, id="declare-properties-kept-nowhere"
         ),
@@ -137,12 +126,29 @@ _ADD_COLUMNS_VIRTUAL = {
             lambda c: c.post(f"{T}/update", json={"updates": [["id", "id + 1"]], "properties": {"owner": "alice"}}), 406, 0, id="update-properties-kept-nowhere"
         ),
         pytest.param(lambda c: c.post(f"{T}/query", content=b"k=1", headers={"content-type": "text/plain"}), 400, 13, id="query-a-body-that-is-not-json"),
+        pytest.param(lambda c: c.post(f"{T}/count_rows", json={"predicate": "nope = 1"}), 404, 12, id="count-by-an-absent-column"),
+        pytest.param(lambda c: c.post(f"{T}/count_rows", json={"predicate": ""}), 400, 13, id="count-by-an-empty-predicate"),
+        # Values no store can keep: a NUL, a lone surrogate, an integer past 64 bits.
+        pytest.param(lambda c: c.post("/v1/namespace/lance_catalog$a%00b/describe", json={}), 400, 13, id="a-nul-in-a-path"),
+        pytest.param(lambda c: c.post(f"{T}/tags/create", json={"tag": "a\0b", "version": 1}), 400, 13, id="a-nul-in-a-body"),
+        pytest.param(lambda c: c.post(f"{T}/describe", content=b'{"tag": "\\ud800"}', headers=JSON), 400, 13, id="a-lone-surrogate-in-a-body"),
+        pytest.param(
+            lambda c: c.post("/v1/namespace/lance_catalog$g$s/create", content=b'{"properties": {"\\ud800": "v"}}', headers=JSON),
+            400,
+            13,
+            id="a-lone-surrogate-in-a-key",
+        ),
+        pytest.param(lambda c: c.post(f"{T}/describe", json={"version": 2**63}), 400, 13, id="a-version-past-64-bits-in-a-body"),
+        pytest.param(lambda c: c.get(f"{M}/provenance?version={2**63}"), 400, 13, id="a-version-past-64-bits-in-a-query"),
+        pytest.param(lambda c: c.post(f"{T}/delete", json={"predicate": "id = 1", "branch": ""}), 400, 13, id="delete-on-an-empty-branch"),
+        pytest.param(lambda c: c.post(f"{T}/count_rows", json={"branch": ""}), 400, 13, id="count-on-an-empty-branch"),
+        pytest.param(lambda c: c.post(f"{T}/tags/update", json={"tag": "", "version": 1}), 400, 13, id="move-an-empty-tag"),
+        pytest.param(lambda c: c.post(f"{T}/alter_columns", json={"alterations": [{"path": "id"}]}), 400, 13, id="alter-a-column-in-nothing"),
     ],
 )
 def test_an_edge_path_answers_the_spec_code(client: TestClient, send: Callable[[TestClient], Any], status: int, code: int) -> None:
     response = send(client)
 
-    # A problem body carries the spec's code; an answer that is not one (a door's 200) carries none to compare.
     problem = response.json() if response.headers.get("content-type") == "application/problem+json" else {}
     assert (response.status_code, problem.get("code")) == (status, code), response.text[:500]
     detail = problem.get("detail", "")
@@ -154,7 +160,6 @@ def test_an_edge_path_answers_the_spec_code(client: TestClient, send: Callable[[
     ("send", "names_a_namespace"),
     [
         pytest.param(lambda c: c.post("/v1/table/lance_catalog$g$child/create", content=_rows(), headers=ARROW), True, id="a-namespace-holds-the-id"),
-        # The `dir` backend's `namespace_exists` answers present for a table's id too, so a table holder is checked first.
         pytest.param(lambda c: c.post(f"{T}/declare", json={}), False, id="a-table-holds-the-id"),
     ],
 )
@@ -166,8 +171,6 @@ def test_a_create_at_a_held_id_names_its_holder(client: TestClient, send: Callab
 
 
 def test_a_querys_probe_range_reaches_the_plan(client: TestClient) -> None:
-    """`minimum_nprobes` and `maximum_nprobes` are the spec's (`lance_docs/ns_catalog/spec.yaml` QueryTableRequest), and
-    the plan of a query over an IVF index names the range the caller asked for."""
     values = pa.array([float(i % 97) for i in range(512 * 4)], pa.float32())
     rows = encode_arrow_stream(pa.table({"id": pa.array(range(512), pa.int64()), "vec": pa.FixedSizeListArray.from_arrays(values, 4)}))
     assert client.post("/v1/table/lance_catalog$g$v/create", content=rows, headers=ARROW).status_code == 200
@@ -196,7 +199,7 @@ def test_a_branch_overwrite_reports_the_rows_it_wrote(client: TestClient) -> Non
 
 
 def test_an_existok_create_that_loses_the_race_keeps_the_winners_table(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Both creates find no table at the probe; the winner lands between the loser's probe and its declaration."""
+    """Neither create finds a table, and the winner's lands before the loser declares its own."""
     declare = creation.declare_table
 
     def declared_after_the_winner(*args: Any, **kwargs: Any) -> creation.Declared:  # noqa: ANN401 — passed through to declare_table
@@ -213,7 +216,7 @@ def test_an_existok_create_that_loses_the_race_keeps_the_winners_table(client: T
 
 
 class _Panic(BaseException):
-    """What pyo3 raises for a Rust panic: a ``PanicException``, which derives from BaseException, not Exception."""
+    """Stands in for the exception of a Rust panic, which is a `BaseException` that `except Exception` does not catch."""
 
 
 def test_a_panic_in_the_first_write_answers_500_and_leaves_the_name_free(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -233,9 +236,8 @@ def test_a_panic_in_the_first_write_answers_500_and_leaves_the_name_free(client:
 def test_a_first_write_that_fails_once_the_catalog_settled_its_create_keeps_the_declared_table(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
-    """A first write whose create the catalog settled meanwhile, its lease passed while the declared name resolved, leaves
-    the name to the declared table the row now governs: dropping it would leave a governed row with no table, under a
-    name every retry is refused."""
+    """The create took longer than its lease, and the catalog's timer settled it as a declared table. Dropping that table
+    when the write fails would leave a row without a table, and a name no retry could use."""
     write = creation._write_blob
 
     def settled_then_refused(*_args: Any, **_kwargs: Any) -> object:  # noqa: ANN401 — the write's own signature

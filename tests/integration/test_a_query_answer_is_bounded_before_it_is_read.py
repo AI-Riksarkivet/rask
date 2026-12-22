@@ -1,15 +1,7 @@
-"""`/query` and `analyze_plan` refuse a row count whose answer the catalog could not hold ([[LH-247]]).
+"""A query asking for more rows than the catalog can hold in memory is refused before any row is read.
 
-The native backend materialises a query's whole answer in one buffer before the first byte is sent,
-and the spec gives `k` a minimum of 0 and no maximum, where `k=0` means every row. MEASURED on pylance
-12.0.0 from outside a one-CPU catalog process, on a 164 MB table of 1024-dim float32 vectors: `k=0`
-returned 169 MB and peaked at 822,192 kB, past a 524,288 kB limit. `k` and `offset` above
-u32 raised `OverflowError` inside the native call (500). Each is refused with code 13 before a row is
-read; the served side of the bound, an answer at the ceiling staying under the memory limit, is pinned
-by `test_a_wide_read_stays_under_the_catalog_memory_limit.py`.
-
-The fixture is narrow in rows and wide in bytes: the ceiling is the response budget divided by the
-projected row width, so 4 KiB rows put it at about four thousand, and the row count does not move it.
+Lance builds the whole answer in memory first, and the spec sets no upper limit on `k`, where 0 means every row. The
+limit follows from the width of a row, so a few wide rows are enough to reach it.
 """
 
 import pyarrow as pa
@@ -30,23 +22,41 @@ def _wide_table(rows: int) -> bytes:
     return encode_arrow_stream(table)
 
 
+@pytest.fixture
+def client(real_ns_client: TestClient) -> TestClient:
+    """The catalog holding `lance_catalog$wide$t`, 8 rows of a vector column. A server fault is answered 500, as a caller
+    would see it, and not raised."""
+    assert real_ns_client.post("/v1/namespace/lance_catalog$wide/create", json={}).status_code == 200
+    created = real_ns_client.post("/v1/table/lance_catalog$wide$t/create", content=_wide_table(8), headers=_ARROW)
+    assert created.status_code == 200, created.text
+    return TestClient(real_ns_client.app, raise_server_exceptions=False)
+
+
 @pytest.mark.parametrize(
     ("door", "body"),
     [
         pytest.param("query", {"k": 0, "vector": {}}, id="query-k0-every-row"),
-        pytest.param("query", {"k": 100_000, "vector": {}}, id="query-k-above-the-ceiling"),
         pytest.param("query", {"k": _U32_OVER, "vector": {}}, id="query-k-above-u32"),
         pytest.param("query", {"k": 1, "offset": _U32_OVER, "vector": {}}, id="query-offset-above-u32"),
         pytest.param("analyze_plan", {"k": 0, "vector": {}}, id="analyze-k0-every-row"),
     ],
 )
-def test_an_unbounded_row_count_is_refused_as_invalid_input(real_ns_client: TestClient, door: str, body: dict[str, object]) -> None:
-    assert real_ns_client.post("/v1/namespace/lance_catalog$wide/create", json={}).status_code == 200
-    created = real_ns_client.post("/v1/table/lance_catalog$wide$t/create", content=_wide_table(8), headers=_ARROW)
-    assert created.status_code == 200, created.text
-
-    # The same app, answering a server fault as the 500 a caller would receive rather than re-raising it here.
-    response = TestClient(real_ns_client.app, raise_server_exceptions=False).post(f"/v1/table/lance_catalog$wide$t/{door}", json=body)
+def test_an_unbounded_row_count_is_refused_as_invalid_input(client: TestClient, door: str, body: dict[str, object]) -> None:
+    response = client.post(f"/v1/table/lance_catalog$wide$t/{door}", json=body)
 
     problem = response.json() if response.headers["content-type"].startswith("application/problem+json") else {}
     assert (response.status_code, problem.get("code")) == (400, 13), response.text[:300]
+
+
+def test_a_query_refused_for_its_size_is_told_how_many_rows_fit(client: TestClient) -> None:
+    """The number is a member of its own, so that a client can ask again without reading the sentence."""
+
+    def asked(k: int) -> dict[str, object]:
+        answer = client.post("/v1/table/lance_catalog$wide$t/query", json={"k": k, "vector": {}})
+        return {"status": answer.status_code} | (answer.json() if answer.status_code != 200 else {})
+
+    refused = asked(100_000)
+    fits = refused.get("rows_that_fit")
+
+    assert (refused["status"], refused["code"], type(fits)) == (400, 13, int), refused
+    assert [asked(k)["status"] for k in (int(str(fits)), int(str(fits)) + 1)] == [200, 400]

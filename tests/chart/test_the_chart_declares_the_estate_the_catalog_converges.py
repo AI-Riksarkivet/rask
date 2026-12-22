@@ -1,8 +1,6 @@
-"""What the chart renders of the estate is a declaration the catalog reads ([[XC-011]], ADR 0235 §3).
+"""The estate declaration the chart renders is one the catalog's own model accepts.
 
-The chart and the catalog meet at one file: the ConfigMap `<release>-catalog-declaration`, mounted where
-`LANCE_DECLARATION_FILE` names it. So the gate reads the render through the catalog's own model: a declaration the
-model refuses would converge nothing on a deployed estate and report it only in the catalog's log.
+One it refused would converge nothing on a deployed estate, and only the catalog's log would say so.
 """
 
 from typing import Any
@@ -12,7 +10,7 @@ from tests.chart.chart_render import DEFAULT_ARGS, render
 
 
 def _declaration(*extra: str) -> Declaration:
-    """The declaration the catalog would read off a release rendered with ``extra``, found the way the pod finds it."""
+    """The declaration the catalog would read off a release rendered with `extra`, found the way the pod finds it."""
     docs: tuple[dict[str, Any], ...] = render(*DEFAULT_ARGS, *extra)
     (catalog,) = [d for d in docs if d and d.get("kind") == "Deployment" and d["metadata"]["name"].endswith("-catalog")]
     spec = catalog["spec"]["template"]["spec"]
@@ -29,9 +27,7 @@ def _account(component: str) -> str:
 
 
 def test_a_fresh_install_declares_the_bootstrap_admin_and_its_services_over_the_estate() -> None:
-    """The release's own services' roles on the estate root are declared beside the person ([[XC-011]]): no hook writes
-    either, so the catalog, which converges the declaration, is the only writer of the estate's first grants. It declares
-    no tenant: a fresh catalog holds no project until a lakehouse resource or a door makes one."""
+    """The declaration is the only source of the estate's first grants, and it names no project."""
     declared = _declaration("--set-string", "auth.bootstrapAdmin=dex~alice")
 
     assert declared == Declaration(
@@ -47,8 +43,7 @@ def test_a_fresh_install_declares_the_bootstrap_admin_and_its_services_over_the_
 
 
 def test_the_operators_account_holds_the_estate_role_only_where_the_release_declares_it() -> None:
-    """The operator is another release, in a namespace of its own, and cannot grant itself authority (ADR 0235): the
-    estate declaration names its account for `operator`, and a release that does not enable it names none."""
+    """The operator is a release of its own and cannot grant itself authority over the catalog."""
     enabled = ("--set", "operator.enabled=true", "--set-string", "operator.serviceAccount.name=rask-operator")
     elsewhere = _declaration(*enabled, "--set-string", "operator.serviceAccount.namespace=rask-system")
 

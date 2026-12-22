@@ -1,26 +1,8 @@
-"""A malformed TAG name answers the spec's 13: the grammar's through pylance, the store's bound through the door.
+"""A malformed tag name answers the spec's 13.
 
-[[LH-096]] asks for tag names to be "refused at the door like branch names". Measured on pylance
-13.0.0, the grammar needs no door: two of the three refusals `refuse_a_branch_name_the_backend_cannot_use`
-makes are BRANCH-specific.
-
-* ``main`` is the default BRANCH. It is an ordinary tag name and creating it succeeds.
-* A ``.`` segment never reaches the object-store path parser through a tag: a tag is one file,
-  ``_refs/tags/<name>.json`` (`lance_docs/lance/format/table/branch_tag.md` § "Tag Storage"), and its
-  grammar rejects ``/`` outright (``feature/x`` is a legal BRANCH and an illegal tag) and a leading
-  dot (``.`` and ``..`` answer ``Ref is invalid: Ref cannot begin with a dot``).
-
-An empty tag answers ``Ref is invalid: Ref cannot be empty``, so every tag the grammar refuses carries
-`_classify_ref_error`'s ``Ref is invalid:`` marker and maps to InvalidInput without help. A grammar
-guard here would do what the branch guard's own docstring warns against: keep a second copy of a grammar
-Lance owns, in the place nobody re-tests against a new pylance. Those cases are a tripwire, not a
-tidy-up: a pylance that stops mapping one reds HERE, which is the day a door-side grammar guard becomes
-the right answer.
-
-The third refusal is the store's, not the grammar's, and it reaches a tag as it reaches a branch
-([[LH-283]]): the tag's file is its name URL-encoded plus ``.json``, and measured on RustFS 1.0.3 a file
-past one 255-byte key segment is refused with an error that carries no code, so the door refuses such a
-name itself.
+Lance's own grammar refuses all but the over-long name, and the door only maps its `Ref is invalid` error, so a pylance that
+words one differently fails here. The door bounds the length itself: a tag is one file named after it, and the store refuses
+a key segment past 255 bytes with an error that carries no code.
 """
 
 from pathlib import Path
@@ -38,14 +20,12 @@ from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table, judged
 
 
-lance = pytest.importorskip("lance")
-
 TABLE_ID = ["db", "rows"]
 SCHEMA = pa.schema([pa.field("id", pa.int64())])
 
 
 def _registry(tmp_path: Path) -> ControlRoot:
-    """The control root the doors read, so the table holds its location under a uuid as every table does (ADR 0173 §6)."""
+    """The control root the doors read, so the table holds its location under a uuid as every table does."""
     return ControlRoot(control_root=str(tmp_path / "control"), storage_options={})
 
 
@@ -69,7 +49,7 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
 
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
-    """The table as a door acts on it, resolved on ``ns``."""
+    """The table as a door acts on it, resolved on `ns`."""
     return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
 
@@ -96,5 +76,5 @@ def test_a_malformed_tag_name_answers_invalid_input(table: DoorTable, shape: str
 
 @pytest.mark.parametrize("tag", ["main"])
 def test_a_legal_tag_name_is_accepted(table: DoorTable, tag: str) -> None:  # noqa: ANN001
-    """`main` is the headline: it is reserved for BRANCHES only, and a guard copied across would break it."""
+    """`main` is reserved for branches only, so the branch name guard must not be applied to tags."""
     assert _create(table, tag) is None

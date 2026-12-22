@@ -1,14 +1,7 @@
-"""The schema-metadata write answers the table's map without the internal `lineage.*` keys ([[LH-019]]).
+"""The schema-metadata write answers the table's map without the internal `lineage.*` keys.
 
-Every body the door takes is written through `tables.schema.update_schema_metadata`, on the handle opened at the door's
-location ([[LH-530]]), and pylance's `update_schema_metadata` answers the whole map, internal keys included (measured
-on pylance 11.0.0 with `lineage.run_id` planted on the table: the native op answered `{'lineage.run_id': 'r-123',
-'owner': …}`).
-
-WHY A LEAK HERE IS NOT COSMETIC. `lineage.*` are the coordinates that make the Lance file self-describing, and the
-read twin exists precisely to keep them out of the Table Properties editor. A caller that saw them through the write
-door would show them as user properties — and the map a caller holds is the map it saves back, which is the one shape
-`update_schema_metadata` documents as unable to destroy them only because it MERGES.
+Lance's `update_schema_metadata` answers the whole map. A caller shown the internal keys would take them for properties
+of its own and save them back.
 """
 
 from pathlib import Path
@@ -25,10 +18,8 @@ from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table, judged
 
 
-lance = pytest.importorskip("lance")
-
 TABLE_ID = ["db", "rows"]
-#: The stamp a door commits with ([[LH-497]]).
+#: The stamp a door commits with.
 STAMP = {"rask.author": "alice", "rask.operation": "update_schema_metadata"}
 SCHEMA = pa.schema([pa.field("id", pa.int64())])
 INTERNAL = "lineage.run_id"
@@ -59,7 +50,7 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
 
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
-    """The table as a door acts on it, resolved on ``ns``."""
+    """The table as a door acts on it, resolved on `ns`."""
     return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
 
 

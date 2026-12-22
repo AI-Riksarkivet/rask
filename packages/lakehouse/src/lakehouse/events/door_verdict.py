@@ -1,27 +1,8 @@
-"""What a bus door does with an event once its signature has been checked ([[XC-078]]).
+"""What a bus door does with an event once its signature has been checked.
 
-Every bus door makes the same decision: the catalog's control lane and maintenance's arrival consumer in the lakehouse, and a client's door on
-the lakehouse's events (a notifier's subscriptions to the control lane and the lineage feed). The decision has to catch
-this package's own
-exceptions, so it is written once here and each door only translates the verdict into its transport's answer.
-
-The door hands `judge` the check as a callable already bound to its event, its signer policy and its key source, for example
-`lambda: verify_control_signature(envelope, source=..., signers=..., delegators=...)`. Which signers an action allows is the
-caller's policy and not this module's.
-
-THE THREE MODES are the chart's `signing.doors`:
-
-* OFF: the door acts and verifies nothing. A signature the event carries is ignored, and nothing may be admitted on one.
-* OBSERVE: the door verifies, always acts, and reports what ENFORCE would have done. It is the soak between producers that
-  sign and doors that refuse: a refusal is acknowledged and gone, so a door that enforced before every producer signed
-  would destroy honest events without a failure anywhere to point at.
-* ENFORCE: the door acts only on an event a listed signer's published key verifies. A refusal is final (the door acknowledges
-  it, counts it and drives nothing); an unreadable key list says nothing about the signature, so the event is judged again later.
-
-AN EXCEPTION THAT IS NEITHER A REFUSAL NOR AN OUTAGE PROPAGATES in every mode. The verifiers turn whatever an event provokes into
-a refusal, so anything else is the door's own bug, and treating it as a refusal would acknowledge a good event away.
-
-`judge` BLOCKS when the check does (a key read is a blocking call), so an async door runs it in a worker thread.
+A refusal is final: the door acknowledges the event and it is gone. An unreadable key list says nothing about the
+signature, so the event is delivered again. An exception that is neither propagates, since refusing on the door's own bug
+would throw a good event away.
 """
 
 from collections.abc import Callable
@@ -33,15 +14,18 @@ from pydantic import BaseModel, ConfigDict
 from lakehouse.events.signing import KeySourceUnavailableError, RefusalReason, SignatureError, VerifiedSignature
 
 
-#: What OBSERVE reports when it could not read the keys a signature is checked against: the one outcome that is not a refusal
-#: reason. A counter keyed on `observed` stays a handful of series, since the rest come from the closed `signing.RefusalReason`.
+#: What OBSERVE reports when it could not read the keys a signature is checked against.
 KEYS_UNAVAILABLE: Final = "keys_unavailable"
-#: What OBSERVE reports it would have done: a refusal's reason, or :data:`KEYS_UNAVAILABLE`.
+#: What OBSERVE reports it would have done. A closed set, so a counter may be labelled with it.
 type Observed = RefusalReason | Literal["keys_unavailable"]
 
 
 class DoorMode(StrEnum):
-    """How a door treats an event's signature: not at all, as a trial run, or as a condition of acting."""
+    """How a door treats an event's signature (the chart's `signing.doors`).
+
+    OFF verifies nothing. OBSERVE verifies, always acts, and reports what ENFORCE would have done; run it until every
+    producer signs, because ENFORCE destroys an unsigned event. ENFORCE acts only on a verified event.
+    """
 
     OFF = "off"
     OBSERVE = "observe"
@@ -51,15 +35,15 @@ class DoorMode(StrEnum):
 class DoorVerdict(BaseModel):
     """What the door does with the event, and what it reports.
 
-    `act` is whether the door drives what the event asks for. `retry` asks the transport to deliver it again, set only when
-    ENFORCE could not read the keys and so has no verdict on the signature. `refused` is the refusal reason, set only when
-    ENFORCE refused the event. `observed` is what OBSERVE would have done instead of acting: the refusal reason, or
-    `KEYS_UNAVAILABLE`; it is None when the signature verified, and always None outside OBSERVE.
-
-    `verified` is what the check established, set whenever it ran and the signature verified: a door that admits
-    something on the signer's identity reads it from here, never from the event. `detail` is the check's own sentence
-    for a refusal or an outage, in either mode: what was wrong with the signature, or why the keys could not be read. It
-    quotes what the event claims, so a door bounds it before it logs or answers with it.
+    Attributes:
+        act: Whether the door does what the event asks for.
+        retry: Whether to have the event delivered again. Set only when ENFORCE could not read the keys.
+        refused: Why ENFORCE refused the event.
+        observed: Why OBSERVE would not have acted; `None` when the signature verified.
+        verified: What the check established. A door that admits something on the signer's identity reads it here, never
+            from the event.
+        detail: The check's own sentence for a refusal or an outage. It quotes the event, so bound it before logging it or
+            answering with it.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -73,11 +57,9 @@ class DoorVerdict(BaseModel):
 
 
 def judge(verify: Callable[[], VerifiedSignature], mode: DoorMode) -> DoorVerdict:
-    """The verdict for one event: `verify` is its signature check, and it is not called at all when ``mode`` is OFF.
+    """The verdict for one event, whose signature check is `verify`. OFF never calls it.
 
-    ENFORCE acts only when `verify` returns; a `SignatureError` (an unsigned event included) is a refusal carrying its reason, and
-    a `KeySourceUnavailableError` is a retry. OBSERVE always acts and reports the same two outcomes as `observed`. Any other
-    exception propagates.
+    Blocks while `verify` reads keys, so an async door runs it in a thread.
     """
     if mode is DoorMode.OFF:
         return DoorVerdict(act=True)

@@ -1,10 +1,7 @@
-"""A cascade fences the namespace it drops before it lists what the namespace holds ([[LH-634]]).
+"""A cascading drop marks its namespace before it lists what the namespace holds.
 
-A cascade drops what it listed, so an object created under the namespace after the listing would be left standing in
-a namespace marked dropped. The fence is the cascade's mark on its namespace's row, written and committed before the
-listing; a create reads it after its object is recorded, and undoes and refuses a create under a fenced namespace, so
-every object either is listed or is refused. The fence names the request that raised it and when, and holds for a
-request's lease: one whose request stopped is passed over once the lease has run.
+A create under a marked namespace is refused and undone. Without the mark, an object created after the listing would be
+left in a dropped namespace. A mark whose request stopped lapses with that request's lease.
 
 Revision ID: 0029
 """

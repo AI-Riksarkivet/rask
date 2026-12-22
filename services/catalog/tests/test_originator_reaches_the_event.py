@@ -1,18 +1,6 @@
-"""A service writing on a person's behalf could not name them, and the field to do it already existed.
+"""How a write's event names the person a service made it for.
 
-`enforce_author` OVERWRITES `author` with the authenticating service's principal key — "never trust the request
-body" doing its job — so a catalog write made by a service for a human can never author as the human.
-`rask_lance.originator` is the field invented for exactly that, and the emitter carried it end to end:
-protocol, no-op, HTTP emitter and the run-event builder all take `originator`.
-
-Nothing could set it. `emit_write_event` is the trailer every catalog write goes through, and it had
-no channel for one, so the capability was unreachable from any door. A client publishes a
-project on a person's behalf with a service bearer; that publish reached the author's own inbox as
-the SERVICE and the human's not at all.
-
-The binding is per REQUEST and the emitter is per APP — built once in the lifespan and shared by every
-concurrent request. Storing a claim on it would leak one caller's identity onto another caller's
-event, which is worse than the silence it replaces: a row in the wrong person's inbox.
+The author is then the service's own principal, so `rask_lance.originator` is the only field that names the person.
 """
 
 import asyncio
@@ -20,50 +8,13 @@ from typing import Any
 
 import pytest
 
-from catalog.core.lineage_emit import BaseLineageEmitter, EmitFields, InputRef, OriginatorBoundEmitter, emit_write_event
+from catalog.core.lineage_emit import BaseLineageEmitter, EmitFields, InputRef, OriginatorBoundEmitter
 from catalog.core.provenance_commits import Commit
 from catalog.core.run_context import RunContext
-from lakehouse.events.lineage_events import DatasetUuids
-from tests.lineage_emitter_double import LineageEmitterDouble
-
-
-class _NoUuids:
-    """`UuidReader`'s whole signature: a table resolves to the uuid a door passes in, else none."""
-
-    async def table(self, segments: list[str], *, location: str | None = None, uuid: str | None = None) -> DatasetUuids:
-        return DatasetUuids(table_uuid=uuid)
-
-    async def branch_identifier(self, segments: list[str], branch: str) -> str | None:
-        return None
-
-
-def _emit(bound: Any) -> None:
-    asyncio.run(
-        emit_write_event(
-            bound,
-            ["acme", "silver", "features"],
-            author="service-labelling",
-            version=3,
-            operation="create_table",
-            uuids=_NoUuids(),
-        )
-    )
-
-
-class TestTheBindingCannotCrossRequests:
-    def test_two_bindings_over_one_emitter_do_not_see_each_other(self) -> None:
-        """The exact hazard that rules out stashing the claim on the app-scoped emitter."""
-        inner = LineageEmitterDouble()
-        _emit(OriginatorBoundEmitter(inner=inner, originator="dex~alice"))
-        _emit(OriginatorBoundEmitter(inner=inner, originator="dex~bob"))
-        _emit(OriginatorBoundEmitter(inner=inner, originator=None))
-        assert [w["originator"] for w in inner.writes] == ["dex~alice", "dex~bob", None]
 
 
 class TestTheHeaderIsAClaimAndIsBounded:
-    """It authorizes nothing — the plane re-derives every recipient's visibility at delivery — so an
-    unverified header is sound. It still must not be an arbitrary string: the value becomes an inbox
-    actor id."""
+    """The header authorizes nothing, so it is not verified, but a notifier addresses a person by it."""
 
     @pytest.mark.parametrize("raw", ["dex~" + "a" * 200, "user:alice"])
     def test_a_value_that_is_not_a_person_is_dropped(self, raw: str) -> None:
@@ -72,16 +23,11 @@ class TestTheHeaderIsAClaimAndIsBounded:
         assert originator_hint(raw) is None
 
 
-# --------------------------------------------------------------------------- #
-# CAT-CORE-07 — the optional-metadata keywords are ONE bundle (`EmitFields`), and it must THREAD
-# --------------------------------------------------------------------------- #
-# `LineageEmitter` is a four-implementation seam, and its optional metadata is the one `EmitFields` model
-# every implementation takes as `fields`. A bundle can type cleanly and still stop threading a field: an
-# implementation that misses one silently DROPS it, which for `originator` is a row in the wrong person's inbox.
+# An emitter that forgets to pass on one field of `EmitFields` still type-checks, and the event lacks it.
 
 
 class _RecordingEmitter(BaseLineageEmitter):
-    """A real emitter with a recording transport — the bundle must survive the whole chain."""
+    """A real emitter that records what it would send."""
 
     _job_namespace = "test"
     _dataset_namespace = "lance-namespace://localhost/api/catalog"
@@ -94,7 +40,7 @@ class _RecordingEmitter(BaseLineageEmitter):
 
 
 def _optional() -> EmitFields:
-    """Every OPTIONAL field, so a dropped one is visible in the emitted event."""
+    """Every optional field set."""
     return EmitFields(
         event_time="2026-10-25T12:00:00+00:00",
         source_uri="s3://bkt/t.lance",

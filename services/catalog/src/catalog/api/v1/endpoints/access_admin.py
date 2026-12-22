@@ -1,23 +1,12 @@
-"""Estate-admin FGA administration API (``/management/v1/access``): raw tuples, the model text, and a check.
+"""The endpoints with which an estate admin reads and edits the authorization store itself.
 
-The RAW-tuple counterpart of the per-object ``…/access/*`` surfaces (#51/#68/#72/#81): where those answer
-questions about ONE table/namespace at the owner bar, this browses and edits the authorization store
-itself — every tuple, any type — so it is gated on the estate root: the surface is estate-wide,
-therefore observing (or mutating) it is a PLATFORM privilege, ``can_administer_authz`` on the fixed root
-object (``settings.fga_root_object``), decided explicitly per handler because ``/management/v1/access`` matches no
-resource prefix in ``route_guard.authorize`` (the router gate only sets the 401/503 floor).
-
-Fail-closed and model-true throughout: FGA off → 406 Unsupported (nothing to administer), an unwired client → 503,
-and every relation/type named by a caller is validated against the COMPILED model first, so a phantom
-relation or a non-assignable (derived ``can_*``) tuple write is a clean 400 here — never an OpenFGA 400
-that fails closed to a 503, and never a write the idempotent-duplicate handling could swallow as success.
-Tuple writes/deletes are additionally audited (``access_tuple_write`` / ``access_tuple_delete``, the
-``access_grant`` pattern) on top of the gate's allow/deny record; reads audit the disclosure
-(``access_tuples_read``), mirroring ``access_review``.
+Each type, relation and condition a caller names is checked against the model first. OpenFGA would refuse an unknown one with
+a 400 that reaches the caller as a 503, or that a write takes for a duplicate and reports as done.
 """
 
 import logging
 import uuid
+from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import lru_cache, partial
 from typing import Annotated, Final, Literal
 
@@ -35,7 +24,7 @@ from pydantic import BaseModel, ConfigDict
 
 from catalog.api import announcing
 from catalog.api.announcing import Announcer, AnnouncerDep
-from catalog.api.authz import decisions, door_gates, userset_members
+from catalog.api.authz import decisions, door_gates, grant_authority, raw_tuples, userset_members
 from catalog.api.authz.context import AuthzContextDep
 from catalog.api.dependencies import DatabaseDep, FgaClientDep, Resolver, ResolverDep, SettingsDep
 from catalog.api.security import Caller, CurrentToken, actor_of
@@ -64,6 +53,7 @@ from catalog.schemas import (
 )
 from catalog.services import declaration, object_names, principals, roles, subject_tuples
 from catalog.services.announcement_intents import Announcement, ControlMessage, PrincipalRecorded
+from catalog.services.row_holds import GrantedTuple, standing_while_granted
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids, fga_model, fga_reads, fga_writes
@@ -76,23 +66,21 @@ from lakehouse.governed.settings import FgaSettings
 log = logging.getLogger(__name__)
 
 
-#: OpenFGA's Read page-size ceiling — a larger request is a server-side 400, so cap it at the API edge.
+#: The largest page OpenFGA serves; it refuses a larger one.
 _MAX_PAGE_SIZE = fga_reads.READ_PAGE_SIZE
-#: The warehouse relation only the catalog's own maintainer seed and its declaration converge write ([[LH-473]]).
+#: The warehouse relation that only the catalog itself writes.
 _MAINTENANCE = "maintenance"
 
 
 @lru_cache
 def _model_types() -> frozenset[str]:
-    """Every type the compiled model defines — an object naming any other type is a clean 400."""
+    """Every type the model defines."""
     return frozenset(td["type"] for td in fga_model.load_model()["type_definitions"])
 
 
 @lru_cache
 def _defined_relations(fga_type: str) -> frozenset[str]:
-    """Every relation the compiled model defines on ``fga_type`` (base rungs, ``can_*`` actions, and the
-    structural edges) — what a CHECK may probe. Read from ``model.json`` (what the app loads) so a phantom
-    relation can never reach OpenFGA as a 400 that fails closed to a 503."""
+    """Every relation the model defines on the type, which a check may ask about."""
     for td in fga_model.load_model()["type_definitions"]:
         if td["type"] == fga_type:
             return frozenset(td.get("relations") or {})
@@ -101,10 +89,7 @@ def _defined_relations(fga_type: str) -> frozenset[str]:
 
 @lru_cache
 def _assignable_relations(fga_type: str) -> frozenset[str]:
-    """The relations on ``fga_type`` that accept a DIRECT tuple (non-empty ``directly_related_user_types``
-    in the model metadata) — what a tuple WRITE/DELETE may name. A derived ``can_*`` action is defined but
-    not assignable: OpenFGA rejects such a write with the same 400 class the idempotent-duplicate handling
-    swallows, so without this pre-check a no-op write could report 200."""
+    """The relations on the type that a tuple may name, which leaves out the derived `can_*` permissions."""
     for td in fga_model.load_model()["type_definitions"]:
         if td["type"] == fga_type:
             meta = (td.get("metadata") or {}).get("relations") or {}
@@ -114,26 +99,13 @@ def _assignable_relations(fga_type: str) -> frozenset[str]:
 
 @lru_cache
 def _model_dsl() -> str:
-    """The checked-in ``model.fga`` DSL text, read ONCE per process (catalog-api-18).
-
-    ``fga_model.load_model_dsl()`` is an uncached blocking ``Path.read_text()`` of a file BAKED INTO THE
-    IMAGE — it cannot change while the process runs, so re-reading it per request bought nothing and
-    cost a filesystem round trip inside an ``async def``. Cached here alongside ``_model_types`` /
-    ``_model_conditions``, which already read the compiled twin exactly this way. The route still hands
-    the first (cold) call to a threadpool, so even the read that does happen never blocks the loop.
-    """
+    """The model's source text. Blocking on the first call."""
     return fga_model.load_model_dsl()
 
 
 @lru_cache
 def _model_conditions() -> dict[str, dict[str, str]]:
-    """``{condition: {parameter: type}}`` from the compiled model, types stripped to their short form
-    (``TYPE_NAME_TIMESTAMP`` → ``timestamp``).
-
-    Read from the model rather than hand-listed for the usual reason — a UI offering a parameter the
-    condition does not take, or missing one it requires, produces an OpenFGA 400 that this API's
-    fail-closed handling turns into a 503 for everyone.
-    """
+    """Each condition's parameters and their types, in short form: `TYPE_NAME_TIMESTAMP` becomes `timestamp`."""
     out: dict[str, dict[str, str]] = {}
     for name, spec in (fga_model.load_model().get("conditions") or {}).items():
         params = (spec or {}).get("parameters") or {}
@@ -143,11 +115,7 @@ def _model_conditions() -> dict[str, dict[str, str]]:
 
 @lru_cache
 def _conditions_for(fga_type: str, relation: str) -> frozenset[str]:
-    """The conditions this relation may be granted WITH on this type.
-
-    A rung accepts both forms in this model (`[user, …, user with non_expired_grant, …]`), so an empty
-    set here means the rung is permanent-only — and a caller naming a condition on it is a clean 400
-    rather than an OpenFGA rejection that fails closed to 503."""
+    """The conditions the relation may be granted with, none when it can only be granted permanently."""
     for td in fga_model.load_model()["type_definitions"]:
         if td["type"] != fga_type:
             continue
@@ -157,7 +125,7 @@ def _conditions_for(fga_type: str, relation: str) -> frozenset[str]:
 
 
 def _validated_object(obj: str) -> str:
-    """Require ``<type>:<id>`` with a model-defined type and a non-empty id."""
+    """The object as given; refused unless it is `<type>:<id>` with a type the model defines."""
     obj_type, sep, obj_id = obj.partition(":")
     if not sep or not obj_id:
         raise InvalidInputError(f"object must be '<type>:<id>', got {obj!r}")
@@ -166,35 +134,36 @@ def _validated_object(obj: str) -> str:
     return obj
 
 
-#: The types whose objects OpenFGA holds by the uuid the catalog minted and the catalog's doors address by name, each with
-#: the spec's error for a name no object holds (`lance_docs/ns_catalog/namespace/operations/errors.md`: codes 4 and 1).
+#: The types OpenFGA holds by uuid and callers address by name, each with the error for a name nothing has.
 _NOT_FOUND: Final[frozendict[str, type[TableNotFoundError | NamespaceNotFoundError]]] = frozendict(
     {"table": TableNotFoundError, "namespace": NamespaceNotFoundError}
 )
 
 
-async def _held_object(resolver: Resolver, obj: str) -> str:
-    """The object a caller named, as OpenFGA holds it ([[LH-591]]).
+def _name_segments(obj: str) -> list[str] | None:
+    """The name a table or namespace was given by, or `None` where `obj` is an id: a uuid, or any other type's object."""
+    obj_type, _, obj_id = obj.partition(":")
+    return None if obj_type not in _NOT_FOUND or is_spelled_as_a_uuid(obj_id) else parse_identifier(obj_id)
 
-    A table or namespace is held by its uuid (``table:<uuid>``, [[LH-524]]), so an id spelled as a uuid is that object,
-    and any other id is a name, resolved through the request's :class:`Resolver` as every door resolves one. A
-    uuid-spelled id is never read as a name first: a namespace named after another object's uuid would then stand in
-    for that object in the estate admin's question. Every other type's object is held as written.
+
+async def _held_object(resolver: Resolver, obj: str) -> str:
+    """The object a caller named, as OpenFGA holds it: a table or namespace by its uuid, which the caller may give as a name.
+
+    An id that looks like a uuid is never read as a name, so a namespace named after another object's uuid cannot stand in
+    for it.
 
     Raises:
-        InvalidInputError: The object is not ``<type>:<id>`` of a type the model defines, or names a warehouse as a namespace.
+        InvalidInputError: It is not `<type>:<id>` of a type the model defines, has an id OpenFGA does not take, or names a
+            warehouse as a namespace.
         TableNotFoundError: No table has the name.
         NamespaceNotFoundError: No namespace has the name.
-        UnidentifiedObjectError: The object the name resolves to records no uuid.
+        UnidentifiedObjectError: The object has no uuid.
     """
     obj_type, _, obj_id = _validated_object(obj).partition(":")
-    if obj_type not in _NOT_FOUND:
-        return obj
-    if is_spelled_as_a_uuid(obj_id):
-        return f"{obj_type}:{obj_id.lower()}"
-    segments = parse_identifier(obj_id)
-    # A one-segment namespace name is a warehouse ([[LH-593]]), which this door is asked about under its own type:
-    # answered here it would report on `warehouse:<id>` under a namespace's name, registered or not.
+    if (segments := _name_segments(obj)) is None:
+        if not fga_ids.is_object_id(obj):
+            raise InvalidInputError(f"{obj[:128]!r} names no object: an id holds no space, ':' or '#', and an object at most 256 characters")
+        return obj if obj_type not in _NOT_FOUND else f"{obj_type}:{obj_id.lower()}"
     if obj_type == "namespace" and len(segments) == 1:
         raise InvalidInputError(f"'{obj_id}' names a warehouse, not a namespace: ask about warehouse:{obj_id}")
     held = await resolver.object(obj_type, segments)
@@ -204,12 +173,9 @@ async def _held_object(resolver: Resolver, obj: str) -> str:
 
 
 async def _named(resolver: Resolver, settings: CatalogStore, obj: str, *, database: Database) -> tuple[str, str | None]:
-    """The object a caller named as OpenFGA holds it (:func:`_held_object`), and the name it holds now, so an answer reads
-    the same whichever form the caller asked in.
+    """The object a caller named, as OpenFGA holds it, and the name it has now.
 
-    A name the request's :class:`Resolver` just resolved is the name the object holds; only an object named by its uuid
-    is looked up (:func:`object_names.current_names`), which reads every root's index, each root a warehouse ``database``
-    holds.
+    Looking up the name of an object given by its uuid reads the index of every warehouse.
     """
     held = await _held_object(resolver, obj)
     obj_type, _, obj_id = obj.partition(":")
@@ -223,20 +189,15 @@ async def _named(resolver: Resolver, settings: CatalogStore, obj: str, *, databa
 
 
 def _qualified_subject(user: str) -> str:
-    """Resolve to a FULL subject (`fga_ids.grantee_object`): a subject is the user it is; a qualified object or userset
-    (``role:<id>#assignee``) passes through verbatim — the same resolution as the
-    per-object access/check + access/grant surfaces (double-prefixing would falsely deny every check)."""
+    """The OpenFGA user a caller named: a bare id is a principal, and an object or userset stays as it is."""
     return fga_ids.grantee_object(user)
 
 
 def _tuple_user(user: str, *, evaluated: bool) -> str:
-    """The user a caller-named tuple names: a principal, as :func:`_qualified_subject` resolves it, with one exception.
+    """The OpenFGA user a tuple names.
 
-    A delete names a stored ``user:<id>`` that is no principal exactly as the store holds it (a raw IdP subject the
-    store already held, [[LH-063]]). A delete only removes access, and refusing it would leave such a grant irrevocable
-    through the body the Inspector sends back, as :func:`_validated_write_tuple` keeps a clock-pinned grant revocable.
-    A write, a bare value and a stored id that is a principal are resolved as before, so a revoke never misses the
-    encoded tuple it names.
+    A delete keeps a `user:<id>` that is no valid principal as it is written, since a stored grant to one could not be
+    revoked otherwise.
     """
     kind, typed, stored = user.partition(":")
     if not evaluated and typed and kind == "user" and not is_principal(fga_ids.subject_of(stored)):
@@ -245,52 +206,23 @@ def _tuple_user(user: str, *, evaluated: bool) -> str:
 
 
 async def _require_fga_client(client: FgaClientDep) -> OpenFgaClient:
-    """The wired client, or the same 503 the gate raises.
-
-    Duplicated with `estate_gate` deliberately and minimally: FastAPI resolves dependencies
-    independently, so this cannot read the gate's result. Both go through the SAME body
-    (`decisions.require_wired`), the gate runs first, so the refusal here is unreachable in practice —
-    it exists so the TYPE is honest.
-    """
+    """The OpenFGA client, typed as present."""
     return decisions.require_wired(client)
 
 
-#: The raw OpenFGA client, for the handlers that operate on the tuple store directly.
-#:
-#: SEPARATE FROM THE GATE on purpose. `estate_gate` used to return this, so authorization and injection
-#: were one call and every handler had to make it. Splitting them lets the gate live on the router —
-#: where a new route inherits it — while a handler that needs the client says so in its own signature.
-#:
-#: Non-optional: `estate_gate` has already refused an unwired client with a 503 before any handler runs,
-#: so `None` is unreachable here and typing it optional would push a check into nine places that the
-#: door has already made once.
 EstateFgaClient = Annotated[OpenFgaClient, Depends(_require_fga_client)]
 
 
 async def estate_gate(context: AuthzContextDep) -> None:
-    """The estate-admin door every ``/management/v1/access`` route clears (mirrors ``/management/v1/events``).
+    """Refuse a caller without `can_administer_authz` on the estate root: 401, 403, 406 with authorization off, or 503.
 
-    ON THE ROUTER, not called nine times by hand. This used to be `_estate_gate`, opened explicitly at
-    the top of all nine handlers — every one of them correct, which is exactly the hazard: the tenth
-    route is the one that forgets, and nothing would have said so. `authn.md` gives the rule directly —
-    "apply at the router level when every route in the group needs the same check — cheaper to read and
-    harder to forget" — and this is the estate's highest-privilege router, reading and WRITING the raw
-    tuple store that is the authorization state of everything.
-
-    It returns None now rather than the client. Handlers that need the client object take `FgaClientDep`
-    instead, so the gate does one job and the injection does the other.
-
-    FGA off → 406 Unsupported (there is no store to administer, unlike the events feed which still serves its buffer);
-    enabled-but-unwired → 503 fail-closed; then ``can_administer_authz`` on the fixed root object — a
-    platform privilege, NOT per-project, because the tuple store is the whole estate's authorization state
-    (authz scope == data scope, the #12 events fix). The gate itself audits the allow/deny.
+    It is asked on the whole estate because the store holds every project's grants.
     """
     decisions.require_fga(context.settings, context.client, feature="FGA administration")
     await door_gates.require_relation(context, relation="can_administer_authz", obj=context.settings.fga_root_object)
 
 
-#: ONE DOOR for the whole router. See `estate_gate` — this replaces nine hand-written calls, and is
-#: declared here rather than at the top of the file only because it must follow the function it names.
+#: The check is on the router, so that a new route cannot be added without it.
 management_router = APIRouter(prefix="/management/v1/access", tags=["access"], dependencies=[Depends(estate_gate)])
 
 
@@ -302,20 +234,21 @@ async def read_access_tuples(
     settings: SettingsDep,
     database: DatabaseDep,
     token: CurrentToken,
-    object_type: Annotated[str | None, Query(description="with user=, that subject's tuples on the objects of this type (e.g. 'table')")] = None,
-    user: Annotated[str | None, Query(description="filter by subject (bare id = user:<id>)")] = None,
-    object: Annotated[str | None, Query(description="filter by one full object ('table:<uuid>', as OpenFGA holds a table)")] = None,
+    object_type: Annotated[str | None, Query(description="Only tuples on objects of this type, such as `table`. Needs `user`.")] = None,
+    user: Annotated[
+        str | None, Query(description="Only this subject's tuples: a principal, or a userset such as `role:<id>#assignee`. Needs `object` or `object_type`.")
+    ] = None,
+    object: Annotated[
+        str | None, Query(description="Only tuples on this object, as `<type>:<id>`. A table or namespace may be given by its name or its uuid.")
+    ] = None,
     page_size: Annotated[int | None, Query(ge=1, le=_MAX_PAGE_SIZE)] = None,
-    continuation: Annotated[str | None, Query(description="the previous page's continuation token")] = None,
+    continuation: Annotated[str | None, Query(description="The `continuation` of the previous page.")] = None,
 ) -> AccessTuplesPage:
-    """One page of the raw tuple store, estate-admin gated.
+    """List the stored authorization tuples, a page at a time.
 
-    Each filter is one OpenFGA's Read answers: ``object`` alone (one object's tuples), ``user`` with ``object`` or
-    ``object_type`` (that subject's tuples on the object, or on the objects of the type), or no filter (the whole store,
-    paginated). Read refuses a filter naming no object type, and one naming a type with neither an object id nor a user
-    (OpenFGA v1.18.3), and OpenFGA's refusal would reach the caller as a 503, so ``user`` alone and ``object_type`` alone
-    are a 400 here, naming the half to add. Each table and namespace object is answered with the name it holds now
-    (``name``, [[LH-591]]), and an ``object`` filter may name a table or namespace by its name or its uuid.
+    Requires `can_administer_authz` on the estate. Filter by `object`, by `user` with `object` or `object_type`, or not
+    at all. Each table and namespace is answered with its current name. Refused with 400 for `user` or `object_type`
+    alone and for an unknown type, and with 404 when a table or namespace given by its name does not exist.
     """
     if object is not None:
         obj_filter: str | None = await _held_object(resolver, object)
@@ -334,7 +267,7 @@ async def read_access_tuples(
             "tuple filter is sent — add object_type= (that subject's tuples of one type) or object= (one object's tuples)"
         )
     else:
-        obj_filter = None  # no filter at all → the whole store, paginated
+        obj_filter = None
     subject = caller_subject(token)
     resource = obj_filter or "*"
     try:
@@ -348,8 +281,6 @@ async def read_access_tuples(
     except ServiceUnavailableError:
         audit(AuditAction.ACCESS_TUPLES_READ, AuditOutcome.FAILURE, subject=subject, resource=resource, reason="authz_unavailable")
         raise
-    # #41: the raw-tuple listing is an estate-wide ACL disclosure — audit it distinctly from the gate's
-    # allow, exactly like access_review on the per-object surface.
     audit(AuditAction.ACCESS_TUPLES_READ, AuditOutcome.SUCCESS, subject=subject, resource=resource, delivered=len(tuples))
     roots = await object_names.index_roots(database, settings)
     names = await run_in_threadpool(partial(object_names.current_names, settings, database, [t.object for t in tuples], roots=roots))
@@ -360,11 +291,7 @@ async def read_access_tuples(
 
 
 def _as_access_tuple(t: fga_writes.ClientTuple, *, name: str | None = None) -> NamedAccessTuple:
-    """Map a stored tuple out to the wire, CONDITION INCLUDED.
-
-    Dropping the condition here would make every time-boxed grant read back as permanent — the UI
-    would show no expiry, and a reviewer auditing "who has writer on bronze" would see a name that is
-    in fact about to lapse (or has already). The distinction is the entire feature."""
+    """The tuple as it is answered, with its condition: without it a temporary grant would read as permanent."""
     condition = None
     if (c := getattr(t, "condition", None)) is not None and getattr(c, "name", None):
         condition = TupleCondition(name=c.name, context=dict(getattr(c, "context", None) or {}))
@@ -372,14 +299,15 @@ def _as_access_tuple(t: fga_writes.ClientTuple, *, name: str | None = None) -> N
 
 
 def _validated_write_tuple(body: AccessTuple, *, evaluated: bool) -> fga_writes.ClientTuple:
-    """Validate a caller-named tuple against the compiled model before it can reach OpenFGA.
+    """The tuple a caller named, checked against the model.
 
-    ``evaluated`` is True when OpenFGA will evaluate the tuple (a write, a simulated hypothesis) and False
-    for a delete, which OpenFGA resolves by key alone. Only an evaluated tuple is refused the check's
-    clock: the read door echoes a stored condition verbatim, so a delete refusing it would leave a
-    clock-pinned grant irrevocable through the body the Inspector sends back. The refusal is
-    ``fga_reads.reject_stored_clock``, which ``fga_writes.write_tuples`` and ``fga_reads.check`` also run; calling it here
-    answers before a simulation's baseline check has been sent.
+    `evaluated` is false for a delete, which OpenFGA resolves by key alone. Only an evaluated tuple is refused for carrying
+    the check's clock, or a subject the model does not let the relation name: refusing either in a delete would leave such a
+    stored grant impossible to revoke.
+
+    Raises:
+        InvalidInputError: The model does not allow the relation, subject or condition, or a condition parameter is missing
+            or unknown.
     """
     obj = _validated_object(body.object)
     fga_type = obj.partition(":")[0]
@@ -393,10 +321,7 @@ def _validated_write_tuple(body: AccessTuple, *, evaluated: bool) -> fga_writes.
         if body.condition.name not in allowed:
             detail = f"one of {', '.join(sorted(allowed))}" if allowed else f"{fga_type}#{body.relation} accepts no condition"
             raise InvalidInputError(f"{body.condition.name!r} is not a condition on {fga_type}#{body.relation} ({detail})")
-        # Every declared parameter must be supplied. A CEL expression missing an operand does not
-        # evaluate to false — it ERRORS, which OpenFGA returns as a 400 and this API fails closed to a
-        # 503. Catching it here makes an incomplete grant a clean rejection at the moment it is written,
-        # rather than an outage the first time anyone checks the object.
+        # A condition stored without a parameter makes OpenFGA fail every later check of the object.
         declared = _model_conditions().get(body.condition.name, {})
         supplied = set(body.condition.context or {})
         required = set(declared) - {fga_reads.CLOCK_PARAMETER}
@@ -408,16 +333,17 @@ def _validated_write_tuple(body: AccessTuple, *, evaluated: bool) -> fga_writes.
 
     tup = fga_writes.ClientTuple(user=_tuple_user(body.user, evaluated=evaluated), relation=body.relation, object=obj, condition=condition)
     if evaluated:
+        condition_name = body.condition.name if body.condition is not None else None
+        grant_authority.refuse_a_subject_the_model_does_not_name(tup.user, fga_type=fga_type, relation=body.relation, condition=condition_name)
         fga_reads.reject_stored_clock([tup])
     return tup
 
 
 class _TupleChange(BaseModel):
-    """What a raw-tuple door does to the store, and how it audits and announces it."""
+    """What an endpoint does to the store, and how it audits and announces it."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: Whether OpenFGA evaluates the tuple (:func:`_validated_write_tuple`): a write does, a delete is resolved by key.
     evaluated: bool
     event: AuditAction
     action: Literal["grant_added", "grant_revoked"]
@@ -428,42 +354,57 @@ _WRITE = _TupleChange(evaluated=True, event=AuditAction.ACCESS_TUPLE_WRITE, acti
 _DELETE = _TupleChange(evaluated=False, event=AuditAction.ACCESS_TUPLE_DELETE, action="grant_revoked", door="access_tuple_delete")
 
 
+def _hold(database: Database, granted: GrantedTuple) -> AbstractAsyncContextManager[None]:
+    """The hold on a project's or a warehouse's row that a tuple on it is written inside.
+
+    A delete of the object then finds the tuple. The estate's own warehouse has no row and is never deleted.
+    """
+    kind, _, object_id = granted.tuple.object.partition(":")
+    if kind == "project":
+        return standing_while_granted(database, kind="project", object_id=object_id, granted=granted)
+    if kind == "warehouse" and granted.tuple.object != FgaSettings.fga_default_warehouse_object:
+        return standing_while_granted(database, kind="warehouse", object_id=object_id, granted=granted)
+    return nullcontext()
+
+
 async def _change_tuple(
-    client: OpenFgaClient, announcer: Announcer, token: Caller | None, *, body: AccessTuple, change: _TupleChange, store: fga_writes.TupleStore
+    granted: GrantedTuple, announcer: Announcer, token: Caller | None, *, change: _TupleChange, store: fga_writes.TupleStore, held_in: Database | None = None
 ) -> AccessTuple:
-    tup = _validated_write_tuple(body, evaluated=change.evaluated)
-    actor = caller_subject(token)
-    # The control-plane feed documents that GRANTS tick the cursor — and the per-object grant surface
-    # emits, so a raw-tuple write that stayed silent made this the one grant path live surfaces could
-    # not see. Filed before the store mutation and sent after it, like access.py ([[LH-576]]).
+    """Write or delete one tuple and announce it. A tuple that stands as asked, or a delete of none, is audited and not announced.
+
+    `held_in` is the database holding the object's row, for a write that a delete of the object must not miss.
+    """
+    client, tup, actor = granted.client, granted.tuple, granted.actor
     condition = getattr(tup, "condition", None)
     told = announcing.grant_announcement(
         tup,
         action=change.action,
         actor=actor_of(token),
-        extra={"condition": condition.name} if condition is not None else None,
+        extra={"condition": condition.name, "condition_context": condition.context} if condition is not None else None,
     )
     async with announcer.announcing(door=change.door, target=tup.object, announcements=[told]) as filing:
         try:
-            await store(client, [tup], actor=actor, origin="admin_api")
+            if change is _WRITE and await fga_writes.is_stored(client, tup):
+                audit(change.event, AuditOutcome.SUCCESS, subject=actor, resource=tup.object, grantee=tup.user, relation=tup.relation, changed="nothing")
+                return _as_access_tuple(tup)
+            async with nullcontext() if held_in is None else _hold(held_in, granted):
+                stored = await store(client, [tup], actor=actor, origin="admin_api")
         except ServiceUnavailableError:
-            # Only the FAILURE row is emitted here. The SUCCESS row now comes from inside
-            # `fga_writes.write_tuples`/`delete_tuples`, so every write site gets one — and emitting it here too
-            # would give this one surface two rows per write while the other six still had none.
+            # `store` audits its own success, but not its failure.
             audit(change.event, AuditOutcome.FAILURE, subject=actor, resource=tup.object, grantee=tup.user, relation=tup.relation)
             raise
-        await filing.send(told)
+        # A delete answers the tuples it removed.
+        if change is _WRITE or stored:
+            await filing.send(told)
     return _as_access_tuple(tup)
 
 
-#: The estate role git alone names: the declaring identity's, which passes the lock on what git declares (ADR 0235).
+#: The estate role that may change what git declares (ADR 0235), so only git may name who holds it.
 _NAMED_BY_GIT: Final = declaration.DECLARING_ROLE
 
 
 def _refuse_the_role_git_names(body: AccessTuple, settings: FgaSettings, token: Caller | None) -> None:
-    """Refuse a write of the declaring identity's role, audited as a denial: its holder passes the lock on everything git
-    declares, so the estate's declaration names it and the catalog's converge writes it, and takes back each holder git
-    does not name.
+    """Refuse a write of the role only git may name, audited as a denial.
 
     Raises:
         PermissionDeniedError: The tuple names that role on the estate root.
@@ -474,20 +415,18 @@ def _refuse_the_role_git_names(body: AccessTuple, settings: FgaSettings, token: 
 
 
 def _audit_refusal(body: AccessTuple, token: Caller | None, *, reason: str) -> None:
-    """The denial row of a raw tuple door's refusal after the estate gate allowed its caller, so the audit trail shows
-    the request refused, as it shows every other refusal of a door's policy."""
+    """Audit a refusal made after the router's check has already audited the caller as allowed."""
     audit(AuditAction.AUTHZ, AuditOutcome.DENY, subject=caller_subject(token), resource=body.object, grantee=body.user, relation=body.relation, reason=reason)
 
 
-#: The store's bookkeeping, written and read by the catalog alone: the record of each tuple migration the store has run,
-#: and a project's admin revision, which every change of its administration moves (`project_admins`).
+#: The relations the catalog keeps for itself: the tuple migrations it has run, and a revision per project's admins.
 _BOOKKEEPING: Final = fga_reads.BOOKKEEPING_RELATIONS
 
 
 def _refuse_bookkeeping(body: AccessTuple, token: Caller | None) -> None:
-    """Refuse a write or a delete of the store's bookkeeping, audited as a denial: a record written here would skip a
-    tuple migration on this store, one deleted would run it again, and an admin revision moved here would refuse the next
-    change of the project's administration.
+    """Refuse a change of the catalog's bookkeeping, audited as a denial.
+
+    A changed record would skip or repeat a migration, or refuse the next change of a project's admins.
 
     Raises:
         PermissionDeniedError: The tuple names a bookkeeping relation.
@@ -499,51 +438,65 @@ def _refuse_bookkeeping(body: AccessTuple, token: Caller | None) -> None:
 
 @management_router.post("/tuples")
 async def write_access_tuple(
-    *, client: EstateFgaClient, announcer: AnnouncerDep, resolver: ResolverDep, settings: SettingsDep, token: CurrentToken, body: AccessTuple
+    *,
+    client: EstateFgaClient,
+    announcer: AnnouncerDep,
+    resolver: ResolverDep,
+    settings: SettingsDep,
+    database: DatabaseDep,
+    token: CurrentToken,
+    body: AccessTuple,
 ) -> AccessTuple:
-    """Write ONE raw tuple (idempotent — a duplicate write is success), echoing the tuple as stored.
+    """Write one authorization tuple, and answer it as stored.
 
-    Only a directly-assignable relation the compiled model defines on the object's type is accepted (a
-    derived ``can_*`` action or an unknown type/relation is a 400) — the raw-tuple analog of the
-    per-object grant surface's grantable-rung guard, without its table/namespace restriction. A table or namespace
-    named by its name is written on its uuid object (:func:`_held_object`), the one every decision reads. The
-    declaring identity's role is git's to name and is refused here (:func:`_refuse_the_role_git_names`), and so is the
-    catalog's own bookkeeping, ``tuple_migration`` and ``admin_revision`` (403, :func:`_refuse_bookkeeping`).
+    Requires `can_administer_authz` on the estate. A tuple that is already stored is accepted again. A table or namespace may
+    be given by its name and is stored by its uuid.
+
+    Refused with 400 for a type or relation the model does not define, a `can_*` permission, which is derived and
+    cannot be stored, a subject the relation cannot name, or a condition the relation does not take or that lacks a
+    parameter. Refused with 400 too for a role of a project on anything that is not that project's, the estate included,
+    because the project's own managers decide who is in the role, for a `project` relation that moves a role or a
+    warehouse to another project, and for a role nested in itself or in a chain of more than 10 roles. Refused with 404 when
+    the `object` does not exist, and with 400 when the `user` is a role that does not exist; with 409 when the project or
+    warehouse is being deleted; and with 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps
+    for itself, and for the estate role `operator`, which only git may name.
     """
     _refuse_the_role_git_names(body, settings, token)
     _refuse_bookkeeping(body, token)
     fga_ids.require_a_named_issuer(_qualified_subject(body.user), settings.named_idp_ids)
-    held = body.model_copy(update={"object": await _held_object(resolver, body.object)})
-    return await _change_tuple(client, announcer, token, body=held, change=_WRITE, store=fga_writes.write_tuples)  # noqa: TID251
+    tup = _validated_write_tuple(body.model_copy(update={"object": await _held_object(resolver, body.object)}), evaluated=True)
+    await raw_tuples.refuse_a_write(client, resolver, tup, named=_name_segments(body.object))
+    granted = GrantedTuple(client=client, tuple=tup, actor=caller_subject(token))
+    return await _change_tuple(granted, announcer, token, change=_WRITE, store=fga_writes.write_tuples, held_in=database)  # noqa: TID251
 
 
 @management_router.delete("/tuples")
 async def delete_access_tuple(
     *, client: EstateFgaClient, announcer: AnnouncerDep, resolver: ResolverDep, token: CurrentToken, body: NamedAccessTuple
 ) -> AccessTuple:
-    """Delete ONE raw tuple (idempotent — an already-absent tuple is success), echoing the tuple removed.
+    """Delete one authorization tuple, and answer it as removed.
 
-    A table or namespace named by its name is resolved as the write door resolves it (:func:`_held_object`), so a
-    revoke sent with the body its grant was written with removes that grant. The body may be a tuple exactly as the
-    tuple browser answered it: its ``name`` is the browser's display of the object and is never read, since the object
-    decides what is revoked. The catalog's own bookkeeping, ``tuple_migration`` and ``admin_revision``, is refused
-    (403, :func:`_refuse_bookkeeping`).
+    Requires `can_administer_authz` on the estate. A tuple that is not stored is answered the same way. The body may be a
+    tuple as the list answered it: its `name` is not read, and `object` decides what is revoked.
+
+    Refused with 400 for a type or relation the model does not define or that no tuple can name, 404 when the table or
+    namespace named does not exist, and 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps
+    for itself.
     """
     _refuse_bookkeeping(body, token)
     held = AccessTuple(user=body.user, relation=body.relation, object=await _held_object(resolver, body.object), condition=body.condition)
-    return await _change_tuple(client, announcer, token, body=held, change=_DELETE, store=fga_writes.delete_tuples)  # noqa: TID251
+    granted = GrantedTuple(client=client, tuple=_validated_write_tuple(held, evaluated=False), actor=caller_subject(token))
+    return await _change_tuple(granted, announcer, token, change=_DELETE, store=fga_writes.delete_tuples)  # noqa: TID251
 
 
 @management_router.get("/model")
 async def get_access_model(client: EstateFgaClient) -> AccessModelResponse:
-    """The authorization model: the checked-in ``model.fga`` DSL text plus the id of the model this catalog checks against.
+    """Return the authorization model as text, its id, and the parameters of its conditions.
 
-    Read-only and estate-admin gated: the model reveals the whole privilege topology (which rungs derive
-    which actions), the same platform-tier disclosure as the tuple listing.
+    Requires `can_administer_authz` on the estate.
     """
     model_id = client.get_authorization_model_id() or ""
     return AccessModelResponse(
-        # OFF THE LOOP: the first call still touches the filesystem, and this route is `async def`.
         dsl=await run_in_threadpool(_model_dsl),
         authorization_model_id=model_id,
         conditions={name: dict(params) for name, params in _model_conditions().items()},
@@ -554,18 +507,14 @@ async def get_access_model(client: EstateFgaClient) -> AccessModelResponse:
 async def check_access(
     *, client: EstateFgaClient, resolver: ResolverDep, settings: SettingsDep, database: DatabaseDep, token: CurrentToken, body: AccessCheckBody
 ) -> AccessCheckResult:
-    """One ``(user, relation, object)`` OpenFGA Check over ANY model type — the estate-wide extension of
-    the per-object ``…/access/check`` playground (#68), which stays as-is for table/namespace owners.
+    """Check whether a subject holds a relation on an object of any type.
 
-    Any relation the compiled model defines on the type may be probed (base rungs included — an admin
-    debugging a cascade asks about ``writer``, not just ``can_write_data``); an unknown one is a clean 400.
-    ``checked`` echoes the resolved tuple so the verdict is unambiguous: a table or namespace may be named by its name or
-    its uuid, and ``checked`` names the uuid object asked about with its name beside it ([[LH-591]]). A userset subject is
-    asked as one member of it holding nothing else (``userset_members``), the subject every door checks.
+    Requires `can_administer_authz` on the estate. A table or namespace may be given by its name or its uuid, and `checked`
+    answers which object was asked about. A userset such as `role:<id>#assignee` is checked as a member who holds nothing
+    else. `context` gives the values a condition reads: set `current_time` to ask about another moment than now.
 
-    ``context`` supplies the runtime values a CONDITION needs — ``current_time`` for the model's
-    ``non_expired_grant``. An omitted ``current_time`` defaults to the server's now; an explicit one
-    wins, which is how a caller asks "was this true at 14:00?".
+    Refused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by
+    its name does not exist.
     """
     fga_type = _validated_object(body.object).partition(":")[0]
     if body.relation not in _defined_relations(fga_type):
@@ -574,21 +523,21 @@ async def check_access(
     user = _qualified_subject(body.user)
     asked, membership = userset_members.as_a_member(user)
     subject = caller_subject(token)
+    context = body.context.model_dump(mode="json", exclude_none=True)
     try:
-        allowed = await fga_reads.check_fga_user(
-            client, fga_user=asked, relation=body.relation, obj=obj, contextual_tuples=membership, context=body.context or None
-        )
+        allowed = await fga_reads.check_fga_user(client, fga_user=asked, relation=body.relation, obj=obj, contextual_tuples=membership, context=context)
     except ServiceUnavailableError:
-        audit(AuditAction.ACCESS_SIMULATE, AuditOutcome.FAILURE, subject=subject, resource=obj, reason="authz_unavailable")
+        audit(
+            AuditAction.ACCESS_SIMULATE, AuditOutcome.FAILURE, subject=subject, resource=obj, grantee=user, relation=body.relation, reason="authz_unavailable"
+        )
         raise
-    # Same disclosure event as the per-object simulator — one queryable stream for "who probed the graph".
-    audit(AuditAction.ACCESS_SIMULATE, AuditOutcome.SUCCESS, subject=subject, resource=obj)
+    audit(AuditAction.ACCESS_SIMULATE, AuditOutcome.SUCCESS, subject=subject, resource=obj, grantee=user, relation=body.relation, allowed=allowed)
     checked = NamedAccessTuple(user=user, relation=body.relation, object=obj, name=name)
     return AccessCheckResult(allowed=allowed, checked=checked)
 
 
 def _validated_relation(obj_or_type: str, relation: str) -> str:
-    """Require ``relation`` to be one the compiled model defines on the type (base rungs included)."""
+    """The relation as given; refused unless the model defines it on the type."""
     fga_type = obj_or_type.partition(":")[0]
     if relation not in _defined_relations(fga_type):
         raise InvalidInputError(f"{relation!r} is not a relation the model defines on {fga_type}")
@@ -599,17 +548,11 @@ def _validated_relation(obj_or_type: str, relation: str) -> str:
 async def list_access_objects(
     *, client: EstateFgaClient, settings: SettingsDep, database: DatabaseDep, token: CurrentToken, body: AccessListObjectsRequest
 ) -> AccessListObjectsResponse:
-    """ "What can this subject reach?" — every ``type`` object on which ``user`` holds ``relation``.
+    """List the objects of a type on which a subject holds a relation, directly or through another grant.
 
-    The forward half of a who-reaches-what view, and the answer ``GET /tuples`` structurally cannot give: Read needs
-    an object type per call and returns only STORED tuples, so enumerating a subject meant one audited
-    read per model type and still missed everything derived. ListObjects expands the model, so a table
-    reached through role → project → warehouse → namespace shows up here and nowhere else.
-
-    The subject may be a userset (``role:<id>#assignee``), which matters because a grant to a role reaches
-    data through the role. It is asked as one member of it holding nothing else (``userset_members``), the subject
-    every door checks. ``names`` gives each table's and namespace's name
-    now beside its uuid object ([[LH-591]]).
+    Requires `can_administer_authz` on the estate. A userset such as `role:<id>#assignee` is asked about as a member who holds
+    nothing else. `names` gives the current name of each table and namespace, and `truncated` is true when the answer may be
+    missing objects. Refused with 400 for a type or relation the model does not define.
     """
     if body.type not in _model_types():
         raise InvalidInputError(f"{body.type!r} is not a type the authorization model defines")
@@ -618,11 +561,17 @@ async def list_access_objects(
     asked, membership = userset_members.as_a_member(user)
     subject = caller_subject(token)
     try:
-        listing = await fga_reads.list_fga_user_objects(client, fga_user=asked, relation=relation, object_type=body.type, contextual_tuples=membership)
+        listing = await fga_reads.list_fga_user_objects(
+            client,
+            fga_user=asked,
+            relation=relation,
+            object_type=body.type,
+            deadline_seconds=settings.fga_list_deadline_seconds,
+            contextual_tuples=membership,
+        )
     except ServiceUnavailableError:
         audit(AuditAction.ACCESS_LIST_OBJECTS, AuditOutcome.FAILURE, subject=subject, resource=f"{body.type}:", reason="authz_unavailable")
         raise
-    # Enumerating one subject's whole reach is an estate-wide ACL disclosure, same tier as access_tuples_read.
     audit(
         AuditAction.ACCESS_LIST_OBJECTS,
         AuditOutcome.SUCCESS,
@@ -642,12 +591,14 @@ async def list_access_objects(
 async def list_access_users(
     *, client: EstateFgaClient, resolver: ResolverDep, settings: SettingsDep, database: DatabaseDep, token: CurrentToken, body: AccessListUsersRequest
 ) -> AccessListUsersResponse:
-    """ "Who can do this?" — every subject holding ``relation`` on ``object``, effective access included.
+    """List the subjects that hold a relation on an object, directly or through another grant.
 
-    The inverse of list-objects and the primitive a revoke needs BEFORE it writes: a tuple sitting high in
-    the hierarchy can revoke access for many principals at once, and "are you sure?" is not an answer to
-    "how many". Subjects come back fully qualified so a userset is never mistaken for a user. A table or namespace may be
-    named by its name or its uuid; ``object`` names the uuid object asked about and ``name`` its name ([[LH-591]]).
+    Requires `can_administer_authz` on the estate. `user_type` and `user_relation` choose the kind of subject listed, such as
+    `user`, or `role` with `assignee`. A table or namespace may be given by its name or its uuid. `truncated` is true when the
+    answer may be missing subjects.
+
+    Refused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by
+    its name does not exist.
     """
     relation = _validated_relation(_validated_object(body.object), body.relation)
     obj, name = await _named(resolver, settings, body.object, database=database)
@@ -663,17 +614,15 @@ async def list_access_users(
             client,
             relation=relation,
             obj=obj,
+            deadline_seconds=settings.fga_list_deadline_seconds,
             user_type=body.user_type,
             user_relation=body.user_relation,
         )
-        # A userset is listed only where its members hold the relation (`userset_members`).
-        users = await userset_members.held_by_members(client, listed, relation=relation, obj=obj)
+        users = await userset_members.held_by_members(client, listed.users, relation=relation, obj=obj)
     except ServiceUnavailableError:
         audit(AuditAction.ACCESS_LIST_USERS, AuditOutcome.FAILURE, subject=subject, resource=obj, reason="authz_unavailable")
         raise
     audit(AuditAction.ACCESS_LIST_USERS, AuditOutcome.SUCCESS, subject=subject, resource=obj, relation=relation, delivered=len(users))
-    # ListUsers has no pagination and the server truncates silently at listUsersMaxResults — an
-    # under-reported access review must never render as a complete one, so the ceiling rides the wire.
     return AccessListUsersResponse(
         users=users,
         object=obj,
@@ -681,7 +630,7 @@ async def list_access_users(
         relation=relation,
         user_type=body.user_type,
         user_relation=body.user_relation,
-        truncated=len(listed) >= fga_reads.LIST_USERS_SERVER_CAP,
+        truncated=listed.truncated,
     )
 
 
@@ -689,37 +638,30 @@ async def list_access_users(
 async def expand_access(
     *, client: EstateFgaClient, resolver: ResolverDep, settings: SettingsDep, database: DatabaseDep, token: CurrentToken, body: AccessExpandRequest
 ) -> AccessExpandResponse:
-    """WHY a relation resolves — the userset tree, optionally followed through the cascade.
+    """Explain which grants give a relation on an object, as a tree.
 
-    Check answers yes/no and list-users answers who; neither says through WHICH rung or WHICH parent hop,
-    so a permission derived over three objects is indistinguishable from a direct grant — and they have
-    very different blast radii. This returns the derivation itself, keeping OpenFGA's own operators
-    (``union`` / ``intersection`` / ``difference``) rather than flattening them away: the operator is
-    frequently the whole explanation for a surprising grant.
+    Requires `can_administer_authz` on the estate. The tree keeps the model's `union`, `intersection` and `difference`
+    steps, and follows grants through parent objects up to `depth` steps. `tree` is `null` when nobody can hold the relation.
+    A table or namespace may be given by its name or its uuid.
 
-    ``depth`` is server-side on purpose. Walking the chain client-side costs one estate-gated, audited
-    round trip per hop under the browser client's fixed timeout; here it is one gate, one audit row, and
-    one response. A table or namespace may be named by its name or its uuid; ``object`` names the uuid object expanded
-    and ``name`` its name ([[LH-591]]).
+    Refused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by
+    its name does not exist.
     """
     relation = _validated_relation(_validated_object(body.object), body.relation)
     obj, name = await _named(resolver, settings, body.object, database=database)
-    depth = max(1, min(body.depth, fga_reads.MAX_EXPAND_TREE_DEPTH))
     subject = caller_subject(token)
     try:
-        tree = await fga_reads.expand_tree(client, relation=relation, obj=obj, max_depth=depth)
+        tree = await fga_reads.expand_tree(client, relation=relation, obj=obj, max_depth=body.depth)
     except ServiceUnavailableError:
         audit(AuditAction.ACCESS_EXPAND, AuditOutcome.FAILURE, subject=subject, resource=obj, reason="authz_unavailable")
         raise
-    audit(AuditAction.ACCESS_EXPAND, AuditOutcome.SUCCESS, subject=subject, resource=obj, relation=relation, depth=depth)
-    # An empty tree ({}) means the relation resolves to nothing here — a real answer, distinct from the
-    # 503 an outage raises above. Keep them distinguishable on the wire: null tree, never a silent {}.
+    audit(AuditAction.ACCESS_EXPAND, AuditOutcome.SUCCESS, subject=subject, resource=obj, relation=relation, depth=body.depth)
     return AccessExpandResponse(
         tree=AccessExpandNode.model_validate(tree) if tree else None,
         object=obj,
         name=name,
         relation=relation,
-        depth=depth,
+        depth=body.depth,
     )
 
 
@@ -727,36 +669,22 @@ async def expand_access(
 async def simulate_access(
     *, client: EstateFgaClient, resolver: ResolverDep, settings: SettingsDep, database: DatabaseDep, token: CurrentToken, body: AccessSimulateRequest
 ) -> AccessSimulateResult:
-    """ "Would this grant do what I think?" — a Check evaluated as if ``hypothetical`` existed.
+    """Check a relation as if the tuples in `hypothetical` were stored, without storing them.
 
-    Nothing is written. OpenFGA's contextual tuples are per-request, so the store is untouched and the
-    simulation owes no cleanup. This exists because the model is CONCENTRIC: a grant three levels up
-    cascades to every child, and predicting that by reading the DSL is exactly the reasoning humans get
-    wrong. The only way to find out today is to write the tuple and look — which on an authorization
-    store is a change you then have to remember to undo.
+    Requires `can_administer_authz` on the estate. `allowed` is the answer with those tuples and `baseline` the answer without
+    them, so the same value in both means the tuples change nothing for this check. A table or namespace may be given by its
+    name or its uuid.
 
-    Returns the DELTA. ``allowed`` alone cannot be acted on: a grant that changes nothing and a grant
-    that unlocks access both answer true. ``baseline`` is the same Check WITHOUT the hypothesis, so the
-    caller can distinguish "this is what changes the answer" from "this grant is a no-op" — and the
-    second is the more common finding.
-
-    Every hypothetical tuple is validated exactly like a real write (``_validated_write_tuple``): a
-    derived ``can_*`` or an unknown type is a clean 400 here rather than a confusing OpenFGA rejection,
-    and — more importantly — a hypothesis this API would refuse to write must not be simulatable, or
-    the answer describes a grant that cannot exist. A table or namespace, the checked one and each hypothesis's, may be
-    named by its name or its uuid, and is asked about as its uuid object ([[LH-591]]).
+    Refused with 400 for a type or relation the model does not define and for a hypothetical tuple that could not be
+    stored, and with 404 when a table or namespace given by its name does not exist.
     """
     relation = _validated_relation(_validated_object(body.object), body.relation)
     obj, name = await _named(resolver, settings, body.object, database=database)
     user = _qualified_subject(body.user)
     asked, membership = userset_members.as_a_member(user)
-    # Validated, not merely parsed — same gate a real write clears.
     hypothetical = [_validated_write_tuple(t.model_copy(update={"object": await _held_object(resolver, t.object)}), evaluated=True) for t in body.hypothetical]
     subject = caller_subject(token)
     try:
-        # Two checks, one round trip each. The baseline cannot be skipped when `hypothetical` is empty
-        # either: the caller still asked for a delta, and answering with allowed == baseline is the
-        # honest shape rather than a special case that returns a different meaning.
         baseline = await fga_reads.check_fga_user(client, fga_user=asked, relation=relation, obj=obj, contextual_tuples=membership)
         allowed = (
             baseline
@@ -764,11 +692,26 @@ async def simulate_access(
             else await fga_reads.check_fga_user(client, fga_user=asked, relation=relation, obj=obj, contextual_tuples=[*membership, *hypothetical])
         )
     except ServiceUnavailableError:
-        audit(AuditAction.ACCESS_SIMULATE_HYPOTHETICAL, AuditOutcome.FAILURE, subject=subject, resource=obj, reason="authz_unavailable")
+        audit(
+            AuditAction.ACCESS_SIMULATE_HYPOTHETICAL,
+            AuditOutcome.FAILURE,
+            subject=subject,
+            resource=obj,
+            grantee=user,
+            relation=relation,
+            reason="authz_unavailable",
+        )
         raise
-    # Probing the graph IS disclosing it, hypothetically or not — same tier as access_simulate, but a
-    # distinct action so a compliance query can tell a what-if apart from a live check.
-    audit(AuditAction.ACCESS_SIMULATE_HYPOTHETICAL, AuditOutcome.SUCCESS, subject=subject, resource=obj, relation=relation, hypotheticals=len(hypothetical))
+    audit(
+        AuditAction.ACCESS_SIMULATE_HYPOTHETICAL,
+        AuditOutcome.SUCCESS,
+        subject=subject,
+        resource=obj,
+        grantee=user,
+        relation=relation,
+        allowed=allowed,
+        hypotheticals=len(hypothetical),
+    )
     return AccessSimulateResult(
         allowed=allowed,
         baseline=baseline,
@@ -778,20 +721,22 @@ async def simulate_access(
 
 
 def _principal_key(principal: str) -> str:
-    """``principal`` when it names an identity provider and a subject (``<idp-id>~<subject>``), else a 400."""
+    """The principal as given; refused unless it is `<idp-id>~<subject>`."""
     if not is_principal(principal):
         raise InvalidInputError(f"{principal[:128]!r} is not a principal: one is '<idp-id>~<subject>'")
     return principal
 
 
-#: A principal key in a path: the identity provider's id and the subject it vouched for.
-PrincipalPath = Annotated[str, Path(description="the principal, '<idp-id>~<subject>' (e.g. 'dex~alice')")]
+PrincipalPath = Annotated[
+    str, Path(description="The principal, as `<idp-id>~<subject>`: the identity provider's id and the subject it vouches for, such as `dex~alice`.")
+]
 
 
 async def _declared_naming(user: str, settings: Settings) -> list[str]:
-    """The grants the mounted declaration names ``user`` in, each as ``<relation> on <object>``: the catalog's converge
-    writes them back on its next tick. A declaration the catalog cannot read names nobody, since the converge then
-    writes nothing from it either."""
+    """The grants of `user` in the estate's declaration, each as `<relation> on <object>`, which the catalog would write back.
+
+    A declaration that cannot be read names nobody, since the catalog then writes nothing from it either.
+    """
     if not settings.declaration_file:
         return []
     try:
@@ -803,15 +748,13 @@ async def _declared_naming(user: str, settings: Settings) -> list[str]:
 
 
 def _role_uuid(obj: str) -> uuid.UUID | None:
-    """The uuid of a role the role doors made, from its object; ``None`` for any other object, a role the raw tuple
-    door named by another id among them."""
+    """The uuid of a role object, or `None` for any other object and for a role whose id is no uuid."""
     kind, _, role_id = obj.partition(":")
     return uuid.UUID(role_id) if kind == "role" and is_spelled_as_a_uuid(role_id) else None
 
 
 async def _declared_by_resources(user: str, naming: list[fga_writes.ClientTuple], database: Database) -> list[str]:
-    """The grants the declaring identity recorded for ``user`` and the roles git declares that hold it, each as
-    ``<relation> on <object>``: the rask operator writes each back at its next recheck of the resource declaring it."""
+    """The grants and role memberships of `user` that git's resources declare, which the operator would write back."""
     held_in = [role_id for t in naming if t.relation == roles.ASSIGNEE and (role_id := _role_uuid(t.object)) is not None]
     async with database.reading() as session:
         granted = await declaration.identity_grants_to(session, user)
@@ -820,16 +763,12 @@ async def _declared_by_resources(user: str, naming: list[fga_writes.ClientTuple]
 
 
 def _refuse_a_principal_git_declares(key: str, naming: list[fga_writes.ClientTuple], settings: Settings, *, in_git: list[str]) -> None:
-    """Refuse (400, code 13) a principal the next upgrade or boot would grant again, naming where it is declared.
+    """Refuse a principal whose grants would be written again from git or the catalog's settings.
 
-    The catalog's declaration grants a person's rung on the estate root (``auth.bootstrapAdmin``) and the release's
-    machine roles there (the root's relations only a user holds directly, `fga_model.machine_relations`); only the catalog's own
-    seed and that declaration write a warehouse ``maintenance`` tuple; the catalog grants the accounts its settings name
-    at boot. A machine role on the estate root
-    naming anyone else was made at a door ([[LH-563]]), so it is revoked like any grant. Judging the tuples rather than a
-    list the chart renders keeps the catalog naming no client. A principal git names (``in_git``) is refused for the same
-    reason: one the mounted declaration names (the declaring identity's ``operator`` among them) the converge writes back,
-    and one a resource grants or puts in a role the rask operator writes back at its next recheck.
+    A machine role on the estate root that git does not declare was granted through the API, so it is revoked like any other.
+
+    Raises:
+        InvalidInputError: It names where the principal is declared.
     """
     if in_git:
         raise InvalidInputError(f"{key} is named by what git declares ({', '.join(in_git)}): remove it from the values or the resources that declare it")
@@ -848,19 +787,15 @@ def _refuse_a_principal_git_declares(key: str, naming: list[fga_writes.ClientTup
 async def delete_principal(
     *, principal: PrincipalPath, client: EstateFgaClient, announcer: AnnouncerDep, database: DatabaseDep, settings: SettingsDep, token: CurrentToken
 ) -> PrincipalDeleted:
-    """Offboard one principal: revoke every tuple naming it, record it deleted, announce ``principal_deleted`` ([[LH-233]]).
+    """Offboard a person or account: revoke every grant to it, on any object, and record the deletion.
 
-    A grant is a tuple naming the principal on an object of any type, written by whichever door made it, so the door
-    reads them type by type rather than trusting any one door's list. It never strands an administration: a principal
-    who is the last person a project's ``admin`` reaches, directly or through its roles, is refused before anything
-    is revoked (:func:`subject_tuples.refuse_stranding`), and each project ``admin`` and role assignment goes through the
-    store-arbitrated removal its own door uses, which refuses again should another change strand the project meanwhile;
-    what was revoked before that stays revoked, and calling the door again finishes. The estate admin cannot offboard themselves, since the rung this door asks would go with
-    them, and a principal whose grants git declares, in the estate's declaration or in a resource the rask operator
-    reconciles, is refused (:func:`_refuse_a_principal_git_declares`). Re-running the door
-    revokes whatever was granted since, keeps the first deletion's record and announces again. The announcement is filed
-    before the revoke and sent once the deletion is recorded, so a door failing after the record still announces it
-    ([[LH-576]]). ``revoked`` counts the tuples this call removed.
+    Requires `can_administer_authz` on the estate. `revoked` counts the grants this call removed. Calling it again revokes
+    what was granted since and keeps the first deletion's record; one that finds nothing to revoke is not announced again.
+
+    Refused with 400 for a malformed principal, for the caller itself, and for a principal that git or the catalog's settings
+    declare, which must be removed there first; and with 409 (code 14) when it is the last admin of a project. That is
+    checked before anything is revoked, and again for each grant. A call that fails after that leaves some grants revoked:
+    call it again to finish.
     """
     key = _principal_key(principal)
     actor = caller_subject(token)
@@ -881,11 +816,9 @@ async def delete_principal(
     told = Announcement(evidence=PrincipalRecorded(principal=key), message=ControlMessage(event=deleted))
     async with announcer.announcing(door="delete_principal", target=user, announcements=[told]) as filing:
         revoked = len(await subject_tuples.revoke_naming(client, user, naming, actor=actor, origin="principal_delete"))
-        # Committed when the block returns, the announcement owed with the record, before it is sent and before the door
-        # answers: the record and its announcement commit together or not at all.
         async with database.writing() as session:
-            record = await principals.record_deletion(session, key, deleted_by=actor)
-            owed = await filing.owe(session, told)
+            record, recorded = await principals.record_deletion(session, key, deleted_by=actor)
+            owed = await filing.owe(session, told) if recorded or revoked else None
         audit(AuditAction.PRINCIPAL_DELETE, AuditOutcome.SUCCESS, subject=actor, resource=user, revoked=revoked)
         await filing.sent(owed)
     return PrincipalDeleted(record=record, revoked=revoked)
@@ -893,7 +826,11 @@ async def delete_principal(
 
 @management_router.get("/principals/{principal:path}")
 async def read_principal(principal: PrincipalPath, database: DatabaseDep) -> PrincipalRecord:
-    """The deletion record of an offboarded principal; 404 for one the door never removed."""
+    """Return the record of an offboarded principal.
+
+    Requires `can_administer_authz` on the estate. Refused with 404 when the principal was never offboarded, and with 400
+    when it is malformed.
+    """
     key = _principal_key(principal)
     async with database.reading() as session:
         record = await principals.read_record(session, key)

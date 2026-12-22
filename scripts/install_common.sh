@@ -1,24 +1,18 @@
 # shellcheck shell=bash
-# The pieces scripts/install_from_empty.sh and scripts/gitops_from_empty.sh share, sourced by both so an install by
-# Helm and an install by Argo CD stand on the same fixtures and report a failure the same way. Run from the repo
-# root, against the cluster KUBECONFIG names.
+# Sourced by scripts/install_from_empty.sh and scripts/gitops_from_empty.sh, from the repository root.
 
-# install_stack_fixtures [<extra helm args for the dex fixture>...]: the development prerequisites and stand-ins from
-# deploy/fixtures, each its own release, in the order rask's install needs them.
+# install_stack_fixtures [<extra helm args for the dex fixture>...]: install the fixtures rask needs, in order.
 install_stack_fixtures() {
   scripts/fixtures.sh external-secrets nats
   scripts/fixtures.sh dex "$@"
   scripts/fixtures.sh openbao
-  # The Postgres holding the catalog's database and OpenFGA's, whose passwords are the dev store's: Ready, and its
-  # provisioning Job done, once rask is installed.
+  # Postgres turns Ready only once rask is installed, which is what fills the secret store its passwords come from.
   scripts/fixtures.sh postgres
-  # The object store runs the upstream RustFS image its fixture pins by digest, which the node pulls itself.
   scripts/fixtures.sh rustfs
 }
 
-# start_job_recorder <dir>: A Job that exhausts its backoff has its pod deleted, and that pod's log with it: record each
-# Job pod's state and log (every container's, the attempt before a restart too) into <dir> while the install runs. Sets
-# RECORDER to the recorder's PID.
+# start_job_recorder <dir>: record each Job pod's state and logs into <dir> while the install runs, because a Job that
+# exhausts its backoff has its pod deleted, and the log with it. Sets RECORDER to the recorder's PID.
 start_job_recorder() {
   local dir="$1"
   ( while sleep 3; do
@@ -36,8 +30,7 @@ start_job_recorder() {
   RECORDER=$!
 }
 
-# print_cluster_state <job log dir>: every pod's state, each Job and ExternalSecret, the events and logs of whatever pod
-# is not Ready, and the Job pod logs the recorder kept.
+# print_cluster_state <job log dir>: what a failed install left, with the Job logs start_job_recorder kept.
 print_cluster_state() {
   local dir="$1"
   kubectl get pods -A -o wide || true

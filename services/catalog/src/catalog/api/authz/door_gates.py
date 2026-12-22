@@ -1,4 +1,8 @@
-"""The gates a handler asks itself, for the doors the router leaves to their handler or decides only in part."""
+"""The permission checks a handler makes itself, where the router's guard asks nothing or only part of what is needed.
+
+Each allows where authorization is off. Where it is on, each raises `ServiceUnavailableError` for an unwired client or an
+OpenFGA that does not answer, and `UnauthenticatedError` for a request with no caller.
+"""
 
 import logging
 from collections.abc import Iterable, Mapping, Sequence
@@ -9,10 +13,8 @@ from fastapi.concurrency import run_in_threadpool
 from lance_namespace import InvalidInputError, PermissionDeniedError, ServiceUnavailableError, TableAlreadyExistsError
 
 from catalog.api.authz.context import AuthzContext
-from catalog.api.authz.decisions import authorization, check_recording_outage, refusal_of_absent, require_any, require_rung
-from catalog.api.authz.rungs import ACCEPT_MOVED_TABLE_RELATION, INDEX_UPDATE_RELATION, STAGED_OPERATION_RELATION, create_parent_rung, moves_namespace
-from catalog.api.dependencies import Resolver
-from catalog.core import write_judge
+from catalog.api.authz.decisions import authorization, check_recording_outage, refusal_of_absent, require_any
+from catalog.api.authz.rungs import INDEX_UPDATE_RELATION, STAGED_OPERATION_RELATION
 from catalog.services import table_claims
 from catalog.services.table_claims import ResolvedTable
 from catalog.services.tables import commits
@@ -33,7 +35,6 @@ __all__ = [
     "require_may_grant_somewhere",
     "require_relation",
     "require_relation_on_a_path",
-    "require_rename_destination",
     "require_run_rule_authority",
     "require_staged_operation",
 ]
@@ -41,11 +42,8 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-#: Where a grant is made, as the grant doors ask it, in the order :func:`require_may_grant_somewhere` asks: a project's
-#: security work (its members door, its roles' assignees and the decision scope all ask ``security_admin``, which
-#: ``can_revoke_grant`` is and its ``admin`` implies), then the lowest rung a warehouse, a namespace and a table hands out
-#: (``can_grant_describer``: ``manage_grants``, or a ladder rung held with ``pass_grants``, which every other
-#: ``can_grant_<rung>`` there implies but the three off the ladder).
+#: What a caller who may grant holds, by kind of object, in the order asked. `can_grant_describer` is the lowest rung to
+#: hand out: whoever may grant a higher rung of the ladder may grant that one too.
 GRANTING_RUNGS: Final = (
     ("project", "can_revoke_grant"),
     ("warehouse", "can_grant_describer"),
@@ -53,9 +51,9 @@ GRANTING_RUNGS: Final = (
     ("table", "can_grant_describer"),
 )
 
-#: OpenFGA's 256-rune object, less the type a label value is named under.
+#: OpenFGA takes an object of at most 256 characters, its type included.
 _MAX_LABEL_VALUE_LENGTH = 256 - len(fga_ids.addressed_object("classification", ""))
-#: How much of a refused label value its refusal echoes.
+#: The most characters of a refused label value its refusal repeats, as the value has no limit of its own.
 _ECHOED = 64
 
 
@@ -64,13 +62,13 @@ async def require_can_drop_table(
     *,
     table: ResolvedTable,
 ) -> None:
-    """Raise 403 unless the caller holds owner-tier ``can_drop`` on ``table``, the table its name resolved to.
+    """Refuse a create with `mode=Overwrite` over an existing table to a caller who may not drop that table.
 
-    The gate for a destructive create ``mode=Overwrite`` against an EXISTING table: Overwrite is spec-defined
-    as drop-then-recreate (spec.yaml CreateTableRequest.mode), and it replaces the tip's schema and rows, so it
-    must clear the same owner-tier bar a real ``drop_table`` does — NOT the writer-tier ``can_create_table`` on
-    the parent that ``authorize`` already applied for a create. Without this, a mere namespace writer could
-    replace another user's table. With FGA off it allows (:func:`authorization`)."""
+    The guard asked only `can_create_table` on the namespace, and an overwrite replaces the table's schema and rows.
+
+    Raises:
+        PermissionDeniedError: The caller does not hold `can_drop` on the table.
+    """
     if (authz := authorization(context)) is None:
         return
     await authz.require("can_drop", fga_ids.table_object(table.require_uuid()), label=fga_ids.addressed_object("table", table.segments))
@@ -86,22 +84,22 @@ async def require_staged_operation(
     updates_existing_indices: bool,
     database: Database,
 ) -> None:
-    """Refuse a staged commit whose operation needs a rung the caller lacks, or that no door commits this way.
+    """Refuse a commit a client staged itself, unless the caller holds the rung its operation needs.
 
-    ``updates_existing_indices`` marks a ``CreateIndex`` that only updates indices the table already has
-    (:func:`catalog.services.managed_versions.updates_existing_indices`, what ``optimize_indices`` commits): it asks
-    :data:`INDEX_UPDATE_RELATION`, which a maintainer holds as well as a writer, so a maintenance job runs the index
-    update its due record lists without the writer rung. Any other ``CreateIndex`` asks the writer rung.
-
-    ``creates`` is true for the table's first version, which writes the rows of a table only declared so far: it asks
-    the writer rung, as every write does, since the router admits a maintainer too, and no protection, since none is armed
-    on a table with no version. An Overwrite of a table with a version replaces its tip, so it asks the
-    owner-tier ``can_drop``; it asks nothing of the table's protection, which guards its drop (ADR 0221).
-    With FGA off the rung check allows (:func:`authorization`); an operation outside the map (``Clone`` among them,
-    which the branch and clone doors own) is refused whatever FGA says.
+    Args:
+        context: The request's authorization context.
+        segments: The table's name.
+        location: Where the table is stored.
+        operation: The Lance operation of the staged transaction.
+        creates: Whether this is the table's first version. It then asks the writer rung whatever the operation, since
+            the guard admits a maintainer too.
+        updates_existing_indices: Whether a `CreateIndex` only updates indices the table already has, which a maintainer
+            may commit as well as a writer.
+        database: The catalog's database.
 
     Raises:
-        InvalidInputError: ``operation`` is not one a stock commit may stage here.
+        InvalidInputError: `operation` may not be committed this way. Raised where authorization is off too.
+        PermissionDeniedError: The caller does not hold the rung.
     """
     if operation not in STAGED_OPERATION_RELATION:
         raise InvalidInputError(f"a {operation} cannot be committed through CreateTableVersion")
@@ -120,12 +118,10 @@ async def require_staged_operation(
 
 
 async def require_writer_of_declared(context: AuthzContext, *, segments: list[str], location: str, database: Database) -> None:
-    """Refuse a create that writes the first version of a table an earlier request declared at ``location``, unless the
-    caller holds the writer rung on that table.
+    """Refuse a create over a table an earlier request declared at `location`, unless the caller may write that table.
 
-    The router asked only ``can_create_table`` on the parent, which a ``creator`` holds; the table is somebody else's
-    once declared, and its first version is a write of its rows, as :func:`require_staged_operation` asks of one
-    (``creates``). Asked before anything is written. With FGA off it allows (:func:`authorization`).
+    The guard asked only `can_create_table` on the namespace, and the declared table may be somebody else's. Must be
+    called before anything is written.
 
     Raises:
         PermissionDeniedError: The caller may not write the declared table.
@@ -137,12 +133,10 @@ async def require_writer_of_declared(context: AuthzContext, *, segments: list[st
 
 
 async def require_sight_of_kept(context: AuthzContext, *, segments: list[str], location: str, database: Database) -> None:
-    """Refuse an ExistOk create's answer about the table it kept at ``location``, its location and version, to a caller
-    who may not describe that table.
+    """Refuse an `ExistOk` create's answer about the table it kept to a caller who may not describe that table.
 
-    The refusal is the conflict a ``Create`` of the name answers: a write door cannot hide that a name is taken, which
-    every create of it would show, so this tells the caller nothing a ``Create`` would not, and nothing that describe
-    hides ([[LH-236]]). With FGA off it allows (:func:`authorization`).
+    The answer holds the table's location and version. The refusal is the conflict a plain create of the name gets, which
+    tells the caller no more than that the name is taken.
 
     Raises:
         TableAlreadyExistsError: The caller may not describe the kept table.
@@ -157,62 +151,32 @@ async def require_sight_of_kept(context: AuthzContext, *, segments: list[str], l
         raise TableAlreadyExistsError(f"Table already exists: {'$'.join(segments)}") from None
 
 
-async def require_rename_destination(
-    context: AuthzContext,
-    *,
-    resolver: Resolver,
-    source: list[str],
-    destination: list[str],
-) -> None:
-    """Refuse a rename of table ``source`` to ``destination`` unless the caller may put a table there.
-
-    A rename mints a name in the destination's namespace. Within the source's own namespace it asks what a create asks
-    there (``can_create_table``, :func:`create_parent_rung`), so a source owner cannot plant a table where they may
-    create none. Into another namespace the table arrives with every grant its uuid holds, so it asks
-    :data:`ACCEPT_MOVED_TABLE_RELATION` in that rung's place: under managed access only a caller holding grant authority
-    on the destination brings grants into it ([[LH-568]]). Asked before anything moves. With FGA off it allows
-    (:func:`authorization`).
-    """
-    if (authz := authorization(context)) is None:
-        return
-    if (parent := create_parent_rung("table", destination, suffix="create")) is None:
-        return
-    if moves_namespace(source, destination):
-        parent = write_judge.Rung(relation=ACCEPT_MOVED_TABLE_RELATION, on=parent.on)
-    await require_rung(authz.client, resolver, user=authz.subject, rung=parent)
-
-
 async def require_relation(
     context: AuthzContext,
     *,
     relation: str,
     obj: str,
     label: str | None = None,
+    **recorded: str,
 ) -> None:
-    """Gate on one ``relation`` over an explicit FGA object id, through the audited ``require_audited`` core.
+    """Refuse unless the caller holds `relation` on the OpenFGA object `obj`, the decision audited.
 
-    For handlers whose object is not table/namespace-shaped (e.g. the #3-A ``warehouse:<id>`` control
-    plane) — funneling here instead of a bare ``fga_reads.check`` keeps every deny/allow/outage on the #41 audit
-    trail. ``label`` names the object in a refusal: a table's or namespace's name, never the uuid it is held by. A no-op
-    with FGA off. With it on, no client is 503 and no caller 401 (:func:`authorization`): a door the router leaves to its
-    handler is decided here alone, so this gate refuses on its own whatever ran before it ([[LH-237]])."""
+    `label` names the object in a refusal: a table's or namespace's name, never its uuid. `recorded` are more fields of the
+    audit record.
+
+    Raises:
+        PermissionDeniedError: The caller does not hold the relation.
+    """
     if (authz := authorization(context)) is None:
         return
-    await authz.require(relation, obj, label=label)
+    await authz.require(relation, obj, label=label, **recorded)
 
 
 async def require_any_relation(context: AuthzContext, *, doors: list[tuple[str, str]]) -> None:
-    """Gate on ANY of ``doors``, each a ``(relation, object)`` pair, through the audited :func:`require_any` core.
-
-    For a handler that two rungs open, one on its object and one above it (a tenant's record: a member's, or the estate
-    observer's). The trail holds one ALLOW naming the door that decided, or a DENY for every door the caller lacked, so
-    its reader sees which object the request was decided on. A no-op with FGA off; with it on, no client is 503 and no
-    caller 401 (:func:`authorization`).
+    """Refuse unless the caller holds one of `doors`, each a relation and an object, audited as `require_any` audits.
 
     Raises:
-        PermissionDeniedError: The caller holds none of ``doors``.
-        ServiceUnavailableError: FGA is on and unwired, or OpenFGA could not decide.
-        UnauthenticatedError: FGA is on and nobody is signed in.
+        PermissionDeniedError: The caller holds none of them.
     """
     if (authz := authorization(context)) is None:
         return
@@ -226,24 +190,25 @@ async def require_relation_on_a_path(
     obj: str | None,
     path: str,
 ) -> None:
-    """Gate on ``relation`` over the object found at ``path``, a place the caller named only through data it sent (a shallow
-    clone's source, which its own manifest names), refusing alike whether an object is there or not.
+    """Refuse unless the caller holds `relation` on `obj`, the object at a `path` the caller's own data named.
 
-    The refusal names ``path`` and never the object, so it tells no caller whether, or as what, a governed table lives
-    there ([[LH-436]]); with no object there (``obj`` ``None``) it refuses whatever authorization is on, since no tuple can
-    grant a relation on nothing. Who is asking is settled first either way (:func:`authorization`), so a caller with no
-    token, or an unwired client, is answered alike for a path that holds an object and one that holds none.
+    A shallow clone's source is such a path. The refusal names the path alone, and is the same when nothing is there
+    (`obj` is `None`), so it does not tell whether a table lives there.
 
     Raises:
-        PermissionDeniedError: The caller holds no ``relation`` on the object, or no object is at ``path`` (403).
-        ServiceUnavailableError: FGA is on and unwired.
-        UnauthenticatedError: FGA is on and nobody is signed in.
+        PermissionDeniedError: The caller does not hold the relation, or nothing is at `path`. The latter is refused where
+            authorization is off too.
     """
     authz = authorization(context)
     if obj is None:
         raise refusal_of_absent(user=caller_subject(context.token), relation=relation, label=path)
-    if authz is not None:
-        await authz.require(relation, obj, label=path)
+    if authz is None:
+        return
+    try:
+        # Asked without a label, which the audit record would give as the table's name.
+        await authz.require(relation, obj)
+    except PermissionDeniedError:
+        raise PermissionDeniedError(f"{relation} required on {path}") from None
 
 
 async def require_classifier_to_copy_a_label(
@@ -254,13 +219,14 @@ async def require_classifier_to_copy_a_label(
     branch: str | None,
     expressions: Sequence[str],
 ) -> None:
-    """Refuse an ``add_columns`` or ``update`` expression that reads a classified column unless the caller holds
-    ``can_classify`` on the table ([[LH-207]], owner 2026-10-26).
+    """Refuse an `add_columns` or `update` expression that reads a classified column without `can_classify` on the table.
 
-    Such an expression copies the values into a column with no label (measured on pylance 13.0.0:
-    ``add_columns({"leak": "secret"})`` copies them unlabelled), which a writer could then vend raw. This narrows the
-    copy rather than closing it: a writer reads the column too, so a copy made outside the catalog is LH-288's.
-    With FGA off it allows (:func:`authorization`).
+    Lance copies the values into a column without the label, which a writer could then read raw through a vended
+    credential. A copy made outside the catalog is not stopped here.
+
+    Raises:
+        PermissionDeniedError: An expression reads a classified column, or the labels cannot be read, and the caller does
+            not hold `can_classify`.
     """
     if (authz := authorization(context)) is None:
         return
@@ -268,7 +234,7 @@ async def require_classifier_to_copy_a_label(
     try:
         read = await run_in_threadpool(commits.expressions_reading_a_label, dataset, list(expressions))
     except OSError:
-        # Labels that cannot be read are not "no labels": the copy is judged as reading one.
+        # Unreadable labels count as reading one.
         log.warning("copy_labels_unreadable", exc_info=True)
         read = ["<labels unreadable>"]
     if read:
@@ -277,15 +243,15 @@ async def require_classifier_to_copy_a_label(
 
 
 def refuse_unnameable_labels(values: Iterable[tuple[str, str]], *, door: str) -> None:
-    """Raise ``InvalidInputError`` for a ``(key, value)`` label whose value OpenFGA cannot take as a ``classification`` id.
+    """Refuse a label value OpenFGA cannot take as a `classification` id.
 
-    OpenFGA refuses such an object as a malformed request (`fga_ids.is_object_id`), which a gate reads as an outage: 503
-    and an `authz_unavailable` record for a caller's bad input (measured on v1.18.3, 2026-11-22). No tuple can name such a
-    value, so no caller could be delegated it either.
+    A check on such a value fails in OpenFGA, which a gate would report as an outage for what is the caller's bad input.
+
+    Raises:
+        InvalidInputError: One of the `(key, value)` pairs holds such a value; the message begins with `door`.
     """
     for key, value in sorted(values):
         if not fga_ids.is_object_id(fga_ids.addressed_object("classification", value)):
-            # The value is echoed cut to its first characters: only the body cap bounds it, and it reaches the log too.
             shown = repr(value) if len(value) <= _ECHOED else f"{value[:_ECHOED]!r}… ({len(value)} characters)"
             raise InvalidInputError(
                 f"{door}: {key} value {shown} cannot name a classification (OpenFGA takes 1 to {_MAX_LABEL_VALUE_LENGTH} characters, "
@@ -301,16 +267,14 @@ async def require_classifier_to_set_labels(
     label: str,
     labels: Mapping[str, Mapping[str, str]],
 ) -> None:
-    """Refuse fields arriving with ``rask.*`` metadata unless the caller holds ``can_classify`` on ``obj`` and ``can_apply``
-    on each value, as a label set later through ``update_field_metadata`` is asked ([[LH-207]]).
+    """Refuse `rask.*` field metadata unless the caller holds `can_classify` on `obj` and `can_apply` on each value.
 
-    A label decides how a table's bytes leave the store, so a create may not set one its caller could not set after.
-    ``obj`` is the table, or for a table not made yet its namespace, whose ``classifier`` its tables inherit. A value no
-    classification can be is refused as ``door``'s bad input first, as that door refuses it (:func:`refuse_unnameable_labels`).
-    With no labels, or with FGA off, it allows (:func:`authorization`).
+    A label decides how a table's bytes may leave the store, so a create asks what setting the label later would ask.
+    `obj` is the table, or the namespace of a table not made yet.
 
     Raises:
-        InvalidInputError: A label value OpenFGA cannot take as a ``classification`` id.
+        InvalidInputError: A value cannot be a classification's id. Refused first, and where authorization is off too.
+        PermissionDeniedError: The caller may not classify here, or may not apply one of the values.
     """
     if not labels:
         return
@@ -323,11 +287,12 @@ async def require_classifier_to_set_labels(
 
 
 async def require_run_rule_authority(context: AuthzContext, *, project: str | None) -> None:
-    """Raise 403 unless the caller may declare or drop a namespace's ``rask.requires_run`` (ADR 0211).
+    """Refuse unless the caller may set or remove a namespace's `rask.requires_run`.
 
-    That is the namespace's project admin (``can_administer`` on ``project:<project>``), or the estate admin
-    (``can_declare_unowned_run_rule`` on the root object) where no project owns the namespace. With FGA off it allows
-    (:func:`authorization`).
+    An admin of the namespace's project may, and the estate admin where no project owns the namespace.
+
+    Raises:
+        PermissionDeniedError: The caller is neither.
     """
     if (authz := authorization(context)) is None:
         return
@@ -342,38 +307,24 @@ async def require_can_create_warehouse(
     *,
     project: str,
 ) -> None:
-    """Gate the #3-A admin control-plane warehouse-create on ``project#can_create_warehouse``.
+    """Refuse unless the caller holds `can_create_warehouse` on the project, which must exist.
 
-    The model's highest-privilege action (``project.can_create_warehouse = admin``,
-    ``lakehouse/governed/auth/model.fga``): provisioning a physical bucket is a project-admin
-    operation, not the writer-tier create-on-parent that guards tables/namespaces. Fail-closed like
-    every other gate: 403 on deny, 503 on an OpenFGA outage. With FGA off it allows (:func:`authorization`).
-
-    There is deliberately NO bootstrap exception any more. It existed because a not-yet-existing
-    project had no tuples, so its first warehouse was uncreatable — the estate admin got a side door
-    on the root. Decision 1 replaced the implicit mint: the estate admin
-    creates the PROJECT explicitly (``POST /management/v1/projects``, which seeds its admin), and
-    ``require_project_exists`` refuses a warehouse for an unknown tenant BEFORE this gate runs — so
-    by the time we are here, the project exists and has admins, and one door is enough."""
+    Raises:
+        PermissionDeniedError: The caller does not hold it.
+    """
     if (authz := authorization(context)) is None:
         return
     await authz.require("can_create_warehouse", fga_ids.project_object(project))
 
 
 async def require_may_grant_somewhere(context: AuthzContext) -> None:
-    """Raise 403 unless the caller may grant on some object: the estate admin's ``can_administer_authz``, the raw tuple
-    door, on the root, or any of :data:`GRANTING_RUNGS` on any object of its type.
+    """Refuse unless the caller may grant on some object, or is the estate admin.
 
-    The search a granter finds a grantee with is answered to whoever could use the answer at a grant door, and to nobody
-    else, so a reader of one table learns no directory of the estate's people. A rung on some object of a type is one
-    OpenFGA ``ListObjects`` a type, asked until one answers an object; a caller who may grant nowhere is asked all of
-    them. The trail holds one ALLOW naming the rung and the object that admitted, or a DENY for each rung asked. A grant a
-    caller may make only of an off-ladder rung (``creator``, ``maintainer``, ``classifier``) it holds with
-    ``pass_grants`` and no ladder rung does not admit. A no-op with FGA off.
+    It guards the search for people to grant to, so that a reader of one table cannot list the estate's people. A caller
+    who may only pass on a rung outside the ladder (`creator`, `maintainer`, `tagger`, `classifier`) is refused.
 
     Raises:
         PermissionDeniedError: The caller may grant nowhere.
-        ServiceUnavailableError: OpenFGA could not decide.
     """
     if (authz := authorization(context)) is None:
         return
@@ -381,15 +332,25 @@ async def require_may_grant_somewhere(context: AuthzContext) -> None:
     if await check_recording_outage(authz.client, user=authz.subject, relation="can_administer_authz", obj=root):
         audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation="can_administer_authz", subject=authz.subject, resource=root)
         return
+    cut: list[tuple[str, str]] = []
     for kind, relation in GRANTING_RUNGS:
         try:
-            granting = (await fga_reads.list_objects(authz.client, user=authz.subject, relation=relation, object_type=kind)).objects
+            listing = await fga_reads.list_objects(
+                authz.client, user=authz.subject, relation=relation, object_type=kind, deadline_seconds=context.settings.fga_list_deadline_seconds
+            )
         except ServiceUnavailableError:
             audit(AuditAction.AUTHZ, AuditOutcome.FAILURE, relation=relation, subject=authz.subject, resource=kind, reason="authz_unavailable")
             raise
-        if granting:
-            audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=relation, subject=authz.subject, resource=min(granting))
+        if listing.objects:
+            audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=relation, subject=authz.subject, resource=min(listing.objects))
             return
+        if listing.timed_out:
+            cut.append((kind, relation))
+    if cut:
+        # A list OpenFGA stopped before it found anything does not show that the caller may grant nowhere.
+        for kind, relation in cut:
+            audit(AuditAction.AUTHZ, AuditOutcome.FAILURE, relation=relation, subject=authz.subject, resource=kind, reason="authz_unavailable")
+        raise ServiceUnavailableError("OpenFGA stopped at its deadline before it found an object the caller may grant on")
     audit(AuditAction.AUTHZ, AuditOutcome.DENY, relation="can_administer_authz", subject=authz.subject, resource=root)
     for kind, relation in GRANTING_RUNGS:
         audit(AuditAction.AUTHZ, AuditOutcome.DENY, relation=relation, subject=authz.subject, resource=kind)

@@ -1,5 +1,4 @@
-"""The estate's tenants: one row a project, one row a warehouse referencing its project and holding its bucket, and one
-row a tuple the declaration converge wrote.
+"""The projects, the warehouses, and the grants the catalog wrote from the estate's declaration.
 
 Revision ID: 0005
 """
@@ -32,13 +31,12 @@ def upgrade() -> None:
         sa.CheckConstraint("protected OR protected_by IS NULL", name="projects_protected_by"),
         schema=SCHEMA,
     )
-    # The listing's key: it pages by creation time and then id.
     op.create_index("projects_listing", "projects", ["created_at", "id"], schema=SCHEMA)
     op.create_table(
         "warehouses",
         sa.Column("id", sa.Text, primary_key=True),
-        # No ON DELETE: a project is not deleted while a warehouse names it, a row marked deleted included, whose bucket
-        # still holds the project's bytes.
+        # No ON DELETE: a project cannot go while a warehouse names it. A warehouse marked deleted counts, since its
+        # bucket still holds the project's bytes.
         sa.Column("project", sa.Text, sa.ForeignKey(f"{SCHEMA}.projects.id", name=WAREHOUSE_PROJECT), nullable=False),
         sa.Column("bucket", sa.Text, nullable=False),
         sa.Column("endpoint", sa.Text, nullable=True),
@@ -51,9 +49,9 @@ def upgrade() -> None:
         sa.Column("is_primary", sa.Boolean, nullable=False, server_default=sa.false()),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True),
-        # Who started the warehouse's delete, while it runs: no create acts on a warehouse whose delete is ending it.
+        # Who started the warehouse's delete, while it runs. No create acts on such a warehouse.
         sa.Column("deleting_by", sa.Text, nullable=True),
-        # A bucket is one warehouse's, a row marked deleted among them (ADR 0230 §1).
+        # A warehouse marked deleted still holds its bucket.
         sa.UniqueConstraint("bucket", name=WAREHOUSE_BUCKET),
         sa.CheckConstraint("delete_mode IN ('hard', 'soft')", name="warehouses_delete_mode"),
         sa.CheckConstraint("(delete_mode IS NOT DISTINCT FROM 'soft') = (trash_grace_days IS NOT NULL)", name="warehouses_delete_profile"),
@@ -64,7 +62,6 @@ def upgrade() -> None:
         schema=SCHEMA,
     )
     op.create_index("warehouses_listing", "warehouses", ["created_at", "id"], schema=SCHEMA)
-    # What a project's delete and its listing read: the warehouses naming the project.
     op.create_index("warehouses_by_project", "warehouses", ["project"], schema=SCHEMA)
     op.create_table(
         "declared_grants",
@@ -73,10 +70,6 @@ def upgrade() -> None:
         sa.Column("grantee", sa.Text, primary_key=True),
         schema=SCHEMA,
     )
-    # Least privilege, reviewed with the tables: the catalog makes, changes and removes projects and warehouses through
-    # their doors and the declaration converge, and records and forgets the tuples the converge wrote, which it never
-    # changes; maintenance reads the projects and warehouses for its passes, its drift report and its tenancy rebuild,
-    # and may change none (ADR 0230 §9).
     grant("SELECT, INSERT, UPDATE, DELETE", "projects", to="catalog")
     grant("SELECT, INSERT, UPDATE, DELETE", "warehouses", to="catalog")
     grant("SELECT, INSERT, DELETE", "declared_grants", to="catalog")

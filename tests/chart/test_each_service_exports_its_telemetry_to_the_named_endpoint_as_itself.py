@@ -1,14 +1,8 @@
 """Each lakehouse service sends its telemetry to the endpoint the deployer names, presenting its own ServiceAccount token,
 at the log level the deployer names.
 
-The telemetry pipeline (the Collector, the store, how the audit trail is routed) is the platform's (ADR 0153, ADR 0199),
-so the product chart renders none of it, and its contract is the service's half alone: every process launched under
-`opentelemetry-instrument` exports OTLP to `observability.export.endpoint`, and its exporters load the
-`rask_service_account` session, which presents the token the kubelet projects for `observability.identity.audience`
-from the file `RASK_OTLP_TOKEN_FILE` names. That file must sit in a projected token volume of that audience mounted into
-the same container, or every export is refused at the platform's gateway (or, with no file, never sent). The level its
-own loggers write at is `observability.logLevel`, rendered as `RASK_LOG_LEVEL`: a level set any other way is one no
-reconcile from git restores.
+The file `RASK_OTLP_TOKEN_FILE` names must lie in a token volume of the named audience mounted into the same container, or
+the platform's gateway refuses every export.
 """
 
 import posixpath

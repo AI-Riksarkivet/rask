@@ -1,18 +1,7 @@
-"""[[XC-084]] Maintenance reads the store under the session its token is exchanged for, the one in force at each read.
+"""Maintenance holds no store key. It exchanges its token for a session, whose access key is refused without the token.
 
-A session's access key signs only beside its token (`lance_docs/lance/guide/object_store.md` § S3 Configuration). The
-store here is a moto server enforcing IAM: it resolves a session's access key through the token sent with it, so a key
-sent without its token names no identity and is refused `InvalidAccessKeyId`, as RustFS refuses it, and so is a session
-the store no longer holds, as RustFS refuses an expired one. Its signature check is off, as
-`services/catalog/tests/conftest.py::two_stores` explains, and the token exchange is answered unsigned, as AWS answers
-it. The session is exchanged at moto's STS through `lakehouse.storage.store_session`, as the deployed service's is.
-
-* The drift report lists the store's buckets, as its route asks, with no bucket client: `orphan_buckets` reads every
-  bucket the store holds, and the trash purge runs only on a report that checked every category, so a listing the store
-  refuses blocks every purge.
-* A replica handles a store event under the session in force when the event arrives, not the one held when the replica
-  started: a session lives an hour, and a claim read signed with an expired one would hold no table's pass for the rest
-  of the replica's life ([[LH-494]]).
+The trash purge runs only on a drift report that could check everything, so a refused listing of buckets stops every purge.
+The store here is a moto server that enforces IAM.
 """
 
 import asyncio
@@ -33,11 +22,10 @@ from tests.postgres_fixtures import OpenedPool
 from lakehouse.process.supervision import Supervisor
 from lakehouse.storage.store_session import start_store_session
 from maintenance.core.config import MaintenanceSettings
-from maintenance.services.queue_wire import Task
 from maintenance.services.reconcile import Reconciled, reconcile
 
 
-#: What maintenance's canned policy lets its own identity read: every bucket's name, and every object.
+#: What maintenance's policy lets it read: every bucket's name, and every object.
 READ_THE_ESTATE = {
     "Version": "2012-10-17",
     "Statement": [
@@ -47,27 +35,20 @@ READ_THE_ESTATE = {
 }
 
 
-#: What the rig's own user may do, which seeds what the catalog would have written.
-DO_ANYTHING = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}
-
-
 class Store(BaseModel):
-    """A moto server enforcing IAM, the bucket maintenance sweeps, a bucket nothing claims, the role its token maps to, and
-    the access key of the rig's own user."""
+    """The moto server, the bucket maintenance sweeps, a bucket no warehouse claims, and maintenance's role."""
 
     url: str
     swept: str
     orphan: str
-    #: When the store says the orphan bucket was made, as the drift report reads it off the listing.
+    #: When the orphan bucket was made, as the store lists it.
     orphan_made: datetime
     role_arn: str
-    rig_key: str
 
 
 @pytest.fixture
 def store() -> Iterator[Store]:
-    """The store, with IAM enforced once its buckets, its role and the rig's user exist; per test, since moto's gates are
-    process-global."""
+    """Built for each test, since moto's IAM switch is global to the process. It goes on once the buckets and role exist."""
     suffix = uuid.uuid4().hex[:10]
     server = ThreadedMotoServer(port=0)
     server.start()
@@ -81,35 +62,28 @@ def store() -> Iterator[Store]:
     role = f"maintenance-{suffix}"
     iam.create_role(RoleName=role, AssumeRolePolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": []}))
     iam.put_role_policy(RoleName=role, PolicyName="read-the-estate", PolicyDocument=json.dumps(READ_THE_ESTATE))
-    rig = f"rig-{suffix}"
-    iam.create_user(UserName=rig)
-    iam.put_user_policy(UserName=rig, PolicyName="do-anything", PolicyDocument=json.dumps(DO_ANYTHING))
-    rig_key = iam.create_access_key(UserName=rig)["AccessKey"]["AccessKeyId"]
     orphan_made = next(bucket["CreationDate"] for bucket in s3.list_buckets()["Buckets"] if bucket["Name"] == orphan)
     with iam_enforced():
-        yield Store(url=url, swept=swept, orphan=orphan, orphan_made=orphan_made, role_arn=f"arn:aws:iam::123456789012:role/{role}", rig_key=rig_key)
+        yield Store(url=url, swept=swept, orphan=orphan, orphan_made=orphan_made, role_arn=f"arn:aws:iam::123456789012:role/{role}")
     server.stop()
 
 
-#: The request deadline the drift report's test runs under: the report leaves a bucket younger than it to the next sweep.
+#: The report leaves a bucket younger than this request deadline to the next sweep, since its warehouse may still be in the
+#: making.
 _DEADLINE_S = 0.05
 #: How long the test waits at most for its orphan bucket to age past that deadline.
 _AGEING_BOUND_S = 5.0
 
 
 async def _aged_past(made: datetime, seconds: float) -> None:
-    """Return once a bucket the store dates ``made`` is older than ``seconds``.
-
-    Raises:
-        TimeoutError: It is not, `_AGEING_BOUND_S` later.
-    """
+    """Returns once `made` is more than `seconds` ago, and raises `TimeoutError` after `_AGEING_BOUND_S`."""
     async with asyncio.timeout(_AGEING_BOUND_S):
         while datetime.now(UTC) - made <= timedelta(seconds=seconds):
             await asyncio.sleep(0.01)
 
 
 def _settings(store: Store, tmp_path: Path) -> MaintenanceSettings:
-    """Maintenance's settings on ``store``: its token projected, exchanged at the store's STS for the role."""
+    """Maintenance's settings on `store`, with a token file it exchanges for the role."""
     token = tmp_path / "projected-rask-object-store-token"
     token.write_text("projected-for-rask-object-store")
     return MaintenanceSettings(
@@ -121,38 +95,15 @@ def _settings(store: Store, tmp_path: Path) -> MaintenanceSettings:
     )
 
 
-class _Clock:
-    """The session cache's clock, moved by the test."""
-
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-class _FollowUps:
-    """The follow-ups a store event holds, with `TaskQueue.follow_up`'s signature."""
-
-    def __init__(self) -> None:
-        self.held: list[Task] = []
-
-    async def follow_up(self, task: Task, at: datetime) -> bool:
-        self.held.append(task)
-        return True
-
-
 @pytest.mark.asyncio
 async def test_the_drift_report_lists_the_stores_buckets_under_the_services_session(store: Store, tmp_path: Path, opened_maintenance_pool: OpenedPool) -> None:
-    # The report leaves a bucket younger than the catalog's request deadline to the next sweep, so the orphan is judged
-    # once it is older than this one's.
     settings = _settings(store, tmp_path).model_copy(update={"catalog_request_deadline_s": _DEADLINE_S})
     await _aged_past(store.orphan_made, _DEADLINE_S)
     async with Supervisor() as loops:
         session = await start_store_session(settings.web_identity, session_name="maintenance", duration_seconds=settings.s3_session_seconds, loops=loops)
         assert session is not None, "a service projecting a token holds a session"
         try:
-            # On the loop maintenance's pool runs on, from a thread of its own, so this loop goes on serving the session.
+            # Runs on a thread of its own, so that this loop can go on renewing the session.
             def reconciled() -> Reconciled:
                 return opened_maintenance_pool.run(reconcile, settings, control_root=f"s3://{store.swept}", namespace_root=f"s3://{store.swept}")
 
@@ -161,6 +112,6 @@ async def test_the_drift_report_lists_the_stores_buckets_under_the_services_sess
             await session.stop()
 
     unread = [note.reason for note in report.unavailable if note.category == "orphan_buckets"]
-    # moto's backends are process-global, so another test's buckets on this worker are listed too.
+    # moto keeps one store for the whole process, so the buckets of other tests are listed too.
     found = [orphan.bucket for orphan in report.orphan_buckets if orphan.bucket in {store.swept, store.orphan}]
     assert (unread, found) == ([], [store.orphan])

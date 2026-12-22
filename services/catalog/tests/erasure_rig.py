@@ -1,9 +1,4 @@
-"""What the erasure suites share: the subject they erase, the rows that carry it, the verification of a table's heads,
-and the erasure doors on an app of their own.
-
-The conftest's ``erase`` fixture runs the bring-your-own job and then :func:`verify_heads`; a suite whose verification
-takes more than a table and a retention keeps a wrapper of its own.
-"""
+"""What the erasure suites share: the subject, the rows that carry it, the verification of a table's heads, and the doors."""
 
 import logging
 from collections.abc import Callable
@@ -28,24 +23,24 @@ from tests.lineage_emitter_double import LineageEmitterDouble
 
 __all__ = ["NOW", "PREDICATE", "SUBJECT", "Erase", "erasure_doors", "rows", "verify_heads"]
 
-#: The person an erasure is for, and the predicate that finds their rows in :func:`rows`'s ``pii`` column.
+#: The person an erasure is for, and the predicate that finds their rows in `rows`.
 SUBJECT: Final = "alice"
 PREDICATE: Final = f"pii = '{SUBJECT}'"
 
 #: A retention window that keeps no version back from the reclaim.
 NOW: Final = timedelta(0)
 
-#: An erasure run and verified: ``erase(uri)``, or ``erase(uri, retention)``.
+#: An erasure run and verified: `erase(uri)`, or `erase(uri, retention)`.
 type Erase = Callable[..., ErasureReport]
 
 
 def rows(*names: str) -> pa.Table:
-    """One row per name, in the ``pii`` column the predicates read."""
+    """One row per name, in the `pii` column the predicates read."""
     return pa.table({"pii": pa.array(list(names))})
 
 
 def verify_heads(uri: str, predicate: str, *, retention: timedelta = NOW, trusted: dict[str, int] | None = None) -> ErasureReport:
-    """The verification of an obligation for ``predicate`` recorded at ``trusted``'s heads, by default the table's heads now."""
+    """Verify an obligation for `predicate` recorded at the heads `trusted`, by default the table's heads now."""
     return verify(
         lance.dataset(uri),
         storage_options=StorageOptions(),
@@ -60,8 +55,7 @@ def verify_heads(uri: str, predicate: str, *, retention: timedelta = NOW, truste
 
 
 def erasure_doors(namespace: LanceNamespace, settings: Settings) -> FastAPI:
-    """The erasure doors on an app of their own over ``namespace``, read with ``settings``, control emission off as the
-    lifespan leaves it. A test that names its caller, its clock or its control lane overrides those itself."""
+    """The erasure doors alone over `namespace`, with control emission off; a test overrides the caller, clock or control lane itself."""
     application = FastAPI(lifespan=catalog_database_lifespan)
     install_problem_handlers(application, logging.getLogger(__name__))
     application.include_router(door.table_router)

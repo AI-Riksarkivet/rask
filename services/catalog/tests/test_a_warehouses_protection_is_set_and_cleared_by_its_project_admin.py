@@ -1,13 +1,7 @@
-"""A warehouse's deletion protection is set and cleared through its own door, by its project's admins alone ([[LH-548]]).
+"""The warehouse protection door asks what the delete it guards asks: `can_administer` on the warehouse's project.
 
-`POST /management/v1/warehouses/{warehouse_id}/protection` takes `{"protected": true}` or `{"protected": false}`, the
-table and namespace doors' shape. Protection is a statement about the warehouse's destruction, so the door asks what the
-delete it guards asks, `can_administer` on the warehouse's project. The warehouse's own owner and a member of its project
-hold no such rung, and each is answered the not-found a missing warehouse gets, so the door tells nobody which ids exist.
-The record names who armed it until it is cleared, and another admin arming it again leaves that name as it is.
-
-Against the catalog as deployed with warehouses on, a loopback Dex signing callers in and a real OpenFGA deciding on a
-store of the test's own ([[LH-235]]).
+Anyone else, the warehouse's owner included, is answered as for a missing warehouse, so the door does not tell which ids
+exist.
 """
 
 from typing import Any
@@ -18,15 +12,13 @@ import pytest
 PROJECT, WAREHOUSE = "acme", "wh-acme"
 #: acme's admin, who made it; a second admin of acme; the warehouse's direct owner; a member of acme.
 ADMIN, CO_ADMIN, OWNER, MEMBER = "alice", "dave", "bob", "carol"
-#: What a missing warehouse is answered: its status, media type and spec code (`lance_docs/ns_catalog/namespace/operations/errors.md`).
+#: What a missing warehouse is answered: its status, media type and spec code.
 NOT_FOUND = (404, "application/problem+json", 1)
 
 
 @pytest.fixture
-def estate(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Any:
-    """acme, made through its door by alice, who owns the estate as the catalog's declaration grants it, and acme's
-    warehouse, provisioned as its create door provisions one, with dave a second
-    admin of acme, bob the warehouse's owner and carol a member of acme."""
+def estate(request: pytest.FixtureRequest) -> Any:
+    """acme, made by alice, and its warehouse: dave a second admin of acme, bob the warehouse's owner, carol a member."""
     catalog = request.getfixturevalue("governed_catalog")
     catalog.store.write((catalog.person(ADMIN), "admin", "estate:rask"))
     made = catalog.client.post("/management/v1/projects", json={"id": PROJECT}, headers=catalog.bearer(ADMIN))

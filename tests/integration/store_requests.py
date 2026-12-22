@@ -1,15 +1,7 @@
-"""What reaches an S3 store: a proxy in front of one that forwards every request unchanged and keeps what each asked, and
-that answers the requests a test names 503 ServiceUnavailable, as a store that cannot serve them does.
+"""A proxy in front of an S3 store that keeps every request, and answers 503 to the ones a test names.
 
-Lance's and pyarrow's native S3 clients go through no Python hook, so a claim about how many requests a door sends is
-counted on the wire, and a claim about one read the store cannot serve is made there too. The Host header is
-forwarded as sent, so a SigV4 signature made for the proxy's address is the one the store reads.
-
-A client that names no endpoint addresses AWS proper, which no test reaches: :func:`at_aws_proper` stands a TLS front
-for the regional endpoint before the counting proxy. pyarrow's ``S3FileSystem`` built with no endpoint ignores
-``AWS_ENDPOINT_URL`` and ``AWS_ENDPOINT_URL_S3``, and its ``scheme`` too (measured on pyarrow 25.0.0: under either variable,
-with ``endpoint_override`` empty or unset and ``scheme="http"``, it opened TLS to ``<bucket>.s3.us-east-1.amazonaws.com:443``),
-so its own ``proxy_options`` and ``tls_ca_file_path`` are the only route to a local store, and the front hands a test both.
+Lance's and pyarrow's native S3 clients offer no Python hook, so their requests are counted on the wire. The Host header
+is forwarded as sent, or the store would refuse the SigV4 signature.
 """
 
 import datetime
@@ -33,32 +25,32 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from pydantic import BaseModel
 
 
-#: The access key id a SigV4 ``Authorization`` header's credential scope names.
+#: The access key id in a SigV4 `Authorization` header.
 _CREDENTIAL = re.compile(r"Credential=([^/]+)/")
 #: Headers that describe one hop's connection, never forwarded across it.
 _HOP_HEADERS = frozenset({"connection", "content-length", "transfer-encoding", "expect"})
 
 
 class StoreRequest(BaseModel):
-    """One request the store answered: its method, its key path, its query parameters and the access key that signed it."""
+    """One request a client sent to the store."""
 
     method: str
     path: str
     query: dict[str, list[str]]
-    #: The access key id the request's SigV4 credential names; empty for an unsigned request.
+    #: The access key id that signed the request; empty for an unsigned one.
     access_key: str = ""
 
     def lists(self, prefix: str) -> bool:
-        """Whether this is a listing of the keys under ``prefix``."""
+        """Whether this lists the keys under `prefix`."""
         return self.method == "GET" and "list-type" in self.query and self.query.get("prefix", [""])[0] == prefix
 
 
-#: The body S3 answers a request with while it cannot serve it (its ``ServiceUnavailable`` error).
+#: S3's body for a 503 `ServiceUnavailable`.
 _UNAVAILABLE = b"<?xml version='1.0' encoding='UTF-8'?><Error><Code>ServiceUnavailable</Code><Message>Service is unable to handle request.</Message></Error>"
 
 
 class _Answer(BaseModel):
-    """What the proxy answers each of ``requests`` with in place of forwarding it."""
+    """What the proxy answers each of `requests` with instead of forwarding it."""
 
     requests: Callable[[StoreRequest], bool]
     status: int
@@ -74,22 +66,21 @@ class _Forwarding(http.server.ThreadingHTTPServer):
         self.upstream = upstream
         self.lock = threading.Lock()
         self.seen: list[StoreRequest] = []
-        #: The requests answered in place of being forwarded, and with what: none unless a test names them
-        #: (:meth:`CountedStore.answering_unavailable`).
+        #: The requests answered instead of forwarded, and with what; None forwards everything.
         self.answered_instead: _Answer | None = None
 
     def record(self, request: StoreRequest) -> None:
-        """Keep ``request`` among those seen. Called before its answer reaches the client, so a request is in the window
-        that was open when its client was answered: recorded after, the last request of a pass could land in the next
-        window, once the client was answered, its pass returned and the window was taken before this thread ran again
-        (measured 2026-11-22: with 0.3 s between the answer and the record, the pass's last two requests counted in the
-        audit's window)."""
+        """Keep `request`.
+
+        Call it before the client is answered: afterwards the client may already have read `taken`, and its last requests
+        would count towards whatever runs next.
+        """
         with self.lock:
             self.seen.append(request)
 
 
 class _Relaying(http.server.BaseHTTPRequestHandler):
-    """A hop that reads a request whole and relays it to an upstream store, answering with what the store answered."""
+    """Reads a request whole, relays it to an upstream store and answers with the store's answer."""
 
     protocol_version = "HTTP/1.1"
 
@@ -110,8 +101,7 @@ class _Relaying(http.server.BaseHTTPRequestHandler):
         return body.take_bytes()
 
     def _relay(self, upstream: tuple[str, int], path: str, *, body: bytes, headers: dict[str, str], answered: Callable[[], None] | None = None) -> None:
-        """Send this request to ``upstream`` at ``path`` and answer with the store's answer, calling ``answered`` once the store
-        has answered and before the client is: what the client does after its answer then happens after ``answered``."""
+        """Relay this request to `upstream` at `path`, calling `answered` after the store answers and before the client is."""
         connection = http.client.HTTPConnection(*upstream, timeout=60)
         try:
             connection.request(self.command, path, body=body if body or self.command in ("PUT", "POST") else None, headers=headers)
@@ -162,7 +152,7 @@ class _Handler(_Relaying):
 
 
 class CountedStore:
-    """The proxy's address, and the requests it forwarded."""
+    """The proxy's address and the requests it saw."""
 
     def __init__(self, server: _Forwarding) -> None:
         self._server = server
@@ -179,8 +169,7 @@ class CountedStore:
 
     @contextmanager
     def answering_unavailable(self, requests: Callable[[StoreRequest], bool]) -> Generator[None]:
-        """For the life of the block, answer each of ``requests`` 503 ``ServiceUnavailable`` instead of forwarding it, as a
-        store that cannot serve it answers; every other request is forwarded."""
+        """During the block, answer 503 to each request `requests` selects, and forward the rest."""
         with self._answering(_Answer(requests=requests, status=503, reason="Service Unavailable", body=_UNAVAILABLE)):
             yield
 
@@ -195,7 +184,7 @@ class CountedStore:
 
 @contextmanager
 def counted(upstream_url: str) -> Generator[CountedStore]:
-    """A counting proxy in front of the store at ``upstream_url`` (``http://host:port``), for the life of the block."""
+    """A counting proxy in front of the store at `upstream_url` (`http://host:port`), served during the block."""
     parsed = urllib.parse.urlsplit(upstream_url)
     server = _Forwarding((parsed.hostname or "127.0.0.1", parsed.port or 80))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -208,8 +197,7 @@ def counted(upstream_url: str) -> Generator[CountedStore]:
 
 
 class AwsProper(BaseModel):
-    """How a client naming no endpoint reaches :func:`at_aws_proper`'s front: the proxy it sends through and the CA it trusts,
-    pyarrow's ``proxy_options`` and ``tls_ca_file_path``."""
+    """How a client reaches `at_aws_proper`'s front: pyarrow's `proxy_options` and `tls_ca_file_path`."""
 
     model_config = {"frozen": True}
 
@@ -229,7 +217,7 @@ class _Front(http.server.ThreadingHTTPServer):
 
 class _Tunnel(_Relaying):
     def do_CONNECT(self) -> None:
-        """Accept the client's tunnel to the regional endpoint and answer inside it as that endpoint, over TLS."""
+        """Accept the client's tunnel and answer inside it as the regional endpoint, over TLS."""
         self.send_response_only(200, "Connection Established")
         self.end_headers()
         self.wfile.flush()
@@ -238,7 +226,7 @@ class _Tunnel(_Relaying):
         self.close_connection = False
 
     def _path_style(self) -> None:
-        """Relay a virtual-hosted request, ``<bucket>.s3.<region>.amazonaws.com/<key>``, to the store as ``/<bucket>/<key>``."""
+        """Relay a request for `<bucket>.s3.<region>.amazonaws.com/<key>` to the store as `/<bucket>/<key>`."""
         front = cast(_Front, self.server)
         bucket = self.headers.get("Host", "").split(".s3.", 1)[0]
         headers = {key: value for key, value in self.headers.items() if key.lower() not in {*_HOP_HEADERS, "host"}}
@@ -249,7 +237,7 @@ class _Tunnel(_Relaying):
 
 
 def _regional_tls(directory: Path, region: str) -> tuple[ssl.SSLContext, Path]:
-    """A server context for ``*.s3.<region>.amazonaws.com``, signed by a CA minted for this front alone, and that CA's file."""
+    """A server context for `*.s3.<region>.amazonaws.com`, and the file of the CA minted to sign it."""
     now = datetime.datetime.now(datetime.UTC)
     start, end = now - datetime.timedelta(hours=1), now + datetime.timedelta(hours=1)
     ca_key, key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
@@ -292,8 +280,11 @@ def _regional_tls(directory: Path, region: str) -> tuple[ssl.SSLContext, Path]:
 
 @contextmanager
 def at_aws_proper(store: CountedStore, *, region: str = "us-east-1") -> Generator[AwsProper]:
-    """A TLS front answering as ``region``'s S3 endpoint, relaying each request to ``store`` path-style, for the life of the
-    block: what a client naming no endpoint is routed to through the proxy and CA it is handed."""
+    """A TLS front that answers as AWS's S3 endpoint in `region` and relays to `store`, for a client that names no endpoint.
+
+    pyarrow 25's `S3FileSystem` ignores `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_S3` and `scheme` when it is given no
+    endpoint, so the proxy and CA this yields are its only route to a local store.
+    """
     with tempfile.TemporaryDirectory() as directory:
         tls, ca_file = _regional_tls(Path(directory), region)
         server = _Front(store.url, tls)

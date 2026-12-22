@@ -1,11 +1,4 @@
-"""The five outcomes a failed Lance commit can have, and the ORDER they must be tested in.
-
-Each service answers a failed commit in its own error type, so the services share the VERDICT rather
-than a classifier, and this pins what the verdict means.
-
-THE ORDERING IS THE LOAD-BEARING PART. Lance's retryable and incompatible messages both contain the
-word `concurrent`, so a flat set of markers answers the dangerous one with the safe one's remedy.
-"""
+"""What a failed Lance commit means, read from the error Lance raised: whether it may be sent again, above all."""
 
 import pytest
 from lance.commit import CommitConflictError
@@ -13,8 +6,7 @@ from lance.commit import CommitConflictError
 from lakehouse.lancekit.commit_verdict import CommitVerdict, classify_commit_failure, is_retryable_conflict
 
 
-#: Real message shapes, not invented ones: the retryable text is what six concurrent `add_columns`
-#: produced on this estate 2026-09-07, and the rest are the phrases each marker set was derived from.
+#: The retryable text is Lance's own, from `add_columns` calls that ran at once; the others hold the phrases looked for.
 @pytest.mark.parametrize(
     ("message", "expected"),
     [
@@ -46,19 +38,15 @@ def test_each_outcome_is_named_from_the_message_lance_actually_sends(message: st
     ],
 )
 def test_a_conflict_lance_raises_typed_is_judged_by_its_type_and_not_its_message(failure: CommitConflictError, expected: CommitVerdict) -> None:
-    """pylance 13.0.0 raises ``lance.commit.CommitConflictError`` from ``add_columns`` and ``LanceDataset.commit``, its
-    ``retryable`` saying which conflict it lost (measured): that answer stands when Lance words the message otherwise, in
-    the verdict and in the retry judgement the catalog's commit loop asks (``is_retryable_conflict``)."""
+    """pylance raises `CommitConflictError` from `add_columns` and `LanceDataset.commit`, and its `retryable` holds
+    whatever the message says."""
     assert (classify_commit_failure(failure), is_retryable_conflict(failure)) == (expected, expected is CommitVerdict.RETRYABLE_CONFLICT)
 
 
 def test_incompatible_beats_the_bare_word_concurrent() -> None:
-    """The defect this module was extracted to make unrepeatable.
+    """An incompatible commit was planned against a table since replaced, and sending it again would corrupt the new one.
 
-    An incompatible transaction means the table was REPLACED underneath the writer, so the delta
-    describes rows that no longer belong and re-sending it corrupts the table. Its message mentions
-    concurrency, so a classifier testing the generic conflict markers first answers it "re-read and
-    re-send" — which is exactly what `translate_commit_conflict` did until 2026-09-08.
+    Lance's message for it says "concurrent" too, as the message of a conflict that may be retried does.
     """
     both = OSError("commit conflict: incompatible transaction, preempted by concurrent transaction")
     assert classify_commit_failure(both) is CommitVerdict.INCOMPATIBLE, (

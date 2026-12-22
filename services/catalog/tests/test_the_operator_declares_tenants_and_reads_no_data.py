@@ -1,12 +1,7 @@
-"""The declaring identity makes, marks, changes and releases what git declares, and reads no data (ADR 0235, [[XC-234]]).
+"""The operator makes, changes and releases the projects, warehouses, roles and grants git declares, and reads no data.
 
-One account holds `operator` on the estate root: the operator that reconciles the lakehouse resources a cluster holds
-from git. Through the catalog's own doors it makes a project and marks it as git's, takes one that stands only when it
-says `adopt`, and hands one back at its release door. While an object is git's, its doors admit that account and refuse
-every other caller, the estate's administrator and the project's own admin included.
-
-Against the catalog as deployed, a loopback Dex signing callers in and a real OpenFGA deciding on a store of the test's
-own ([[LH-235]]).
+It is the one account holding `operator` on the estate. It takes over an object that already stands only with `adopt`,
+and gives it back at the release door. While git declares an object, its doors refuse everybody else, admins included.
 """
 
 from secrets import token_hex
@@ -21,25 +16,22 @@ from catalog.services import roles, warehouses
 
 PROJECT = "acme"
 WAREHOUSE = "acme-wh"
-#: The estate's administrator, who makes a project at its door and is then its admin; the account holding `operator` on
-#: the estate root and nothing else.
+#: The estate's administrator, and the account holding `operator` on the estate and nothing else.
 ROOT, OPERATOR = "alice", "reconciler"
-#: The refusal of a change to what git declares, as every door answers it: the spec's permission code and its reason.
+#: How every door refuses a change to what git declares.
 GIT_OWNS_IT = (
     403,
     15,
     f"project:{PROJECT} is declared in git, which owns its status, deletion protection, delete profile and existence. "
     "Change its declaration in git; a door admits only the identity that reconciles it.",
 )
-#: The problem type of a declared create that found an object git does not declare: what the operator reports as a
-#: conflict, and what `adopt` answers.
+#: The problem type of a declared create that found an object git does not declare. `adopt` is the way past it.
 NOT_GITS = "https://lance.org/problems/notdeclaredbygiterror"
 
 
 @pytest.fixture
 def estate(administered: Any) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog and its control emitter double
-    """An estate alice administers, as the catalog's declaration grants it, with the declaring identity on its root; what
-    its doors announce is filed and kept by a double."""
+    """An estate alice administers, with the operator on its root and a double that keeps what its doors announce."""
     catalog, _ = administered
     catalog.store.write((catalog.person(ROOT), "admin", "estate:rask"), (catalog.person(OPERATOR), "operator", "estate:rask"))
     return catalog
@@ -58,9 +50,10 @@ def _refusal(answer: Any) -> tuple[int, int, str]:  # noqa: ANN401 — an httpx 
 
 
 def test_the_operator_makes_a_project_git_declares_and_sets_its_protection(estate: Any, administered: Any) -> None:  # noqa: ANN401
-    """The estate's administrator, who makes projects at this door, is refused a create of the one git declares, and
-    is granted nothing on it. The operator's create, sent again as each reconcile sends it, answers the project as it
-    stands, and the project's making is announced once."""
+    """Each reconcile sends the create again. It answers the project as it stands, and the making is announced once.
+
+    The estate's administrator is refused a create of a project git declares and is granted nothing on it.
+    """
     _, announced = administered
     made = estate.client.post("/management/v1/projects", json={"id": PROJECT, "managed_by": "git"}, headers=estate.bearer(OPERATOR))
     armed = estate.client.post(f"/management/v1/projects/{PROJECT}/protection", json={"protected": True}, headers=estate.bearer(OPERATOR))
@@ -87,9 +80,10 @@ def test_the_operator_makes_a_project_git_declares_and_sets_its_protection(estat
 
 
 def test_a_project_is_marked_only_by_adopting_it_and_released_only_by_its_release(estate: Any, catalog_database: Any) -> None:  # noqa: ANN401
-    """A project that stands is not the operator's to change by a create: a plain create is refused, a declared one
-    answers that git does not declare it, and each leaves it as it stood and files nothing to announce. Its release
-    keeps the admin the operator granted while git held it, and hands that grant to the doors with the project."""
+    """Neither a plain nor a declared create changes a project that stands, and neither announces anything.
+
+    The release keeps the admin the operator granted, and that grant is then the doors' to revoke.
+    """
     estate.ok("/management/v1/projects", ROOT, json={"id": PROJECT})
     stood = _project(estate, ROOT)
 
@@ -118,9 +112,9 @@ def test_a_project_is_marked_only_by_adopting_it_and_released_only_by_its_releas
 
 
 def test_a_project_git_declares_refuses_every_caller_but_the_operator(estate: Any) -> None:  # noqa: ANN401
-    """alice administers the estate and the project, and is refused its protection, its delete and its release, and the
-    operator's role itself at the raw tuple door, which would let her past each; the operator's delete retires it, and
-    takes no force."""
+    """alice administers the estate and the project. She may not grant herself `operator` at the raw tuple door either,
+    which would let her past every other refusal.
+    """
     estate.ok("/management/v1/projects", ROOT, json={"id": PROJECT})
     estate.ok("/management/v1/projects", OPERATOR, json={"id": PROJECT, "managed_by": "git", "adopt": True})
 
@@ -152,15 +146,24 @@ def _warehouse(estate: Any) -> dict[str, Any]:  # noqa: ANN401 — the conftest'
 
 @pytest.fixture
 def tenant(estate: Any) -> dict[str, str]:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """A project alice made and administers, and the create body of a warehouse in it on a bucket of the test's own."""
+    """A project alice made and administers. Answers the create body of a warehouse in it, on a bucket of the test's own."""
     estate.ok("/management/v1/projects", ROOT, json={"id": PROJECT})
     return {"id": WAREHOUSE, "project": PROJECT, "bucket": f"lake-{token_hex(4)}"}
 
 
-def test_the_operator_makes_a_warehouse_git_declares_and_is_granted_nothing_on_it(estate: Any, tenant: dict[str, str]) -> None:  # noqa: ANN401
-    """The operator's create marks the warehouse, links it to its project and names the operator in no tuple; it then
-    sets the warehouse's status and protection and reads it, and holds no rung on what the warehouse holds."""
-    made = estate.client.post("/management/v1/warehouses", json=tenant | {"managed_by": "git"}, headers=estate.bearer(OPERATOR))
+def test_the_operator_makes_a_warehouse_git_declares_and_is_granted_nothing_on_it(estate: Any, tenant: dict[str, str], administered: Any) -> None:  # noqa: ANN401
+    """The operator sets the warehouse's status and protection and reads them, and is refused what the warehouse holds.
+
+    Each reconcile sends the create again. The making is announced once, a changed setting as what it was and what it is,
+    and a create that changes nothing not at all.
+    """
+    _, announced = administered
+    declared = tenant | {"managed_by": "git"}
+    made = estate.client.post("/management/v1/warehouses", json=declared, headers=estate.bearer(OPERATOR))
+    soft = {"mode": "soft", "grace_days": 7}
+    for body in (declared, declared | {"delete_profile": soft}, declared | {"delete_profile": soft}):
+        estate.ok("/management/v1/warehouses", OPERATOR, json=body)
+    told = [(event.action, event.extra) for event in announced.events if event.object_id == f"warehouse:{WAREHOUSE}"]
     held = [t for t in estate.store.tuples() if t[2] == f"warehouse:{WAREHOUSE}"]
     listed = estate.client.get(f"/v1/namespace/{WAREHOUSE}/list", headers=estate.bearer(OPERATOR))
     quarantined = estate.client.post(f"/management/v1/warehouses/{WAREHOUSE}/deactivate", headers=estate.bearer(OPERATOR))
@@ -168,6 +171,11 @@ def test_the_operator_makes_a_warehouse_git_declares_and_is_granted_nothing_on_i
     read = estate.client.get(f"/management/v1/warehouses/{WAREHOUSE}", headers=estate.bearer(OPERATOR))
 
     assert (made.status_code, made.json()["managed_by"]) == (200, "git"), made.text
+    where = {"bucket": tenant["bucket"], "project": PROJECT}
+    assert told == [
+        ("warehouse_created", where),
+        ("warehouse_updated", where | {"before": {"delete_profile": None}, "after": {"delete_profile": soft}}),
+    ]
     assert (f"project:{PROJECT}", "project", f"warehouse:{WAREHOUSE}") in held
     assert [t for t in held if t[0] == estate.person(OPERATOR)] == []
     assert (quarantined.status_code, armed.status_code) == (200, 200)
@@ -177,9 +185,10 @@ def test_the_operator_makes_a_warehouse_git_declares_and_is_granted_nothing_on_i
 
 
 def test_a_warehouse_is_marked_only_by_adopting_it_and_released_only_by_its_release(estate: Any, tenant: dict[str, str]) -> None:  # noqa: ANN401
-    """A warehouse made at its doors is not the operator's to change by a create or to read: a declared create answers
-    that git does not declare it and leaves it as it stood. Its release hands the rungs the operator granted on it to
-    the doors, so the estate's admin offboards their grantee."""
+    """The operator may not even read a warehouse git does not declare.
+
+    The release hands over the grants the operator made on it, so the estate's admin can offboard the person holding one.
+    """
     stood = estate.ok("/management/v1/warehouses", ROOT, json=tenant)
 
     declared = estate.client.post("/management/v1/warehouses", json=tenant | {"managed_by": "git"}, headers=estate.bearer(OPERATOR))
@@ -201,8 +210,9 @@ def test_a_warehouse_is_marked_only_by_adopting_it_and_released_only_by_its_rele
 
 
 def test_a_warehouse_git_declares_refuses_every_caller_but_the_operator(estate: Any, tenant: dict[str, str]) -> None:  # noqa: ANN401
-    """alice administers the warehouse's project and is refused its status, its protection, its delete and its
-    release; the operator's delete ends it, takes no cascade, purge or force, and leaves the kept bucket to its project."""
+    """alice administers the warehouse's project. The operator's delete takes no cascade, purge or force, and the bucket it
+    leaves is alice's to purge.
+    """
     estate.ok("/management/v1/warehouses", OPERATOR, json=tenant | {"managed_by": "git"})
     door = f"/management/v1/warehouses/{WAREHOUSE}"
 
@@ -232,8 +242,7 @@ def test_a_create_that_read_a_warehouse_before_git_declared_it_changes_nothing(
     catalog_database: Any,  # noqa: ANN401 — the root conftest's PostgresDatabase
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """alice's create reads her warehouse while its doors manage it; git's mark lands before her write, which is then
-    judged against the row it locks."""
+    """git's mark lands between the read and the write of alice's create, so the write is judged again on the row it locks."""
     estate.ok("/management/v1/warehouses", ROOT, json=tenant)
     provision = warehouses.provision_bucket
 
@@ -252,7 +261,7 @@ def test_a_create_that_read_a_warehouse_before_git_declared_it_changes_nothing(
 
 
 def test_the_operators_delete_refuses_a_warehouse_whose_trash_holds_a_dropped_table(estate: Any, tenant: dict[str, str]) -> None:  # noqa: ANN401
-    """A dropped table can still be undropped by its owner; the operator, who holds no rung on it, does not end that."""
+    """Its owner can still undrop a dropped table, and deleting the warehouse would end that."""
     recoverable = {"delete_profile": {"mode": "soft", "grace_days": 7}}
     estate.ok("/management/v1/warehouses", OPERATOR, json=tenant | {"managed_by": "git"} | recoverable)
     namespace, table = f"{WAREHOUSE}$raw", f"{WAREHOUSE}$raw$pages"
@@ -268,7 +277,7 @@ def test_the_operators_delete_refuses_a_warehouse_whose_trash_holds_a_dropped_ta
 
 
 def test_a_declared_warehouse_whose_delete_stopped_is_released_to_its_project(estate: Any, tenant: dict[str, str], catalog_database: Any) -> None:  # noqa: ANN401
-    """The operator's delete started and stopped; its release still hands the warehouse to alice, whose delete ends it."""
+    """The operator's delete stopped halfway. After the release alice's delete finishes it."""
     estate.ok("/management/v1/warehouses", OPERATOR, json=tenant | {"managed_by": "git"})
     with psycopg.connect(catalog_database.url, autocommit=True) as stopped:
         stopped.execute(
@@ -296,7 +305,7 @@ def _role_is_gits(role_id: str) -> tuple[int, int, str]:
 
 @pytest.fixture
 def declared_project(estate: Any) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """The estate, holding a project alice made and administers and the operator then took over for git."""
+    """The estate, with a project alice made and administers and the operator then adopted."""
     estate.ok("/management/v1/projects", ROOT, json={"id": PROJECT})
     estate.ok("/management/v1/projects", OPERATOR, json={"id": PROJECT, "managed_by": "git", "adopt": True})
     return estate
@@ -307,9 +316,9 @@ def _role_tuples(estate: Any, role_id: str) -> list[tuple[str, str, str]]:  # no
 
 
 def test_the_operator_makes_a_role_git_declares_and_fills_it_and_is_granted_nothing(declared_project: Any) -> None:  # noqa: ANN401
-    """The estate's administrator, who makes roles in the project, is refused a declared create; the operator's plain
-    create is the missing project's, and its declared one, sent again, answers the role as it stands with the
-    description it names."""
+    """The operator's plain create answers as if the project did not exist. Its declared one, sent again, answers the role
+    as it stands.
+    """
     estate = declared_project
     declared = {"name": "analysts", "managed_by": "git"}
 
@@ -335,9 +344,10 @@ def test_the_operator_makes_a_role_git_declares_and_fills_it_and_is_granted_noth
 
 
 def test_a_role_is_marked_only_by_adopting_it_and_released_only_by_its_release(declared_project: Any) -> None:  # noqa: ANN401
-    """A role that stands is not the operator's to change: its declared create answers that git does not declare it,
-    and it may neither read, fill nor end it, before it adopts it and after it releases it. Adopted, the role keeps
-    whoever is in it and takes the description its declaration names, here none."""
+    """Before it adopts the role and after it releases it, the operator may not read, fill or delete it.
+
+    An adopted role keeps whoever is in it and takes the declaration's description, here none.
+    """
     estate = declared_project
     stood = estate.client.post(ROLES, json={"name": "analysts", "description": "reads the lake"}, headers=estate.bearer(ROOT)).json()
     role, assignees = f"{ROLES}/{stood['id']}", f"{ROLES}/{stood['id']}/assignees"
@@ -371,8 +381,7 @@ def test_a_role_is_marked_only_by_adopting_it_and_released_only_by_its_release(d
 
 
 def test_a_role_git_declares_refuses_every_caller_but_the_operator(declared_project: Any) -> None:  # noqa: ANN401
-    """alice administers the estate and the project, and is refused filling, emptying, ending and releasing the role;
-    she still reads it and grants to it, and the operator's delete ends it with every tuple of it."""
+    """alice administers the estate and the project. She still reads the role and grants to it."""
     estate = declared_project
     made = estate.client.post(ROLES, json={"name": "analysts", "managed_by": "git"}, headers=estate.bearer(OPERATOR)).json()
     role, assignees = f"{ROLES}/{made['id']}", f"{ROLES}/{made['id']}/assignees"
@@ -395,9 +404,9 @@ def test_a_role_git_declares_refuses_every_caller_but_the_operator(declared_proj
 
 
 def test_the_operator_fills_a_role_that_administers_a_project_and_may_not_empty_it(declared_project: Any) -> None:  # noqa: ANN401
-    """The role is the project's only administrator. The operator, which holds no rung on the project, puts a person in
-    it on the verb it declares administrators by; the last person in it is nobody's to remove, the operator's
-    included, and the operator may not put itself in it."""
+    """The role is the project's only administrator, so nobody may remove the last person in it. The operator may not put
+    itself in it.
+    """
     estate = declared_project
     made = estate.client.post(ROLES, json={"name": "admins", "managed_by": "git"}, headers=estate.bearer(OPERATOR)).json()
     assignees, members = f"{ROLES}/{made['id']}/assignees", f"/management/v1/projects/{PROJECT}/members"
@@ -419,9 +428,10 @@ def test_the_operator_fills_a_role_that_administers_a_project_and_may_not_empty_
 
 
 def test_nobody_but_the_operator_decides_who_a_declared_role_reaches_or_whether_it_stands(estate: Any) -> None:  # noqa: ANN401
-    """A declared role belongs to a project git declares and holds only roles git declares, so neither the admin of an
-    undeclared project, who may delete it, nor whoever fills an undeclared role decides anything of it: each way to
-    that is refused, and names what stands in its way."""
+    """A declared role lives in a declared project and holds only declared roles.
+
+    Otherwise the admin of an undeclared project could delete it, and whoever fills an undeclared role would fill it too.
+    """
     estate.ok("/management/v1/projects", ROOT, json={"id": PROJECT})
     operator, root = estate.bearer(OPERATOR), estate.bearer(ROOT)
     declared = {"name": "analysts", "managed_by": "git"}
@@ -459,8 +469,7 @@ def test_a_declared_role_made_while_its_project_is_released_is_not_made(
     catalog_database: Any,  # noqa: ANN401 — the root conftest's PostgresDatabase
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The create reads its project while git declares it; the project's release lands before the role's row, which is
-    then judged against the project's row as it locks it, and leaves no role and no tuple of one."""
+    """The project's release lands between the create's read of the project and its write of the role."""
     estate = declared_project
     read_named = roles.read_named
 
@@ -483,8 +492,9 @@ def test_an_adopt_marks_only_the_role_it_judged(
     catalog_database: Any,  # noqa: ANN401 — the root conftest's PostgresDatabase
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The adopt reads a role git declares, so it reads nothing of what the role holds; the role's release lands before
-    the claim, which then finds another mark than the one judged and marks nothing."""
+    """The adopt does not look at what a role holds when git already declares it. If the role is released before the adopt
+    writes its mark, that judgement is out of date and nothing is marked.
+    """
     estate = declared_project
     operator = estate.bearer(OPERATOR)
     declared = {"name": "analysts", "managed_by": "git", "adopt": True}
@@ -505,7 +515,7 @@ def test_an_adopt_marks_only_the_role_it_judged(
 
 
 NAMESPACE, TABLE = f"{WAREHOUSE}$sales", f"{WAREHOUSE}$sales$orders"
-#: The four doors the operator hands a rung out at: a project's members and access doors, a warehouse's and a namespace's.
+#: The four doors the operator grants at.
 MEMBERS = f"/management/v1/projects/{PROJECT}/members"
 ON_PROJECT, ON_WAREHOUSE, ON_NAMESPACE = (
     f"/management/v1/projects/{PROJECT}/access",
@@ -516,8 +526,7 @@ ON_PROJECT, ON_WAREHOUSE, ON_NAMESPACE = (
 
 @pytest.fixture
 def lake(estate: Any) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """acme, which alice made and administers, its warehouse, which bob owns, and in it a namespace holding one table of
-    two rows; the operator holds nothing on any of them."""
+    """alice's project, bob's warehouse in it, and a namespace with one table. The operator holds nothing on any of them."""
     estate.ok("/management/v1/projects", ROOT, json={"id": PROJECT})
     estate.serve_warehouse({"id": WAREHOUSE, "project": PROJECT})
     estate.store.write((f"project:{PROJECT}", "project", f"warehouse:{WAREHOUSE}"), (estate.person("bob"), "owner", f"warehouse:{WAREHOUSE}"))
@@ -527,17 +536,19 @@ def lake(estate: Any) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog
 
 
 def _held_by(estate: Any, person: str) -> set[tuple[str, str]]:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """Each ``(relation, object)`` a tuple of the store names ``person`` in, a namespace by its name."""
+    """Each `(relation, object)` a tuple of the store names `person` in, a namespace by its name."""
     namespace = f"namespace:{estate.uuid('namespace', NAMESPACE, 'bob')}"
     return {(relation, NAMESPACE if obj == namespace else obj) for user, relation, obj in estate.store.tuples() if user == estate.person(person)}
 
 
 def test_the_operator_grants_and_revokes_a_rung_on_a_project_a_warehouse_and_a_namespace(lake: Any) -> None:  # noqa: ANN401
-    """Holding no rung on any of them, the operator hands carol a rung at each grant door, reads the project's members
-    where it hands them out, its own grant marked as git's and the creator's as the door's, and takes each back. It may not name itself, neither a table's rungs nor the estate's own
-    warehouse's are its to hand out, and a namespace nobody made is answered as absent."""
+    """The operator holds nothing on any of the three. In the member list its own grants are marked as git's.
+
+    It may not grant to itself, nor on a table or the estate's own warehouse.
+    """
     operator, carol = lake.bearer(OPERATOR), {"user": "dex~carol"}
-    rungs = [(ON_PROJECT, "decider"), (ON_WAREHOUSE, "reader"), (ON_NAMESPACE, "writer")]
+    on_the_project = ("decider", "security_admin", "role_creator")
+    rungs = [*((ON_PROJECT, rung) for rung in on_the_project), (ON_WAREHOUSE, "reader"), (ON_NAMESPACE, "writer"), (ON_NAMESPACE, "tagger")]
 
     granted = [lake.client.post(f"{door}/grant", json=carol | {"relation": rung}, headers=operator) for door, rung in rungs]
     again = lake.client.post(f"{ON_WAREHOUSE}/grant", json=carol | {"relation": "reader"}, headers=operator)
@@ -554,9 +565,10 @@ def test_the_operator_grants_and_revokes_a_rung_on_a_project_a_warehouse_and_a_n
     revoked = [lake.client.post(f"{door}/revoke", json=carol | {"relation": rung}, headers=operator) for door, rung in rungs]
     revoked.append(lake.client.request("DELETE", MEMBERS, json=carol | {"relation": "member"}, headers=operator))
 
-    assert [answer.status_code for answer in (*granted, *revoked)] == [200] * 8, [answer.text for answer in (*granted, *revoked)]
-    assert [answer.json()["changed"] for answer in (*granted[:3], again, *revoked[:3])] == [True] * 3 + [False] + [True] * 3
-    assert held == {("decider", f"project:{PROJECT}"), ("member", f"project:{PROJECT}"), ("reader", f"warehouse:{WAREHOUSE}"), ("writer", NAMESPACE)}
+    assert {answer.status_code for answer in (*granted, *revoked)} == {200}, [answer.text for answer in (*granted, *revoked)]
+    assert [answer.json()["changed"] for answer in (*granted[:-1], again, *revoked[:-1])] == [True] * len(rungs) + [False] + [True] * len(rungs)
+    on_project = {(rung, f"project:{PROJECT}") for rung in (*on_the_project, "member")}
+    assert held == {*on_project, ("reader", f"warehouse:{WAREHOUSE}"), ("writer", NAMESPACE), ("tagger", NAMESPACE)}
     assert members.status_code == 200, members.text
     assert {(m["user"], m["relation"], m["managed_by"]) for m in members.json()["members"]} == {
         (f"user:dex~{ROOT}", "admin", "self"),
@@ -567,13 +579,35 @@ def test_the_operator_grants_and_revokes_a_rung_on_a_project_a_warehouse_and_a_n
     assert (_held_by(lake, "carol"), _held_by(lake, OPERATOR)) == (set(), {("operator", "estate:rask")})
 
 
+@pytest.mark.parametrize("stands", [pytest.param(True, id="the-name-stands-again"), pytest.param(False, id="nothing-has-the-name")])
+def test_the_operator_takes_back_a_rung_on_every_namespace_its_name_led_to(estate: Any, administered: Any, tenant: dict[str, str], stands: bool) -> None:  # noqa: ANN401, FBT001
+    """Dropped namespaces of the name are included, since an undrop would bring the grant back. Each revoke is announced."""
+    _, announced = administered
+    estate.ok("/management/v1/warehouses", OPERATOR, json=tenant | {"managed_by": "git"} | {"delete_profile": {"mode": "soft", "grace_days": 7}})
+    door, reader = f"/management/v1/namespace/{NAMESPACE}/access", {"user": "dex~carol", "relation": "reader"}
+    made = []
+    for dropped in (True, not stands):
+        estate.ok(f"/v1/namespace/{NAMESPACE}/create", ROOT, json={})
+        made.append(f"namespace:{estate.uuid('namespace', NAMESPACE, ROOT)}")
+        estate.ok(f"{door}/grant", OPERATOR, json=reader)
+        if dropped:
+            estate.ok(f"/v1/namespace/{NAMESPACE}/drop", ROOT, json={"behavior": "Cascade"})
+    assert {obj for user, _, obj in estate.store.tuples() if user == estate.person("carol")} == set(made), "a drop took the grant"
+
+    taken = estate.client.post(f"{door}/revoke", json=reader, headers=estate.bearer(OPERATOR))
+
+    assert (taken.status_code, taken.json().get("changed")) == (200, True), taken.text
+    assert estate.person("carol") not in {user for user, _, _ in estate.store.tuples()}
+    assert sorted(event.object_id for event in announced.events if event.action == "grant_revoked") == sorted(made)
+
+
 def test_the_operator_reads_the_rungs_it_granted_and_which_still_stand(lake: Any) -> None:  # noqa: ANN401
-    """The operator reads back, on a project, a warehouse and a namespace, each rung it granted there and whether the
-    store still holds it: one alice deleted at the raw tuple door is listed as not held. A rung it asks for that the store
-    already held, granted at a door, is listed too, since git declares it: erin's reader, which bob granted, and dave's
-    membership, which the estate's administrator granted ([[LH-633]]), each as not written by the operator. Its revoke of
-    either leaves the rung standing and drops it from the list. A rung granted at a door that the operator never asked
-    for is not listed (frank's). A plain member of the project is refused the read."""
+    """The list says of each grant whether OpenFGA still holds it and whether the operator wrote it.
+
+    alice deleted one at the raw tuple door, so it is listed as not held. erin's and dave's were already granted at a door
+    when the operator asked for them, so they are listed as not written by it, and its revoke leaves them standing.
+    frank's was never asked for and is not listed.
+    """
     operator, carol = lake.bearer(OPERATOR), {"user": "dex~carol"}
     rungs = [(ON_PROJECT, "decider"), (ON_WAREHOUSE, "reader"), (ON_NAMESPACE, "writer")]
     lake.client.put(MEMBERS, json={"user": "dex~dave", "relation": "member"}, headers=lake.bearer(ROOT)).raise_for_status()
@@ -609,8 +643,8 @@ def test_the_operator_reads_the_rungs_it_granted_and_which_still_stand(lake: Any
     assert ("member", f"project:{PROJECT}") in _held_by(lake, "dave")
     assert after == [{"grants": [git("dex~carol", "decider")]}, {"grants": [git("dex~carol", "reader")]}]
 
-    # gina's reader, found at bob's door and recorded as not written, is deleted at the raw tuple door, which leaves the
-    # record; the operator's next ask writes the tuple, so the record says written and its revoke takes the tuple.
+    # gina's grant is recorded as not written by the operator, then deleted at the raw tuple door. The operator's next ask
+    # writes it, so the record says written and the operator's revoke removes it.
     gina = {"user": "dex~gina", "relation": "reader"}
     lake.ok(f"{ON_WAREHOUSE}/grant", "bob", json=gina)
     lake.ok(f"{ON_WAREHOUSE}/grant", OPERATOR, json=gina)
@@ -646,8 +680,7 @@ def test_the_operator_reads_the_rungs_it_granted_and_which_still_stand(lake: Any
     ],
 )
 def test_the_operator_is_refused_every_data_rung_every_vend_and_the_raw_tuple_door(lake: Any, method: str, door: str, body: dict[str, Any] | None) -> None:  # noqa: ANN401
-    """What the operator declares gives it no way into what a tenant holds: each data door, the vend and the raw tuple
-    door answer it as they answer a caller who holds nothing, and the store is as it was."""
+    """Being able to grant to others gives the operator no way into a tenant's data."""
     before = sorted(lake.store.tuples())
 
     answer = lake.client.request(method, door, json=body, headers=lake.bearer(OPERATOR))
@@ -657,8 +690,7 @@ def test_the_operator_is_refused_every_data_rung_every_vend_and_the_raw_tuple_do
 
 
 def test_the_operator_may_not_take_a_projects_last_administrator(lake: Any) -> None:  # noqa: ANN401
-    """dave administers acme because git declares it, and alone once alice leaves: the operator's revoke of him is
-    refused as anyone's is, and he administers it still."""
+    """dave is the project's only administrator once alice leaves."""
     operator, dave = lake.bearer(OPERATOR), {"user": "dex~dave", "relation": "admin"}
     assert lake.client.put(MEMBERS, json=dave, headers=operator).status_code == 200
     assert lake.client.request("DELETE", MEMBERS, json={"user": f"dex~{ROOT}", "relation": "admin"}, headers=lake.bearer("dave")).status_code == 200

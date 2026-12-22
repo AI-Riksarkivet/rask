@@ -1,11 +1,13 @@
-"""§9 P4 — blob-aware lineage SchemaDatasetFacet (the type helper)."""
+"""The schema facet of a lineage event: its type labels and its cap on fields."""
 
+import logging
 from typing import cast
 
 import pyarrow as pa
 from lance import blob_field
 
 from catalog.core import schema_facet
+from lakehouse.events import openlineage as ol
 
 
 def test_type_label_renders_media_types() -> None:
@@ -21,7 +23,7 @@ def test_type_label_renders_media_types() -> None:
     labels = {field["name"]: field["type"] for field in schema_facet.facet_fields(arrow_schema)}
     assert labels == {
         "id": "int64",
-        "payload": "blob",  # not the verbose extension repr
+        "payload": "blob",
         "thumbnail": "binary",
         "embedding": "array<float>",
         "caption": "string",
@@ -29,14 +31,7 @@ def test_type_label_renders_media_types() -> None:
 
 
 def test_schema_facet_caps_metadata_bloat(caplog) -> None:
-    # ASSERTS (§9 P2, 2026-07-11): >512 fields → the facet carries EXACTLY the first 512 + a
-    # schema_facet_truncated warning; the _schemaURL stays the shared spec pin (a shorter fields
-    # list is still a valid SchemaDatasetFacet — spec-true truncation, full schema stays readable
-    # from storage where the manifest IS the schema).
-    import logging
-
-    from lakehouse.events import openlineage as ol
-
+    # A shorter field list is still a valid facet, so the schema URL stays. The full schema is in the table's manifest.
     wide = [{"name": f"c{i}", "type": "int64"} for i in range(ol.FACET_MAX_FIELDS + 88)]
     with caplog.at_level(logging.WARNING):
         facet = ol.wire(ol.schema_facet("producer", wide))

@@ -1,22 +1,13 @@
-"""A door or a tick whose service lacks a piece its lifespan wires faults, never acts as though it were off ([[XC-219]]).
+"""A door or a timer that finds a piece of its service missing from `app.state` fails; it never takes it as switched off.
 
-Each service's lifespan always sets what its doors and ticks read on ``app.state``, to a working object or to the
-explicit off value its settings name (`catalog.main._build`): an off emitter or vendor, or the ``None`` it sets for a
-process named no bus or a catalog that does not sign. Off is
-what the setting says, never a missing wire (the rule `catalog.api.authz.decisions.wired` states for the authorization client,
-[[LH-237]]): a door that read a missing emitter as "off" would commit, announce to nobody and answer 200; a signing gate
-that read a missing key holder as "does not sign" would admit every write it exists to hold; a relay that read it so
-would deliver owed events unverified. So each door depending on one refuses: 500 with the spec's ``InternalError``
-(code 18, `lance_docs/ns_catalog/namespace/operations/errors.md`), and an ERROR line naming the wire, since the
-caller's body is redacted. A tick, or a background task, raises instead, so its timer counts the turn failed or its
-supervisor ends the process. Driven against the real apps with their lifespans run, one wire taken away at a time.
+Taken as off, a missing emitter would let a write commit and announce nothing, and a missing signing key would let
+unsigned writes through. The log names the missing piece, since the caller's answer does not.
 """
 
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from functools import partial
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -46,8 +37,8 @@ def _declare(client: TestClient) -> httpx2.Response:
     return client.post(f"/v1/table/{NAMESPACE}$declared/declare", json={})
 
 
-def _count_rows(client: TestClient) -> httpx2.Response:
-    return client.post(f"/v1/table/{TABLE}/count_rows", json={})
+def _query(client: TestClient) -> httpx2.Response:
+    return client.post(f"/v1/table/{TABLE}/query", json={"k": 1, "vector": {}})
 
 
 def _poll_events(client: TestClient) -> httpx2.Response:
@@ -64,9 +55,8 @@ def _faulted(caplog: pytest.LogCaptureFixture, wire: str) -> bool:
         pytest.param("control_emitter", _create_namespace, id="control-emitter"),
         pytest.param("lineage_emitter", _declare, id="lineage-emitter"),
         pytest.param("vendor", _declare, id="vendor"),
-        pytest.param("connections", _count_rows, id="connections"),
-        # The signing gate's holder and commit id key holder, and the settings the read-only window and the signing gate
-        # read: a write the catalog would announce is refused, never admitted unsigned or outside a window it cannot see.
+        pytest.param("connections", _query, id="connections"),
+        # Without these a write could be admitted unsigned, or while the catalog is read-only.
         pytest.param("signing", _create_namespace, id="signing-holder"),
         pytest.param("commit_ids", _create_namespace, id="commit-id-key-holder"),
         pytest.param("settings", _create_namespace, id="settings"),
@@ -91,7 +81,6 @@ def test_a_door_refuses_as_a_server_fault_when_its_wire_is_missing(
     assert answer.status_code == _INTERNAL[0], answer.text
     assert answer.json()["code"] == _INTERNAL[1], answer.text
     assert _faulted(caplog, wire), caplog.text
-    # Refused before the door acted: neither the namespace nor the declared table was made.
     assert real_ns_client.post(f"/v1/namespace/{NAMESPACE}$child/exists", json={}).status_code == 404
     assert real_ns_client.post(f"/v1/table/{NAMESPACE}$declared/exists", json={}).status_code == 404
 
@@ -107,25 +96,21 @@ def _events_relay_tick(app: FastAPI) -> Awaitable[object]:
 @pytest.mark.parametrize(
     ("wire", "work"),
     [
-        # Read as "does not sign", the relay would deliver every owed control event unverified.
+        # Without its key the relay would send events nobody can verify.
         pytest.param("signing", _events_relay_tick, id="events-relay-signing-holder"),
         pytest.param("bus", _events_relay_tick, id="events-relay-bus"),
     ],
 )
 def test_a_tick_fails_when_its_wire_is_missing(
     real_ns_client: TestClient,
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     wire: str,
     work: Callable[[FastAPI], Awaitable[object]],
 ) -> None:
-    from catalog.core.config import get_settings
-
     app = real_ns_client.app
     assert isinstance(app, FastAPI)
     assert real_ns_client.portal is not None
-    get_settings.cache_clear()
     monkeypatch.delattr(app.state, wire)
 
     async def run() -> object:
@@ -137,9 +122,7 @@ def test_a_tick_fails_when_its_wire_is_missing(
     assert _faulted(caplog, wire), caplog.text
 
 
-#: What a `dir` connection that has opened its index answers when the store throttles it: the backend's Debug form of
-#: the store's 429 under the spec's InternalError. Measured 2026-11-22 on pylance 14.0.3, a proxy in front of moto
-#: answering every request 429 `TooManyRequests` after the connection made the estate warehouse's row.
+#: What pylance 14.0.3 raises when the store answers 429 to a connection that has already opened its index.
 _OPENED_CONNECTION_THROTTLED = (
     'Internal error: Failed to check dataset staleness: IO { source: Generic { store: "S3", source: RetryError(RetryErrorImpl { method: HEAD, '
     "uri: Some(http://127.0.0.1:37297/lance-moto/root429/__manifest/_versions/18446744073709551613.manifest), retries: 0, max_retries: 0, "
@@ -149,7 +132,7 @@ _OPENED_CONNECTION_THROTTLED = (
 
 
 class _Tries:
-    """The task's failed-tries counter, holding what each add counted."""
+    """Stands in for the counter of failed tries and keeps what each `add` counted."""
 
     def __init__(self) -> None:
         self.counted: list[dict[str, str]] = []
@@ -160,7 +143,7 @@ class _Tries:
 
 
 def _held_tries(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch, tries: _Tries) -> Callable[[], object]:
-    """Run the estate-warehouse task on ``real_ns_client``'s app with no wait between tries, counting into ``tries``."""
+    """Run the estate-warehouse task on the app with no wait between tries, counting into `tries`."""
     from catalog import main
 
     app = real_ns_client.app
@@ -177,7 +160,7 @@ def _held_tries(real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch, tri
 
 
 def _the_apps_own_run_has_ended(real_ns_client: TestClient) -> None:
-    """Wait for the estate-warehouse run the app's lifespan started as a background task of that name."""
+    """Wait for the estate-warehouse task the app started itself."""
     portal = real_ns_client.portal
     assert portal is not None
 
@@ -190,18 +173,18 @@ def _the_apps_own_run_has_ended(real_ns_client: TestClient) -> None:
 
 
 def _logged(caplog: pytest.LogCaptureFixture) -> list[tuple[str, bool]]:
-    """Each ``estate_warehouse_error`` line's kind, and whether it carries a traceback."""
+    """Each `estate_warehouse_error` line's kind, and whether it carries a traceback."""
     return [(getattr(record, "kind", ""), record.exc_info is not None) for record in caplog.records if record.getMessage() == "estate_warehouse_error"]
 
 
 def _answered(status: int, code: str) -> ClientError:
-    """The S3 client's report of a store that answered ``status``."""
+    """What the S3 client raises when the store answers `status`."""
     answer: Any = {"Error": {"Code": code, "Message": code}, "ResponseMetadata": {"HTTPStatusCode": status}}
     return ClientError(answer, "PutObject")
 
 
 def _reworded(cause: Exception) -> OSError:
-    """A store seam's ``OSError``, chained to the client's own failure as `store_call` chains it."""
+    """An `OSError` with the client's own failure as its cause, as `store_call` raises it."""
     try:
         raise OSError("the store refused writing the record") from cause
     except OSError as reworded:
@@ -226,9 +209,8 @@ def _reworded(cause: Exception) -> OSError:
 def test_the_estate_warehouse_task_counts_a_failed_try_by_whether_a_dependency_answered(
     real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raised: Exception, kind: str
 ) -> None:
-    """A failed try is retried whatever it is, and counted as an outage only where the store did not answer (no response,
-    a 5xx, a 429 rate limit); a store that answered with a refusal is a fault. The traceback is logged with the first
-    failure and not again while failures keep their type and kind."""
+    """Every failed try is retried. No answer, a 5xx or a 429 counts as an outage, and a refusal as a fault. The traceback
+    is logged once while the failures stay the same."""
     from catalog.services import warehouses
 
     keep = warehouses.ensure_catalog_row
@@ -240,8 +222,7 @@ def test_the_estate_warehouse_task_counts_a_failed_try_by_whether_a_dependency_a
             raise raised
         keep(ns, warehouse_id)
 
-    # The app runs this task once at its own start, in the background: only once that run has ended is every call
-    # counted below this test's.
+    # The app runs the same task once at its start, whose tries would be counted too.
     _the_apps_own_run_has_ended(real_ns_client)
     monkeypatch.setattr(warehouses, "ensure_catalog_row", failing_twice)
     tries = _Tries()

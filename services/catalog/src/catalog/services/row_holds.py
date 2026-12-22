@@ -1,19 +1,11 @@
-"""What holds a project's or a warehouse's row while it changes another store: a grant writing its tuple, and the attempt
-running the object's delete (ADR 0230 §1, §10).
+"""Holds the row of a project or a warehouse while another store is changed for it.
 
-A tuple is written in OpenFGA, which no transaction of the catalog's database spans, so the row is the arbiter. A grant
-reads it ``FOR SHARE`` in a transaction it keeps open until the tuple is written. A delete's mark updates the row, so it
-waits for a grant already writing, and the delete then revokes that tuple with the rest; a grant reaching a row a delete
-has marked is refused. A revoke needs no hold: one racing a delete removes what the delete removes anyway. The hold lasts
-only as long as its session: where the grant's transaction fails after its write (its connection lost, the server's
-idle-in-transaction timeout), the lock may have gone before the tuple landed. The grant then stands if the object it held
-still stands, the same one, with no delete started, since the hold's transaction changed nothing; otherwise the grant
-fails, and takes its tuple back where it wrote it. A tuple the store held before the grant is never taken back: it is
-another grant's, and the read that judges the object may fail with the same outage that lost the hold. Residual: an
-identical grant landing between this grant's read of the store and its write is taken back with it.
+A grant writes its tuple in OpenFGA, which no transaction of the catalog's database covers. So it keeps the row locked
+`FOR SHARE` until the tuple is written. A delete updates the row first, so it waits for that grant and then revokes its
+tuple, and a grant that finds the row marked is refused. A revoke needs no hold.
 
-A delete's attempt (:class:`DeleteRun`, ``delete_runs``) is asked for, and its lease renewed, before every step that
-changes another store, and handed back when the attempt fails, so a re-issue runs at once rather than after the lease.
+`DeleteRun` is the one attempt that may run an object's delete. It renews its lease before each step that changes another
+store.
 """
 
 import logging
@@ -24,7 +16,7 @@ from typing import Final, Literal
 
 from lance_namespace import ConcurrentModificationError
 from openfga_sdk import OpenFgaClient
-from pydantic import BaseModel, ConfigDict, SkipValidation
+from pydantic import BaseModel, ConfigDict, PrivateAttr, SkipValidation
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.not_found import ProjectNotFoundError, WarehouseNotFoundError
@@ -40,9 +32,8 @@ type HeldKind = Literal["project", "warehouse"]
 
 
 class GrantedTuple(BaseModel):
-    """The tuple a grant writes while it holds its object's row, and who writes it."""
+    """The tuple a grant writes, and who writes it."""
 
-    # `arbitrary_types_allowed` for `client`: an OpenFGA client is no pydantic type.
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     client: SkipValidation[OpenFgaClient]
@@ -50,16 +41,27 @@ class GrantedTuple(BaseModel):
     actor: str
 
     async def held(self) -> bool:
-        """Whether the store holds the tuple now.
+        """Whether the store holds the tuple with no time limit, so that writing it would change nothing.
 
         Raises:
             ServiceUnavailableError: OpenFGA did not answer.
         """
+        return any(found.condition is None for found in await self._found())
+
+    async def standing(self) -> bool:
+        """Whether the store holds the tuple, with a time limit or without.
+
+        Raises:
+            ServiceUnavailableError: OpenFGA did not answer.
+        """
+        return bool(await self._found())
+
+    async def _found(self) -> list[fga_writes.ClientTuple]:
         found, _ = await fga_reads.read_tuples(self.client, user=self.tuple.user, relation=self.tuple.relation, obj=self.tuple.object, page_size=1)
-        return bool(found)
+        return found
 
     async def take_back(self) -> None:
-        """Delete the tuple from an object the grant's hold no longer covers.
+        """Delete the tuple after the hold on its object was lost.
 
         Raises:
             ServiceUnavailableError: OpenFGA did not answer.
@@ -68,18 +70,20 @@ class GrantedTuple(BaseModel):
 
 
 class _Registry(BaseModel):
-    """The reads and writes of one kind's rows a hold or a delete's run makes."""
+    """The row operations of one kind of object."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: Hold the row while it stands with no delete started; when the object it holds was made, or ``None``.
+    #: Locks the row and answers when the object was created, or `None` where it is gone or being deleted.
     hold_while_granted: Callable[[AsyncSession, str], Awaitable[datetime | None]]
-    #: When the object was made, while it stands with no delete started, or ``None``.
+    #: The same answer without the lock.
     standing_since: Callable[[AsyncSession, str], Awaitable[datetime | None]]
-    #: Whether its row stands, a delete it names included.
+    #: Whether the row exists, also while the object is being deleted.
     stands: Callable[[AsyncSession, str], Awaitable[bool]]
     renew_its_delete: Callable[[AsyncSession, str, str], Awaitable[bool]]
     stop_running_its_delete: Callable[[AsyncSession, str, str], Awaitable[None]]
+    #: Ends the lease and removes the mark too. `None` where a failed delete always keeps its mark.
+    take_back_its_delete: Callable[[AsyncSession, str, str], Awaitable[None]] | None = None
 
 
 _REGISTRIES: Final[frozendict[HeldKind, _Registry]] = frozendict(
@@ -97,26 +101,30 @@ _REGISTRIES: Final[frozendict[HeldKind, _Registry]] = frozendict(
             stands=warehouses.stands,
             renew_its_delete=warehouses.renew_its_delete,
             stop_running_its_delete=warehouses.stop_running_its_delete,
+            take_back_its_delete=warehouses.take_back_its_delete,
         ),
     }
 )
 
 
 class AttemptTakenOverError(ConcurrentModificationError):
-    """Another attempt runs the delete now, or ended it: this attempt changes nothing more."""
+    """Another attempt took over the delete, or finished it. This one must change nothing more."""
 
 
 @asynccontextmanager
 async def standing_while_granted(database: Database, *, kind: HeldKind, object_id: str, granted: GrantedTuple) -> AsyncGenerator[None]:
-    """Hold the row of the ``kind`` ``object_id`` for the block that writes the ``granted`` tuple, while it stands and no
-    delete of it has started. Where the hold's transaction fails after the block, the grant stands if the object it held
-    still stands with no delete started; otherwise the failure is raised, with the tuple taken back if the store did not
-    hold it before the block.
+    """Hold the object's row for the block that writes the tuple.
+
+    The lock can be lost with its connection before the tuple is written. The grant is then kept if the same object still
+    exists and is not being deleted. Otherwise it fails and the tuple is deleted again, unless the store already held it
+    before this grant. Two cases are not repaired: an identical grant made in between is deleted too, and a time-limited
+    grant that this one replaced is not restored.
 
     Raises:
-        ProjectNotFoundError | WarehouseNotFoundError: It does not stand; nothing was granted.
-        ConcurrentModificationError: Its delete has started, or a delete held its row past the wait; nothing was granted.
-        ServiceUnavailableError: OpenFGA did not answer whether it holds the tuple; nothing was granted.
+        ProjectNotFoundError: There is no such project. Nothing was granted.
+        WarehouseNotFoundError: There is no such warehouse. Nothing was granted.
+        ConcurrentModificationError: The object is being deleted. Nothing was granted.
+        ServiceUnavailableError: OpenFGA did not answer. Nothing was granted.
     """
     registry = _REGISTRIES[kind]
     since: datetime | None = None
@@ -141,12 +149,7 @@ async def standing_while_granted(database: Database, *, kind: HeldKind, object_i
 
 
 async def _held_since(session: AsyncSession, *, kind: HeldKind, object_id: str) -> datetime:
-    """Hold the row of the ``kind`` ``object_id`` in ``session``; when the object it holds was made.
-
-    Raises:
-        ProjectNotFoundError | WarehouseNotFoundError: It does not stand.
-        ConcurrentModificationError: Its delete has started.
-    """
+    """Lock the object's row and return when the object was created, which tells it from a later one of the same id."""
     registry = _REGISTRIES[kind]
     held = await registry.hold_while_granted(session, object_id)
     if held is not None:
@@ -157,62 +160,66 @@ async def _held_since(session: AsyncSession, *, kind: HeldKind, object_id: str) 
 
 
 async def _still_held(database: Database, registry: _Registry, object_id: str, *, held: datetime | None) -> bool:
-    """Whether the object a grant held still stands, the same one, with no delete started; ``False`` where that cannot be
-    read, since a tuple no hold covered is the one a delete may have missed."""
+    """Whether the same object still exists and is not being deleted. False where that cannot be read."""
     try:
         async with database.reading() as session:
             return await registry.standing_since(session, object_id) == held
-    except Exception as exc:  # noqa: BLE001 — unread is answered as not held: the grant fails, and only a tuple it wrote goes
+    except Exception as exc:  # noqa: BLE001 — a delete may have missed the tuple, so an unread row counts as not held
         log.warning("grant_hold_unread", extra={"object": object_id, "error": str(exc)[:300]})
         return False
 
 
 async def _taken_back(granted: GrantedTuple, *, kind: HeldKind, object_id: str) -> None:
-    """Take back the tuple a grant wrote once its hold was lost; a failure is logged, since the grant's own failure is
-    what its caller hears."""
+    """Delete the tuple a grant wrote. A failure is logged, since the caller is told of the grant's own failure."""
     try:
         await granted.take_back()
-    except Exception as exc:  # noqa: BLE001 — see the docstring: the caller hears the grant's failure, not this one
+    except Exception as exc:  # noqa: BLE001 — the grant's own failure is raised
         log.error("grant_not_taken_back", extra={"kind": kind, "object": object_id, "error": str(exc)[:300]})
 
 
 class DeleteRun(BaseModel):
-    """One attempt running the delete of a project or a warehouse, which its mark names."""
+    """One attempt at deleting a project or a warehouse. The object's row names the attempt that runs the delete."""
 
-    # `arbitrary_types_allowed` for `database`: a pool is no pydantic type.
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     kind: HeldKind
     object_id: str
     attempt: str
     database: SkipValidation[Database]
+    #: Whether this attempt marked the object, and no earlier one did.
+    set_the_mark: bool = False
+    _may_have_changed: bool = PrivateAttr(default=False)
 
     async def require_running(self) -> None:
-        """Refuse the next step unless this attempt still runs the delete, renewing its lease where it does, so no other
-        attempt takes it over for a lease from now.
+        """Renew this attempt's lease. Call it before every step that changes another store.
 
         Raises:
-            AttemptTakenOverError: Another attempt took the delete over past the lease, or ended it.
+            AttemptTakenOverError: Another attempt took over the delete, or finished it.
         """
         async with self.database.writing() as session:
             await self.require_running_in(session)
 
     async def require_running_in(self, session: AsyncSession) -> None:
-        """:meth:`require_running` in the caller's transaction, whose row lock then holds the attempt until it ends.
+        """Do as `require_running` in the caller's transaction, which then keeps the row locked until it ends.
 
         Raises:
-            AttemptTakenOverError: Another attempt took the delete over past the lease, or ended it.
+            AttemptTakenOverError: Another attempt took over the delete, or finished it.
         """
         if not await _REGISTRIES[self.kind].renew_its_delete(session, self.object_id, self.attempt):
             raise self.taken_over()
+        self._may_have_changed = True
+
+    def changed_nothing(self) -> None:
+        """Record that a check refused the step the lease was renewed for, and that no step before it changed anything."""
+        self._may_have_changed = False
 
     def taken_over(self) -> AttemptTakenOverError:
-        """The refusal a step of this attempt answers once another attempt runs the delete, or ended it."""
+        """The error for a step of this attempt after another one took over."""
         return AttemptTakenOverError(f"another delete of {self.kind} {self.object_id!r} runs now, or ended it; this one changes nothing more")
 
     @asynccontextmanager
     async def handed_back_on_failure(self) -> AsyncGenerator[None]:
-        """Run the block as this attempt's steps, handing the delete back where the block fails."""
+        """Run the block, and hand the delete back if it fails."""
         try:
             yield
         except BaseException:
@@ -220,14 +227,17 @@ class DeleteRun(BaseModel):
             raise
 
     async def hand_back(self) -> None:
-        """Leave the delete started and run by no attempt, where this one runs it, so a re-issue takes it at once. A
-        failure here is logged: the lease frees the delete instead.
+        """Give up the lease, so that a repeated delete can start at once.
 
-        The request's deadline never refuses this commit: the attempt's mark was a commit of the same request, and a
-        request that has begun one is never closed to the rest (``lakehouse.process.request_commits``).
+        The object stays marked as being deleted, unless this attempt marked it and changed nothing. A mark an earlier
+        attempt set stays, because that attempt may have removed something. A failure is logged, and the lease then runs
+        out by itself.
         """
+        registry = _REGISTRIES[self.kind]
+        untouched = self.set_the_mark and not self._may_have_changed
+        end = registry.take_back_its_delete if untouched and registry.take_back_its_delete is not None else registry.stop_running_its_delete
         try:
             async with self.database.writing() as session:
-                await _REGISTRIES[self.kind].stop_running_its_delete(session, self.object_id, self.attempt)
-        except Exception as exc:  # noqa: BLE001 — handing back is a courtesy the lease stands behind; the delete's own failure is what its caller hears
+                await end(session, self.object_id, self.attempt)
+        except Exception as exc:  # noqa: BLE001 — the lease runs out by itself, and the delete's own failure is raised
             log.warning("delete_attempt_not_handed_back", extra={"kind": self.kind, "object": self.object_id, "error": str(exc)[:300]})

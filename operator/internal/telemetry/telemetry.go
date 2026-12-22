@@ -1,7 +1,5 @@
-// Package telemetry exports the operator's traces, metrics and logs as the lakehouse's services export theirs (ADR
-// 0215): plain OTLP/HTTP to the platform's gateway, each export presenting the pod's projected token for the gateway's
-// audience, so no telemetry credential exists. The controller's own Prometheus metrics ride the same push, and nothing
-// serves a scrape port.
+// Package telemetry pushes the operator's traces, metrics (the controller's Prometheus ones included) and logs over
+// OTLP/HTTP to the platform's gateway, presenting the pod's projected token.
 package telemetry
 
 import (
@@ -35,15 +33,15 @@ const scope = "rask.operator"
 type Config struct {
 	// Endpoint is OTEL_EXPORTER_OTLP_ENDPOINT; empty, nothing is exported and logs go to stdout only.
 	Endpoint string
-	// TokenFile holds the pod's projected token for the gateway's audience, presented on every export.
+	// TokenFile holds the pod's projected token for the gateway's audience.
 	TokenFile string
 }
 
 // Shutdown flushes and stops the exporters.
 type Shutdown func(context.Context) error
 
-// Start installs the global tracer and meter providers and returns the operator's logger. Logs always reach stdout,
-// which the platform's log shipper reads, and reach the gateway too when an endpoint is configured.
+// Start installs the global tracer and meter providers and returns the operator's logger, which writes to stdout and,
+// where an endpoint is configured, to the gateway.
 func Start(ctx context.Context, cfg Config) (*slog.Logger, Shutdown, error) {
 	stdout := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
 	if cfg.Endpoint == "" {

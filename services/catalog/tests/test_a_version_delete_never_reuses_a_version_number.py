@@ -1,16 +1,7 @@
-"""A version delete removes only old, unpinned versions, so no version number is ever minted twice.
+"""A version delete removes only old, unpinned versions, so no version number is ever given out twice.
 
-[[LH-206]]. Measured on pylance 12.0.0 against the `dir` backend's own `batch_delete_table_versions`
-(ranges are start-inclusive, end-exclusive — the spec's `VersionRange`):
-
-    {0, -1} on v1..v4          -> every manifest gone; describe 200, the table unopenable
-    [4, 5) on v1..v4           -> latest back to 3; the next append minted 4 again
-    [2, -1) on v1..v3, tag @2  -> latest back to 1; the next append minted 2 and the tag read its rows
-
-`docs/DATA-CONTRACT.md` promises a pinned (dataset, version) stays bit-identical, and a feed consumer
-checkpointed at a reused number skips the rows written under it.
-
-Driven through the route against a real `dir` namespace.
+The `dir` backend's own delete (pylance 12.0.0) takes the latest version too, and the next append then reuses its number. A
+tag on that number reads the new rows, and a feed reader that stopped there skips them.
 """
 
 import logging
@@ -38,8 +29,6 @@ from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
 from tests.door_tables import judged
 
-
-lance = pytest.importorskip("lance")
 
 TABLE = ["db", "alpha"]
 BRANCH = "work"
@@ -100,7 +89,6 @@ def _delete(client: TestClient, *ranges: tuple[int, int], branch: str | None = N
 
 
 def test_an_old_untagged_version_is_deleted(client: TestClient, ns: LanceNamespace) -> None:
-    """The control: without it every refusal below would also pass against a door that deletes nothing."""
     answer = _delete(client, (1, 2))
 
     assert answer.status_code == 200, answer.text
@@ -142,7 +130,7 @@ def test_a_version_a_branch_was_cut_from_is_refused_and_the_branch_is_named(clie
 
 
 def test_a_range_that_names_no_version_is_refused(client: TestClient, ns: LanceNamespace) -> None:
-    """``[3, 3)``: end-exclusive, so a range whose end is its start names nothing."""
+    """A range's end is exclusive, so one that ends where it starts names nothing."""
     answer = _delete(client, (3, 3))
 
     assert answer.status_code == 400, answer.text
@@ -151,8 +139,7 @@ def test_a_range_that_names_no_version_is_refused(client: TestClient, ns: LanceN
 
 
 def test_a_request_with_no_range_is_refused(client: TestClient, ns: LanceNamespace) -> None:
-    """The spec requires `ranges` but sets no minimum, and pylance answers an empty list with an untyped
-    OSError, which the catalog would report as its own 500."""
+    """The spec sets no minimum for `ranges`, and pylance answers an empty list with an untyped OSError, which would be a 500."""
     answer = _delete(client)
 
     assert answer.status_code == 400, answer.text
@@ -161,8 +148,8 @@ def test_a_request_with_no_range_is_refused(client: TestClient, ns: LanceNamespa
 
 
 def test_a_tag_that_lands_after_the_pin_check_is_still_refused_and_named(client: TestClient, ns: LanceNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The pre-check reads the refs before the reclaim runs; a tag created in between must be refused by
-    the reclaim itself, with nothing deleted, rather than skipped while the untagged versions go."""
+    """The door reads the refs before it deletes. A tag created in between must stop the whole delete, and not only be skipped
+    while the untagged versions go."""
     real = maintenance._refuse_pinned_versions
     calls: list[int] = []
 

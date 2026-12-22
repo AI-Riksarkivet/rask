@@ -1,25 +1,13 @@
-"""The branches a recoverable delete keeps hidden, rows of ``rask.hidden_branches`` (ADR 0230 §1, [[LH-429]], [[LH-619]]).
+"""The rows of deleted branches that can still be restored (`rask.hidden_branches`).
 
-Deleting a Lance branch removes ``tree/<branch>/`` with every commit made on it, and recreating it where it was cut
-restores none of them (measured on pylance 14.0.3). So where a grace period is in force a delete HIDES the branch
-instead: the catalog takes its reference file away (``_refs/branches/<name>.json``,
-``lance_docs/lance/format/table/branch_tag.md`` § Branch Metadata Path), so no listing names it, and keeps the file's own
-bytes in a row here, a child of its table's row in ``rask.governed_objects``, so the table's ending deletes it in the same
-statement. A restore puts the file back; the deadline deletes the branch for good.
+Deleting a Lance branch destroys every commit made on it. Within a grace period the catalog hides the branch instead: it
+removes the reference file (`_refs/branches/<name>.json`), after which Lance lists and opens the branch no more, and
+keeps the file's text in the row. While the row stands, a tag (`tag_of`) pins the version the branch was cut from, since
+a cleanup of the parent would otherwise delete files the hidden branch reads.
 
-A hidden branch's reference no longer holds the version it was cut from against the parent's cleanup: measured, a
-cleanup of an overwritten parent then deletes files the branch reads, and the restored branch fails ``Not found``. So
-the row names a tag (:func:`tag_of`) the catalog holds on that version for as long as the row stands: a cleanup removes
-no tagged version (``lance_docs/lance/guide/tags_and_branches.md``: "To remove a version that has been tagged, you must
-first delete the tag").
-
-A hide, a restore and a purge each change the object store, which no transaction spans (ADR 0230 §10), so each writes its
-step on the row first (``owed_step``), takes its steps in the store, and then clears the step or deletes the row. What a
-request cut part-way leaves is a row still owing its step, which the catalog's branch-trash timer completes or undoes
-(`catalog.api.branch_trash`). A door that opens a hidden branch is refused by Lance itself, which checks out no branch
-whose reference file is gone ("Ref not found", measured on pylance 15.0.0).
-
-Every function runs in the session its caller's one transaction holds.
+Hiding, restoring and purging change the object store, so each writes its step to the row first (`owed_step`) and clears
+it, or deletes the row, afterwards. The branch-trash timer (`catalog.api.branch_trash`) settles a step that a stopped
+request left.
 """
 
 import hashlib
@@ -28,6 +16,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Final
 
+from lance_namespace import ConcurrentModificationError
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import ColumnElement, Text, and_, any_, func, literal, or_
 from sqlalchemy.dialects.postgresql import ARRAY, insert
@@ -35,10 +24,11 @@ from sqlmodel import col, delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.rows import HiddenBranchRow, HiddenStep
+from lakehouse.lancekit.branch_layout import HIDDEN_BRANCH_TAG_PREFIX
+from lakehouse.records.governed_objects import hold_standing
 
 
 __all__ = [
-    "TAG_PREFIX",
     "HiddenBranch",
     "claim_restore",
     "due",
@@ -54,54 +44,51 @@ __all__ = [
     "take_over_owed",
 ]
 
-#: The tags the catalog holds on the versions hidden branches were cut from; no door writes or deletes one for a caller.
-TAG_PREFIX: Final = "rask.trash."
-
 Row: Final = HiddenBranchRow
 
 
 class HiddenBranch(BaseModel):
-    """One branch a recoverable delete hid, as its row holds it."""
+    """A deleted branch that can be restored until its deadline."""
 
     model_config = ConfigDict(frozen=True)
 
     table_uuid: str
     name: str
-    #: The table's own location, which the deadline's delete opens: a rename moves a name and never a location.
+    #: The table's location, which a rename does not change.
     location: str
-    #: The reference file's own text, which a restore writes back unchanged.
+    #: The text of the reference file, which a restore writes back unchanged.
     reference: str
-    #: The ref the branch was cut from (``None`` for main) and the version on it, which :attr:`tag` holds.
+    #: Where the branch was cut from, `None` for main.
     parent_branch: str | None
+    #: The version it was cut from, which `tag` pins.
     parent_version: int
-    #: The incarnation the branch was, as its listing named it.
+    #: Lance's identifier of the branch, which tells it from a later branch of the same name.
     identifier: str | None
     tag: str
     dropped_by: str
     dropped_at: datetime
-    #: When the branch is deleted for good, as the delete stamped it.
+    #: When the branch is deleted for good.
     deadline: datetime
-    #: The step a request wrote before touching the store and has not finished.
+    #: A step a request has started and not finished.
     owed_step: HiddenStep | None = None
 
     def past_deadline(self, now: datetime) -> bool:
-        """Whether the deadline has passed at ``now``."""
         return now >= self.deadline
 
     @property
     def settled(self) -> bool:
-        """Whether no request owes the row a step: the branch is hidden and kept, and a restore may claim it."""
+        """Whether no step is under way, so that a restore may claim the row."""
         return self.owed_step is None
 
 
 def new_request() -> str:
-    """Who owes a row its step: one request's own token, so a step another request took over is never ended by this one."""
+    """A token for one request, so that it cannot end a step another request has taken over."""
     return uuid.uuid4().hex
 
 
 def tag_of(name: str) -> str:
-    """The tag the catalog holds on the version the branch ``name`` was cut from while it is hidden."""
-    return f"{TAG_PREFIX}{hashlib.sha256(name.encode()).hexdigest()[:32]}"
+    """The tag that pins the version the branch `name` was cut from while it is hidden."""
+    return f"{HIDDEN_BRANCH_TAG_PREFIX}{hashlib.sha256(name.encode()).hexdigest()[:32]}"
 
 
 def _of(row: HiddenBranchRow) -> HiddenBranch:
@@ -120,9 +107,17 @@ _SETTLED: Final = frozendict(owed_step=None, owed_by=None, owed_since=None)
 
 
 async def owe_hide(session: AsyncSession, hidden: HiddenBranch, *, by: str) -> bool:
-    """Write ``hidden``'s row owing the hide ``by``, before its tag is written and its reference file taken away; whether
-    it is written. A row a hide that died left is taken over; one that owes another step, or none, is left as it is, and
-    the hide does not go ahead."""
+    """Write the row of a branch about to be hidden. Call it before writing the tag and removing the reference file.
+
+    Returns:
+        False where the branch already has a row in another state, and the hide must not go ahead. A row that an
+        unfinished hide left is taken over.
+
+    Raises:
+        ConcurrentModificationError: The table is gone.
+    """
+    if not await hold_standing(session, uuid.UUID(hidden.table_uuid)):
+        raise ConcurrentModificationError(f"the table of branch {hidden.name!r} was removed while the branch was deleted; describe the table and retry")
     values = hidden.model_dump(exclude={"table_uuid", "owed_step"}) | {"table_uuid": uuid.UUID(hidden.table_uuid)} | _owed("hide", by)
     written = insert(Row).values(**values)
     replaced = {name: written.excluded[name] for name in values if name not in ("table_uuid", "name")}
@@ -133,35 +128,33 @@ async def owe_hide(session: AsyncSession, hidden: HiddenBranch, *, by: str) -> b
 
 
 async def settle_step(session: AsyncSession, table_uuid: str, name: str, *, step: HiddenStep, by: str) -> bool:
-    """Clear the ``step`` the request ``by`` owes the row of the branch ``name``; whether that request still owed it."""
+    """Clear the `step` the request `by` owes the branch. False where that request no longer owed it."""
     owed = and_(_key(table_uuid, name), col(Row.owed_step) == step, col(Row.owed_by) == by)
     done = await session.exec(update(Row).where(owed).values(**_SETTLED).returning(col(Row.name)))
     return done.scalars().first() is not None
 
 
 async def end(session: AsyncSession, table_uuid: str, name: str, *, by: str) -> bool:
-    """Delete the row of the branch ``name``, once the request ``by`` that owes it a step restored the branch, deleted it
-    for good, or undid its hide; whether that request still held it."""
+    """Delete the branch's row, after the request `by` restored, purged or unhid it. False where it no longer held the row."""
     done = await session.exec(delete(Row).where(_key(table_uuid, name), col(Row.owed_by) == by).returning(col(Row.name)))
     return done.scalars().first() is not None
 
 
 async def get(session: AsyncSession, table_uuid: str, name: str) -> HiddenBranch | None:
-    """The row of the branch ``name`` of the table ``table_uuid``, or ``None``."""
+    """The hidden branch `name` of the table, or `None`."""
     found = await session.exec(select(Row).where(_key(table_uuid, name)))
     row = found.first()
     return None if row is None else _of(row)
 
 
 async def of_table(session: AsyncSession, table_uuid: str) -> list[HiddenBranch]:
-    """Every row of the table ``table_uuid``, by name."""
+    """Every hidden branch of the table, ordered by name."""
     found = await session.exec(select(Row).where(col(Row.table_uuid) == uuid.UUID(table_uuid)).order_by(col(Row.name)))
     return [_of(row) for row in found.all()]
 
 
 async def claim_restore(session: AsyncSession, table_uuid: str, names: Sequence[str], *, by: str, now: datetime) -> list[HiddenBranch]:
-    """Claim each of ``names`` for the restore ``by``, where its row owes nothing and its deadline has not passed at
-    ``now``; what it claimed. One statement, whose condition is the claim's whole judgement."""
+    """Claim branches for a restore, and return those claimed: the ones with no step under way and a deadline after `now`."""
     claimable = and_(
         col(Row.table_uuid) == uuid.UUID(table_uuid),
         col(Row.name) == any_(literal(list(names), ARRAY(Text))),
@@ -173,10 +166,11 @@ async def claim_restore(session: AsyncSession, table_uuid: str, names: Sequence[
 
 
 async def take_over_for_purge(session: AsyncSession, table_uuid: str, name: str, *, by: str) -> HiddenBranch | None:
-    """Hold the row of the branch ``name`` for the purge ``by`` takes, where it owes nothing, a purge, or a restore a
-    request left unfinished: the branch is hidden, or stands again with no request having answered that it does, and the
-    purge alone decides what is deleted. ``None`` where it owes a hide, which its caller settles first, or where none stands. One statement, whose condition is the whole judgement: its caller holds the
-    table's history against every other step on its refs, so a purge the row still owes is one a request cut part-way left."""
+    """Claim the branch's row for a purge, or return `None` where there is no row or it owes a hide.
+
+    The caller must hold the table's history: that is what shows that a purge or restore the row still owes was left by a
+    stopped request and may be taken over. A caller settles an owed hide first.
+    """
     purgeable = and_(_key(table_uuid, name), or_(col(Row.owed_step).is_(None), col(Row.owed_step).in_(("purge", "restore"))))
     held = await session.exec(update(Row).where(purgeable).values(**_owed("purge", by)).returning(Row))
     row = held.scalars().first()
@@ -184,8 +178,7 @@ async def take_over_for_purge(session: AsyncSession, table_uuid: str, name: str,
 
 
 async def take_over_owed(session: AsyncSession, table_uuid: str, name: str, *, step: HiddenStep, by: str) -> HiddenBranch | None:
-    """Hold the row of the branch ``name`` for the request ``by``, where it still owes ``step``: the row, or ``None``
-    where it owes another step or none. One statement, whose condition is the whole judgement."""
+    """Take over the `step` another request left, or return `None` where the row no longer owes it."""
     owed = and_(_key(table_uuid, name), col(Row.owed_step) == step)
     held = await session.exec(update(Row).where(owed).values(**_owed(step, by)).returning(Row))
     row = held.scalars().first()
@@ -193,8 +186,10 @@ async def take_over_owed(session: AsyncSession, table_uuid: str, name: str, *, s
 
 
 async def due(session: AsyncSession, *, now: datetime, limit: int) -> list[HiddenBranch]:
-    """At most ``limit`` rows owing nothing whose deadline has passed at ``now``, the longest due first and, of one
-    deadline, the longest name first: a branch nested in another is deleted before it, as the delete door removes them."""
+    """At most `limit` branches past their deadline with no step under way, the longest due first.
+
+    Of one deadline the longest name comes first, so that a branch nested in another is deleted before it.
+    """
     found = await session.exec(
         select(Row)
         .where(col(Row.owed_step).is_(None), col(Row.deadline) <= now)
@@ -205,10 +200,12 @@ async def due(session: AsyncSession, *, now: datetime, limit: int) -> list[Hidde
 
 
 async def left_owed(session: AsyncSession, *, older_than: timedelta, limit: int) -> list[HiddenBranch]:
-    """At most ``limit`` rows owing a step for longer than ``older_than`` on the database's clock, the oldest first."""
+    """At most `limit` branches that have owed a step for longer than `older_than`, the oldest first."""
+    # The index on the owed rows bounds the scan only for a time that is stable within the statement, which
+    # `clock_timestamp` is not.
     found = await session.exec(
         select(Row)
-        .where(col(Row.owed_step).is_not(None), col(Row.owed_since) <= func.clock_timestamp() - older_than)
+        .where(col(Row.owed_step).is_not(None), col(Row.owed_since) <= func.statement_timestamp() - older_than)
         .order_by(col(Row.owed_since))
         .limit(limit)
     )

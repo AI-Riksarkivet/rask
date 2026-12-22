@@ -1,15 +1,8 @@
 """A process's probes, served from a thread and a port of their own.
 
-A probe answered by the loop that serves requests waits behind them. Measured 2026-11-23 on the real catalog under
-uvicorn with one CPU ([[XC-204]]): 300 requests arriving at once held ``/livez`` and ``/readyz`` for 2.2 to 2.5 s on
-the serving port, past the kubelet's timeouts, while the same probes on a second server in the same process answered
-in under 0.3 s. Three such waits in a row restart a replica that is serving correctly.
-
-So the app factory (`lakehouse.service_app.factory`) serves a service's probes here when it is given a port, and a
-worker that serves no API serves its own the same way. The probes read what they read on the serving port: the
-lifecycle flags and the service's readiness check, which answers from what the process holds and reads nothing. Served
-from another loop, ``/livez`` says nothing of the serving loop by itself, so that loop marks a beat each second
-(:class:`LoopBeat`) and ``/livez`` fails once the last one is :data:`STALE_SECONDS` old.
+On the serving port a probe waits behind a burst of requests, past the kubelet's timeout, and a replica that serves
+correctly is restarted. A probe served from another loop says nothing of the serving loop by itself, so that loop marks a
+beat, and `/livez` fails once the last one is `STALE_SECONDS` old.
 """
 
 import asyncio
@@ -28,15 +21,15 @@ from lakehouse.process.probes import ReadyCheck, make_probes_router
 
 #: How long the probes' server is given to start, and then to stop.
 START_SECONDS: Final = 10.0
-#: How often a loop marks that it turns, and how old its last mark may be before ``/livez`` fails. Blocking work runs
-#: in the threadpool, so a loop that has not turned for this long is wedged.
+#: How often a loop marks a beat.
 BEAT_SECONDS: Final = 1.0
+#: How old the last beat may be before `/livez` fails.
 STALE_SECONDS: Final = 30.0
 _POLL_SECONDS: Final = 0.05
 
 
 class LoopBeat:
-    """Whether a loop still turns: the loop marks a beat each :data:`BEAT_SECONDS`, and any thread may ask."""
+    """Whether an event loop still turns: the loop runs `run`, and any thread may ask `alive`."""
 
     def __init__(self) -> None:
         self._at = monotonic()
@@ -46,32 +39,30 @@ class LoopBeat:
         self._at = monotonic()
 
     async def run(self) -> None:
-        """Mark a beat each :data:`BEAT_SECONDS` for as long as the loop runs this."""
+        """Mark a beat every `BEAT_SECONDS` until cancelled."""
         while True:
             self.mark()
             await asyncio.sleep(BEAT_SECONDS)
 
     def alive(self) -> bool:
-        """Whether the last beat is younger than :data:`STALE_SECONDS`."""
+        """Whether the last beat is younger than `STALE_SECONDS`."""
         return monotonic() - self._at < STALE_SECONDS
 
 
 class ProbeServer:
-    """One uvicorn server for ``app`` on ``port``, run on a daemon thread with a loop of its own.
+    """One uvicorn server for `app` on `port`, run on a daemon thread with a loop of its own.
 
-    Args:
-        app: The app holding the probes; it is served with no lifespan, since the process around it owns what it reads.
-        port: The port the kubelet probes.
-        name: The thread's name, as a stack dump shows it.
+    The app's lifespan is not run.
     """
 
     def __init__(self, app: FastAPI, port: int, *, name: str) -> None:
         self._port = port
-        self._server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_config=None, lifespan="off"))
+        # `h11` refuses a header past 16 KiB while it still arrives; the default parser keeps one of any length in memory.
+        self._server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_config=None, lifespan="off", http="h11"))
         self._thread = threading.Thread(target=self._server.run, name=name, daemon=True)
 
     def start(self) -> None:
-        """Start the server's thread; :meth:`started` says when it serves."""
+        """Start the server's thread; `started` says when it serves."""
         self._thread.start()
 
     def started(self) -> bool:
@@ -87,7 +78,7 @@ class ProbeServer:
         return False
 
     def ask_to_stop(self) -> None:
-        """Ask the server to stop; :meth:`stopped` says when its thread has ended."""
+        """Ask the server to stop; `stopped` says when its thread has ended."""
         self._server.should_exit = True
 
     def stopped(self) -> bool:
@@ -95,17 +86,17 @@ class ProbeServer:
         return not self._thread.is_alive()
 
     def stop(self) -> None:
-        """Ask the server to stop and wait :data:`START_SECONDS` for its thread."""
+        """Ask the server to stop and wait at most `START_SECONDS` for its thread."""
         self.ask_to_stop()
         self._thread.join(timeout=START_SECONDS)
 
 
 @contextmanager
 def serving(app: FastAPI, port: int, *, name: str) -> Generator[None]:
-    """Serve ``app`` on ``port`` from a thread until the block ends, for a process that runs no loop yet.
+    """Serve `app` on `port` from a thread until the block ends, for a process that runs no loop yet.
 
     Raises:
-        RuntimeError: The server did not start within :data:`START_SECONDS`.
+        RuntimeError: The server did not start within `START_SECONDS`.
     """
     server = ProbeServer(app, port, name=name)
     server.start()
@@ -122,12 +113,10 @@ def serving(app: FastAPI, port: int, *, name: str) -> Generator[None]:
 
 @asynccontextmanager
 async def serving_beside(app: FastAPI, ready_check: ReadyCheck, port: int) -> AsyncGenerator[None]:
-    """Serve ``app``'s probes on ``port`` from a thread, beside the loop this is entered on, until the block ends.
-
-    The probes read ``app``'s own state, and ``/livez`` follows a beat this loop marks.
+    """Serve `app`'s probes on `port` from a thread until the block ends, with `/livez` following the calling loop.
 
     Raises:
-        RuntimeError: The server did not start within :data:`START_SECONDS`.
+        RuntimeError: The server did not start within `START_SECONDS`.
     """
     beat = LoopBeat()
     probes = FastAPI(title=f"{app.title} probes", docs_url=None, redoc_url=None, openapi_url=None, telemetry=FRAMEWORK_TELEMETRY_OFF)
@@ -146,7 +135,7 @@ async def serving_beside(app: FastAPI, ready_check: ReadyCheck, port: int) -> As
     finally:
         beating.cancel()
         await asyncio.gather(beating, return_exceptions=True)
-        # Waited for by polling, as its start is, so the stop holds no thread of any pool.
+        # Polled, so the wait holds no thread of any pool.
         server.ask_to_stop()
         deadline = monotonic() + START_SECONDS
         while not server.stopped():

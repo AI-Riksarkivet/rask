@@ -1,4 +1,4 @@
-// Package controller reconciles the lakehouse's resources with the catalog, through its doors only.
+// Package controller reconciles the lakehouse's resources with the catalog.
 package controller
 
 import (
@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -46,8 +44,7 @@ type LakehouseProjectReconciler struct {
 	Catalog ProjectCatalog
 	// Events records what the operator found and did on a resource, where `kubectl describe` shows it.
 	Events events.EventRecorder
-	// Recheck is how long after a reconcile the resource is read against the catalog again, so a refusal that a later
-	// grant would lift, and a change made behind the declaration, are seen without a change to the resource.
+	// Recheck is how long after a reconcile the resource is read against the catalog again.
 	Recheck time.Duration
 	// Scope is what each watched namespace may declare.
 	Scope Scope
@@ -58,7 +55,7 @@ type LakehouseProjectReconciler struct {
 // +kubebuilder:rbac:groups=rask.dev,resources=lakehouseprojects/finalizers,verbs=update
 
 // Reconcile makes the catalog hold the resource's project as declared, or, once the resource is deleted, releases or
-// deletes the project as its deletion policy says, and writes to the resource's status what the catalog answered.
+// deletes the project as its deletion policy says.
 func (r *LakehouseProjectReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var project raskv1alpha1.LakehouseProject
 	if err := r.Get(ctx, req.NamespacedName, &project); err != nil {
@@ -72,8 +69,7 @@ func (r *LakehouseProjectReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, err
 	}
 
-	// Checked before any door is called and before the finalizer is added: the operator acts for every namespace it
-	// watches, so a namespace is admitted only to the ids its list names.
+	// Check this before any door is called: the catalog cannot tell one namespace's request from another's.
 	allowed := r.Scope.project(project.Namespace, id)
 	others = inScope(&project, others, func(namespace string) bool { return r.Scope.project(namespace, id) })
 
@@ -104,14 +100,12 @@ func (r *LakehouseProjectReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	return r.converge(ctx, &project)
 }
 
-// declarations is the reconciler's share of what every declaring resource's reconcile does.
 func (r *LakehouseProjectReconciler) declarations() declarations {
 	return declarations{client: r.Client, events: r.Events, recheck: r.Recheck, scope: r.Scope}
 }
 
-// dependentsRemain says whether a deleted resource still waits for the warehouse and role resources of its namespace
-// that name it, and says so on its status: they are ended first, so each of them can still read the project its own
-// deletion judges by.
+// dependentsRemain says whether warehouse, role or grant resources still name a deleted project resource. They are ended
+// first, since the deletion of each reads its project through this resource.
 func (r *LakehouseProjectReconciler) dependentsRemain(ctx context.Context, project *raskv1alpha1.LakehouseProject) (bool, error) {
 	naming := []client.ListOption{client.InNamespace(project.Namespace), client.MatchingFields{projectRefField: project.Name}}
 
@@ -134,18 +128,7 @@ func (r *LakehouseProjectReconciler) dependentsRemain(ctx context.Context, proje
 		names = append(names, "role "+roles.Items[i].Name)
 	}
 
-	if len(names) == 0 {
-		return false, nil
-	}
-
-	message := "waits for the resources that name it to be deleted first: " + strings.Join(names, ", ")
-
-	return true, r.declarations().writeStatus(ctx, project, func(status *raskv1alpha1.DeclarationStatus) {
-		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-			Type: ConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: project.Generation,
-			Reason: ReasonDependentsRemain, Message: message,
-		})
-	})
+	return r.declarations().dependentsRemain(ctx, project, names...)
 }
 
 // projectObject names project id in a status message.
@@ -153,7 +136,7 @@ func projectObject(id string) string {
 	return fmt.Sprintf("project %q", id)
 }
 
-// declaring are the resources the operator watches that declare project id.
+// declaring are the resources of every watched namespace that declare project id.
 func (r *LakehouseProjectReconciler) declaring(ctx context.Context, id string) ([]client.Object, error) {
 	var listed raskv1alpha1.LakehouseProjectList
 	if err := r.List(ctx, &listed, client.MatchingFields{idField: id}); err != nil {
@@ -163,8 +146,7 @@ func (r *LakehouseProjectReconciler) declaring(ctx context.Context, id string) (
 	return objects(listed.Items), nil
 }
 
-// converge makes the catalog hold the project as declared: made where it is absent, adopted where the resource says
-// so, and its admins and protection set to the declaration, with a difference found behind it reported first.
+// converge makes the catalog hold the project as declared, reporting drift before it corrects it.
 func (r *LakehouseProjectReconciler) converge(ctx context.Context, project *raskv1alpha1.LakehouseProject) (ctrl.Result, error) {
 	id := project.Spec.ID
 
@@ -205,8 +187,8 @@ func (r *LakehouseProjectReconciler) converge(ctx context.Context, project *rask
 	return r.declarations().answered(ctx, project, projectObject(id), r.correct(ctx, id, differs))
 }
 
-// correct makes the catalog hold what differs as declared: a declared admin granted before an undeclared one of git's is
-// revoked, so a replaced administrator never leaves the project with none on the way.
+// correct makes the catalog hold what differs as declared. It grants before it revokes, since the catalog refuses to
+// leave a project with no administrator.
 func (r *LakehouseProjectReconciler) correct(ctx context.Context, id string, differs difference) error {
 	for _, principal := range differs.missing {
 		if err := r.Catalog.GrantMember(ctx, id, principal, catalog.AdminRung); err != nil {
@@ -227,7 +209,6 @@ func (r *LakehouseProjectReconciler) correct(ctx context.Context, id string, dif
 	return nil
 }
 
-// ending ends project's project, as its deletion policy says.
 func (r *LakehouseProjectReconciler) ending(project *raskv1alpha1.LakehouseProject) ending {
 	id := project.Spec.ID
 
@@ -261,8 +242,8 @@ type difference struct {
 	protected *bool
 }
 
-// differences compares the catalog's record and admins of a project with its declaration. An admin granted at a door
-// is no difference: the declaration names only what git grants.
+// differences compares the catalog's record and admins of a project with its declaration. An undeclared admin granted at
+// a door is no difference.
 func differences(spec raskv1alpha1.LakehouseProjectSpec, record *doors.ProjectResponse, admins []catalog.Member) difference {
 	var differs difference
 
@@ -314,9 +295,7 @@ func (d difference) String() string {
 	return strings.Join(parts, "; ")
 }
 
-// SetupWithManager registers the reconciler for LakehouseProject: a resource is reconciled when its spec changes or its
-// deletion starts, the others declaring its id when one is made or removed, so the next holder takes over, and the one
-// a warehouse or role resource names when that resource is removed, so a deletion that waited for it goes on.
+// SetupWithManager registers the reconciler for LakehouseProject.
 func (r *LakehouseProjectReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := ctrl.NewControllerManagedBy(mgr).
 		For(&raskv1alpha1.LakehouseProject{}, builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, deletionStarted()))).
@@ -325,6 +304,8 @@ func (r *LakehouseProjectReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&raskv1alpha1.LakehouseWarehouse{}, handler.EnqueueRequestsFromMapFunc(projectNamed),
 			builder.WithPredicates(gone())).
 		Watches(&raskv1alpha1.LakehouseRole{}, handler.EnqueueRequestsFromMapFunc(projectNamed),
+			builder.WithPredicates(gone())).
+		Watches(&raskv1alpha1.LakehouseGrant{}, handler.EnqueueRequestsFromMapFunc(projectNamed),
 			builder.WithPredicates(gone())).
 		Named("lakehouseproject").
 		Complete(r); err != nil {
@@ -352,7 +333,8 @@ func (r *LakehouseProjectReconciler) sameID(ctx context.Context, o client.Object
 	return requestsFor(others, project)
 }
 
-// projectNamed is the project resource the warehouse or role resource o names, in its namespace.
+// projectNamed is the project resource the warehouse, role or grant resource o names, in its namespace: none for a grant
+// on a warehouse or a namespace.
 func projectNamed(_ context.Context, o client.Object) []reconcile.Request {
 	var ref raskv1alpha1.ProjectReference
 
@@ -361,6 +343,12 @@ func projectNamed(_ context.Context, o client.Object) []reconcile.Request {
 		ref = named.Spec.ProjectRef
 	case *raskv1alpha1.LakehouseRole:
 		ref = named.Spec.ProjectRef
+	case *raskv1alpha1.LakehouseGrant:
+		if named.Spec.Target.ProjectRef == nil {
+			return nil
+		}
+
+		ref = *named.Spec.Target.ProjectRef
 	default:
 		return nil
 	}

@@ -1,53 +1,6 @@
-"""THE lakehouse's app factory — one assembly for the catalog and maintenance.
+"""The factory every lakehouse service's FastAPI app is built by, so each has the same layers in the same order.
 
-Routers mount at the root under each service's own paths (``/v1/...``, ``/events``),
-config is each service's own ``*Settings``, and every layer a request passes through is installed here, in one order.
-
-It serves the catalog and maintenance (docs/adr/0047-the-python-estate-audit-2026-08-07-2026-09-05.md, DUP-12),
-and what it owns is the part of the boot that is identical in both:
-
-1. ``setup_logging()`` BEFORE the app exists. Every module in these services uses
-   ``getLogger(__name__)``, and without this they propagate to a root logger with no handlers and are
-   DISCARDED — which is not hypothetical, it hid a two-day lineage feed outage.
-2. The ``FastAPI`` construction with docs OPT-IN. ``/docs``, ``/redoc`` and ``/openapi.json`` are all
-   gated on the service's own ``docs_enabled``; a service that sets none of the three serves all
-   three, which is how the schemas shipped openly once. Each page names its schema by a URL relative to itself, and
-   the schema its server the same way (``_SERVED_BESIDE_THE_SCHEMA``): a service is published under a prefix its route
-   rewrites or the service strips, which it is never told, so only a relative URL is right behind every route.
-3. ``install_problem_handlers``, the one handler set: every failure a door answers, a raised ``lance_namespace``
-   error, a request that fails validation, the framework's own HTTP errors and a crash, is the spec's
-   ``ErrorResponse`` body with its ``code`` (`lakehouse.problems.ns_errors`).
-4. The layers every request passes, outermost first (ADR 0203):
-
-   * ``entry_middleware``, the caller's own (the catalog's path reading), around the app's entry point
-     (:class:`_UncachedApp`) and outside the server span, so the instrumentation names the span by the route the path
-     the caller's layer leaves reaches: it matches its routes against the path it is handed, before any layer inside it
-     runs. Such a layer answers nothing, since an answer there would carry no trace.
-   * OpenTelemetry's server span (:func:`_trace_every_request`): every request runs in a trace, the caller's
-     ``traceparent`` continued where one is sent, so its id is the one correlation id (ADR 0209) the log lines, the
-     audit trail, the problem body's ``instance``, the commits and the events it causes all carry. OUTERMOST, so every
-     refusal a layer below answers runs in it.
-   * ``NoStoreMiddleware``: every answer carries ``Cache-Control: no-store`` unless its door named its own caching, and
-     varies on ``Authorization``, since a door may answer the credentials it vends (`lakehouse.service_app.no_store`). It wraps
-     the app's own entry point (:class:`_UncachedApp`), so the server's error layer is inside it: an unexpected
-     exception's 500 is answered by that error layer, outside every layer ``add_middleware`` installs.
-   * ``PanicCatcherMiddleware``: a native library's panic answers 500 with the problem body and the process
-     serves on.
-   * ``StoreOutageMiddleware``: a request the object store did not answer is answered 503 with one WARN record and
-     raised no further, where the server's error layer would log it again as a crash
-     (`lakehouse.service_app.outage_answer`). Outside the deadline: a door whose store fails after its caller was
-     answered at the deadline has nobody left to answer, and its end stays the deadline's to record as a failure.
-   * ``RequestDeadlineMiddleware``: a request with no answer begun within ``request_deadline_seconds`` is
-     answered 503, or 500 once its write has begun a commit, while its door runs on to its end; a commit of the catalog's
-     database it would begin after a 503 is refused (`lakehouse.process.request_commits`), while a Lance commit or an
-     OpenFGA write is not. Outside the caller's ``outer_middleware``, so a door
-     running on past its deadline still holds the write seat the catalog's shed counted it in.
-   * ``outer_middleware``, the caller's own, in its order (the catalog's path reading and write shed).
-   * ``BodySizeLimitMiddleware`` at ``max_body_bytes`` (a bulk route at ``bulk_bodies``' ceiling), a body over it
-     refused 413 before it is buffered.
-   * ``inner_middleware``, the caller's pure-ASGI layers that must run INSIDE every other layer: the catalog's
-     read-only gate and signing gate answer inside the request's trace this way.
-5. ``/livez`` + ``/readyz`` at the ROOT — a kubelet does not know a service's prefix.
+`build_service_app` lists the layers. Moving one changes what the others can answer, log or trace (ADR 0203).
 """
 
 import logging
@@ -80,48 +33,41 @@ from lakehouse.service_app.outage_answer import StoreOutageMiddleware
 from lakehouse.service_app.panic_catcher import PanicCatcherMiddleware
 
 
-#: Lance's switch for the migration a read commits. A dataset whose fragment metadata is out of date, or whose index
-#: segments overlap, is migrated by a commit from whichever read noticed, ``index_stats`` among them, unless it is
-#: ``false``. Lance reads it at the call, not at import (measured on pylance 13.0.0).
+#: Lance's switch for the migrations a read commits, which Lance reads at each call.
 _AUTO_MIGRATION: Final = "LANCE_AUTO_MIGRATION"
 
 
 def _forbid_migrations_on_read() -> None:
-    """Keep every Lance read in this process from committing to the table it reads.
+    """Keep every Lance read in this process from committing to the table it reads, whatever the environment says.
 
-    No lakehouse plane writes a table but through a door that judged the write. Measured on pylance 13.0.0: an
-    ``index_stats`` read of two index segments covering one fragment committed 472 migrations and then crashed the
-    process; with the switch off the read raises and the table is unchanged. Set whatever the environment names, as
-    a write a read makes is never one this process may make.
+    Left on, a read that finds outdated metadata or overlapping index segments commits a migration (pylance 13.0.0), a write
+    no door judged. Switched off, such a read may raise.
     """
     os.environ[_AUTO_MIGRATION] = "false"
 
 
-#: The schema's one server, relative to wherever the schema itself was fetched from (OpenAPI resolves a relative server
-#: URL against the document's own), so a client reading it under a public prefix calls the doors under that prefix.
+# Both URLs are relative, because a service is published under a prefix it is never told.
+#: The schema's one server, relative to where the schema was fetched from.
 _SERVED_BESIDE_THE_SCHEMA: Final = "."
 
-#: The schema as each docs page names it: beside the page, whatever prefix the page was reached under.
+#: The schema as each docs page names it.
 _SCHEMA_BESIDE_THE_PAGE: Final = "openapi.json"
 
 
 class _UncachedApp(FastAPI):
-    """A FastAPI app whose every answer passes `NoStoreMiddleware`, the catch-all handler's among them.
+    """A FastAPI app whose every answer passes `NoStoreMiddleware`, the 500 of an unhandled exception included.
 
-    Starlette answers an unhandled exception from its own error layer, which it builds outside every layer
-    ``add_middleware`` installs, so a layer added that way never sees that answer. The layer therefore goes around the
-    app's own entry point, and not into the stack the app builds: OpenTelemetry's instrumentation wraps that stack and
-    refuses one whose outermost layer is not Starlette's error layer (measured on the locked instrumentation: it logs
-    "Skipping FastAPI instrumentation due to unexpected middleware stack" and traces nothing).
+    Starlette answers that 500 outside every layer `add_middleware` installs, so the layer goes around the app's own entry
+    point. It cannot go around the middleware stack: OpenTelemetry's instrumentation refuses a stack whose outermost layer is
+    not Starlette's error layer, and then traces nothing.
     """
 
-    #: The caller's layers around the entry point, outermost first, outside the request's server span (``entry_middleware``).
+    #: The caller's layers around the entry point, outermost first.
     entry_middleware: Sequence[Middleware] = ()
 
     @override
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        # The app on the scope, as Starlette's own entry sets it, so a layer here reads the app as every layer beneath does.
-        scope["app"] = self
+        scope["app"] = self  # Starlette's own entry sets it, but only inside these layers
         app: ASGIApp = NoStoreMiddleware(super().__call__)
         for layer in reversed(self.entry_middleware):
             app = layer.cls(app, *layer.args, **layer.kwargs)
@@ -129,20 +75,14 @@ class _UncachedApp(FastAPI):
 
 
 def _trace_every_request(app: FastAPI) -> None:
-    """Run every request of ``app`` in a trace, so each has the one correlation id (ADR 0209).
+    """Run every request of `app` in a trace, whose id joins its records (ADR 0209).
 
-    A process `opentelemetry-instrument` launched already holds an SDK provider and instruments every FastAPI app it
-    builds (the mark the instrumentation sets on the app, read here, so a second call does not log its warning). A
-    process launched without it (the chart's with `observability.enabled` off, a test) holds the API's no-op provider,
-    under which a request with no ``traceparent`` of its own has no trace id at all; it gets an SDK provider with no
-    exporter, which mints ids and sends nothing anywhere. The provider is the process's, set once whichever app is built
-    first.
+    A process not launched by `opentelemetry-instrument` gets a tracer provider with no exporter, which makes ids and sends
+    nothing.
     """
     if not isinstance(trace.get_tracer_provider(), TracerProvider):
         trace.set_tracer_provider(TracerProvider())
-    # The instrumentation's own mark on the app, which its `instrument_app` reads the same way (measured on 0.66b2). It
-    # offers no public answer for one app: the instrumentor's `is_instrumented_by_opentelemetry` is the process's, and
-    # says nothing of an app whose class was imported before `instrument()` ran.
+    # The mark the instrumentation (0.66b2) sets on an app it has instrumented; it offers no public answer for one app.
     if not getattr(app, "_is_instrumented_by_opentelemetry", False):
         FastAPIInstrumentor.instrument_app(app)
 
@@ -150,16 +90,10 @@ def _trace_every_request(app: FastAPI) -> None:
 def _served(
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]], ready_check: ReadyCheck, *, probes_port: int | None, request_threads: int | None
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
-    """``lifespan``, entered once the serving loop's thread pool is bounded at ``request_threads`` and reported
-    (`lakehouse.service_app.thread_pool`), with the drain armed while it serves, and the probes served beside it on
-    ``probes_port`` when one is given (`lakehouse.process.probe_server`).
+    """`lifespan` with the request thread pool bounded, the probes served beside it, and the drain armed while it serves.
 
-    ARMED AT SIGTERM, for every service the factory builds (`lakehouse.process.draining.arm_drain_on_sigterm`). A lifespan's own
-    ``finally`` runs only after uvicorn has stopped accepting connections and drained, so a probe reading a flag set
-    there answers ready through the whole drain, and Kubernetes sends SIGTERM at the START of termination. Armed once
-    the service's lifespan has started, and restored before it is torn down, so the flag is set while everything the
-    service holds is still open. A process that serves this app with no lifespan (a worker answering its probes from a
-    thread) takes SIGTERM itself.
+    The previous SIGTERM handler is put back before the service's lifespan is torn down, so the drain flag is only ever set
+    while everything the service holds is still open.
     """
 
     @asynccontextmanager
@@ -177,7 +111,7 @@ def _served(
 
 @asynccontextmanager
 async def _probes_beside(app: FastAPI, ready_check: ReadyCheck, port: int | None) -> AsyncGenerator[None]:
-    """The probes on ``port`` for as long as the service serves; nothing for a service given no port."""
+    """Serve the probes on `port` during the block; do nothing without a port."""
     if port is None:
         yield
         return
@@ -186,7 +120,7 @@ async def _probes_beside(app: FastAPI, ready_check: ReadyCheck, port: int | None
 
 
 def _mount_docs(app: FastAPI) -> None:
-    """Serve ``/docs`` and ``/redoc``, each fetching the schema beside itself."""
+    """Serve `/docs` and `/redoc`, each fetching the schema beside itself."""
 
     async def swagger() -> HTMLResponse:
         return get_swagger_ui_html(openapi_url=_SCHEMA_BESIDE_THE_PAGE, title=f"{app.title} - Swagger UI")
@@ -218,43 +152,39 @@ def build_service_app(
     outer_middleware: Sequence[Middleware] = (),
     entry_middleware: Sequence[Middleware] = (),
 ) -> FastAPI:
-    """Assemble one lance-plane service's FastAPI app. See the module docstring for what and why.
+    """Build one lakehouse service's app, with the probes at its root.
 
-    ``log`` is the SERVICE's logger, not this module's: the problem handlers log an unhandled error
-    with a traceback, and that record must carry the name of the service it happened in.
+    A request passes these layers, outermost first:
 
-    ``ready_check`` is the service's own readiness answer, run once the lifecycle flags say started and not draining; it
-    answers from what the process holds and awaits nothing, since it also runs on the probes' own loop.
-    REQUIRED, as ``docs_enabled`` is: every lakehouse service has a dependency or a fact `/readyz` reports (the
-    catalog's namespace and signing key, maintenance's signing key), so a new one answers it too.
+    1. `entry_middleware`. It runs before the trace starts, so it may change the path the span is named by, and should
+       answer nothing.
+    2. `NoStoreMiddleware`, which keeps every answer out of caches.
+    3. The request's trace.
+    4. `PanicCatcherMiddleware`, which answers a native library's panic.
+    5. `StoreOutageMiddleware`, which answers an object store that is out or full.
+    6. `RequestDeadlineMiddleware`. A door that runs on past its deadline still holds what `outer_middleware` gave it.
+    7. `outer_middleware`.
+    8. `BodySizeLimitMiddleware`.
+    9. `inner_middleware`.
 
-    ``live_check`` is for a process whose probes are not served by the loop its work runs on (a worker serving them
-    from a thread): what `/livez` then answers, where otherwise it proves only that the serving loop turns.
-
-    ``request_threads`` bounds the threads the service's blocking calls run on at once (`lakehouse.service_app.thread_pool`);
-    unset, anyio's own bound of 40 holds.
-
-    ``probes_port`` is the port the kubelet probes, served from a thread of its own while the service serves, so a
-    probe does not wait behind a burst of requests on the serving loop (`lakehouse.process.probe_server`); ``/livez`` there
-    follows a beat the serving loop marks. The serving port answers the same two paths. None serves them there alone, as
-    an app under test is built.
-
-    ``max_body_bytes`` and ``request_deadline_seconds`` are REQUIRED for the reason ``docs_enabled`` is: every
-    lakehouse service sets its own body cap and deadline, so a new one answers both rather than inheriting none.
-    ``bulk_bodies`` names the routes whose bodies are bulk and the larger ceiling they take; every other route is held
-    to ``max_body_bytes``.
-
-    ``inner_middleware`` are the caller's pure-ASGI layers that must run INSIDE every other layer, and
-    ``outer_middleware`` those that run inside the deadline and outside the body cap, and ``entry_middleware`` those
-    that run outside the request's server span (see the module docstring for the whole order).
-
-    ``audit_enabled`` arms the `lance.audit` compliance stream, and is REQUIRED for the same reason
-    ``docs_enabled`` beside it is: a keyword with no default is enforced at every call site by the type
-    checker, so a new lakehouse service has to ANSWER rather than inherit. `governed/audit.py` gates
-    the stream by the dedicated logger's LEVEL, so a service that never calls `configure_audit` leaves
-    it at NOTSET and follows whatever `RASK_LOG_LEVEL` set, so the volume lever would double as a
-    compliance lever. Arming it here, for both callers (the catalog and maintenance), holds it on
-    `services/maintenance` too, the component that rewrites bytes.
+    Args:
+        title: The service's name in its schema.
+        version: The version in its schema.
+        docs_enabled: Whether `/docs`, `/redoc` and `/openapi.json` are served.
+        audit_enabled: Whether the audit trail is kept.
+        lifespan: The service's own lifespan.
+        log: The service's logger, which its unhandled errors are recorded under.
+        ready_check: What `/readyz` answers once the service has started.
+        max_body_bytes: The largest request body.
+        request_deadline_seconds: How long a request may take to begin its answer.
+        bulk_bodies: The routes held to a larger body, and its size.
+        live_check: What `/livez` answers, for a process whose probes run on another loop than its work.
+        probes_port: A port to serve the probes on from a thread of their own, besides the serving port.
+        request_threads: The most threads blocking calls of requests run on at once; anyio's 40 when unset.
+        routers: The service's routers.
+        inner_middleware: Pure ASGI layers inside every other, outermost last.
+        outer_middleware: Layers between the deadline and the body limit, outermost last.
+        entry_middleware: Layers around the app's entry point, outermost first.
     """
     setup_logging()
     configure_audit(enabled=audit_enabled)
@@ -273,7 +203,7 @@ def build_service_app(
     if docs_enabled:
         _mount_docs(app)
     install_problem_handlers(app, log)
-    # Each layer added is OUTER to those added before it: innermost first.
+    # Each layer added goes outside those added before it.
     for layer in inner_middleware:
         app.add_middleware(layer.cls, *layer.args, **layer.kwargs)
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes, bulk=bulk_bodies)

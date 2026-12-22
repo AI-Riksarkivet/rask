@@ -1,25 +1,6 @@
-"""A dataset sitting in a maintained bucket that no catalog record names gets its own category.
+"""The hourly audit reports a dataset that lies in a warehouse's bucket and that the catalog has no record of.
 
-[[LH-176]]. Measured live 2026-09-19 and still true 2026-09-20:
-`s3://lance-catalog/m2proof_silver$m2-proof-1788537252` holds 300 rows across one live version,
-`GET /v1/table/m2proof_silver$m2-proof-1788537252` answers 404, and `m2proof` is in none of the 93
-registered projects. **Not one drift category counts it**, and the two that sound like they should
-each miss it for a structural reason:
-
-* `ungoverned_tables` compares REGISTERED tables against FGA tuples, so a dataset in neither set is
-  outside its domain by construction;
-* `orphan_buckets` is per BUCKET and `lance-catalog` is claimed by a real warehouse.
-
-THE INVERSE OF `ungoverned_tables`, AND THAT IS THE POINT. There the catalog knows a table and
-authorization does not; here STORAGE holds a dataset and the catalog does not. Both are real bytes
-with a governance gap, and neither may ever be resolved by deleting the data — which is why this
-category is refused by name in `repair.py` rather than left to fall through a default.
-
-THE DETECTOR IS A SUBTRACTION, so it carries the same caution [[LH-061]]'s repair pass now does: a
-discovered dataset counts as unregistered only because no `__manifest` row names its location, or the table it is a
-branch of ([[LH-520]]): a location names no table, so nothing is recovered from it. A trash
-location is excluded explicitly — a dropped table's bytes are still on disk under a trash record that
-names them, so counting those would report every ordinary drop as an unregistered dataset.
+A dropped table's data stays on the store while it is in the trash, so the trash excuses a dataset as a registered table does.
 """
 
 import pytest
@@ -39,7 +20,6 @@ _TABLE = "s3://acme-wh/0d9c6f3e-7b2a-4c1e-9f5d-2a8b3c4d5e6f"
 @pytest.mark.parametrize(
     ("discovered", "registered", "trashed", "named"),
     [
-        # THE DEFECT: 300 live rows that no category counted.
         pytest.param(
             ["s3://lance-catalog/m2proof_silver$m2-proof-1788537252"],
             [_TABLE],
@@ -47,14 +27,10 @@ _TABLE = "s3://acme-wh/0d9c6f3e-7b2a-4c1e-9f5d-2a8b3c4d5e6f"
             ["s3://lance-catalog/m2proof_silver$m2-proof-1788537252"],
             id="no-table-record",
         ),
-        # The control: a table is registered when a `__manifest` row names its location, and a dataset under its `tree/`
-        # through the table's row, as a table's pass names its branches ([[LH-520]]). No name is read off a location.
+        # A branch lies under its table's `tree/` and is registered through the table's row.
         pytest.param([_TABLE, f"{_TABLE}/tree/work"], [_TABLE], set(), [], id="registered-with-its-branch"),
-        # A dropped table's bytes stay on disk under a trash record that names them, and its table record is
-        # gone by definition. Counting those would make the category loudest exactly when the estate is
-        # behaving correctly.
-        # The record holds the URL `describe_table` answered, which percent-encodes a registered location's name, while
-        # discovery lists the directory the store keeps ([[LH-319]]).
+        # The trash holds the location as `describe_table` answers it, percent-encoded, and discovery lists the directory
+        # as the store names it.
         pytest.param(
             ["s3://acme-wh/registered/räksmörgås"],
             [],
@@ -62,8 +38,6 @@ _TABLE = "s3://acme-wh/0d9c6f3e-7b2a-4c1e-9f5d-2a8b3c4d5e6f"
             [],
             id="trashed-as-the-catalog-spells-it",
         ),
-        # A report an operator reads across ticks must not reshuffle, and one dataset discovered twice in a
-        # walk is one finding.
         pytest.param(
             ["s3://b/zeta", "s3://b/alpha", "s3://b/zeta"],
             [],
@@ -81,14 +55,8 @@ def test_a_dataset_no_manifest_row_names_is_reported_by_its_location(discovered:
     assert [f.location for f in found] == named
 
 
-# --------------------------------------------------------------------------- #
-# The guard. Written because a mutation proved the suite above could not see it: deleting the
-# `tables_error` check left 308 tests green.
-# --------------------------------------------------------------------------- #
-
-
 def _category(monkeypatch: pytest.MonkeyPatch, sources: mod.Sources) -> mod.ReconcileReport:
-    """Drive the storage walk with storage stubbed, so only the guard is under test."""
+    """The report of a walk that finds one dataset in one bucket."""
     monkeypatch.setattr(mod, "fs_and_base", lambda _uri, _opts: (object(), ""))
     monkeypatch.setattr(mod, "_scannable_buckets", lambda _r, _s, _src: ["lance-catalog"])
     monkeypatch.setattr(
@@ -107,16 +75,12 @@ def _category(monkeypatch: pytest.MonkeyPatch, sources: mod.Sources) -> mod.Reco
     "sources",
     [
         pytest.param(mod.Sources(tables_error="catalog unreachable: connection refused"), id="table-listing"),
-        # Only the trash index tells a table in the trash from an unregistered dataset: its bytes stay on disk while its
-        # table record is gone ([[LH-319]]).
         pytest.param(mod.Sources(tables=[], trash_error="registry:trash: OSError: unreachable"), id="trash-index"),
     ],
 )
 def test_an_unread_input_reports_unavailable_rather_than_the_whole_estate(monkeypatch: pytest.MonkeyPatch, sources: mod.Sources) -> None:
-    """THE GUARD. The finding is an ABSENCE from the table listing and the trash, so an unread input makes
-    every dataset it would have excused look unregistered — the loudest possible way to report nothing.
-    UNAVAILABLE leaves both registration categories out of `counts` entirely, because a 0 there would read
-    as "checked, none found" about a store that was never read."""
+    """A dataset counts as unregistered when the table listing and the trash do not name it, so with either unread every
+    dataset would. The categories carry no count then, since a 0 would say that the check ran and found none."""
     report = _category(monkeypatch, sources)
 
     assert (report.unregistered_datasets, report.absent_datasets) == ([], []), "an unread input reported live datasets as drift"

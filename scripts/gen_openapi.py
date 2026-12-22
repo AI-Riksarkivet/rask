@@ -1,15 +1,8 @@
 #!/usr/bin/env python
-"""Generate the committed OpenAPI specs for the REST services from their live FastAPI apps.
+"""Write `docs/<service>-openapi.json` from each REST service's FastAPI app (`make openapi`).
 
-The catalog's REST surface — including every net-new endpoint (warehouse admin,
-client-direct commit, materialized views, …) — are defined by the code, not a hand-written spec. This dumps
-FastAPI's generated OpenAPI to ``docs/<service>-openapi.json`` so there is one canonical, reviewable spec of
-what we actually serve, and CI fails if it drifts from the routes (``make openapi`` regenerates; the CI step
-runs this then ``git diff --exit-code``). Run: ``uv run scripts/gen_openapi.py``.
-
-Only enough env to CONSTRUCT ``Settings`` at import is set — the app lifespans (real S3/OIDC/FGA) never run
-for schema generation, so the placeholders below are inert. The frontend types are generated from the committed spec
-(``bun run gen:types``).
+CI fails when a committed spec differs from the routes. The environment set below only lets `Settings` be built at
+import: no app starts, so nothing is dialled.
 """
 
 import json
@@ -29,22 +22,19 @@ os.environ.setdefault("RASK_DATABASE_ROLE", "rask_catalog")
 
 _DOCS = _ROOT / "docs"
 
-#: (import path of the FastAPI ``app``, output filename) for each REST service we publish a spec for.
+#: The module that holds each `app`, and the file its spec is written to.
 _SERVICES = [
     ("catalog.main", "catalog-openapi.json"),
 ]
 
 
 def _dump(app: Any, path: Path) -> int:
-    """Write ``app.openapi()`` deterministically (sorted keys), whole or not at all; return the path count for a summary line.
-
-    Written to a file beside ``path`` and renamed over it, so an interrupted run leaves the committed spec as it was.
-    """
+    """Write the app's spec to `path` and return how many paths it holds. An interrupted run leaves the old file whole."""
     spec = app.openapi()
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False) as staged:
         staged.write(json.dumps(spec, indent=2, sort_keys=True) + "\n")
     staged_path = Path(staged.name)
-    staged_path.chmod(0o644)  # a temporary file is created 0600; the spec is read by everyone, as a checkout writes it
+    staged_path.chmod(0o644)  # a temporary file is created 0600
     staged_path.replace(path)
     return len(spec.get("paths", {}))
 

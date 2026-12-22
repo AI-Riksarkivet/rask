@@ -1,11 +1,7 @@
-"""Who makes a control-plane change, and the lock git holds on what it declares (ADR 0206, ADR 0235).
+"""Who made a change to a project, a warehouse or a role, and the refusal of changes to one that git declares.
 
-A project, a warehouse or a role is made and changed by a signed-in caller at a door: a person, or the declaring
-identity, the rask operator, which reconciles the lakehouse resources a cluster holds from git. Each change names
-whoever made it as its :class:`Author`; the catalog's converge of the estate's own grants
-(``catalog.api.declaration_converge``) is the one change no caller makes. A record git declares carries
-``managed_by: git``, and a door asked to change what git declares of it refuses anyone but the declaring identity, so
-the estate is what git says.
+Only the declaring identity, the account that applies git's declaration, may change what is marked `managed_by: git`
+(ADR 0235).
 """
 
 from collections.abc import Awaitable, Callable
@@ -22,34 +18,33 @@ from lakehouse.governed.door_caller import caller_subject
 
 
 class Author(BaseModel):
-    """Who a control-plane change is made by."""
+    """Who made a change."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: The writer recorded on a tuple it writes and on a record it creates.
+    #: The name recorded on the tuples and records it writes.
     subject: str
-    #: The actor its control events and records name: a caller's OpenFGA user (`catalog.api.security.actor_of`).
+    #: The OpenFGA user its control events name.
     actor: str
 
 
-#: The catalog converging the estate's own grants git declares: no caller at a door.
+#: The author of what `declaration_converge` changes, where there is no caller.
 DECLARATION: Final = Author(subject="system:declaration", actor="system:declaration")
 
 
 def author_of(token: Caller | None) -> Author | None:
-    """The author a signed-in caller is, or ``None`` on a stack that authenticates nobody."""
+    """The signed-in caller as an author, or `None` where authentication is off."""
     return None if token is None else Author(subject=token.subject, actor=actor_of(token))
 
 
 async def declares(context: AuthzContext, *, verb: str) -> bool:
-    """Whether the caller is the declaring identity for the kind of object ``verb`` names (ADR 0235): the holder of that
-    verb on the estate root, which only the account git names as the estate's ``operator`` is. Audited either way.
+    """Whether the caller is the declaring identity: whether it holds `verb` on the estate root. Audited either way.
 
-    Nobody is the declaring identity where authorization is off: a caller no token names holds nothing by name.
+    With authorization off, nobody is.
 
     Raises:
-        ServiceUnavailableError: FGA is on and unwired, or OpenFGA could not decide.
-        UnauthenticatedError: FGA is on and nobody is signed in.
+        ServiceUnavailableError: OpenFGA has no client here, or could not decide.
+        UnauthenticatedError: Authorization is on and nobody is signed in.
     """
     if (authz := decisions.authorization(context)) is None:
         return False
@@ -60,15 +55,20 @@ async def declares(context: AuthzContext, *, verb: str) -> bool:
 
 
 async def admit_change(context: AuthzContext, *, manager: str | None, obj: str, verb: str, at_its_door: Callable[[], Awaitable[None]]) -> None:
-    """Admit a change to ``obj``, whose record says ``manager`` owns its declaration: the declaring identity's where git
-    declares it, and otherwise whoever ``at_its_door`` admits, the object's own gate.
+    """Let a change to `obj` through, or refuse it.
 
-    The declaring identity changes only what git declares, so an object made at its doors stays with them. A caller its
-    own door would admit to an object git declares is told that git owns it; one that door refuses is answered as it
-    answers, so the lock tells nobody more than the door did.
+    Being the declaring identity gives no right to change an object git does not declare.
+
+    Args:
+        context: The request's authorization context.
+        manager: The `managed_by` of the object's record.
+        obj: The object, as OpenFGA names it.
+        verb: The permission on the estate root that makes a caller the declaring identity for this kind of object.
+        at_its_door: The endpoint's own check, which raises to refuse. It runs before the caller is told that git owns
+            the object, so that a caller without the right does not learn it.
 
     Raises:
-        PermissionDeniedError: Git declares ``obj`` and the caller is not the declaring identity.
+        PermissionDeniedError: Git declares `obj` and the caller is not the declaring identity.
     """
     if manager == GIT and await declares(context, verb=verb):
         return
@@ -77,13 +77,13 @@ async def admit_change(context: AuthzContext, *, manager: str | None, obj: str, 
 
 
 def refuse_what_git_declares(manager: str | None, *, obj: str, token: Caller | None) -> None:
-    """Refuse a door's change to ``obj`` while git declares it, audited as a denial.
+    """Refuse a change to `obj` where git declares it, audited as a denial.
 
-    Asked after the door's own authorization, so only a caller who could otherwise make the change learns that git
-    owns it. Grants, namespaces and tables beneath the object stay with their doors.
+    Call it after the endpoint's own authorization: only a caller who could otherwise make the change may learn that git
+    owns the object.
 
     Raises:
-        PermissionDeniedError: ``manager``, who the object's record says owns its declaration, is git.
+        PermissionDeniedError: `manager`, the `managed_by` of the object's record, is git.
     """
     if manager != GIT:
         return

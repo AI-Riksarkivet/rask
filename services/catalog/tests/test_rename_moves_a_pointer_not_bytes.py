@@ -1,24 +1,7 @@
-"""A rename edits `__manifest`; it does not copy a dataset — docs/adr/0046-a-rename-moves-a-pointer-not-bytes-2026-09-04.md "A rename moves a POINTER, not bytes".
+"""A rename moves a table's row in `__manifest` and leaves its files where they are.
 
-A rename's cost was the DATASET's size, paid inside a request handler that answered 200. That is the
-same class as the compact door before it became a 202, and it is unbounded in a way no pod sizing
-fixes: the next table is bigger.
-
-**lance-ns already answers this.** V2 stores a table at
-`<hash>_<object_id>` with the mapping in `__manifest` — the hash is there for object-store throughput
-and create/delete/recreate conflict prevention, and the spec says the `object_id` suffix "ensures
-uniqueness and aids debugging" (`lance_docs/ns_catalog/catalog/dir/index.md`, *Manifest Table Directory*). It is not the
-resolution path. So the pointer is the manifest row, and moving it is the whole rename.
-
-MEASURED on the `dir` backend the chart runs (`LANCE_REST_IMPL=dir`, pylance 10.0.0, 2026-09-04):
-registering the destination at the SOURCE's location and deregistering the source leaves
-`describe_table` resolving to that same location, with rows and version history intact and the
-directory keeping its old object_id suffix.
-
-The ONE shape this cannot serve is a V1 ROOT-namespace table (`<name>.lance`, compatibility mode),
-where the spec says a rename "transitions to the V2 hash-based path naming" — a relocation. rask's own
-`require_parent` guard refuses root tables, so that shape cannot be reached through these doors, and
-the refusal below says so rather than quietly copying a dataset inside a request.
+The directory keeps the old name in its path, which nothing resolves by. Copying the dataset would take as long as the
+table is large, inside one request.
 """
 
 from pathlib import Path
@@ -48,7 +31,7 @@ def _namespace(tmp_path: Path):  # noqa: ANN202 - LanceNamespace, no exported pr
 
 
 def _written(ns, segments: list[str], *, appends: int = 2) -> str:  # noqa: ANN001
-    """A table with version history — the thing a byte copy existed to preserve."""
+    """Write a table of several versions, and answer its location."""
     location = ns.declare_table(DeclareTableRequest(id=segments)).location
     lance.write_dataset(pa.table({"id": pa.array([1, 2, 3], pa.int64())}), location)
     for i in range(appends):
@@ -57,9 +40,7 @@ def _written(ns, segments: list[str], *, appends: int = 2) -> str:  # noqa: ANN0
 
 
 def test_renaming_across_namespaces_still_moves_no_bytes(tmp_path: Path, catalog_pool: Database, postgres_database: PostgresDatabase) -> None:
-    """The spec allows a rename to change namespace, and under `<hash>_<object_id>` naming the
-    namespace is part of the object_id — so this is the case that would most look like it needs a
-    relocation, and does not."""
+    """A table's directory is named after its namespace too, and still stays where it is."""
     ns = _namespace(tmp_path)
     ns.create_namespace(CreateNamespaceRequest(id=["ns2"]))
     source = _written(ns, ["ns1", "old"])
@@ -79,13 +60,7 @@ def test_renaming_across_namespaces_still_moves_no_bytes(tmp_path: Path, catalog
 
 
 def test_a_v1_root_table_is_refused_rather_than_copied(tmp_path: Path, catalog_pool: Database, postgres_database: PostgresDatabase) -> None:
-    """Compatibility mode stores a root table at `<name>.lance`, where location IS the name, and the
-    spec's rule is that renaming it "transitions to the V2 hash-based path naming" — a relocation.
-
-    Refused rather than served by a byte copy: unbounded work in a request handler is the defect this
-    change removes, and rask's own `require_parent` guard means no table reachable through these
-    doors has this shape anyway. A refusal names the reason; a quiet copy would reintroduce it.
-    """
+    """A root table is found by its directory, `<name>.lance`, so renaming one means moving its files."""
     ns = connect("dir", {"root": str(tmp_path)})
     _written(ns, ["roottable"])
 
@@ -102,22 +77,14 @@ def test_a_v1_root_table_is_refused_rather_than_copied(tmp_path: Path, catalog_p
 
 
 def test_a_failed_registration_puts_the_source_back(tmp_path: Path, catalog_pool: Database, postgres_database: PostgresDatabase) -> None:
-    """Retiring the source first means a failure after it must restore it, or a legitimate rename that
-    trips on its destination leaves the table reachable by NO id — bytes intact and invisible, which is
-    the worse half of the trade this ordering makes.
-
-    The compensation is the same `register_table` call the rename itself makes, at the same location.
-    """
+    """The source's name goes first, so without this a failed rename would leave the table reachable by no name."""
     ns = _namespace(tmp_path)
     source = _written(ns, ["ns1", "keepme"])
 
     original = ns.register_table
 
     def _explode_on_the_destination(request: object) -> object:
-        # ONLY the destination fails. A blanket failure would also break the compensation and prove
-        # nothing about it — the shape being modelled is a destination that becomes unavailable
-        # between the free check and the write (a racing rename taking the name), where restoring the
-        # source is exactly what must still work.
+        # Only the destination fails, as when a racing rename takes the name: putting the source back registers a table too.
         if list(getattr(request, "id", [])) == ["ns1", "newname"]:
             raise RuntimeError("register refused")
         return original(request)
@@ -141,25 +108,10 @@ def test_a_failed_registration_puts_the_source_back(tmp_path: Path, catalog_pool
 
 
 def test_a_branched_table_renames_because_nothing_moves(tmp_path: Path, catalog_pool: Database, postgres_database: PostgresDatabase) -> None:
-    """The refusal this door used to make, and why it is gone.
-
-    A branch is a shallow clone that references its source root by ABSOLUTE path, so the BYTE-COPY
-    rename genuinely orphaned every branch: it copied the root, deleted the source, and left the
-    branch manifests pointing at bytes that no longer existed — while answering 200. Refusing was
-    right for that implementation.
-
-    The pointer move does not copy and does not delete. MEASURED on the `dir` backend: after
-    deregistering the source and registering the destination at the SAME location, `branches.list()`
-    returns the identical entry (`parent_version`, `branch_identifier`, `manifest_size` all unchanged)
-    and the data reads back. There is nothing left to orphan, so the guard refused a safe operation
-    for a hazard the implementation no longer has.
-    """
+    """A branch names its source's root by absolute path, so moving the files would break every branch."""
     ns = _namespace(tmp_path)
     source = _written(ns, ["ns1", "branched"])
-    dataset = lance.dataset(source)
-    if not hasattr(dataset, "create_branch"):
-        pytest.skip("pylance has no branch API here")
-    dataset.create_branch("b1")
+    lance.dataset(source).create_branch("b1")
     before = lance.dataset(source).branches.list()
 
     new_segments, location = rename.rename_table(

@@ -52,15 +52,16 @@ def test_refresh_tries_every_configured_issuer(monkeypatch: pytest.MonkeyPatch) 
     # THE BROKEN ONE IS FIRST, deliberately. With the healthy issuer first, a `refresh` that stopped at
     # the first failure would still try both and this test would pass against it — measured: that
     # mutation survived the original ordering.
-    def _second_only(self: httpx.Client, url: str, **_kw: object) -> httpx.Response:
+    async def _second_only(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
         seen.append(url)
         if url == f"{SECOND}/jwks":
-            return httpx.Response(200, json=keys, request=httpx.Request("GET", url))
+            return httpx.Response(200, json=keys)
         if url.startswith(SECOND):
-            return httpx.Response(200, json=_ok_document(SECOND), request=httpx.Request("GET", url))
+            return httpx.Response(200, json=_ok_document(SECOND))
         raise httpx.ConnectError("connection refused")
 
-    monkeypatch.setattr(httpx.Client, "get", _second_only)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _second_only)
 
     failures = oidc.OIDCVerifier([ISSUER, SECOND], "rask", 300).refresh()
 
@@ -82,11 +83,11 @@ def test_a_refreshed_verifier_serves_its_keys_through_an_issuer_outage_past_its_
     assert verifier.refresh() == []
     fetched: list[str] = []
 
-    def _down(*_args: object, **_kw: object) -> object:
+    async def _down(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
         fetched.append("a fetch")
         raise httpx.ConnectError("the identity provider is down")
 
-    monkeypatch.setattr(httpx.Client, "get", _down)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _down)
     clock[0] += 10 * 300
 
     claims = verifier.verify(dex_issuer.mint("alice", connector="local", audience="rask"))

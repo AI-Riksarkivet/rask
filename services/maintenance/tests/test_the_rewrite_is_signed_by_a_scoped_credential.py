@@ -1,21 +1,6 @@
-"""An expiry pass's WRITE is signed by the catalog's vend for its table, and by nothing else ([[LH-219]]).
+"""A pass writes to a table only with a credential that the catalog vended for that table.
 
-Version expiry deletes files and disarming commit-path cleanup commits a version, so a service doing both across
-every bucket with one long-lived key is the exact posture the catalog's vending door exists to end. Proven end-to-end
-for the ingest plane 2026-09-03 (a credential vended for one table read AND wrote it, and was refused on a sibling
-with 403 AccessDenied); this is the same door.
-
-WHAT EACH TEST BELOW HOLDS, because each would be a silent regression:
-
-* the vend asks for the `maintain` tier, which the door's route is matched on. A read-tier credential returns 200 and a
-  perfectly valid credential, and the pass then dies at the object store as `403 AccessDenied` on a DELETE — reading as
-  a missing grant on the table rather than a request that asked for the wrong thing;
-* an answer that is not a vend stops the dataset. The only other credential maintenance holds is its own session, which
-  reads the whole estate, so a deployment with no door, a door vending no direct credential, a door that could not
-  answer and a door that said no each leave the rewrite unsigned, and the sweep records which;
-* a pass holding no vend writes nothing, whatever it finds. The sweep asks for a vend only where its probe finds
-  something to write, and a table that changes between the probe and the pass would otherwise be written under the
-  session the pass reads with.
+Maintenance's own session reads the whole estate, so a pass without a vended credential must write nothing.
 """
 
 import json
@@ -46,8 +31,7 @@ CATALOG = "http://catalog:2333"
 _TABLE = "acme-bronze$events"
 _URI = "s3://acme-bucket/4c49d010_acme-bronze$events"
 _DOOR = f"{CATALOG}/management/v1/table/{_TABLE}/credentials"
-#: Distinctive values on purpose. A one-character secret is a substring of ordinary prose, so the
-#: "never logged" assertion below would fail on any message containing that letter and prove nothing.
+#: Unusual values, since a short secret could turn up in a log message by chance.
 _SCOPED = {
     "aws_access_key_id": "VENDEDKEY",
     "aws_secret_access_key": "vended-secret-9f3a",
@@ -64,19 +48,19 @@ def _settings() -> MaintenanceSettings:
 
 @pytest.fixture
 def router() -> Iterator[respx.MockRouter]:
-    """The catalog's side of the wire. A request no route matches fails the test, so one sent for another tier does."""
+    """The catalog. A request that no route matches fails the test."""
     with respx.mock() as mock:
         yield mock
 
 
 def _door(router: respx.MockRouter) -> respx.Route:
-    """The vend door, matched only at the ``maintain`` tier."""
+    """The door that vends, matched only for the `maintain` tier: the store refuses a delete to a read credential."""
     return router.post(_DOOR, params={"tier": "maintain"})
 
 
 def test_the_pass_is_signed_by_the_vended_credential_at_maintenances_own_store_address(router: respx.MockRouter) -> None:
-    """[[LH-489]] At maintenance's own store address: the catalog vends the one a client off the cluster reaches. A vend
-    names no timeouts, so its calls are bounded as maintenance's own are."""
+    """The catalog vends the store address that clients outside the cluster use, so the pass keeps maintenance's own. A
+    vend names no timeouts, so those are maintenance's too."""
     _door(router).mock(return_value=httpx.Response(200, json=_VEND))
     settings = _settings()
 
@@ -99,8 +83,6 @@ def test_the_pass_is_signed_by_the_vended_credential_at_maintenances_own_store_a
 
 
 def test_the_credential_maintenance_holds_renders_neither_its_secret_nor_its_session_token(router: respx.MockRouter, caplog: pytest.LogCaptureFixture) -> None:
-    """[[LH-072]] Maintenance holds the vend from the door's answer to the call that signs, and nothing that turns it into
-    text in between shows its secret or session token."""
     _door(router).mock(return_value=httpx.Response(200, json=_VEND))
     held = credentials.PassVends().write_options_for(_URI, _settings(), table_id=_TABLE)
 
@@ -144,13 +126,10 @@ def test_the_credential_maintenance_holds_renders_neither_its_secret_nor_its_ses
     ],
 )
 def test_an_answer_that_is_not_a_vend_stops_the_dataset(router: respx.MockRouter, answer: httpx.Response, stopped_by: type[Exception]) -> None:
-    """Every shape of "no credential is on offer" leaves the rewrite unsigned, as its own refusal or failure.
+    """A pass that went on would sign with maintenance's own session, which reaches the whole estate.
 
-    Read as no credential, any of these would leave the pass to sign with maintenance's own session, which reaches the
-    whole estate ([[LH-219]]). ``server_mediated`` and a 404 naming no absent object (code 0 is a path no door serves)
-    mean this deployment is vended nothing direct, so the sweep refuses without counting the table; a body naming no
-    whole credential, one that does not parse, and a throttled door decided nothing, so the next tick retries; any other
-    4xx is the door's refusal of this table.
+    `server_mediated`, or a 404 with code 0, means that this deployment vends nothing. An answer without a whole
+    credential decides nothing, so the table is tried again later. Any other 4xx refuses this table.
     """
     _door(router).mock(return_value=answer)
 
@@ -170,13 +149,8 @@ def test_an_answer_that_is_not_a_vend_stops_the_dataset(router: respx.MockRouter
 def test_a_door_that_said_no_refuses_the_dataset_and_names_the_remedy(
     router: respx.MockRouter, status: int, refused_as: type[MaintenanceDenied], remedy: str
 ) -> None:
-    """ "You may not" refuses the DATASET, not the run: the sweep records a refusal and maintains everything else.
-
-    Measured on the live estate 2026-09-10, when a fallback still existed: eight tables refused 403 and rewritten under
-    the root key, visible only as an INFO line. A 401 is about this service's own credential, which the sweep never
-    counts under the table, and a 403 about the id; the catalog's gate runs before existence resolution, so the 403 names
-    both of its causes ([[LH-164]]).
-    """
+    """A 401 is about maintenance's own credential, and a 403 about the table. The catalog answers 403 for a table that does
+    not exist too, so the message names both causes."""
     _door(router).mock(return_value=httpx.Response(status, json={}))
 
     with pytest.raises(MaintenanceDenied) as caught:
@@ -188,11 +162,7 @@ def test_a_door_that_said_no_refuses_the_dataset_and_names_the_remedy(
 
 @pytest.mark.parametrize(("code", "name"), [(4, "TABLE_NOT_FOUND"), (1, "NAMESPACE_NOT_FOUND")])
 def test_a_door_that_found_no_such_table_refuses_the_dataset(router: respx.MockRouter, code: int, name: str) -> None:
-    """A 404 naming the table or namespace absent is an answer about the id, as a 403 is, not an outage.
-
-    Measured 2026-09-26, when a fallback still existed: it cleaned a table the vend door had answered 404 TableNotFound
-    (versions 7 to 1). A trashed table answers this way, and it is frozen until undrop or purge.
-    """
+    """A dropped table answers this way too, and must keep its versions until it is undropped or purged."""
     _door(router).mock(return_value=httpx.Response(404, json={"code": code, "detail": "absent"}))
 
     with pytest.raises(TableNotGoverned) as caught:

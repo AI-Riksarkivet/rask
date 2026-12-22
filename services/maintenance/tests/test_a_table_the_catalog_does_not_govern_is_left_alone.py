@@ -1,12 +1,7 @@
-"""A dataset addressed to a table the catalog does not govern is left alone: not paged and not cleaned.
+"""Maintenance leaves a table alone when the catalog answers that it holds no such table.
 
-Driven through the CATALOG'S OWN APP over a real `dir` namespace (respx hands each vend request to it),
-so the 404 the sweep classifies is the door's own answer. Two ways a swept dataset names such an id:
-
-* the `__manifest` row the tick named it by names a table whose namespace the catalog does not hold;
-* its table is dropped into the trash after the tick planned it. The drop deregisters and leaves the
-  bytes in place, and a trashed dataset is frozen until undrop or purge: a version cleanup would destroy
-  the history an undrop restores.
+A table may be dropped into the trash after its pass was planned, and a cleanup then would destroy the history that an
+undrop restores. The catalog's own app answers here.
 """
 
 from collections.abc import Callable
@@ -36,9 +31,9 @@ pytestmark = pytest.mark.usefixtures("catalog_calls_carry_no_identity")
 
 
 def _execute(catalog: TestClient, maintain_one: Callable[..., DatasetResult], uri: str, **named: str) -> tuple[DatasetResult, list[tuple[int, object]]]:
-    """One dataset's pass with every vend request answered by the catalog app; returns the result and the door's answers.
+    """One dataset's pass, and what the catalog answered to each request for a credential.
 
-    ``named`` carries the ``table_id`` the catalog's ``__manifest`` named the dataset as when the tick planned it.
+    `named` may carry the `table_id` the dataset had when its pass was planned.
     """
     answers: list[tuple[int, object]] = []
 
@@ -70,8 +65,7 @@ def test_a_dataset_named_as_a_table_the_catalog_does_not_hold_is_left_alone(
 
     result, answers = _execute(catalog=catalog, maintain_one=maintain_one, uri=uri, table_id="lance_catalog$acme-bronze$ghost")
 
-    # pylance's `dir` catalog answers TableNotFound for a table whose namespace has no row, once the root holds a
-    # `__manifest` (measured on pylance 13.0.0), and the estate's root always holds its warehouse's row.
+    # pylance answers TableNotFound for a table in an unknown namespace only when the root holds a `__manifest`.
     assert answers == [(404, 4)], f"the door did not answer TableNotFound: {answers}"
     _assert_left_alone(result, uri, refused_added)
 

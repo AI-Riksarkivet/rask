@@ -1,19 +1,14 @@
-"""§9 P1 blob serving over HTTP — GET /management/v1/table/{id}/blobs end to end.
-
-Unlike the sibling integration suites (MagicMock namespace), these run a REAL ``dir`` namespace +
-real pylance behind the endpoint: the value under test is the HTTP contract — status codes
-(200/206/416/400/404), the Range/Content-Range/Accept-Ranges headers, and the problem+json error
-mapping — on top of genuine blob reads, exactly what a credential-less consumer sees.
-"""
+"""`GET /management/v1/table/{id}/blobs` serves one blob over HTTP, whole or as a byte range."""
 
 from collections.abc import Iterator
 from pathlib import Path
 
+import lance
 import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
 from lance import blob_array, blob_field
-from lance_namespace import CreateNamespaceRequest, connect
+from lance_namespace import CreateNamespaceRequest, DescribeTableRequest, connect
 
 from lakehouse.storage.options import StorageOptions
 from tests.app_state import app_of
@@ -29,8 +24,7 @@ def _blob_table(payloads: list[bytes | None]) -> pa.Table:
 
 @pytest.fixture
 def blob_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    """A TestClient over the app with a REAL dir namespace rooted in tmp_path, pre-seeded with a
-    four-row blob table (``clips``: ``b"hello-world"``, 100 ``X`` bytes, a zero-length payload and a null)."""
+    """A client whose table `clips` holds four blobs: `hello-world`, 100 times `X`, an empty one and a null."""
     monkeypatch.setenv("LANCE_REST_IMPL", "dir")
     monkeypatch.setenv("LANCE_REST_ROOT", str(tmp_path))
     monkeypatch.setenv("LANCE_S3_ACCESS_KEY_ID", "test")
@@ -72,31 +66,25 @@ def test_get_blob_full_200(blob_client: TestClient) -> None:
     assert resp.headers["content-type"] == "application/octet-stream"
     assert resp.headers["accept-ranges"] == "bytes"
     assert resp.headers["content-length"] == "11"
-    assert resp.headers["etag"] == '"1-payload-0"'  # strong validator for safe resumption
+    assert resp.headers["etag"] == '"1-payload-0"'  # a strong ETag, so a download can be resumed
     assert "content-range" not in resp.headers
 
 
-def test_get_blob_range_206_with_content_range(blob_client: TestClient) -> None:
-    resp = blob_client.get(
-        "/management/v1/table/lance_catalog$db$clips/blobs",
-        params={"column": "payload", "row": 0},
-        headers={"Range": "bytes=0-3"},
-    )
-    assert resp.status_code == 206
-    assert resp.content == b"hell"
-    assert resp.headers["content-range"] == "bytes 0-3/11"
-    assert resp.headers["accept-ranges"] == "bytes"
+@pytest.mark.parametrize(
+    ("asked", "body", "content_range"),
+    [
+        pytest.param("bytes=0-3", b"hell", "bytes 0-3/11", id="first-to-last"),
+        pytest.param("bytes=6-", b"world", "bytes 6-10/11", id="open-ended"),
+        pytest.param("bytes=6-9999", b"world", "bytes 6-10/11", id="last-past-the-payload"),
+        pytest.param("bytes=-5", b"world", "bytes 6-10/11", id="suffix"),
+        pytest.param("bytes=-500", b"hello-world", "bytes 0-10/11", id="suffix-longer-than-the-payload"),
+    ],
+)
+def test_a_satisfiable_range_is_answered_206_with_the_window_it_serves(blob_client: TestClient, asked: str, body: bytes, content_range: str) -> None:
+    """A range past the end of the blob is cut to fit (RFC 9110 §14.1.2). Lance refuses to read one as asked."""
+    resp = blob_client.get("/management/v1/table/lance_catalog$db$clips/blobs", params={"column": "payload", "row": 0}, headers={"Range": asked})
 
-
-def test_get_blob_suffix_range_206(blob_client: TestClient) -> None:
-    resp = blob_client.get(
-        "/management/v1/table/lance_catalog$db$clips/blobs",
-        params={"column": "payload", "row": 0},
-        headers={"Range": "bytes=-5"},
-    )
-    assert resp.status_code == 206
-    assert resp.content == b"world"
-    assert resp.headers["content-range"] == "bytes 6-10/11"
+    assert (resp.status_code, resp.content, resp.headers["content-range"], resp.headers["accept-ranges"]) == (206, body, content_range, "bytes")
 
 
 def test_get_blob_unsatisfiable_range_416(blob_client: TestClient) -> None:
@@ -110,15 +98,19 @@ def test_get_blob_unsatisfiable_range_416(blob_client: TestClient) -> None:
     assert resp.content == b""
 
 
-def test_get_blob_malformed_range_ignored_full_200(blob_client: TestClient) -> None:
-    # RFC 9110 §14.1.1: a server MAY ignore a Range it doesn't support — multi-range falls back to 200.
-    resp = blob_client.get(
-        "/management/v1/table/lance_catalog$db$clips/blobs",
-        params={"column": "payload", "row": 0},
-        headers={"Range": "bytes=0-3,6-9"},
-    )
-    assert resp.status_code == 200
-    assert resp.content == b"hello-world"
+@pytest.mark.parametrize(
+    "asked",
+    [
+        pytest.param("bytes=0-3,6-9", id="several-ranges"),
+        pytest.param("bytes=-", id="empty-on-both-sides"),
+        pytest.param("bytes=5-2", id="last-before-first"),
+    ],
+)
+def test_a_range_the_door_does_not_serve_is_ignored(blob_client: TestClient, asked: str) -> None:
+    """HTTP lets a server ignore a range that is invalid or that it does not support (RFC 9110 §14.2)."""
+    resp = blob_client.get("/management/v1/table/lance_catalog$db$clips/blobs", params={"column": "payload", "row": 0}, headers={"Range": asked})
+
+    assert (resp.status_code, resp.content) == (200, b"hello-world")
 
 
 def test_get_blob_non_blob_column_400(blob_client: TestClient) -> None:
@@ -150,23 +142,19 @@ def test_get_blob_negative_row_400(blob_client: TestClient) -> None:
 
 
 def test_get_blob_zero_length_payload_200_empty(blob_client: TestClient) -> None:
-    # A zero-length payload is valid empty bytes, not an error; any Range against it is unsatisfiable.
+    # No range can be served from an empty blob.
     resp = blob_client.get("/management/v1/table/lance_catalog$db$clips/blobs", params={"column": "payload", "row": 2})
     assert resp.status_code == 200
     assert resp.content == b""
     assert resp.headers["content-length"] == "0"
 
-    ranged = blob_client.get(
-        "/management/v1/table/lance_catalog$db$clips/blobs",
-        params={"column": "payload", "row": 2},
-        headers={"Range": "bytes=0-3"},
-    )
-    assert ranged.status_code == 416
-    assert ranged.headers["content-range"] == "bytes */0"
+    for asked in ("bytes=0-3", "bytes=-5"):
+        ranged = blob_client.get("/management/v1/table/lance_catalog$db$clips/blobs", params={"column": "payload", "row": 2}, headers={"Range": asked})
+        assert (ranged.status_code, ranged.headers.get("content-range")) == (416, "bytes */0"), asked
 
 
 def test_get_blob_null_payload_204_no_content(blob_client: TestClient) -> None:
-    """A null holds no value, which an empty payload's 200 would report as present and empty: 204, whatever the range."""
+    """A 200 with no bytes would say the blob is there and empty."""
     plain = blob_client.get("/management/v1/table/lance_catalog$db$clips/blobs", params={"column": "payload", "row": 3})
     ranged = blob_client.get("/management/v1/table/lance_catalog$db$clips/blobs", params={"column": "payload", "row": 3}, headers={"Range": "bytes=0-3"})
 
@@ -174,14 +162,13 @@ def test_get_blob_null_payload_204_no_content(blob_client: TestClient) -> None:
         assert (resp.status_code, resp.content, resp.headers["etag"], "content-length" in resp.headers) == (204, b"", '"1-payload-3"', False)
 
 
-def test_get_blob_version_param_over_http(blob_client: TestClient, tmp_path: Path) -> None:
-    # Overwrite bumps the head; ?version=1 pins the ORIGINAL bytes; a missing version is a 404
-    # problem+json (not the raw lance ValueError as a 500); version=0 fails validation.
+def test_get_blob_version_param_over_http(blob_client: TestClient) -> None:
+    # After an overwrite, version 1 still holds the first bytes.
     from catalog.api.dependencies import get_namespace
-    from catalog.services.tables.creation import create_table as recreate
 
     ns = app_of(blob_client).dependency_overrides[get_namespace]()
-    recreate(ns, StorageOptions(), ["lance_catalog", "db", "clips"], table=_blob_table([b"replacement"]), root=str(tmp_path), mode="overwrite")
+    location = ns.describe_table(DescribeTableRequest(id=["lance_catalog", "db", "clips"])).location
+    lance.write_dataset(_blob_table([b"replacement"]), location, mode="overwrite")
 
     head = blob_client.get("/management/v1/table/lance_catalog$db$clips/blobs", params={"column": "payload", "row": 0})
     assert head.status_code == 200 and head.content == b"replacement"
@@ -200,9 +187,8 @@ def test_get_blob_version_param_over_http(blob_client: TestClient, tmp_path: Pat
 
 
 def test_get_blob_if_range_downgrades_stale_resume_to_200(blob_client: TestClient) -> None:
-    # RFC 9110 §13.1.5: a resuming client whose validator no longer matches must get the FULL
-    # current payload (200), never a 206 spliced from a different incarnation; a matching
-    # validator keeps the 206.
+    # A client that resumes a download of a blob that has changed must get the whole new one (RFC 9110 §13.1.5), or it
+    # would join the bytes of two blobs.
     stale = blob_client.get(
         "/management/v1/table/lance_catalog$db$clips/blobs",
         params={"column": "payload", "row": 0},

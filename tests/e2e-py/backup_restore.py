@@ -1,21 +1,7 @@
-"""The backup-and-restore lane's client: what is written after the backup, and the estate read back after the restore
-(XC-243's fifth criterion; `dagger call backup-restore`, `.dagger/backup_restore.go`, `scripts/backup_restore.sh`,
-`docs/runbooks/RUNBOOK-restore.md`).
+"""Writes to an estate after its backup, and checks after the restore that it reads as it did at the backup.
 
-The estate is the upgrade lane's seed (`upgrade_from_previous.py seed`), made and recorded before the backup. Like that
-client this one speaks only the catalog's public doors and writes rows with stock pylance on the credentials the catalog
-vends. Each phase is a command; a difference fails it with every differing item named:
-
-- ``after``: once the backup is taken, a write of every kind the restore must undo: rows inserted into the events table,
-  a commit to the derived table naming its run and input, a grant to carol, an undrop of a trashed table and a drop of a
-  kept one, and a table created; each read back, so a restore that leaves the estate as it is fails on all of them.
-- ``verify``: after the restore, through the catalog: the whole estate reads exactly as the seed recorded it (none of the
-  writes made after the backup, the table created after it unknown), every tuple the estate declaration asks for held;
-  then the restored estate takes writes again: rows inserted and read at their version, announced on the commit feed
-  under an id other than the discarded commit's at that version, a grant read back, a commit's run and input at the
-  provenance and upstream doors, and the trashed table undropped with its uuid and rows.
-- ``audits``: maintenance's audit after the restore reports no finding, unavailable category or incomplete source that
-  its audit before the backup did not.
+`scripts/backup_restore.sh` runs each phase as a command, on the estate that `upgrade_from_previous.py seed` made and
+recorded before the backup. A phase that finds a difference names every one and exits with 1.
 """
 
 import argparse
@@ -61,7 +47,7 @@ from upgrade_from_previous import (
 from catalog.services.declaration import Declaration
 
 
-#: Created after the backup: no table of that name may exist once the estate is restored.
+#: Created after the backup, so the restored catalog must not know it.
 LATE: Final = f"{RAW}$late"
 
 
@@ -71,7 +57,7 @@ class After(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     events_version: int
-    #: The id the commit feed announced the events table's insert under, a commit the restore discards.
+    #: The id under which the commit feed announced the insert into the events table. The restore discards that commit.
     events_announced: str
     daily_version: int
     late_uuid: str
@@ -79,8 +65,10 @@ class After(BaseModel):
 
 
 def announced(pod: Pod, table: str, version: int) -> list[str]:
-    """The ids of every announcement on the commit feed of a write of ``table`` at ``version``, in feed order. The
-    stream is no store a restore brings back, so it keeps the announcements of the commits the restore discarded."""
+    """The ids under which the commit feed announces `table` at `version`, in feed order.
+
+    A restore does not touch the stream, so it still holds the announcements of commits the restore discarded.
+    """
     found: list[str] = []
     cursor = 0
     for _ in range(200):
@@ -97,7 +85,10 @@ def announced(pod: Pod, table: str, version: int) -> list[str]:
 
 
 def after(dex: str, catalog: str, *, record: Seeded) -> After:
-    """Write through ``catalog`` once the backup is taken, and read each write back."""
+    """Make one write of every kind the restore must undo, and read each back.
+
+    They are rows, a commit that names its run, a grant, an undrop, a drop and a new table.
+    """
     pod = Pod(catalog, signed_in(dex))
     people = record.people
     inserted = write_through(pod, label="after", first=500, people=people, granted=DAILY)
@@ -120,7 +111,7 @@ def after(dex: str, catalog: str, *, record: Seeded) -> After:
 
 
 def late_is_unknown(pod: Pod) -> list[str]:
-    """Whether the table created after the backup is unknown to the restored catalog."""
+    """Nothing when the restored catalog does not know the table created after the backup, else a line saying it does."""
     try:
         described = pod.pipeline.namespace().describe_table(lance_namespace.DescribeTableRequest(id=id_of(LATE)))
     except lance_namespace.TableNotFoundError:
@@ -129,8 +120,11 @@ def late_is_unknown(pod: Pod) -> list[str]:
 
 
 def verify(dex: str, catalog: str, *, record: Seeded, written: After, declaration: Path) -> list[str]:
-    """Read the restored estate, which must be the seed's, then write to it and read each write back. What was read, for
-    the report."""
+    """Check that the restored estate reads as the seed recorded it, then that it takes writes again.
+
+    Returns:
+        What was read, one line each, for the report.
+    """
     pod = Pod(catalog, signed_in(dex))
     people = record.people
     estate = read_estate(pod, people=people, role=record.role)
@@ -149,8 +143,8 @@ def verify(dex: str, catalog: str, *, record: Seeded, written: After, declaratio
     events_uuid = record.estate.tables[EVENTS].uuid
     inserted = write_through(pod, label="restored", first=700, people=people, granted=DAILY)
     require(read_the_write(pod, inserted, label="the restored catalog", people=people))
-    # The restore discarded the insert made after the backup, so this one takes its version number; the feed, which no
-    # restore brings back, holds both, and a follower acting on each id once must see this one as a commit of its own.
+    # This insert takes the version number of the one the restore discarded, and the feed holds both. A follower acts on
+    # each id once, so the two need different ids.
     ids = announced(pod, EVENTS, inserted.version)
     require(
         [
@@ -191,8 +185,11 @@ def verify(dex: str, catalog: str, *, record: Seeded, written: After, declaratio
 
 
 def audits(before: str, after_restore: str) -> list[str]:
-    """Fail when the audit after the restore reports a finding, an unavailable category or an incomplete source the
-    audit before the backup did not; both reports, for the report."""
+    """Fail when maintenance's audit after the restore reports anything its audit before the backup did not.
+
+    Returns:
+        A line on each of the two audits, for the report.
+    """
     was, now = audit_report(before), audit_report(after_restore)
     require(
         [
@@ -212,7 +209,7 @@ def audits(before: str, after_restore: str) -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run one phase; 1 with every difference named when it finds any."""
+    """Run one phase; 0 when it found no difference, else 1."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     phases = parser.add_subparsers(dest="phase", required=True)
     writing = phases.add_parser("after")

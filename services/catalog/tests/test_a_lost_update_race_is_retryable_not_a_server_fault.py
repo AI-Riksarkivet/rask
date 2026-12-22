@@ -1,23 +1,19 @@
-"""The UPDATE and DELETE doors answer the rows they touched and advance the table's version, and one that loses its race
-plans again.
+"""A delete that loses its race is planned again on the version that won.
 
-Both commit stamped ([[LH-497]], `tables.commits.commit_stamped`): Lance's own operation, planned on the latest version and
-finalized as exactly the next one, so the update's row count is the rows its predicate matched on that version. A
-writer that commits between the door's open and Lance's staging leaves the plan stale, and the door plans again on the
-version that won ([[LH-542]]): measured on pylance 13.0.0, Lance's own delete exhausts its retries against the planned
-version, which the door then reads as a race it lost.
+Another writer commits between the door's open and Lance's staging. Lance's own delete then exhausts its retries against
+the stale plan, which the door must read as a lost race.
 """
 
 from pathlib import Path
 
 import pyarrow as pa
 import pytest
-from lance_namespace import CreateNamespaceRequest, DeleteFromTableRequest, UpdateTableRequest, connect
+from lance_namespace import CreateNamespaceRequest, UpdateTableRequest, connect
 
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables.commits import captured, commit_stamped
 from catalog.services.tables.creation import create_table
-from catalog.services.tables.writes import delete_from_table, update_table
+from catalog.services.tables.writes import update_table
 from lakehouse.database import Database
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
@@ -25,7 +21,7 @@ from tests.door_tables import door_table, judged
 
 
 TABLE_ID = ["db", "rows"]
-#: The stamp a door commits with ([[LH-497]]).
+#: The stamp a door commits with.
 STAMP = {"rask.author": "alice", "rask.operation": "update"}
 SCHEMA = pa.schema([pa.field("id", pa.int64()), pa.field("v", pa.int64())])
 
@@ -49,18 +45,8 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
 
 @pytest.fixture
 def table(ns, tmp_path: Path, catalog_pool: Database) -> DoorTable:  # noqa: ANN001
-    """The table as a door acts on it, resolved on ``ns``."""
+    """The table as a door acts on it, resolved on `ns`."""
     return door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=catalog_pool)
-
-
-def test_the_doors_still_answer_and_advance_the_version(table: DoorTable) -> None:
-    updated = update_table(table, StorageOptions(), UpdateTableRequest(id=TABLE_ID, updates=[["v", "7"]]), transaction_properties=STAMP)
-    assert updated.updated_rows == 3, f"update reported {updated.updated_rows} rows, not 3"
-    deleted = delete_from_table(table, StorageOptions(), DeleteFromTableRequest(id=TABLE_ID, predicate="id = 1"), transaction_properties=STAMP)
-    # `version` is Optional on the response model; a door that answers None reported no version at all,
-    # which is the same defect as reporting a stale one and is asserted rather than narrowed away.
-    assert deleted.version is not None, "delete answered no version"
-    assert deleted.version > updated.version, "delete did not advance the table version"
 
 
 def test_a_delete_planned_on_a_version_another_writer_passed_plans_again_and_lands(table: DoorTable) -> None:

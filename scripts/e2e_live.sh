@@ -1,27 +1,11 @@
 #!/usr/bin/env bash
-# Run the e2e suites against the LIVE estate — the deployed k3s release, not a throwaway cluster.
-#
-# WHY THIS EXISTS. The e2e suites (80 test functions in 26 files, counted 2026-10-18) gate the estate's headline
-# behaviour, and `make test` excludes their marker (`-m "not e2e"`). `scripts/e2e_stack.sh` runs every module it can
-# serve on each push, against a kind cluster it installs from scratch with the telemetry chain, the zones and the
-# Gateway off, so a GitHub runner can hold it. Whether the release actually deployed works is the question it cannot
-# answer: this makes the live estate a target, so a regression there is a failing suite instead of a memory.
-#
-# DRIVEN PER DEPLOY, NOT ON A CLOCK (ADR 0167): each row's read-back runs it after a deploy, and Phase 1's soak reads a
-# kept drive five minutes later.
-#
-# NOT A REPLACEMENT for `e2e_stack.sh`. That script OWNS its cluster: it installs, seeds, asserts and
-# tears down, which is what CI needs. This one owns NOTHING — it discovers a running release, derives
-# every address and credential from it, and runs read-mostly suites against it. The two answer
-# different questions: "does a fresh install work" and "does the thing we are running work".
-#
-# EVERY VALUE IS DISCOVERED, never hardcoded. ClusterIPs move on every re-deploy, and a script holding
-# yesterday's address fails in a way that reads as a broken service. The one input is the release name.
+# Run the e2e suites against a deployed release. It installs nothing: every address and credential is read off the
+# release. scripts/e2e_stack.sh runs them on a cluster it installs.
 #
 # Usage:  bash scripts/e2e_live.sh [-m MARKER | FILE...]
 #         RELEASE=rask KUBECONFIG=$HOME/.kube/k3s.yaml bash scripts/e2e_live.sh -m cas
 #
-# Phase 1's acceptance with criterion 5's drills, its drive kept, then the soak five minutes later (XC-090):
+# Phase 1's acceptance with its drills, which take the release's dependencies down, then the soak five minutes later:
 #         bash scripts/e2e_live.sh -m phase1 --require-live --chaos --keep-drive PATH
 #         bash scripts/e2e_live.sh -m soak --require-live --soak PATH
 set -euo pipefail
@@ -40,16 +24,8 @@ kubectl get ns >/dev/null 2>&1 || fail "no reachable cluster (KUBECONFIG=$KUBECO
 . "$(dirname "${BASH_SOURCE[0]}")/e2e_credentials.sh"
 trap 'rm -rf "$CREDENTIALS"' EXIT
 
-# ---- discovery ---------------------------------------------------------------------------------
-# ClusterIP rather than a port-forward: these suites run from the host, the k3s service network is
-# routable here, and a forward per service is eleven background processes to leak.
-# THE NAMED `http` PORT, NOT `ports[0]`. OpenFGA publishes grpc=8081 FIRST and http=8080 second, so
-# the positional pick handed every suite the gRPC port: each one probes `{FGA}/healthz` and got a
-# connection that speaks HTTP/2 frames, which reads as "openfga not reachable". It also silently
-# broke this script's OWN `can_administer` probe below — the check that decides whether bob's token
-# is safe to offer — so the non-admin legs skipped for a reason that had nothing to do with bob.
-# Measured 2026-09-06: rask-openfga ports are grpc=8081, http=8080, playground=3000, metrics=2112.
-# svc <name> [namespace]: the release's own namespace unless one is named (a fixture's, for the telemetry store).
+# svc <name> [namespace]: the Service's `<ClusterIP>:<port>`, which a k3s host can reach. The port named `http` comes
+# first, because OpenFGA lists its gRPC port before it.
 svc() {
   local name="$1" ip port
   local ns=()
@@ -62,18 +38,13 @@ svc() {
 
 step "1/4 discovering the deployed release"
 CATALOG="$(svc "$RELEASE-catalog")"  || true
-# The edge is the cluster's Gateway: on k3s, Traefik's Service, which serves the release's HTTPRoutes.
+# The edge is k3s's Gateway, Traefik's Service.
 EDGE="$(svc traefik kube-system)"   || true
-# The object store fixture's Service (deploy/fixtures/rustfs). An estate on a platform's S3 has none, and the address
-# stays empty rather than the literal `http://` botocore refuses with `ValueError: Invalid endpoint`.
 S3="$(svc "$RELEASE-rustfs")"        || true
 DEX="$(svc "$RELEASE-dex")"          || true
 FGA="$(svc "$RELEASE-openfga")"      || true
-# The telemetry store is the platform's; on a dev estate, the observability fixture's (deploy/fixtures/observability).
 GREPTIME="$(svc greptimedb observability)" || true
-# THE BUS THE RELEASE'S SERVICES DIAL (`nats.url`), read off the catalog's own environment and resolved to that
-# Service's ClusterIP like every address above: the NATS fixture's `rask-nats` on a dev estate. A bus that is no Service
-# in this cluster resolves to nothing, and the suites that read the bus skip.
+# The bus the catalog dials. One that is no Service in this cluster resolves to nothing.
 NATS_HOST="$(kubectl get deployment "$RELEASE-catalog" -o jsonpath='{.spec.template.spec.containers[*].env[?(@.name=="RASK_BUS_URL")].value}' 2>/dev/null | sed -E 's#^(nats|tls)://([^:/.,]+).*#\1 \2#' || true)"
 NATS=""
 NATS_SCHEME="${NATS_HOST%% *}"
@@ -83,14 +54,11 @@ NATS_HOST="${NATS_HOST##* }"
 printf '   catalog=%s edge=%s s3=%s\n' "$CATALOG" "$EDGE" "$S3"
 
 step "2/4 minting a real bearer through Dex"
-# The estate is governed, so an unauthenticated suite proves nothing. The password grant is the same
-# one `e2e_stack.sh` uses; the static client and users come from the deployed configmap, so this
-# follows the estate rather than assuming it.
 DEX_CLIENT="$(kubectl get cm "$RELEASE-dex" -o jsonpath='{.data.config\.yaml}' 2>/dev/null | sed -n 's/^ *- id: *//p' | head -1)"
 DEX_SECRET="$(kubectl get cm "$RELEASE-dex" -o jsonpath='{.data.config\.yaml}' 2>/dev/null | sed -n 's/^ *secret: *//p' | head -1)"
 : "${DEX_CLIENT:=rask-web}" ; : "${DEX_SECRET:=lance-catalog-secret}"
-# The audience the doors check, read off the catalog's own pod: a token without it is refused ([[LH-515]]), and Dex puts
-# it in a token only when a client its audience client trusts asks for it with the cross-client scope.
+# The catalog refuses a token without this audience. Dex adds it only for a client the audience's own client trusts, asked
+# for with the cross-client scope `mint` names.
 OIDC_AUDIENCE="$(kubectl get deploy "$RELEASE-catalog" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="RASK_OIDC_AUDIENCE")].value}' 2>/dev/null)"
 : "${OIDC_AUDIENCE:=rask-lakehouse}"
 mint() { password_grant "http://$DEX/dex/token" "$DEX_CLIENT" "$DEX_SECRET" "openid email federated:id audience:server:client_id:$OIDC_AUDIENCE" "$1" password; }
@@ -99,22 +67,17 @@ ALICE="$(mint alice@example.com)"
 printf '   alice=%s…\n' "${ALICE:0:18}"
 
 step "3/4 reading the estate's own secrets"
-# THE SUITES' OWN STORE IDENTITY ([[XC-081]]): a token the suites exchange at the store's STS, never the store's root pair.
+# The suites reach the store as an identity of their own, never with its root key pair.
 . "$(dirname "$0")/suites_store_token.sh"
 minted="$(suites_store_token "$RELEASE")" || fail "could not mint a store token for rask-e2e-suites (is deploy/values-e2e-suites.yaml in the release?)"
 keep store-token "$minted"
 keep token "$ALICE"
 keep dex-secret "$DEX_SECRET"
 
-# AN ADDRESS THAT DID NOT RESOLVE IS EXPORTED AS NOTHING, never as the scheme alone. Every line below
-# used to be `export X="http://$Y"` unconditionally, so a service this script could not find became the
-# literal string `http://` — which no suite recognises as absent, so its own "needs X" skip never fires
-# and the leg dies deep inside a client library instead. Measured 2026-09-14: one unfound object store
-# produced 17 errors reading `ValueError: Invalid endpoint: http://`, none of which named the service
-# or this script. Unset is the honest value: the suites already skip on it, and the roll-call below
-# makes the absence visible rather than letting a skip pass for a pass.
+# url VARNAME HOST [PATH]: export VARNAME=http://HOST PATH only if HOST resolved. A suite skips on an unset address, but
+# fails inside a client library on a bare `http://`.
 _missing=""
-url() {  # url VARNAME HOST[/path] — export VARNAME=http://HOST... only if HOST resolved
+url() {
   local var="$1" host="$2" suffix="${3-}"
   if [ -n "$host" ]; then export "$var=http://$host$suffix"; else _missing="$_missing $var"; fi
 }
@@ -125,10 +88,8 @@ url LANCE_E2E_S3_ENDPOINT     "$S3"
 url LANCE_E2E_DEX             "$DEX" /dex
 url LANCE_E2E_FGA             "$FGA"
 url LANCE_E2E_GREPTIME_URL    "$GREPTIME"
-# A BUS IN OPERATOR MODE (`tls://`) ADMITS ONLY A SESSION ITS SIGNER GRANTS ([[XC-199]]), so the suites read and publish as
-# the session user the estate's values declare for them (`e2e-suites`, deploy/values-e2e-suites.yaml): a TokenRequest for that
-# user's ServiceAccount and the bus's audience, both read off the permission table the release renders, written to the
-# file the suites present (`bus-token`); no secret is stored. The CA is the ConfigMap the catalog mounts for the bus.
+# A bus in operator mode (`tls://`) admits only a session its signer grants, so the suites present a ServiceAccount token
+# as the user deploy/values-e2e-suites.yaml declares for them.
 if [ -n "$NATS" ] && [ "$NATS_SCHEME" = "tls" ]; then
   PERMISSIONS="$(kubectl get configmap "$RELEASE-nats-permissions" -o jsonpath='{.data.permissions\.json}' 2>/dev/null || true)"
   BUS_AUDIENCE="$(jq -r '.audience // empty' <<<"$PERMISSIONS" 2>/dev/null || true)"
@@ -147,16 +108,11 @@ if [ -n "$NATS" ] && [ "$NATS_SCHEME" = "tls" ]; then
 elif [ -n "$NATS" ]; then export LANCE_E2E_NATS_URL="nats://$NATS"; else _missing="$_missing LANCE_E2E_NATS_URL"; fi
 [ -z "$_missing" ] || printf '   NOT DISCOVERED (their suites will skip, which fails the run):%s\n' "$_missing"
 if [ -n "$FGA" ]; then
-  # OPENFGA ADMITS ONLY A PROJECTED `rask-openfga` TOKEN ([[XC-077]]), so this runner and the suites speak
-  # to it as the model hook's ServiceAccount, one of the two identities OpenFGA admits. A
-  # TokenRequest, written to the file the suites re-read (`fga-token`); no secret is stored.
+  # OpenFGA admits only a `rask-openfga` token of two ServiceAccounts, of which this is one.
   minted="$(kubectl create token "$RELEASE-sa-hooks" --audience rask-openfga --duration 2h)" \
     || fail "could not mint a rask-openfga token for $RELEASE-sa-hooks"
   keep fga-token "$minted"
-  # THE STORE THE ESTATE USES: the catalog's `RASK_FGA_STORE_ID` pin, else the newest store named
-  # `lance-catalog` (`fga_provision.newest_store`), the rule the hook and every service share ([[LH-201]]).
-  # EXPORTED so a suite reads the SAME store this runner picked: a second pick by another rule agrees
-  # only while the estate holds one store.
+  # The store the catalog uses: the one it is pinned to, else the newest of that name.
   STORE_ID="$(kubectl get deploy "$RELEASE-catalog" -o jsonpath='{.spec.template.spec.containers[?(@.name=="catalog")].env[?(@.name=="RASK_FGA_STORE_ID")].value}' 2>/dev/null || true)"
   [ -n "$STORE_ID" ] || STORE_ID="$(curl -s -m 10 -H @- "http://$FGA/stores?name=lance-catalog" <<<"Authorization: Bearer $(cat "$CREDENTIALS/fga-token")" | uv run python -c "
 import json, sys
@@ -166,13 +122,10 @@ named = newest_store(json.load(sys.stdin).get('stores') or [], STORE_NAME)
 print(named['id'] if named else '')" 2>/dev/null || true)"
   [ -n "$STORE_ID" ] && export LANCE_E2E_FGA_STORE_ID="$STORE_ID"
 fi
-# THE SERVICE IDENTITY criterion 2's matrix calls as (tests/e2e-py/test_the_catalog_is_correct.py): the console's
-# account, which the release mints and no tuple names (`lance.fgaEstateRoles` grants only maintenance's), for the
-# audience the catalog's own door checks, read off the deployed catalog container. An account authenticates whatever
-# namespace it runs in, and what it may do is the tuples that name it.
+# A service identity that authenticates and holds no grant: the console's ServiceAccount, which no tuple names.
 SA_AUDIENCE="$(kubectl get deploy "$RELEASE-catalog" -o jsonpath='{.spec.template.spec.containers[?(@.name=="catalog")].env[?(@.name=="RASK_SA_AUDIENCE")].value}' 2>/dev/null || true)"
 if [ -n "$SA_AUDIENCE" ]; then
-  # An hour: the longest lifetime a door admits (`auth.serviceAccountMaxTokenSeconds`).
+  # The catalog refuses a token minted for longer than an hour (`auth.serviceAccountMaxTokenSeconds`).
   minted="$(kubectl create token "$RELEASE-sa-console" --audience "$SA_AUDIENCE" --duration 1h)" \
     || fail "could not mint a $SA_AUDIENCE token for $RELEASE-sa-console"
   keep service-token "$minted"
@@ -182,34 +135,21 @@ export LANCE_E2E_OIDC_CLIENT_ID="$DEX_CLIENT"
 export LANCE_E2E_OIDC_AUDIENCE="$OIDC_AUDIENCE"
 export LANCE_E2E_PROJECT="${LANCE_E2E_PROJECT:-acme}"
 export LANCE_E2E_RELEASE="$RELEASE"
-# The namespace the release runs in: its ServiceAccounts are the services' signing identities.
 LANCE_E2E_RELEASE_NAMESPACE="$(kubectl config view --minify -o jsonpath='{..namespace}' 2>/dev/null || true)"
 export LANCE_E2E_RELEASE_NAMESPACE="${LANCE_E2E_RELEASE_NAMESPACE:-default}"
-# The estate's own warehouse, which belongs to no project: the object the deployed catalog container names
-# (`RASK_FGA_DEFAULT_WAREHOUSE_OBJECT`), or, where the release sets none, the one the catalog then runs with
-# (`lakehouse.governed.settings.FgaSettings`).
-ESTATE_WAREHOUSE="$(kubectl get deploy "$RELEASE-catalog" -o jsonpath='{.spec.template.spec.containers[?(@.name=="catalog")].env[?(@.name=="RASK_FGA_DEFAULT_WAREHOUSE_OBJECT")].value}' 2>/dev/null || true)"
-[ -n "$ESTATE_WAREHOUSE" ] || ESTATE_WAREHOUSE="$(uv run python -c "from lakehouse.governed.settings import FgaSettings; print(FgaSettings.fga_default_warehouse_object.default)" 2>/dev/null || true)"
-ESTATE_WAREHOUSE="${ESTATE_WAREHOUSE#warehouse:}"
-# The store's pair rides as the files above, never as AWS_*: a pair in the environment is every client's ambient
-# credential, so a vended session missing a key would silently sign as the root.
+# The estate's own warehouse, which belongs to no project.
+ESTATE_WAREHOUSE="$(uv run python -c "from lakehouse.governed.settings import ESTATE_WAREHOUSE; print(ESTATE_WAREHOUSE)")" \
+  || fail "could not read the estate's own warehouse from the lakehouse package"
+# Never export AWS_* here: every client would pick it up, and a vended session missing a key would sign with it.
 export LANCE_E2E_S3_BUCKET="${LANCE_E2E_S3_BUCKET:-lance-catalog}"
 export LANCE_E2E_S3_REGION="${LANCE_E2E_S3_REGION:-us-east-1}"
 
-# ONE ADDRESS, SEVERAL NAMES. These are not aliases kept for compatibility — each suite was written
-# against a different bring-up (a port-forward, `e2e_stack.sh`, a Dagger lane) and named the same
-# service for what that bring-up called it. The runner's job is to answer to all of them rather than
-# to make thirty suites agree on a spelling.
+# The catalog under the other names the suites read.
 export LANCE_E2E_AUTH_SERVER="http://$CATALOG"
 export LANCE_REST_E2E_URL="http://$CATALOG"
 
-# THE WAREHOUSE IS DISCOVERED, not assumed. Every name's first segment is its warehouse, so a suite creates its
-# namespaces as `<LANCE_E2E_WAREHOUSE>$<namespace>` through the spec's own door: the project's oldest active warehouse,
-# so a suite's grants are the project's, or else the estate's own warehouse, which belongs to no project.
-# `GET /management/v1/warehouses` answers a page, `{"warehouses": [...], "page_token": ...}`, and every page is read by
-# following its token, the bearer handed over on stdin as `authorized` hands it to curl. A page that cannot be read ends
-# the discovery with what was read, never the run: this is discovery, and a runner that dies on a response shape is the
-# failure it exists to prevent.
+# The warehouse the suites create their namespaces in, the first segment of each name: the project's oldest active one, else
+# the estate's own. A page that cannot be read ends the search with what was read.
 WAREHOUSE="$(printf '%s\n' "$ALICE" | E2E_CATALOG_URL="http://$CATALOG" uv run python -c "
 import json, os, sys, urllib.parse, urllib.request
 token = sys.stdin.readline().strip()
@@ -249,19 +189,14 @@ else
 fi
 
 step "4/4 running the suites against the live estate"
-# `-m e2e` and NOT a file list: the marker is what the suites declare about themselves, so a new suite
-# is picked up without editing this script. Args override for a narrower run.
-#
-# A RUN THAT NAMES NO PATH IS ROOTED AT tests/e2e-py. pytest reads its arguments before it loads the conftest that
-# defines `--keep-drive PATH` and `--soak PATH`, so with no path it takes that PATH for the run's own path and never
-# loads the conftest: measured on pytest 9.1.1, `-m phase1 --keep-drive PATH` stopped at "unrecognized arguments".
+# A run that names no path gets tests/e2e-py: without one, pytest takes the PATH of `--keep-drive PATH` for the run's own
+# and never loads the conftest that defines the option (9.1.1).
 ROOT=(tests/e2e-py)
 for arg in "$@"; do
   case "$arg" in tests/* | */tests/*) ROOT=() ;; esac
 done
-# THE MULTIBASE FAN-OUT LEG needs two data bases the deployed catalog admits (`catalog.multibase.dataBases`), read off its
-# own container. An estate declaring fewer cannot serve it, so the default selection leaves that one leg out and says so;
-# a run that names it gets what it named, and fails under `--require-live` when it skips.
+# The multibase test needs two data bases the catalog admits (`catalog.multibase.dataBases`), so the default selection
+# leaves it out where there are fewer.
 BASES="$(kubectl get deploy "$RELEASE-catalog" -o jsonpath='{.spec.template.spec.containers[?(@.name=="catalog")].env[?(@.name=="LANCE_MULTIBASE_DATA_BASES")].value}' 2>/dev/null || true)"
 IFS=, read -r -a DATA_BASES <<<"$BASES"
 NOT_SERVED=()
@@ -272,9 +207,7 @@ else
   printf '   the catalog admits %s data base(s), so the multibase fan-out leg is left out of the default selection\n' "${#DATA_BASES[@]}"
 fi
 
-# A SKIP IS A FAILED DRIVE (`--require-live`): the estate is up, so a suite that skipped never ran. The default selection
-# leaves out the two markers whose rig only their own Dagger lane stands up, as `scripts/e2e_stack.sh` does: `nats_auth`
-# (an operator-mode broker, `dagger call nats-auth`) and `rustfs_provisioning` (a throwaway store, `dagger call
-# rustfs-provisioning`).
+# `--require-live` fails the run on a skip. The two markers left out each run in a Dagger lane of their own (`nats-auth`,
+# `rustfs-provisioning`).
 [ "$#" -gt 0 ] || set -- -m "e2e and not nats_auth and not rustfs_provisioning" "${NOT_SERVED[@]}"
 PYTHONPATH=services uv run pytest "${ROOT[@]}" "$@" -v --require-live

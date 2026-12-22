@@ -1,9 +1,6 @@
-"""Which indices an optimize is due on: the index half of a table's due record (ADR 0162).
+"""Maintenance optimizes no index. It lists the ones that a user's own job should optimize.
 
-Maintenance optimizes no index; it names the indices a bring-your-own job should optimize. An index is due when it
-leaves rows unindexed — queries touching them fall back to a flat scan — or carries more segments than a query should
-fan out over. Both are read off the manifest (``describe_indices()``'s segments and the fragments' recorded rows), which
-on pylance 13.0.0 answer what ``stats.index_stats`` does without reading the index's files ([[LH-575]]).
+An index is due when it leaves rows out, which a query must then scan, or when it holds too many segments.
 """
 
 from datetime import UTC, datetime
@@ -34,8 +31,8 @@ def _indexed(tmp_path: Path, *, rows: int = 200) -> str:
 
 
 def test_rows_deleted_from_an_unindexed_fragment_are_not_left_unindexed(tmp_path: Path) -> None:
-    """A fragment's live rows are its physical rows less those its deletion file records, as ``stats.index_stats`` counts
-    them: the test asks it as the oracle, which maintenance never does."""
+    """Maintenance counts from the manifest, without opening the index. Lance's own `index_stats` gives the right answer
+    here."""
     uri = _indexed(tmp_path)
     lance.write_dataset(pa.table({"id": pa.array(range(200, 260), pa.int64())}), uri, mode="append")
     lance.dataset(uri).delete("id >= 250")
@@ -54,10 +51,8 @@ def _vectors(rows: int, *, seed: int) -> pa.FixedSizeListArray:
 
 
 def test_a_vector_index_a_plain_optimize_only_appends_to_is_due_naming_the_merge(tmp_path: Path) -> None:
-    """[[LH-562]], measured on pylance 15.0.0 (2026-12-03): ``optimize_indices()``, the call ``lance_docs`` tells a writer
-    to make after an append, covers the new rows of an IVF_FLAT index with one more segment each round, so after five
-    rounds it holds six and stays due until its optimize merges them, with no compaction due; the record's job names that
-    merge in Lance's own parameter, and ``num_indices_to_merge=6`` leaves one segment."""
+    """Each plain `optimize_indices()` after an append gives a vector index one more segment (pylance 15.0.0). The listed job
+    names the parameter that merges them, or a user who runs it would leave the index due."""
     uri = str(tmp_path / "t.lance")
     lance.write_dataset(pa.table({"v": _vectors(512, seed=0)}), uri)
     lance.dataset(uri).create_index("v", "IVF_FLAT", name="v_ivf", num_partitions=4)
@@ -76,8 +71,7 @@ def test_a_vector_index_a_plain_optimize_only_appends_to_is_due_naming_the_merge
 def test_an_index_whose_describe_fails_decides_nothing_and_its_due_record_stays(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, maintenance_database: Database, catalog_database: PostgresDatabase
 ) -> None:
-    """A describe the store did not answer says nothing about the index: the table's due record keeps it, and the pass
-    reads it again, where reading the failure as "no index due" deleted the record."""
+    """A store that did not answer says nothing about the index, so it must not read as "no index is due"."""
     uri = _indexed(tmp_path)
     lance.write_dataset(pa.table({"id": pa.array(range(200, 260), pa.int64())}), uri, mode="append")
     settings = MaintenanceSettings(s3_bucket="lance-catalog", s3_secret_access_key=SecretStr("unit"), control_root=f"file://{tmp_path / 'control'}")

@@ -1,20 +1,7 @@
-"""``POST /management/v1/principals/search``: the principals a granter may name, found by the name, email or key their own token
-gave their profile (`catalog.services.principal_profiles`).
+"""The endpoints that find a principal by name, and give the names behind principal keys.
 
-A grant names a principal by its key (``dex~<upstream id>``), which a granter cannot guess, so the grant doors are
-usable only with a directory. The directory is answered to whoever may grant somewhere
-(`door_gates.require_may_grant_somewhere`) and to nobody else, and each answer is audited as a read of identities
-(``principal_search``), naming how long the text searched was and how many principals were served, never the text,
-which may be a name or an email that outlives the offboarding that erased it.
-
-A profile holds only what each principal's own verified token said at ``/management/v1/me``; nothing a caller sends
-writes one, so this door reads and writes nothing it was told.
-
-``POST /management/v1/principals/names`` serves the names behind keys the caller already holds (a grant's holder, a
-commit's author, an event's actor), each only where the caller can already see that key: the person themself, the
-estate admin, a role's assignee to a caller who lists the project's roles, and a member to a caller who lists its
-members. Every key asked is answered, hidden or unknown alike with no name, so the
-answer never tells a hidden principal from one with no profile.
+A search text, a key and a name are personal data that offboarding erases, so none of them may reach a log, a trace or
+the audit trail. That is why both endpoints are a POST with a body: a query string is logged and traced.
 """
 
 import asyncio
@@ -39,32 +26,34 @@ from lakehouse.governed import fga_ids, fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.governed.fga_reads import CheckQuestion
+from lakehouse.governed.settings import FgaSettings
 
 
 management_router = APIRouter(prefix="/management/v1/principals", tags=["principals"])
 
 
 class PrincipalProfile(BaseModel):
-    """A principal a search found: its key, which a grant names, and what its own token last said of it."""
+    """A principal a search found: the key a grant names it by, and the name and email its own token last gave.
+
+    A machine has no name, and neither has a person whose token gave none or who has been offboarded.
+    """
 
     principal: str
-    #: The name its token gave, ``None`` for a machine, a token that gave none, or a principal offboarded since.
     display_name: str | None = None
     email: str | None = None
-    #: Derived from the principal's identity provider, never from a claim.
+    #: Taken from the principal's identity provider, never from a claim.
     kind: Literal["person", "machine"]
 
 
 class PrincipalSearchPage(BaseModel):
-    """A page of the principals found, the one whose key the search spelled exactly first, and the token that resumes
-    after it (absent at the end)."""
+    """A page of the principals found, an exact match of the key first, and the token for the next page if there is one."""
 
     principals: list[PrincipalProfile]
     page_token: str | None = None
 
 
 class PrincipalSearch(BaseModel):
-    """A search of the principals: the text a key, a name or an email holds, and the page asked for."""
+    """A search of the principals by part of a key, a name or an email."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -72,27 +61,21 @@ class PrincipalSearch(BaseModel):
         min_length=1,
         max_length=principal_profiles.MAX_SEARCH_LENGTH,
         description=(
-            "Text a principal's key, display name or email holds, whatever its case; a principal whose key it spells "
-            f"exactly is answered first. At most {principal_profiles.MAX_SEARCH_LENGTH} characters."
+            "Part of a principal's key, display name or email, in any case. A principal whose key it matches exactly "
+            f"comes first. At most {principal_profiles.MAX_SEARCH_LENGTH} characters."
         ),
     )
-    limit: int | None = Field(default=None, ge=1, description=f"At most this many principals; absent or above {MAX_LIST_LIMIT}, {MAX_LIST_LIMIT}.")
-    page_token: str | None = Field(default=None, description="Continue after the last principal of the page that answered it.")
+    limit: int | None = Field(default=None, ge=1, description=f"The most principals to answer, {MAX_LIST_LIMIT} at most and by default.")
+    page_token: str | None = Field(default=None, description="The previous page's `page_token`, to continue after it.")
 
 
-# A POST with the text in its body, not a GET with it in the query: the text is a name or an email, and a query string is
-# written to the server's access log and onto the request's trace span (`url.query`), where it outlives the offboarding
-# that erases the profile it named. A body reaches neither.
 @management_router.post("/search", response_model_exclude_none=True)
 async def search_principals(*, context: AuthzContextDep, database: DatabaseDep, body: PrincipalSearch) -> PrincipalSearchPage:
-    """The principals whose key, name or email holds the text searched, a page at a time, to a caller who may grant somewhere.
+    """Find principals to grant to, by part of their key, name or email, a page at a time.
 
-    Each name and email is what that principal's own verified token said when it last opened the console; a principal
-    that never did is found by nothing here. The page token is opaque; one this door did not give is refused 400.
-
-    Raises:
-        InvalidInputError: The text searched holds a NUL, which no profile holds, or ``page_token`` is no token this door gave.
-        PermissionDeniedError: The caller may grant nowhere.
+    Open to a caller who may grant on at least one object. A principal is found only once it has called
+    `GET /management/v1/me`, which records the name and email in its own token. A text with a NUL character and a
+    `page_token` this endpoint did not give are refused with 400.
     """
     await door_gates.require_may_grant_somewhere(context)
     search, limit = body.search, page_limit(body.limit)
@@ -100,7 +83,7 @@ async def search_principals(*, context: AuthzContextDep, database: DatabaseDep, 
         raise InvalidInputError("search holds a NUL, which no principal's key, name or email holds")
     after = read_listing_token(body.page_token, ProfileKey)
     async with database.reading() as session:
-        # One past the page, so its last row says whether another page follows.
+        # One more than the page, to tell whether another page follows.
         found = await principal_profiles.search_page(session, search, after=after, limit=limit + 1)
     page, more = found[:limit], len(found) > limit
     audit(
@@ -117,16 +100,14 @@ async def search_principals(*, context: AuthzContextDep, database: DatabaseDep, 
     )
 
 
-#: The most keys one names request asks about: a page of grants, commits or events, as a batch names at most 100 tables
-#: (`rungs.MOST_TABLES_IN_A_BATCH`).
+#: The most keys one names request may hold.
 MOST_NAMES_ASKED: Final = 100
-#: The most membership checks one names request makes, the asked keys times the caller's projects: what one BatchCheck
-#: wave of OpenFGA answers, as a batch self-view asks at most (`schemas.MOST_SELF_VIEW_QUESTIONS`).
+#: The most membership checks one names request makes, the keys times the caller's projects.
 MOST_MEMBERSHIP_CHECKS: Final = MOST_SELF_VIEW_QUESTIONS
 
 
 class PrincipalNamesRequest(BaseModel):
-    """The principal keys whose names are asked, as a grant, a commit or an event names them."""
+    """The principal keys to name, spelled as a grant, a commit or an event spells them."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -137,8 +118,7 @@ class PrincipalNamesRequest(BaseModel):
 
 
 class PrincipalName(BaseModel):
-    """One key's answer: the name and email its own token gave, or none, for a principal the caller may not see as for one
-    with no profile."""
+    """One key's name and email, both null when there is none or the caller may not see it."""
 
     key: str
     display_name: str | None
@@ -146,15 +126,18 @@ class PrincipalName(BaseModel):
 
 
 class PrincipalNames(BaseModel):
-    """The answer to each key asked, in the order asked, and whether every project the caller shares with a principal was
-    asked about (false when the caller's projects were cut to the bound, so a member may be answered with no name)."""
+    """An answer for each key, in the order asked.
+
+    `complete` is false when the caller's projects could not all be found and checked, so a name it may see can be missing.
+    With fewer keys, more projects are checked.
+    """
 
     names: list[PrincipalName]
     complete: bool
 
 
 class _Visible(BaseModel):
-    """The principals a caller may see among those asked, and whether every project that could show one was asked."""
+    """The principals a caller may see among those asked, and whether every project that could show one was checked."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -162,13 +145,12 @@ class _Visible(BaseModel):
     complete: bool
 
 
-#: How many principals' role assignments are read from OpenFGA at once: a page's 100 keys in five waves.
+#: How many principals' role assignments are read from OpenFGA at once.
 _READS_AT_ONCE: Final = 20
 
 
 async def _roles_held(authz: Authorization, principals: Sequence[str]) -> dict[str, set[uuid.UUID]]:
-    """The roles each of ``principals`` is directly an assignee of, as a role's assignees door lists it: one Read of the
-    principal's direct tuples on roles, :data:`_READS_AT_ONCE` principals at a time."""
+    """The roles each principal is directly assigned to."""
     held: dict[str, set[uuid.UUID]] = {}
     for start in range(0, len(principals), _READS_AT_ONCE):
         wave = principals[start : start + _READS_AT_ONCE]
@@ -179,38 +161,42 @@ async def _roles_held(authz: Authorization, principals: Sequence[str]) -> dict[s
 
 
 def _role_id(obj: str) -> uuid.UUID | None:
-    """The uuid ``role:<uuid>`` names, ``None`` for any other object."""
+    """The uuid in `role:<uuid>`, `None` for any other object."""
     try:
         return uuid.UUID(obj.removeprefix("role:")) if obj.startswith("role:") else None
     except ValueError:
         return None
 
 
-async def _key_visible_in_projects(authz: Authorization, database: Database, *, others: Sequence[str], judged: Sequence[str]) -> _Visible:
-    """The principals of ``judged`` whose key the caller can already read in a project: an assignee of a role of a project
-    where the caller holds ``can_list_roles`` (a member or a security admin, who lists the roles and their assignees),
-    or a member, directly or through a role, of a project where it holds ``can_read_assignments`` (a security admin, who
-    lists the project's members and grants).
+async def _key_visible_in_projects(
+    authz: Authorization, database: Database, settings: FgaSettings, *, others: Sequence[str], judged: Sequence[str]
+) -> _Visible:
+    """The principals of `judged` whose key the caller can already read in some project.
 
-    ``others`` is every distinct key asked but the caller's own, and ``judged`` those of them holding something to show.
-    Two ListObjects of the caller's projects and one Read of each of ``others``' role assignments run whatever ``judged``
-    holds, and the cut is drawn from ``others``, so neither the status nor ``complete`` tells a key with a profile from
-    one without; only the BatchCheck of ``member`` is limited to ``judged``. Its checks are bounded at
-    :data:`MOST_MEMBERSHIP_CHECKS`: past it only the caller's first such projects, in id order, are asked, and the answer
-    says it is not complete. A cut answers a member with no name, the side that discloses nothing, where a refusal would
-    leave a security admin of many projects with no names at all; the console asks again with fewer keys. A ListObjects
-    the server cut short is read the same way.
+    That is an assignee of a role in a project where the caller holds `can_list_roles`, and a member of a project where it
+    holds `can_read_assignments`.
+
+    Everything but the membership checks is asked for all of `others`, and the bound on projects is computed from
+    `others`, so neither the status nor `complete` tells the caller which keys have a profile.
+
+    Args:
+        authz: The caller's authorization.
+        database: Holds which project each role belongs to.
+        settings: Holds the deadline OpenFGA runs its listings with.
+        others: Every distinct key asked except the caller's own.
+        judged: Those of `others` that have a name or email to show.
 
     Raises:
-        ServiceUnavailableError: OpenFGA or the catalog's database did not answer, OpenFGA's recorded on the trail first.
+        ServiceUnavailableError: OpenFGA or the catalog's database did not answer.
     """
     try:
-        listing = await fga_reads.list_objects(authz.client, user=authz.subject, relation="can_list_roles", object_type="project")
-        reading = await fga_reads.list_objects(authz.client, user=authz.subject, relation="can_read_assignments", object_type="project")
+        deadline = settings.fga_list_deadline_seconds
+        listing = await fga_reads.list_objects(authz.client, user=authz.subject, relation="can_list_roles", object_type="project", deadline_seconds=deadline)
+        reading = await fga_reads.list_objects(
+            authz.client, user=authz.subject, relation="can_read_assignments", object_type="project", deadline_seconds=deadline
+        )
         if not (listing.objects or reading.objects):
-            # A caller listing no project's roles or members can see no key here, whoever is asked. Whether to stop is
-            # read off the caller alone, never off a key asked, so stopping tells nothing about any principal, and it
-            # spares a signed-in outsider's request up to 100 Reads.
+            # This depends on the caller alone, so stopping early tells nothing about the keys asked.
             return _Visible(principals=frozenset(), complete=not (listing.truncated or reading.truncated))
         held = await _roles_held(authz, others)
         projects = sorted(reading.objects)
@@ -235,62 +221,42 @@ async def _key_visible_in_projects(authz: Authorization, database: Database, *, 
     return _Visible(principals=frozenset(assignees | members), complete=len(asked) == len(projects) and not (listing.truncated or reading.truncated))
 
 
-async def _visible(authz: Authorization | None, database: Database, keys: Sequence[str], *, with_profile: Collection[str], root: str) -> _Visible:
-    """The principals of ``keys`` whose name the caller may be shown: those whose key it can already see (owner,
-    2026-12-13: "Name where key is visible"). Every one with authorization off, as every gate allows there; else the
-    caller itself, every one for the estate admin (``can_administer_authz`` on the root, the verb the search gate reads),
-    and otherwise those :func:`_key_visible_in_projects` finds.
+async def _visible(authz: Authorization | None, database: Database, settings: FgaSettings, *, keys: Sequence[str], with_profile: Collection[str]) -> _Visible:
+    """The principals among `keys` whose name the caller may be shown.
 
-    The same questions are asked of OpenFGA for any key but the caller's own, whether or not it has a profile, so an
-    outage answers a hidden key and an unknown one alike; only the membership checks of a key with nothing to show
-    (``with_profile`` names those with something) are left out."""
+    The caller itself always, everybody for the estate admin or with authorization off, and otherwise those whose key it
+    can already read in a project. A key without a profile costs the same reads, so an outage cannot tell it from a hidden
+    one.
+    """
     if authz is None:
         return _Visible(principals=frozenset(keys), complete=True)
     others = sorted({key for key in keys if key != authz.subject})
     if not others:
         return _Visible(principals=frozenset(keys), complete=True)
+    root = settings.fga_root_object
     if await check_recording_outage(authz.client, user=authz.subject, relation="can_administer_authz", obj=root):
         audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation="can_administer_authz", subject=authz.subject, resource=root)
         return _Visible(principals=frozenset(keys), complete=True)
-    seen = await _key_visible_in_projects(authz, database, others=others, judged=[key for key in others if key in with_profile])
+    seen = await _key_visible_in_projects(authz, database, settings, others=others, judged=[key for key in others if key in with_profile])
     return _Visible(principals=seen.principals | ({authz.subject} & set(keys)), complete=seen.complete)
 
 
-# A POST with the keys in its body, as the search: a key names a person, and a query string is written to the server's
-# access log and onto the request's trace span (`url.query`).
 @management_router.post("/names")
 async def name_principals(*, context: AuthzContextDep, database: DatabaseDep, body: PrincipalNamesRequest) -> PrincipalNames:
-    """The name and email behind each key asked, to a caller who can already see that key, and none to anyone else.
+    """The name and email behind each principal key, where the caller may already see that key.
 
-    The rule is the owner's (2026-12-13, "Name where key is visible"): a name is shown only where its key already is. A
-    caller sees the name of: itself; anyone, when it is the estate admin (``can_administer_authz`` on the root); an
-    assignee of a role of a project where it holds ``can_list_roles``, since a member lists the project's roles and
-    their assignees; and a member, directly or through a role, of a project where it holds ``can_read_assignments``,
-    since a security admin lists the project's members. A plain member is not shown a direct co-member's name: the
-    members listing is a security admin's, so the member never sees that key.
+    A caller may see itself, the assignees of roles in a project where it holds `can_list_roles`, and the members of a
+    project where it holds `can_read_assignments`. An estate admin may see everybody.
 
-    A key the caller may not see, a key with no profile, a machine's key (a machine's token gives no name; the console
-    names a service account from its key) and a departed principal's key are each answered with no name and no email,
-    so nothing here tells a hidden principal from an unknown one, and no key is refused for being either.
-
-    The names are only those each principal's own verified token gave at ``/management/v1/me``. A principal granted
-    access and never signed in has none: a grant carries no claim any token verified, so the door that grants writes no
-    profile, and a name a granter typed would be one nobody vouched for.
-
-    Each answer is audited as a read of identities (``principal_names``) with how many keys were asked and how many were
-    answered with a name or an email, never a name or an email.
-
-    Raises:
-        InvalidInputError: A key is not a principal key (`<idp-id>~<subject>`), as a grant door refuses it.
-        ServiceUnavailableError: OpenFGA did not answer, or authorization is on and not wired.
-        UnauthenticatedError: Authorization is on and nobody is signed in.
+    A key the caller may not see is answered like an unknown one, with no name and no email. A machine has neither, and a
+    person has them only after calling `GET /management/v1/me`. A malformed key is refused with 400.
     """
     authz = authorization(context)
     for key in body.keys:
         fga_ids.user_object(key)
     async with database.reading() as session:
         profiles = await principal_profiles.shown_profiles(session, body.keys)
-    visible = await _visible(authz, database, body.keys, with_profile=profiles.keys(), root=context.settings.fga_root_object)
+    visible = await _visible(authz, database, context.settings, keys=body.keys, with_profile=profiles.keys())
     shown: dict[str, ShownProfile] = {key: profile for key, profile in profiles.items() if key in visible.principals}
     names = [
         PrincipalName(key=key, display_name=shown[key].display_name, email=shown[key].email)

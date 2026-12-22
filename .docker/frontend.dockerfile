@@ -1,52 +1,37 @@
 # syntax=docker/dockerfile:1.11-labs
-# rask console image — the console single-page app (SvelteKit, adapter-static), built with Bun and
-# served by its own static server, `frontend/console/serve.ts`. Build context = repo root.
-#
-# The image holds the built files and the server, nothing else: no node_modules (serve.ts uses only
-# Bun and node:path), no credential, no environment. The release mounts `/config.json` (the issuer,
-# client and scopes) and names it with CONSOLE_CONFIG_FILE.
-#
-# Built by Dagger through scripts/dagger-image.sh, the one build seam (never docker).
+# The console's built files and their static server, `frontend/console/serve.ts`, which imports nothing from node_modules.
+# The build context is the repository root. The release mounts the file the server answers as `/config.json` and names it
+# with CONSOLE_CONFIG_FILE.
 
-# ---- builder: bun install (workspace) + build the console --------------------------
-# The bun the workspace pins (frontend/package.json `packageManager`, .dagger/frontend.go's lanes), so the image builds
-# with the toolchain its gates ran. Of this stage only the build, the bun binary and tini-static ship.
+# Keep this bun at the version of `packageManager` in frontend/package.json and of .dagger/frontend.go.
 FROM oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e AS builder
 
-# tini-static for the runtime stage, which has no package manager to install it with.
+# tini-static, for the runtime stage.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends tini
 
 WORKDIR /src
 
-# LAYER ORDER IS THE COST MODEL OF THIS FILE. `bun install --frozen-lockfile` needs every workspace
-# member PRESENT — but only its package.json, not its sources. Manifests first, install, sources after:
-# a source edit leaves the install layer cached and re-runs only the build steps. /src IS the frontend
-# workspace root, whose one member is the console.
+# Manifests first, so an edit to the sources leaves the install layer cached. The install needs the package.json of every
+# workspace member.
 COPY frontend/package.json frontend/bun.lock ./
 COPY frontend/.oxlintrc.json frontend/.oxfmtrc.json ./
-# patchedDependencies — bun install --frozen-lockfile resolves these relative to the project root.
+# The install reads `patchedDependencies` from here.
 COPY frontend/patches patches
 COPY frontend/console/package.json console/package.json
 
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     bun install --frozen-lockfile
 
-# Sources AFTER the install. COPY overlays rather than replaces, so the node_modules symlink trees bun
-# just created inside each member survive (.dockerignore strips node_modules/.svelte-kit/build).
+# COPY adds to the directory, so the node_modules the install made there stay.
 COPY frontend/console console
 
-# The install fetches the design system, @ui-kit/core, from GitHub at the commit bun.lock records, and the console
-# compiles it from its source (its exports name `src/`), so no package builds first.
 # hadolint ignore=DL3059
 RUN bun run --cwd=console build
 
-# ---- final: the bun binary on distroless, serving the built files ---------------
-# Distroless rather than an oven/bun runtime tag: the server needs only bun and glibc (`ldd /usr/local/bin/bun` lists
-# libc, libpthread, libdl and libm), and an oven/bun tag is built once per bun release and never refreshed, so its
-# Debian packages age with the bun version the workspace pins. distroless/base-nossl is glibc, CA certificates and
-# tzdata with no shell, package manager or OpenSSL, rebuilt by Google as Debian publishes fixes.
+# An oven/bun tag is built once per bun release, so its Debian packages get no later security fixes. Distroless is rebuilt
+# as Debian publishes them, and bun needs only its glibc.
 # hadolint ignore=DL3026  # Reason: gcr.io/distroless is Google's official distroless registry; digest-pinned.
 FROM gcr.io/distroless/base-nossl-debian13@sha256:aab9cf53da97798026be648b5437aedac7ea65ef03cdc43b2a5f362e07f4f603
 
@@ -65,15 +50,12 @@ COPY --from=builder /usr/local/bin/bun /usr/local/bin/bun
 
 WORKDIR /app
 
-# Read-only at runtime: the server reads these and writes nothing, so a read-only root filesystem holds.
 COPY --from=builder --chown=0:0 /src/console/build ./build
 COPY --from=builder --chown=0:0 /src/console/serve.ts ./serve.ts
 
-# uid 10001, as the lakehouse's image runs, and the product chart's `console.runAsUser` (chart/values.yaml): a non-root
-# uid of 10000 or more. Numeric, so the kubelet can verify `runAsNonRoot`; the uid needs no passwd entry, and HOME points
-# at the chart's /tmp mount.
+# The chart's `console.runAsUser`. The kubelet can check `runAsNonRoot` only on a numeric user.
 USER 10001
-# BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 keeps bun from writing a transpiler cache, which a read-only root refuses.
+# The chart makes the root read-only and mounts a writable /tmp. BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 turns bun's cache off.
 ENV PORT=3000 \
     HOME=/tmp \
     BUN_RUNTIME_TRANSPILER_CACHE_PATH=0

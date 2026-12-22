@@ -1,20 +1,7 @@
-"""The commit lane queues the task each announced event asks for (ADR 0198 §2): a write's or a registration's pass held a
-delay out (the bus keeping one for a whole burst), a drop's release now, and nothing for an event that moves no bytes.
+"""Maintenance listens to what the catalog announces and queues the task each event asks for.
 
-THE EVENT IS A HINT; THE PASS IS THE DECISION. `build_write_event` carries the table, its uuid and its location, and no
-fragment or row count, so the lane answers only which task an event is worth, and the pass decides what is due. A pass
-is held rather than queued at once, so a busy table is passed at most once per delay, by a pass that reads it after every
-commit it covers. Maintenance's own run is announced on the topic the lane reads, and queues nothing, so a pass never
-queues itself.
-
-THE SIGNATURE DECIDES TOO ([[XC-078]], owner ruling R4). The bus's permission table says who may publish on the topic,
-not who wrote a given event, so the location a write names is the publisher's claim. The lane checks the signature of an
-event it would queue a task for, driven here through the worker's handling of one delivery's body
-(`maintenance.services.arrival.Arrivals.hold_task`) with the configuration the chart sets: the signer's public keys come
-from the secret store (the suite's double), and the root conftest's `EventSigner` builds the signatures from the wire
-format alone. The handling answers how the delivery is acknowledged, or raises what the worker settles it by
-(`maintenance.services.queue_worker.Worker.run_arrivals`, driven on a real broker by the queue's own lane). The queue is a
-recording fake with `TaskQueue`'s own signatures: the bus contract is the `nats-auth` lane's.
+A write asks for a pass over its table after a delay, so that one pass covers a burst of commits. The bus does not say who
+wrote an event, so the location in it is trusted only when its signature verifies.
 """
 
 import importlib.util
@@ -28,12 +15,13 @@ from uuid import uuid4
 import httpx
 import pytest
 from lance_namespace import ServiceUnavailableError
+from tests.dataset_uuid_stamp import with_dataset_uuids
 from tests.postgres_server import PostgresDatabase
 from tests.secret_store_double import SecretStoreDouble
 
 from lakehouse.database import Database
 from lakehouse.events.cloud_events import lineage_envelope
-from lakehouse.events.lineage_events import DatasetUuids, with_dataset_uuids
+from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed.secrets import SecretStore
 from maintenance.core.config import MaintenanceSettings
 from maintenance.services import arrival
@@ -48,7 +36,7 @@ TABLE_UUID = "6f1c2c1e-5b8a-4f3e-9b1d-2a7c0e9d4b11"
 
 
 def _event(operation: str, *, uri: str | None = URI, uuid: str | None = TABLE_UUID) -> dict[str, Any]:
-    """A lineage event shaped as `catalog.core.lineage_emit.build_write_event` emits it: the table, its uuid and where it lives."""
+    """A lineage event in the shape that `catalog.core.lineage_emit.build_write_event` gives it."""
     output: dict[str, Any] = {"name": "db$t", "namespace": "rask", "facets": {}}
     if uri is not None:
         output["facets"]["dataSource"] = {"name": uri, "uri": uri}
@@ -58,15 +46,15 @@ def _event(operation: str, *, uri: str | None = URI, uuid: str | None = TABLE_UU
 
 
 def _body(event: dict[str, Any]) -> bytes:
-    """What a delivery of ``event`` carries: its envelope on the lineage topic, as the bus holds it."""
+    """The body of a delivery of `event`: its envelope on the lineage topic."""
     return json.dumps(lineage_envelope(event).as_wire()).encode()
 
 
 class _RecordingQueue:
-    """The lane's publishes, with `TaskQueue`'s signatures, recorded; ``down`` refuses each as an unreachable bus does.
-    A follow-up asked for a task that already has one is answered as the bus answers it, not held. That the bus keeps
-    the first and refuses the others is its own guard, proven on a real broker by the `nats-auth` lane
-    (`tests/e2e-py/test_two_workers_share_the_queue_and_a_dead_ones_task_goes_to_the_other.py`, its burst)."""
+    """Records the tasks it is given, with `TaskQueue`'s signatures. `down` refuses each, as an unreachable bus does.
+
+    Like the bus, it keeps the first follow-up of a task and answers that a later one was not held.
+    """
 
     def __init__(self, *, down: bool = False) -> None:
         self.down = down
@@ -91,17 +79,13 @@ def _queue(recording: _RecordingQueue) -> TaskQueue:
     return cast(TaskQueue, recording)
 
 
-# --- the decision: which task an event asks for ---------------------------------------------------
-
-
 def test_a_create_is_a_write_and_asks_for_its_tables_pass() -> None:
     assert lane_task(_event("create_table")) == LaneTask(kind="table", uuid=TABLE_UUID, location=URI)
 
 
 @pytest.mark.parametrize("operation", ["declare_table", "deregister_table", "rename_table", "expire_versions"])
 def test_an_event_that_moves_no_bytes_asks_for_nothing(operation: str) -> None:
-    """A declaration holds no data yet, a deregistration and a rename keep the uuid and location a task is keyed by, and
-    ``expire_versions`` is maintenance's own run: queueing on it, the pass would queue itself after every reclaim."""
+    """`expire_versions` is maintenance's own run, so a task for it would have every pass queue the next one."""
     assert lane_task(_event(operation)) is None
 
 
@@ -118,20 +102,16 @@ def test_an_event_that_moves_no_bytes_asks_for_nothing(operation: str) -> None:
     ],
 )
 def test_an_event_the_lane_cannot_act_on_is_acknowledged_untouched(event: object) -> None:
-    """Fails closed: a pass must never be pointed at a location nobody confirmed, and a raise would turn one bad publish
-    into a redelivery loop."""
+    """An error here would have the bus deliver the same bad event again and again."""
     assert lane_task(event) is None
-
-
-# --- the handling: what reaches the queue ------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_each_commit_holds_its_tables_pass_a_delay_out(maintenance_database: Database) -> None:
-    """Two writes and a registration each ask for the table's pass, ``MAINTENANCE_COMMIT_PASS_DELAY_SECONDS`` out, and
-    queue nothing: the bus keeps the first follow-up and refuses the others, which that pass covers, so one pass reads
-    the table after them all. A registration waits as a write does, which an undrop needs, since it announces its table
-    before it clears the trash record."""
+    """Two writes and a registration ask for one pass, which covers them all.
+
+    A registration must wait too: an undrop announces its table before it clears the trash record.
+    """
     queue = _RecordingQueue()
     settings = MaintenanceSettings.model_validate({"s3_bucket": "b"})
     arrivals = Arrivals(settings, _queue(queue), secrets=None, database=maintenance_database)
@@ -168,8 +148,7 @@ async def test_a_drop_queues_the_release_of_the_uuid_it_names(maintenance_databa
 async def test_a_write_naming_no_uuid_is_passed_as_its_locations_claim_names_it(
     tmp_path: Path, uri: str, answer: str, passed: bool, maintenance_database: Database, catalog_database: PostgresDatabase
 ) -> None:
-    """A producer outside the catalog may name no uuid: the claim at the location names the table, and a location no
-    claim holds names no table to pass, which no redelivery changes."""
+    """A producer outside the catalog may leave the uuid out. The catalog's row for the location then names the table."""
     queue = _RecordingQueue()
     settings = MaintenanceSettings.model_validate({"s3_bucket": "b"}).model_copy(update={"control_root": str(tmp_path / "control")})
     claimed = str(uuid4())
@@ -192,8 +171,8 @@ async def test_a_write_naming_no_uuid_is_passed_as_its_locations_claim_names_it(
 async def test_an_announcement_the_lane_cannot_settle_raises_what_the_worker_settles_it_by(
     body: bytes, down: bool, raised: type[Exception], match: str, maintenance_database: Database
 ) -> None:
-    """A bus that did not take the task is a failure a redelivery can fix, so the worker hands the delivery back; a body
-    that is no envelope reads the same on every delivery, so the worker ends it at once."""
+    """The error's type tells the worker what to do: ask for the event again when the bus was away, or drop a body that no
+    delivery can make readable."""
     queue = _RecordingQueue(down=down)
 
     with pytest.raises(raised, match=match):
@@ -204,9 +183,7 @@ async def test_an_announcement_the_lane_cannot_settle_raises_what_the_worker_set
 async def test_a_row_the_database_does_not_answer_for_is_a_failure_a_redelivery_can_fix(
     monkeypatch: pytest.MonkeyPatch, maintenance_database: Database
 ) -> None:
-    """A catalog database that does not answer the read of the row holding a location says nothing about which table
-    holds it. The lane raises the error its worker hands a delivery back on, so one outage is not a process ended on
-    every delivery of the announcement."""
+    """An outage of the catalog's database must have the event delivered again, and must not end the worker."""
 
     def unanswered(_database: object, _location: str) -> None:
         raise ServiceUnavailableError("the catalog's database did not answer")
@@ -216,9 +193,6 @@ async def test_a_row_the_database_does_not_answer_for_is_a_failure_a_redelivery_
 
     with pytest.raises(ServiceUnavailableError, match="did not answer"):
         await arrivals.hold_task(_body(_event("insert", uuid=None)))
-
-
-# --- the signature's half: a task is queued only when its signature lets the lane act --------------
 
 
 SIGNER = "service-catalog"
@@ -235,12 +209,10 @@ type Lane = Callable[[str], tuple[Arrivals, _RecordingQueue]]
 
 @pytest.fixture
 def signature_counts(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], Counts]]:
-    """What the lane's signature counters hold, read through a real in-memory reader.
+    """The two signature counters, read through an in-memory reader.
 
-    The counters are made when `maintenance.core.metrics` is imported. Its code is run again into a module object of its
-    own under a meter of this reader's provider, and only the two signature counters are swapped onto the imported module,
-    so the names the alert reads are the module's own and nothing else is replaced: a reload would hand every importer's
-    references a second copy of the module's objects.
+    `maintenance.core.metrics` makes its counters at import, so its code runs once more in a module of its own and only
+    these two are swapped in. A reload would leave other modules holding the old objects.
     """
     from opentelemetry import metrics as otel_metrics
     from opentelemetry.sdk.metrics import MeterProvider
@@ -283,10 +255,9 @@ def signature_counts(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], C
 def commit_lane(
     monkeypatch: pytest.MonkeyPatch, signature_counts: Callable[[], Counts], secret_session: SecretStore, maintenance_database: Database
 ) -> Iterator[Lane]:
-    """`commit_lane(mode)`: the worker's handling of the commit lane, configured through the environment as the chart
-    configures it, and the queue it puts tasks on, its signers' keys read under the process's session with its store.
+    """`commit_lane(mode)` answers the worker's handling of announced events and the queue it puts tasks on.
 
-    Built after `signature_counts`, as a worker starts its lane after its MeterProvider is installed.
+    It takes `signature_counts` so that the counters are swapped in before the handling is built.
     """
     from maintenance.core.config import get_settings
 
@@ -307,7 +278,7 @@ def commit_lane(
 
 
 def _arrived_write() -> dict[str, Any]:
-    """A catalog write as it reaches the lane: the table, its uuid, its physical URI, and the person it was made for."""
+    """A catalog write, made for a person."""
     event = _event("insert")
     event["run"]["facets"]["rask_author"] = {"name": AUTHOR, "sub": AUTHOR}
     return event
@@ -338,8 +309,8 @@ async def test_a_task_is_queued_only_when_the_lane_admits_its_signature(
     queued: list[str],
     counted: list[tuple[str, str]],
 ) -> None:
-    """ENFORCE acknowledges a refusal and queues nothing, since no redelivery can sign published bytes; OBSERVE queues as
-    off does and counts what enforcing would refuse."""
+    """`observe` queues every event and counts what `enforce` would refuse. A refused event is not asked for again, since it
+    would come back with the same signature."""
     delegator = event_signer(SIGNER)
     secret_store.hold(f"signing-public-{SIGNER}", {"keys": delegator.public})
     arrived = _arrived_write()
@@ -362,9 +333,7 @@ async def test_a_task_is_queued_only_when_the_lane_admits_its_signature(
 async def test_a_lane_that_cannot_read_the_signers_keys_asks_for_the_event_again(
     *, commit_lane: Lane, event_signer: Any, secret_store: SecretStoreDouble
 ) -> None:
-    """Enforcing, a lane that cannot read a signer's keys can neither admit nor refuse the event, so it raises the error the
-    worker hands the delivery back for, since the read can succeed on a later delivery, and queues nothing meanwhile. Off
-    reads no key: the shared judge answers off before it verifies anything (`lakehouse.events.door_verdict.judge`)."""
+    """The secret store that holds the keys is away, so the event can be neither trusted nor refused yet."""
     delegator = event_signer(SIGNER)
     keys = secret_store.hold(f"signing-public-{SIGNER}", httpx.Response(503))
     arrivals, queue = commit_lane("enforce")

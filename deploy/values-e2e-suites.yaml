@@ -1,14 +1,9 @@
-# The live suites' own store identity ([[XC-081]]): a release the live suites run against (`make k3s-up`, the e2e-stack
-# lane through scripts/stack_values.sh) declares it here, so it is provisioned from git and pruned like every other one.
-# The runners mint its token (`kubectl create token rask-e2e-suites --audience <objectStore.identity.audience>`) and a
-# suite exchanges it at the store's STS for a session under this policy; no suite holds the store's root pair.
+# What a release needs so that the live suites can run against it: their store identity, their bus session, and the operator
+# whose tenants they read. The runners mint each token with `kubectl create token rask-e2e-suites --audience <audience>`.
 #
-# What it reads: every bucket's listing (a warehouse's bytes are shown to be in one bucket and absent from another, a
-# purge to leave nothing under a location), and no object outside its scratch. What it writes,
-# and nothing else: the scratch prefixes the suites write as a pipeline outside the catalog's doors would. Those land in
-# buckets each run makes for its own scratch tenant, which no file can name, so the two pipeline prefixes are granted in
-# every bucket. That reaches no further than its minter already does: issuing this account's token needs the namespace's
-# `serviceaccounts/token`, which also issues the catalog's, whose policy writes every object.
+# The suites write only under the scratch prefixes. Their buckets are made by each run and cannot be named here, so two
+# prefixes are granted in every bucket. Whoever may mint this account's token may mint the catalog's too, whose policy
+# writes every object, so the grant adds no reach.
 objectStore:
   identity:
     extra:
@@ -17,8 +12,8 @@ objectStore:
           Effect: Allow
           Action: ["s3:ListBucket", "s3:GetBucketLocation", "s3:ListAllMyBuckets"]
           Resource: ["arn:aws:s3:::*"]
-        # The CAS stress suites race writes on their own prefix; three suites write a dataset outside the catalog's layout (`<namespace>-outside/`, `unstable_*`) before
-        # registering it.
+        # The commit race suites write under `__cas_stress/`; the others write a dataset outside the catalog's layout and then
+        # register it.
         - Sid: WriteOnlyTheScratchPrefixes
           Effect: Allow
           Action: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
@@ -27,15 +22,12 @@ objectStore:
             - "arn:aws:s3:::*/*-outside/*"
             - "arn:aws:s3:::*/unstable_*"
 
-# The live suites' bus session ([[XC-199]]): on a bus in operator mode the suites read and publish as this session user,
-# under the same ServiceAccount (`kubectl create token rask-e2e-suites --audience <nats.auth.audience>`,
-# scripts/e2e_live.sh, tests/e2e-py/bus.py). It reads any stream's state and messages by sequence and any consumer's
-# state, and publishes on the two event topics, where a door refuses an event its producer did not sign.
 nats:
   auth:
     users:
       e2e-suites:
         serviceAccount: rask-e2e-suites
+        # The two event topics, to prove that a door refuses an event its producer did not sign.
         publish:
           - lineage.events.v1
           - catalog.control.v1
@@ -44,8 +36,7 @@ nats:
           - $JS.API.CONSUMER.INFO.*.*
         subscribe: [_INBOX_e2e-suites.>]
 
-# The rask operator runs beside every release these suites read (ADR 0235), and reconciles the tenants
-# deploy/tenants/e2e-suites.yaml declares; this grants its ServiceAccount the estate role `operator` at the catalog.
+# The operator reconciles deploy/tenants/e2e-suites.yaml.
 operator:
   enabled: true
   serviceAccount:

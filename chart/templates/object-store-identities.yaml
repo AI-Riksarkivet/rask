@@ -1,4 +1,4 @@
-{{- /* Checked in every mode: a client declared on a release that provisions no development store is refused here. */ -}}
+{{- /* Included for its checks: it refuses a client declared on a release that provisions no development store. */ -}}
 {{- $_ := include "lance.storeClients" . -}}
 apiVersion: v1
 kind: ConfigMap

@@ -1,24 +1,6 @@
-"""The commit log may report a version with no operation; it must not invent one.
+"""A version whose operation pylance has no class for stays in the commit log, with its operation null.
 
-`table_history`'s own header says the whole value of the endpoint is "reporting what Lance actually
-recorded". It builds each row's operation with `type(op).__name__`, and that yields `BaseOperation` for
-an operation pylance models no subclass for — `BaseOperation` being the ABC the twelve modelled
-operations inherit (`lance/dataset.py:5905`), not an operation Lance has ever recorded. So the log
-answered with a name no Lance release defines, on the one endpoint whose contract is fidelity.
-
-IT IS NOT HYPOTHETICAL. Measured 2026-09-11, one `dataset.optimize.compact_files()` commits TWO
-versions — an unmodelled one, then the `Rewrite` — so every compacted table in the estate carries a
-history row claiming an operation called "BaseOperation".
-
-THE MODULE ALREADY HAD THE HONEST ANSWER and did not reach for it here. A transaction it cannot read
-appends the row with `operation` left null, and says why: "Reporting the version with a null operation
-is honest; dropping it would make the history lie by omission." An operation it cannot NAME is the same
-question with the same answer — the version stays in the log, and the field the reader cannot be told
-is empty rather than filled with the name of an abstract base class.
-
-WHY NOT A PLACEHOLDER STRING. Any spelling invented here ("Unknown", "Other") is a value a client must
-now learn, and it collides with the day Lance adds a real operation of that name. Null already means
-"this log cannot tell you", is already produced by the sibling branch, and needs no new vocabulary.
+pylance reads such an operation as its abstract `BaseOperation`, a name Lance never recorded.
 """
 
 from pathlib import Path
@@ -38,11 +20,7 @@ from tests.door_tables import judged, record_judge
 
 @pytest.fixture
 def compacted(tmp_path: Path, catalog_pool: Database) -> DoorTable:
-    """A real compaction, never a hand-written operation name.
-
-    The defect is invisible to any test that supplies its own operation strings: it lives in what Lance
-    commits, so the test has to let Lance commit it.
-    """
+    """A compacted table. Lance commits a compaction as two versions, the first an operation pylance has no class for."""
     uri = str(tmp_path / "t.lance")
     lance.write_dataset(pa.table({"id": [1]}), uri)
     for value in (2, 3, 4):
@@ -56,6 +34,7 @@ def compacted(tmp_path: Path, catalog_pool: Database) -> DoorTable:
         judge=record_judge(catalog_pool),
         file_commit=None,
         database=catalog_pool,
+        originator=None,
     )
 
 
@@ -65,7 +44,6 @@ def _history(table: DoorTable) -> dict[int, Any]:
 
 
 def test_an_operation_the_binding_cannot_name_is_reported_null(compacted: DoorTable) -> None:
-    """THE GATE. Before this, a compacted table's log claimed an operation called 'BaseOperation'."""
     operations = _history(compacted)
 
     assert operations[5] is None, (

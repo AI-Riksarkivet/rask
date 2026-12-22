@@ -1,37 +1,8 @@
-"""No pod the release runs can read a Secret, review a token, or reach inside a node or a pod through the Kubernetes API,
-and every first-party service runs as its own ServiceAccount.
+"""No first-party pod can reach a Secret through the Kubernetes API, and each first-party service runs as its own
+ServiceAccount (SA).
 
-[[XC-202]]. `nodes/proxy` hands its holder the kubelet's API through the API server, exec into every pod on the node
-included (a websocket upgrade is a GET), and a pod's own exec, attach or port-forward is the same reach into one pod. No
-first-party pod needs either.
-
-[[XC-076]]. A binding of `secrets: get` to the namespace's `default` ServiceAccount (a subchart or platform chart
-that binds a secret reader to it is the known case) reaches any pod the chart gives no SA of its own, which runs as
-`default` with its token mounted. Code execution in such a container then reads every Secret in the namespace, around
-the secret store's policies.
-
-[[LH-341]]. A grant that hands its holder another identity reaches a Secret as surely as reading one: a pod it creates
-runs as any ServiceAccount of the namespace, `serviceaccounts/token` mints a token outright, `impersonate` acts as its
-target, and `bind` and `escalate` on a role give whatever that role grants. An aggregated ClusterRole's rules are written
-by the cluster, so a binding to one cannot be judged and fails the gate.
-
-READ FROM THE RENDER, in the three overlays that ship: the default values, the deployed estate
-(`make k3s-up` layers `values-local.yaml`), and production, and the default values rendered into another namespace,
-since a subject is one of the release's pods' only in the namespace the release installs into ([[LH-344]]). A binding is
-judged by what its role grants, so a new subchart that binds a secret-reading role to `default` fails here without anyone
-having listed it.
-
-ONE TEST PER CLOSES-WHEN CLAUSE a render can see: the grants, and one SA per service. That the dev store its
-readers log in to is seeded before it serves is `test_the_dev_openbao_is_seeded_by_its_own_pod.py`.
-
-MUTATION-CHECKED 2026-10-11 ([[XC-128]]; again with [[XC-130]]). With a template binding a `secrets: get` Role to SA `default` added to the
-chart, the grants test fails in every overlay on `RoleBinding/<name> grants ['secrets'] to SA default` and the
-identity test passes. With `openfga-model` on `rask-sa-jobs`, an ordinary SA no
-earlier revision guarantees, only the identity test fails, on that pre-upgrade hook. With `rask-sa-hooks` rendered as
-a hook again, only the identity test fails, on `identities rendered as hooks`. Again 2026-11-17: a Role granting `pods`
-create bound to `default` in the release's namespace fails the grants test in every overlay, the other namespace's
-included; `escalate` on ClusterRoles bound to the catalog's account fails it likewise; and a bound aggregated ClusterRole
-fails both tests; and a Role creating `deployments` bound to `default` fails the grants test as the `pods` one does.
+Code running in a pod that could would read every Secret of the namespace, around the secret store's policies. A binding is
+judged by what its role grants, so one a new subchart brings is judged too.
 """
 
 import functools
@@ -46,7 +17,7 @@ from tests.chart.chart_render import DEFAULT_ARGS, PROD_ARGS, REPO, render_fixtu
 from tests.chart.chart_yaml import FAST_LOADER
 
 
-#: A namespace other than the one `helm template` renders into unasked, so a subject is judged in the release's own.
+#: A namespace other than `helm template`'s default. A binding's subject is one of our pods only in the release's namespace.
 _ANOTHER_NAMESPACE = "lake"
 
 _OVERLAYS: dict[str, tuple[str, ...]] = {
@@ -58,15 +29,13 @@ _OVERLAYS: dict[str, tuple[str, ...]] = {
 
 _FIRST_PARTY_SOURCE = "rask/templates/"
 
-#: The subresources that reach inside a node or a pod: the kubelet's API through the API server's proxy, which answers
-#: its exec, attach and port-forward endpoints too (a websocket upgrade is a GET), and a pod's own exec, attach and
-#: port-forward.
+#: The subresources that reach inside a node or a pod. `nodes/proxy` answers the kubelet's own exec into every pod on the
+#: node, and `get` is enough for it, since a websocket upgrade is a GET.
 _INTERIOR = frozenset({"nodes/proxy", "pods/exec", "pods/attach", "pods/portforward"})
 
-#: Grants that hand their holder another identity: a pod it creates, itself or through a workload whose pod template it
-#: writes, runs as any ServiceAccount of the namespace with that account's token mounted, `serviceaccounts/token` mints
-#: one outright, `impersonate` acts as its target, and `bind` and
-#: `escalate` on a role give the holder whatever that role grants.
+#: Grants that hand their holder another identity: a pod it creates runs as any SA of the namespace,
+#: `serviceaccounts/token` mints a token, `impersonate` acts as its target, and `bind` and `escalate` on a role give
+#: whatever that role grants.
 _BORROWED_IDENTITY = frozenset({"pods", "serviceaccounts/token", "impersonate", "bind", "escalate"})
 
 #: The kinds that carry a pod template, by API group.
@@ -78,8 +47,8 @@ _POD_TEMPLATE_KINDS: Final[frozendict[str, frozenset[str]]] = frozendict(
     }
 )
 
-#: Built-in roles a binding may reference without the chart rendering them, and what each grants of
-#: the capabilities this gate is about. An unlisted external role fails the gate: it cannot judge it.
+#: Kubernetes' built-in roles, which no render holds, and what each grants of the capabilities judged here. A binding to a
+#: role that is neither rendered nor listed fails.
 _BUILTIN_GRANTS: dict[tuple[str, str], frozenset[str]] = {
     ("ClusterRole", "cluster-admin"): frozenset({"secrets", "tokenreviews"} | _INTERIOR | _BORROWED_IDENTITY),
     ("ClusterRole", "admin"): frozenset({"secrets", "pods/exec", "pods/attach", "pods/portforward", "pods", "serviceaccounts/token", "impersonate"}),
@@ -90,30 +59,27 @@ _BUILTIN_GRANTS: dict[tuple[str, str], frozenset[str]] = {
     ("Role", "extension-apiserver-authentication-reader"): frozenset(),
 }
 
-#: Group subjects that contain every ServiceAccount, so a grant to one is a grant to all of ours.
+#: Group subjects that contain every SA, so a grant to one is a grant to all of ours.
 _EVERY_SERVICE_ACCOUNT = re.compile(r"^system:(serviceaccounts(:.*)?|authenticated)$")
 
-#: A User subject RBAC matches against that SA's own token, so it binds the SA as surely as its own kind.
+#: A User subject of this form binds the SA it names, as a ServiceAccount subject does.
 _SERVICE_ACCOUNT_USER = re.compile(r"^system:serviceaccount:(?P<namespace>[^:]+):(?P<name>[^:]+)$")
 
-#: SAs more than one long-running workload may share, each because the sharers are ONE identity.
+#: SAs that more than one long-running workload may share, and why.
 _SHARED_IDENTITIES: dict[str, str] = {
     "rask-sa-maintenance": "the sweep and its work-queue executor are one maintenance identity",
 }
 
-#: The D1 verifiers LH-220 adds the SA issuer to; each reads the issuer's discovery document and JWKS.
+#: The workloads that verify SA tokens, for which each reads the cluster issuer's discovery document and keys.
 _ISSUER_VERIFIERS = ("Deployment/rask-catalog",)
 
-#: The hook phases Helm runs before it applies the release manifest. A pod in one of them runs only as an SA that
-#: already exists: an ordinary SA arrives with the manifest, AFTER them, on the install or upgrade that introduces it.
+#: The hook phases Helm runs before it applies the release manifest, which is what creates an ordinary SA.
 _BEFORE_THE_MANIFEST = frozenset({"pre-install", "pre-upgrade"})
-#: Ordinary SAs every deployed revision has rendered since they were introduced, so a pre-upgrade hook finds them from
-#: the previous revision ([[XC-126]]). A pre-install hook still cannot run as one. Adding a name here is the decision
-#: that a NEW SA serves a pre-upgrade hook: the upgrade introducing it must find it created beforehand
-#: (docs/chart/templates/security-sa.yaml.md), which no render can check.
+#: SAs a pre-upgrade hook finds from the previous revision. Before adding one, make sure it exists on every estate the
+#: upgrade reaches, which no render can check (docs/chart/templates/security-sa.yaml.md).
 _ESTABLISHED = frozenset({"rask-sa-hooks"})
-#: The kinds that ARE an identity or its grants: one rendered as a hook is deleted by `hook-succeeded` while a failed
-#: hook's pod still holds its token, and exists only during its own phases.
+#: The kinds that are an identity or its grants. None may be a hook: Helm deletes a hook's objects when it is done, and a
+#: failed hook's pod may still hold the token.
 _IDENTITY_KINDS = frozenset({"ServiceAccount", "Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding"})
 
 
@@ -229,7 +195,7 @@ def _rule_grants(rule: dict) -> set[str]:
 
 
 def _namespace(args: tuple[str, ...]) -> str:
-    """The namespace a render with ``args`` installs into, which a namespaced subject must name to be one of its pods'."""
+    """The namespace a render with `args` installs into, which a namespaced subject must name to be one of its pods'."""
     return args[args.index("--namespace") + 1] if "--namespace" in args else "default"
 
 
@@ -244,7 +210,7 @@ def _bindings(*args: str) -> tuple[_Binding, ...]:
             continue
         ref = (doc["roleRef"]["kind"], doc["roleRef"]["name"])
         if ref in roles:
-            # An aggregated role's rules are written by the cluster from every role its selectors match, so no render holds them.
+            # The cluster writes an aggregated role's rules, so a render cannot show what it grants.
             assert "aggregationRule" not in roles[ref], f"{doc['kind']}/{doc['metadata']['name']} binds {ref}, whose rules the cluster aggregates"
             grants = frozenset().union(*(_rule_grants(rule) for rule in roles[ref].get("rules") or []))
         elif ref in _BUILTIN_GRANTS:
@@ -268,9 +234,10 @@ def _bindings(*args: str) -> tuple[_Binding, ...]:
 
 
 def _absent_when_it_starts(pod: _Pod, accounts: dict[str, tuple[frozenset[str], int]]) -> list[str]:
-    """Where the SA a pod names does not exist when the pod starts: a hook-only SA exists only during its own
-    phases, from its weight on; an ordinary one arrives with the manifest, after the pre-* hooks, unless it is
-    established, when only a fresh install's pre-install hooks run before it exists."""
+    """The phases in which a pod starts before the SA it names exists.
+
+    An SA that is a hook exists only during its own phases, from its weight on.
+    """
     phases, weight = accounts[pod.service_account]
     if not phases:
         before = _BEFORE_THE_MANIFEST - {"pre-upgrade"} if pod.service_account in _ESTABLISHED else _BEFORE_THE_MANIFEST
@@ -287,7 +254,7 @@ def _pod(args: tuple[str, ...], workload: str) -> _Pod:
 
 
 def _offending(args: tuple[str, ...]) -> list[str]:
-    """Every grant of `secrets`, `tokenreviews` or a node's or pod's interior that reaches an SA a first-party pod runs as."""
+    """Every judged grant that reaches an SA a first-party pod runs as, the `default` SA, or a group holding every SA."""
     ours = {pod.service_account for pod in _pods(*args) if pod.first_party} | {"default"}
     found: list[str] = []
     for binding in _bindings(*args):
@@ -304,34 +271,25 @@ def _offending(args: tuple[str, ...]) -> list[str]:
 
 @pytest.mark.parametrize("overlay", sorted(_OVERLAYS))
 def test_no_first_party_service_account_can_read_a_secret_review_a_token_or_reach_into_a_node(overlay: str) -> None:
-    """No grant of `secrets`, `tokenreviews` or a subresource reaching inside a node or a pod (`nodes/proxy`, a pod's
-    exec, attach or port-forward) reaches `default`, an every-SA group, or an SA a first-party pod runs as.
+    """A grant to the `default` SA counts too, since any pod given no SA of its own runs as it.
 
-    The secret store is the platform's or the dev fixture's ([[XC-149]]), so no first-party pod reviews a token: ESO, a
-    prerequisite ([[XC-004]]), logs in through the store's Kubernetes auth backend, and the dev store reviews that login
-    with its OWN mounted token, so the fixture binds `system:auth-delegator` to the SA its pod runs as.
+    The secret store reviews the tokens its readers log in with, so the development store's fixture binds
+    `system:auth-delegator` to its own pod's SA.
     """
     args = _OVERLAYS[overlay]
     pods, bindings = _pods(*args), _bindings(*args)
     delegated = [b.service_accounts for b in bindings if b.role == ("ClusterRole", "system:auth-delegator")]
 
-    # The walk sees the chart's pods and the subcharts', and the classifier reads rendered roles; without these every
-    # assertion below passes by parsing nothing.
+    # Without pods and bindings to judge, the assertions below would pass on nothing.
     assert sum(pod.first_party for pod in pods) >= 7, f"{overlay}: only {sum(p.first_party for p in pods)} first-party pod templates"
-    # OpenFGA is the chart's one subchart and production names the platform's ([[XC-132]]), so the overlays that run it
-    # prove the split.
+    # OpenFGA is the chart's one subchart, and production uses the platform's.
     if overlay != "prod":
         assert any(not pod.first_party for pod in pods), f"{overlay}: no subchart pods rendered; the source split is broken"
-    # The render holds no Role or ClusterRole of its own (the operators that needed one are prerequisites, ADR 0153, and
-    # OpenFGA's subchart renders none, [[XC-156]]), so the proof that the classifier reads a rendered role is the planted
-    # binding of the module's mutation check. Production binds no role to any pod: every workload that called the
-    # Kubernetes API there is the platform's.
+    # Production binds no role to any pod.
     if overlay != "prod":
         assert bindings, f"{overlay}: the walk found no binding at all"
 
     assert _offending(args) == [], f"{overlay}: {_offending(args)}"
-    # The dev store is the openbao fixture's ([[XC-131]]): rask binds no reviewer, and the fixture binds the SA its own pod
-    # runs as, with that pod's token mounted.
     assert delegated == [], f"{overlay}: rask runs no OpenBao and still binds the auth-delegator to {delegated}"
     fixture = render_fixture("openbao")
     [pod] = [doc["spec"]["template"]["spec"] for doc in fixture if doc.get("kind") == "Deployment"]
@@ -347,16 +305,11 @@ def test_no_first_party_service_account_can_read_a_secret_review_a_token_or_reac
 
 @pytest.mark.parametrize("overlay", sorted(_OVERLAYS))
 def test_every_first_party_service_runs_as_its_own_service_account(overlay: str) -> None:
-    """One SA per service is the identity D1 authenticates, and nothing else in the namespace shares it.
+    """The catalog authenticates a service by its SA, so nothing else may share one.
 
-    No pod the release runs, a subchart's included, is on `default`, the identity every unnamed pod
-    shares. Every SA a pod names exists when the pod is created: a pod naming an absent SA is refused at
-    admission and its workload never starts, and a hook holds the whole upgrade until its timeout. A
-    one-shot Job never borrows a service's identity, no identity (an SA, a role or a binding) is a hook, and a
-    first-party pod mounts an API token only when a
-    binding gives its SA something to do with it, since an idle token is only a credential to steal. A subchart's pod
-    mounts none: OpenFGA, the one subchart, calls the Kubernetes API for nothing ([[XC-156]]). The D1 verifiers (LH-220) validate SA tokens offline against the issuer's JWKS, which the API
-    server serves only to a grant.
+    A pod that names an SA not yet created is refused at admission, and a hook's pod then holds the upgrade until its
+    timeout. A pod mounts an API token only where a binding gives its SA a use for it. The API server serves the issuer's
+    keys only to an SA granted them.
     """
     args = _OVERLAYS[overlay]
     pods, bindings = _pods(*args), _bindings(*args)

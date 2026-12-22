@@ -1,5 +1,4 @@
-"""A value reaches a Lance filter only as a literal (`lakehouse.lancekit.filters.lance_filter`): the template's text is the
-filter, and each value it interpolates is read by pylance itself as a literal that matches only that value."""
+"""A value interpolated into a Lance filter reaches Lance as a literal that matches only that value, whatever text it holds."""
 
 from pathlib import Path
 from string.templatelib import Template

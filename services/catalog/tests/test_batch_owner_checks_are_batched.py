@@ -1,18 +1,6 @@
-"""catalog-api-12 — the batch authorizer asks OpenFGA once per RELATION, never once per object.
+"""The batch authorizer asks OpenFGA once per relation, however many operations the client's body names.
 
-``authorize_batch`` already batches its two other lanes (``can_write_data`` on the named tables,
-``can_create_table`` on the parents) and then falls back to a ``for obj, relation in owner_checks``
-loop of single ``fga_reads.check`` calls for the owner-tier operations. The comment called that lane "rare",
-which is a statement about today's ``BATCH_OWNER_OPS`` (one entry) rather than about the request:
-``operations`` is client-supplied and unbounded, so a body naming 200 ``deregister_table`` ops costs
-200 sequential round trips on the AUTHORIZATION path — before any work is authorized, with the
-gateway's timeout running.
-
-Grouping by relation keeps the per-op relation exact (the reason the loop was written) and still costs
-one round trip per DISTINCT relation.
-
-Driven through the real coroutine with recording fakes, so a future rewrite that reintroduces a loop
-is caught by the call COUNTS rather than by reading the code.
+One check per operation would be one sequential round trip each, before any work is authorized.
 """
 
 import asyncio
@@ -32,10 +20,7 @@ _CLIENT = cast("OpenFgaClient", object())
 
 
 class _EveryTableHolds(Resolver):
-    """Every table name holds an object keyed by a uuid derived from the name; no store is read.
-
-    The claim is how many round trips the batch costs, not how a name resolves.
-    """
+    """Resolves every table name to a uuid derived from the name, reading no store."""
 
     def __init__(self) -> None:
         pass
@@ -46,7 +31,7 @@ class _EveryTableHolds(Resolver):
 
 
 class _FakeRequest:
-    """`authorize_batch` touches only ``await request.json()`` on the Request."""
+    """All `authorize_batch` reads of a request is `await request.json()`."""
 
     def __init__(self, body: dict[str, Any]) -> None:
         self._body = body
@@ -61,8 +46,10 @@ def _owner_body(n: int) -> dict[str, Any]:
 
 
 def _drive(body: dict[str, Any]) -> list[tuple[str, int]]:
-    """Run the real authorizer; return [(relation, batch size)]. Only ``batch_check`` is recorded: a single check would
-    reach the bare-object client and fail the run."""
+    """Run the real authorizer and return each batch as `(relation, size)`.
+
+    Only `batch_check` is recorded: a single check would reach the bare-object client and fail the run.
+    """
     batches: list[tuple[str, int]] = []
 
     async def rec_batch(_client: object, *, user: str, relation: str, objects: list[str]) -> dict[str, bool]:
@@ -80,13 +67,12 @@ def _drive(body: dict[str, Any]) -> list[tuple[str, int]]:
 
 def test_twenty_owner_tier_ops_cost_one_round_trip_not_twenty() -> None:
     batches = _drive(_owner_body(20))
-    assert batches == [("can_deregister", 20)] or (len(batches) == 1 and batches[0][1] == 20), f"expected ONE batch of 20, got {batches}"
+    assert batches == [("can_deregister", 20)]
 
 
 @pytest.mark.parametrize("owned", [pytest.param((), id="neither-owned"), pytest.param(("t0",), id="one-owned"), pytest.param(("t0", "t1"), id="both-owned")])
 def test_a_denied_owner_object_is_still_refused_by_name(openfga_store: Any, owned: tuple[str, ...]) -> None:  # noqa: ANN401 — the root conftest's OpenFgaStore
-    """On the real model: an owner-tier batch is admitted only when alice owns every table it names, and the refusal
-    names each table she does not own by the name the body gave, never by the uuid its grants are held by."""
+    """The refusal names each table alice does not own by the name the body gave, never by the uuid its grants are held by."""
     from lance_namespace import PermissionDeniedError
 
     from lakehouse.governed import fga_provision

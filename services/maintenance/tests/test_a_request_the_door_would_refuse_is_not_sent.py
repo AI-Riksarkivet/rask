@@ -1,7 +1,7 @@
-"""A request the catalog door's own model refuses is never sent, and is raised as maintenance's own unsendable request:
-the catalog judged nothing, so it is no refusal of the catalog's (`maintenance.services.credentials`).
+"""Maintenance checks a request against the catalog's own model before it sends it.
 
-The catalog is behind a respx router holding no route, so a request that left would fail the test where it was sent.
+A bad one is maintenance's own fault, and must not look like a refusal by the catalog. The router here holds no route, so
+a request that was sent would fail the test.
 """
 
 from collections.abc import Callable

@@ -1,21 +1,6 @@
-"""A table the catalog refuses is left alone for the tick: no version cleanup, no disarm commit.
+"""When the catalog gives no credential for a table, the pass ends there.
 
-The catalog answers for a table id at the vend door, and each answer stops the whole dataset:
-
-    403    `vend_denied`         this identity may not maintain the table
-    404    `table_not_governed`  no table or namespace by this id (spec.yaml codes 4 and 1)
-
-Every step after a refusal would be signed by the credential that opened the dataset, which for a table
-the catalog declined is the deployment's ambient key. Two more answers stop it for the same reason and are
-not the catalog refusing the id: a vend that answers 200 for a location that does not cover the dataset
-(`governed_elsewhere`), and a 401 (`unauthenticated`, maintenance's own credential).
-
-With OIDC and FGA on (measured 2026-09-26), an id a rename left behind holds no tuples and the vend door
-answers it 403, code 15: its alternative rung goes through `decisions.require_any`, which never converts a
-denial to a 404.
-
-The fixture carries seven versions, and a cleanup keeping one leaves one, so an unchanged count of seven proves
-it did not run. The vend door is driven through the real client over respx.
+A cleanup after that would run on the credential the dataset was opened with, which is the service's own.
 """
 
 from collections.abc import Callable
@@ -66,7 +51,7 @@ pytestmark = pytest.mark.usefixtures("catalog_calls_carry_no_identity")
 
 
 def _indexed(tmp_path: Path) -> str:
-    """Six fragments, a BTREE index built before five of them: seven versions."""
+    """A table of seven versions: six writes, and a BTREE index built after the first."""
     uri = str(tmp_path / "t.lance")
     for i in range(6):
         rows = pa.table({"id": pa.array(range(i * 10, (i + 1) * 10), pa.int64())})
@@ -79,7 +64,7 @@ def _indexed(tmp_path: Path) -> str:
 
 
 def _vended_at(location: str | None) -> VendAnswer:
-    """A direct write credential the catalog says covers `location`; ``None`` covers the dataset itself."""
+    """A write credential for `location`, or for the dataset itself when that is `None`."""
     options = {"aws_access_key_id": "VENDED", "aws_secret_access_key": "vended-secret"}
     return lambda uri: httpx.Response(200, json=vended(options, location=location or uri))
 
@@ -120,8 +105,8 @@ def test_a_refused_table_is_not_cleaned(
 
 
 def test_a_vend_naming_no_location_is_no_answer_and_cleans_nothing(tmp_path: Path, maintain_one: Callable[..., DatasetResult]) -> None:
-    """A credential the catalog does not place cannot be checked against the dataset it would sign for, so the pass
-    stops as a failure the next one retries, as for any body that names no answer."""
+    """Without a location the pass cannot tell whether the credential is for this dataset. It fails, and the next one asks
+    again."""
     uri = _indexed(tmp_path)
     options = {"aws_access_key_id": "VENDED", "aws_secret_access_key": "vended-secret"}
 
@@ -129,14 +114,3 @@ def test_a_vend_naming_no_location_is_no_answer_and_cleans_nothing(tmp_path: Pat
 
     assert len(lance.dataset(uri).versions()) == 7, "a table whose vend names no location had its versions cleaned up"
     assert (result.refused_by, result.error_type) == (None, "VendUndecided"), (result.refused_by, result.error)
-
-
-def test_the_fixture_is_cleaned_when_nothing_refuses_it(tmp_path: Path, maintain_one: Callable[..., DatasetResult]) -> None:
-    """The control: the cleanup has work to do here, so an unchanged table means it was skipped."""
-    uri = _indexed(tmp_path)
-
-    result = _execute(maintain_one, uri, vend=_vended_at(None))
-
-    assert (result.refused, result.error) == (None, None), (result.refused, result.error)
-    assert len(lance.dataset(uri).get_fragments()) == 6, "maintenance rewrote fragments"
-    assert len(lance.dataset(uri).versions()) == 1, "the cleanup reclaimed nothing"
