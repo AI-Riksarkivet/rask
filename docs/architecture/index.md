@@ -40,6 +40,9 @@ flowchart TB
     cat --> pg[("Postgres · governance records, provenance")]
     cat -->|"lineage.events.v1"| bus[("NATS JetStream")]
     maint["maintenance"] --> s3
+    maint --> pg
+    maint <-->|"its work queue"| bus
+    op["rask operator<br/><sub>its own release</sub>"] -->|"projects, warehouses, roles, grants"| cat
 ```
 
 ## Key facts
@@ -61,6 +64,7 @@ flowchart TB
 
 ## In this section
 
-- **[Monorepo Layout](layout.md)** — the two language-pure workspace planes and what lives where.
+- **[Monorepo Layout](layout.md)** — the three language-pure planes and what lives where.
 - **[Deployment](deployment.md)** — prerequisites, clusters, container images, CI, and how it ships.
 - **[Ingest and Data Movement](ingest-and-data-movement.md)** — where data enters and who moves it between tables.
+- **[Comparison with Lakekeeper](lakekeeper-comparison.md)** — what each does, crate by crate, and which gaps are open.

@@ -5,7 +5,7 @@ description: The producer's side of the targeting contract the lakehouse's event
 
 # rask notifications — what a producer must emit so a person can be told
 
-**The lakehouse emits; a notifier delivers** (ADR 0190, ADR 0193). The lakehouse runs no notifier, and this repository
+**The lakehouse emits; a notifier delivers** (ADR 0193). The lakehouse runs no notifier, and this repository
 hosts none: the console's bell is a browser-side log of the reader's own writes, never a feed of what the lakehouse did.
 The lakehouse publishes its events, the fields in them that name whom each is about, and the verbs a notifier asks
 before it tells anyone (`can_be_notified` through the catalog's decision door, the whole commit feed at the catalog's
@@ -99,10 +99,10 @@ event = {
             "errorMessage": {"message": reason},
         },
     },
-    # (4) Each output carries its table's uuids (`lakehouse.events.lineage_events.with_dataset_uuids` stamps `facets.rask_lance.tableUuid` and
+    # (4) Each output carries its table's uuids (`lakehouse.events.openlineage.dataset_lance_facet` names `facets.rask_lance.tableUuid` and
     #     `namespaceUuid`), as the table's and namespace's DescribeTable/DescribeNamespace answer them (`rask.uuid`).
     #     An output without one names no object any grant reaches, so the run reaches nobody.
-    "outputs": [with_dataset_uuids({"namespace": "gold", "name": f"{project_id}-gold$catalog"}, uuids, producer=PRODUCER)],
+    "outputs": [{"namespace": "gold", "name": f"{project_id}-gold$catalog", "facets": {"rask_lance": wire(dataset_lance_facet(PRODUCER, uuids))}}],
 }
 # (5) SIGNED with this service's own key, through the service's one emit door
 #     (`maintenance/core/lineage_emit.py` is a worked service emitter). A bare dict is passed over by every verifying reader.
@@ -177,8 +177,8 @@ missing subject, a bare `user:`, `*` and a service account's principal name nobo
 
 **The emitter signs, and `make_control_emitter(sign=...)` has no default** ([[XC-078]]). A producer passes
 `attach_control_signature` over its own `SigningKeyHolder` (the catalog's, `catalog/core/control_signing.py`, declares
-the `user:` actor it authenticated; maintenance signs as itself and writes the event as a row the catalog's relay
-publishes, `OwedControlEmitter`), or `None` when it holds no signing identity, which only a door verifying nothing acts
+the `user:` actor it authenticated; maintenance signs as itself, `SigningControlEmitter`, and sends the event with the
+request that ends a trash record, whose door writes the row the catalog's relay publishes), or `None` when it holds no signing identity, which only a door verifying nothing acts
 on. The relay verifies each control row's signer by the role its action names (`control_signer_role`): a catalog action
 only by the catalog, a purge only by an identity of `RASK_CONTROL_SIGNER_ROLES["maintenance"]`. A signer whose key is
 unresolved writes nothing unsigned and reports itself not ready. In the catalog an event owed with its change (`control.owe`) it cannot sign fails that change's transaction

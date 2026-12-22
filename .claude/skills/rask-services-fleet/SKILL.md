@@ -50,7 +50,7 @@ each forwarded unchanged); the offline render gate
 `tests/chart/test_the_cluster_route_names_one_backend_per_api_prefix.py` boots each app under its rendered env and fails
 until the row lists it. The same row also renders that
 component's `<release>-edge-<component>` NetworkPolicy, so the route and the admission cannot drift apart. The live
-proof that every row reaches its service is `tests/e2e-py/test_the_cluster_route_reaches_each_service.py` (marker
+proof that the catalog's row reaches it is `tests/e2e-py/test_the_cluster_route_reaches_the_catalog.py` (marker
 `edge`, `make e2e-edge RASK_E2E_EDGE_URL=…`). A client publishes its own prefixes from its own release; the product
 chart names no client.
 

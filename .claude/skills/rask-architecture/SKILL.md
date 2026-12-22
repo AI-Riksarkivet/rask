@@ -1,6 +1,6 @@
 ---
 name: rask-architecture
-description: "Where new code belongs in the rask workspace: the language-pure planes (Python `packages/` + `services/`, the `frontend/` bun root holding the console) and the entrypoint contract (the one app factory, `build_service_app`, with an injectable lifespan). Use when adding, moving or deleting a workspace member, service, frontend dependency or deployable; editing a `pyproject.toml`, the root `uv.lock`, or a uv/bun workspace glob; wiring a service entrypoint; or when newly added code won't resolve — ModuleNotFoundError, a `uv sync` workspace error, or a package `bun install` silently skipped."
+description: "Where new code belongs in the rask workspace: the language-pure planes (Python `packages/` + `services/`, the `frontend/` bun root holding the console, the Go module `operator/`) and the entrypoint contract (the one app factory, `build_service_app`, with an injectable lifespan). Use when adding, moving or deleting a workspace member, service, frontend dependency or deployable; editing a `pyproject.toml`, the root `uv.lock`, or a uv/bun workspace glob; wiring a service entrypoint; or when newly added code won't resolve — ModuleNotFoundError, a `uv sync` workspace error, or a package `bun install` silently skipped."
 ---
 
 # rask architecture (workspace planes + composition)
@@ -38,12 +38,13 @@ the globs safe (see the invariants).
 | **JS/TS frontend** | `frontend/` | its own **bun workspace root** (own `package.json`, `bun.lock`, `knip.json`, `.oxlintrc.json`, `.oxfmtrc.json`, `patches/`, `assets/`); no Turborepo, plain bun scripts | — |
 | ↳ the app | `frontend/console` | the console, the lakehouse's own UI: one SvelteKit single-page app (`rask-frontend`) | Yes |
 | ↳ the design system | `@ui-kit/core`, a dependency from the `ui` repository pinned to a commit (ADR 0223) | changed in that repository, never here | **No** |
+| **Go** | `operator/` | the rask operator, its own Go module (ADR 0235) | Yes |
 | **scripts** | `scripts/` | ALL dev/ops scripts, shell **and** python, flat | one-shot, **not** a workspace member |
 
 **Python packages** (1): `lakehouse` (`packages/lakehouse`, ADR 0195), the lakehouse's one library, which only its
 own services import and no client: the lance-plane app factory (`service_app`, ADR 0224) and what it installs (exceptions, the
 request's trace (ADR 0209), logging, the probes and the drain, the body cap), the auth plane (`governed`), the naming and
-the input and credential guards, the records, registries and governance guards on the control root (`records`), the Lance primitives more than one service reads Lance through (`lancekit`), the events (`events`, ADR 0224: the
+the input and credential guards, the records and registries the catalog's database holds (`records`, ADR 0230), the Lance primitives more than one service reads Lance through (`lancekit`), the events (`events`, ADR 0224: the
 bus, the control lane, the OpenLineage builders and models, and the Ed25519 signing seam), and the store (`lakehouse.storage`: its clients, credential, options, filesystem, session and conditional writes). One package, organised by module: a
 new package exists only for a real reason of its own (a backend swapped behind an interface, a leaf with no lakehouse
 imports, a language necessity), never for an audience, because a client reaches the lakehouse through its doors and
@@ -66,8 +67,8 @@ hierarchy (`console/src/lib/flow`) and the workbench's dock (`console/src/lib/do
 
 **Deployables** (each = a member + a `.docker/<name>.dockerfile`): `rest-catalog` (image `lance-rest-catalog`, the
 two lakehouse services) and `frontend` (image `web-console`, the console's static-file server), both deployed by the
-product chart; plus `bus-signer` for the
-development stand-ins. The lakehouse runs no ingest service (ADR 0154) and no stage, training or engine (ADR 0155): data
+product chart; `operator` (image `lance-operator`, built from `operator/` alone, deployed by its own charts); and
+`bus-signer` for the development stand-ins. The lakehouse runs no ingest service (ADR 0154) and no stage, training or engine (ADR 0155): data
 enters through the catalog's namespace doors, and moving data between tables is the user's pipeline on their own compute.
 
 **The product chart deploys the lakehouse, its console, and nothing it does not own** (ADR 0153, ADR 0193). The prerequisites (the External
@@ -79,14 +80,12 @@ own, in its own repository, whose admissions it supplies to a lakehouse install 
 
 ## The composition seam: one app factory
 
-`lakehouse.service_app.factory.build_service_app(*, title, docs_enabled, audit_enabled, lifespan, log, ready_check,
-max_body_bytes, request_deadline_seconds, routers=(), outer_middleware=(), inner_middleware=())` builds `catalog`
-and `maintenance`: routers mount at the root, config is each service's own `core/config.py::get_settings()`,
+`lakehouse.service_app.factory.build_service_app` builds `catalog` and `maintenance`: routers mount at the root, config is each service's own `core/config.py::get_settings()`,
 and the factory owns the logging, the docs gate, the audit trail, the problem handlers, `/livez` + `/readyz`, and every
 layer a request passes, outermost first: the request's trace (OpenTelemetry's server span, the caller's `traceparent`
 continued, ADR 0209), the panic catcher (a native panic is a 500 problem body), the
-request deadline (503 code 17, or 500 code 18 once a write's commit has begun, `lakehouse.process.request_commits`; the door left to run on, and a commit it would begin after a 503 refused), the service's `outer_middleware` (the catalog's write shed and
-path reading), the body cap (413), then its `inner_middleware` (ADR 0203). The **lifespan is injectable** and
+request deadline (503 code 17, or 500 code 18 once a write's commit has begun, `lakehouse.process.request_commits`; the door left to run on, and a commit it would begin after a 503 refused), the service's `outer_middleware` (the catalog's write shed),
+the body cap (413, and 400 for a body given two lengths), then its `inner_middleware` (ADR 0203), where a layer that answers without reading the body belongs. The **lifespan is injectable** and
 required: each service passes its own, which builds its resources through one `AsyncExitStack`, runs every background
 loop under a `lakehouse.process.supervision.Supervisor` (a loop that ends ends the process), and sets the lifecycle
 flags `/readyz` reads. So is `ready_check`: each service's `/readyz` answers from memory, the verdicts its

@@ -46,7 +46,7 @@ measuring on the installed pylance"). Measured examples of the gap:
   deletion file's path from its fragment id it reads the form 15.0.0 writes.
 - **The scan read-ahead is sized from the cgroup memory limit** (`lance/guide/performance.md:304-308`). pylance 15.0.0's
   default is a fixed 2 GiB (`rust/lance-table-runtime/src/fragment/read_defaults.rs:70` at v15.0.0); the catalog sets
-  its own bound at boot either way (`catalog.core.config`, `LANCE_SCAN_IO_BUFFER_MB`).
+  its own bound at boot either way (`catalog.main.bound_lance_scans`).
 - **The table layout adds `_blobs/{UUID}.blob`** (`lance/format/table/layout.md` § Basic Layout), Managed blob
   payloads under `FLAG_MANAGED_BLOBS`. pylance 14.0.3 writes them: a table created with schema metadata
   `lance.blob.managed = "true"` carries flags `(16386, 16386)` and a `_blobs/` directory (measured 2026-11-17). The
@@ -71,6 +71,11 @@ measuring on the installed pylance"). Measured examples of the gap:
 - **Ref writers coordinate through `_refs/intents/`** (`lance/format/table/branch_tag.md`, `lance/guide/tags_and_branches.md`;
   on `main` after v16.0.0-rc.2): a writer puts, lists and deletes intent records there, and an abandoned record never
   expires. pylance 15.0.0 writes none.
+- **Moving a tag sends `If-Match` on S3** (`lance/guide/object_store.md:350`, `aws_conditional_put`, default `etag`).
+  Whether RustFS enforces it is unmeasured, and the tag door (`catalog.services.tables.refs`) will rest on it.
+- **Opening a finalized manifest checks the file sizes it registers** (lance #11356, on `main` on 2026-12-03, after
+  v15.0.0). The catalog rewrites a staged manifest when it finalizes it (`catalog.core.manifest_bytes`), so the upgrade
+  measures that.
 - **File format 2.3 is stable** (`lance/format/file/versioning.md`, in v16.0.0-rc.2). rask creates at 2.2
   (`lakehouse.lancekit.features.CREATE_FILE_VERSION`).
 - **SSE-C is a documented algorithm** (`lance/guide/object_store.md:361`, `:364`). pylance 15.0.0 already accepts it
@@ -223,7 +228,7 @@ put-if-not-exists and a lost commit's outcome
 (`services/catalog/tests/test_a_stock_client_commits_every_operation_through_version_create.py`,
 `test_a_lost_commit_race_is_retryable_not_a_server_fault.py`), flag 16 on a shallow clone
 (`packages/lakehouse/tests/test_maintenance_features.py::test_a_shallow_clone_sets_the_base_paths_flag`), `tracked_files` over old
-versions (`services/maintenance/tests/test_orphan_files.py::test_files_only_an_old_version_references_are_not_orphans`) and the
+versions (`services/maintenance/tests/test_orphan_files.py::test_the_scan_names_exactly_the_files_no_retained_version_tracks`) and the
 maintenance index readers (`services/maintenance/tests/test_index_health.py`). `explain_cleanup_old_versions` counts the versions a
 cleanup at the same age would remove and leaves a tagged one out (measured: 4 of 6 with one tagged). Flag 64 (data
 overlay files) is set by no release build, so nothing writes it to measure.
@@ -241,7 +246,7 @@ hazards `lakehouse.lancekit.base_refs` refuses; and every `rust/...` source line
 
 ## `ns_catalog/spec.yaml`
 
-`test_every_spec_operation_is_served` checks that every operation in the vendored copy has a served catalog route.
+`tests/integration/test_spec_conformance.py` checks that every operation in the vendored copy has a served catalog route.
 Nothing checks the copy itself: not whether it still matches upstream, nor whether the pin above names the commit its
 bytes came from. Comparing the copy with upstream is a network check, and no scheduled job runs one.
 

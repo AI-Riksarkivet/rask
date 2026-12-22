@@ -20,7 +20,7 @@ in `CLAUDE.md`. Add a line when a trap costs a session, and delete one when the 
 
 - **A secret has two readers.** moving its delivery path breaks the outbound credential; the inbound door passing proves only half.
 - **pkill matches its own command.** pkill/pgrep -f kill the shell; use the [b]racket trick.
-- **Coherent rows ship as one change, one deploy** (`docs/agents/issue-tracker.md`). measured: 33 of 61 docs commits were register bookkeeping; tests/unit is 82% of suite cost; one image serves the three lakehouse deployments.
+- **Coherent rows ship as one change, one deploy** (`docs/agents/issue-tracker.md`). measured: 33 of 61 docs commits were register bookkeeping; tests/unit is 82% of suite cost; one image serves both lakehouse deployments.
 - **A gate is not a gate until it has failed.** mutation-check every new gate; twice in one day one could not fail.
 - **Cite spec.yaml, not the prose.** `lance_docs/ns_catalog/namespace/supported-catalogs/lance-rest.md` gives REST paths the OpenAPI beside it contradicts (`.../index/create`, `.../count`, `.../merge-insert`).
 - **A pipe eats the exit code.** a shell reports its LAST command's status; a pipe's filter or a trailing cleanup silently replaces it. Checked by `scripts/shellcheck.sh` in `make lint` and `dagger call lint`: every script run as a program sets `pipefail`.
@@ -51,7 +51,7 @@ in `CLAUDE.md`. Add a line when a trap costs a session, and delete one when the 
 - **A duplicate YAML key is silent.** last-wins drops the earlier block; it failed a deploy and had killed secret rotation estate-wide. Checked in the values files by yamllint's `key-duplicates` rule (`.yamllint.yaml`, `make lint` and `dagger call lint`), and in the render by `tests/chart/test_the_chart_renders_no_duplicate_yaml_key.py`.
 - **Independent is not unreadable.** a key 8 pods can fetch identifies none of them; check who can READ, not just who can COMPUTE.
 - **A blocker marker rots in place.** 8 of 11 re-read against code were free; the workable count tallies my stopping points, not the work.
-- **The layers are not the suite.** `tests/unit tests/integration` is 2 of 5 `testpaths` entries, and the `packages/*/tests` and `services/*/tests` globs hold the rest; a shared-package change breaks its CONSUMERS' suites.
+- **The layers are not the suite.** `tests/unit tests/integration` is 2 of 6 `testpaths` entries, and the `packages/*/tests` and `services/*/tests` globs hold the rest; a shared-package change breaks its CONSUMERS' suites.
 - **Verify what answers before you measure it.** a failed port-forward leaves the port to a scratch container that answers valid JSON.
 - **The estate already has the tool.** twice in one day I rebuilt an instrument rask ships; its comment named the trap I then hit.
 - **Absence in a narrow search is not absence.** five wrong claims in a day from greps of the wrong place, form, region, query shape, or my own output; a one-overlay render is the same mistake.
@@ -114,7 +114,7 @@ in `CLAUDE.md`. Add a line when a trap costs a session, and delete one when the 
   version (the version hint is for stores whose listing is not lexically ordered, lance v13.0.0 `commit.rs:346`), and
   RustFS answers with every manifest key, about 0.85 ms each; every scan also reads one file per fragment. A table
   committed once per event needs a declared retention and a compaction job, or every door slows with its age (LH-529,
-  ADR 0174, 2026-10-23).
+  ADR 0162, 2026-10-23).
 - **Helm evaluates both arms of `ternary`, and `and` returns an operand, not a bool.** An arm that reads a key a values
   map lacks fails the render even when its condition is false, and `and $missing true` hands `ternary` a nil it refuses
   ("expected bool"); compute the arm inside an `if`, and default a flag (`| default false`) before testing it (XC-165).

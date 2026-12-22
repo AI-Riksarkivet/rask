@@ -21,6 +21,8 @@ The load-bearing records, in reading order:
 - [Decisions](../adr/README.md) — consolidated architecture decisions
 - [Write Governance](../WRITE-GOVERNANCE.md) — the run rule, labels and a table's data contract, in the catalog's write path
 - [Lineage](../LINEAGE.md) — the catalog's provenance of each commit, its upstream, downstream and provenance doors, and the commit feed
+- [Commit Events](../COMMIT-EVENTS.md) — the published contract of the commit feed, for a pipeline, a lineage tool or a notifier
+- [Maintenance Jobs](../MAINTENANCE-JOBS.md) — what a bring-your-own compaction or index job runs, from the due list
 - [Authorization](../AUTHZ.md) — who can see and do what in the console
 - [DuckDB Access](../DUCKDB.md) — querying governed tables from DuckDB
 - [Operators](../OPERATORS.md) — what the platform runs, and rask's own procedures
@@ -29,11 +31,11 @@ The load-bearing records, in reading order:
 ## Operations
 
 - [Deployment](../architecture/deployment.md) · [Durability](../DURABILITY.md) · [Resilience](../RESILIENCE.md)
-- Runbooks: [On-call](../runbooks/RUNBOOK-oncall.md) · [Backup & Restore](../runbooks/RUNBOOK-restore.md)
+- Runbooks: [Production Install](../runbooks/RUNBOOK-prod-install.md) · [On-call](../runbooks/RUNBOOK-oncall.md) · [Backup & Restore](../runbooks/RUNBOOK-restore.md)
 
 ## API snapshots (OpenAPI)
 
-OpenAPI snapshots of the lakehouse services, checked by `make openapi-check`:
+The OpenAPI snapshot of the catalog, the one lakehouse service with a public API, checked by `make openapi-check`:
 
 - [`catalog-openapi.json`](../catalog-openapi.json) — the catalog service surface
 

@@ -25,17 +25,19 @@ in production, no OpenFGA:
   the size leg of the load harness (100 tenants of 20 tables, two catalog replicas, 16 workers), the development OpenFGA
   on 10 datastore connections held a check of one warehouse 1.8 s in its queue, and the warehouse listing answered p99
   4,155 ms against its 4,000 ms ceiling ([load/2026-12-20-rev282.md](load/2026-12-20-rev282.md)). Size the platform's
-  OpenFGA so that leg passes against it, and set `auth.fgaListObjectsDeadline` to the `OPENFGA_LIST_OBJECTS_DEADLINE`
-  it runs with ([ADR 0237](adr/0237-the-root-listing-narrows-its-warehouses-by-openfgas-whole-list.md)). Keep its
+  OpenFGA so that leg passes against it, and set `auth.fgaListDeadline` to the `OPENFGA_LIST_OBJECTS_DEADLINE`
+  and `OPENFGA_LIST_USERS_DEADLINE` it runs with, which must be equal
+  ([ADR 0237](adr/0237-the-root-listing-narrows-its-warehouses-by-openfgas-whole-list.md)). Keep its
   `OPENFGA_LIST_OBJECTS_MAX_RESULTS` at 1,000 (its default) or above: the catalog reads a ListObjects answer of 1,000
   objects as possibly cut (`fga_reads.LIST_OBJECTS_SERVER_CAP`) and every shorter one as whole, so under a lower cap a
-  caller holding more objects than it is shown fewer warehouses, projects and roles than it may see, and nothing says so.
+  caller holding more objects than it is shown fewer tables, warehouses, projects and roles than it may see, and nothing says so.
 
 - **A traffic policy on the Gateway that serves the chart's HTTPRoutes.** No lakehouse service limits a caller's
   request rate (the catalog sheds only concurrent writes). The door to limit first is the catalog's decision door,
   `POST /management/v1/decisions/check` under the catalog's public prefix: one question names up to 1,000 objects and
   costs about 40 OpenFGA batch requests, and any signed-in caller may ask. A per-client limit of a few requests a
-  second there, and a looser one on the rest of `/api/*`, is the platform's to set and tune; rask has measured none.
+  second there, and a looser one on the rest of `/api/*`, is the platform's to set and tune; rask has measured none. No
+  lakehouse service compresses an answer either, so compression, where it is wanted, is this Gateway's as well.
 - **A count of the audit records the OTLP gateway admits**, as the metric `audit.records.admitted`
   ([architecture/deployment.md](architecture/deployment.md), "The trail's records are counted"). The rules in
   `deploy/alerting/rules.yml` compare it with what the services count, so a trail that loses records pages somebody.
@@ -128,10 +130,18 @@ stood), reads one git declares, and releases one (`POST /management/v1/projects/
 the catalog writes on a bucket it makes, and a create over a bucket that already stands is admitted only on that mark:
 a bucket made outside the catalog (one the platform provisioned ahead, say) is taken over only by a create that adds
 `adopt_bucket: true`, which asks `can_adopt_bucket` on the estate root and writes the mark, and a bucket marked for
-another warehouse is refused 409 whatever the create says. The rask operator's resource carries no such field: a bucket
-a declared warehouse names is made by the catalog, or adopted once by the estate's administrator before git declares
-it. The catalog's canned policy grants `s3:GetBucketTagging` and `s3:PutBucketTagging` for this; a platform store
-replacing RustFS must honour bucket tagging. A warehouse it makes grants it nothing: the project's admins own it through
+another warehouse is refused 409 whatever the create says. A create the storage probe refuses takes its mark off the
+bucket it adopted and keeps the bucket's other tags; where the store does not take that, the catalog logs
+`warehouse_bucket_not_given_back` and the tag is yours to remove. The rask operator's resource carries no such field: a bucket
+a declared warehouse names is made by the catalog, or stands already with the tag `rask.warehouse=<warehouse id>`, which
+the catalog takes with no step by hand. A platform that makes its own buckets sets that tag when it makes one. Only a
+bucket without the tag needs the estate's administrator, who adopts it once before git declares the warehouse.
+The catalog's canned policy grants `s3:GetBucketTagging` and `s3:PutBucketTagging` for this; a platform store
+replacing RustFS must honour bucket tagging. It also grants `s3:ListBucketVersions` and `s3:DeleteObjectVersion`, which a
+warehouse delete with `purge_bucket=true` empties a bucket that keeps versions under: a platform store's own copy of the
+policy must hold both, or that delete is refused with the bucket still standing. A bucket whose default encryption is a
+customer-managed KMS key works only when `vending.encryption` names that key: a vended session may use no other, so its
+reads and writes there are refused, and the one value serves every warehouse of the estate. A warehouse it makes grants it nothing: the project's admins own it through
 the project. Its delete ends only what is empty and unprotected: `force` on a declared project, and `cascade`,
 `purge_bucket` or `force` on a declared warehouse, are refused 400, a declared warehouse whose trash still holds a
 dropped table is refused 409 naming it, and a warehouse deleted with its bucket kept leaves that bucket to its project's
@@ -157,6 +167,17 @@ object's release door: its `managed_by` clears, its data and records stay, and i
 estate declaration names no declaring identity (`operator.enabled: false`), nothing would ever release what the
 identity marked, so the catalog's tick releases every marked project, warehouse and role to its doors.
 
+**Taking an estate down.** Delete the tenant resources first and wait until none is left (`kubectl delete -f <tenant
+files>` returns then), next `helm uninstall rask-operator`, then the lakehouse (`helm uninstall rask`), and last the four
+`rask.dev` resource definitions, which `helm uninstall rask-operator-crds` keeps: `kubectl delete crd` removes them with
+any resource of theirs still standing. With the operator gone first, a deleted resource and its namespace stay
+`Terminating` on a `rask.dev/...` finalizer and nothing reports why. With the lakehouse gone first they stay so too,
+while the operator asks a catalog that does not answer: a deleted resource reads `Ready=False` reason
+`CatalogUnreachable`. One that is not deleted and was `Ready` still reads so, and only the operator's log carries the
+error. Installing the missing part again lets both finish. A deleted project waits for the
+warehouse, role and grant resources that name it, and a deleted warehouse or role for the grants that do: until those are deleted too it
+reads `Ready=False` reason `DependentsRemain`, naming them.
+
 **Grants the declaring identity makes.** The identity hands out a rung on a project, a warehouse or a namespace at the
 object's own grant door (`POST .../access/grant` and `.../access/revoke`, and a project's `PUT`/`DELETE .../members`),
 admitted on `can_declare_grants` on the estate root in place of the object's own grant rung; a table's rungs and the estate's own warehouse, with every name in it, are not its to hand out on, and it may not name itself (403 code 15). Every rung it asks for is recorded in
@@ -164,7 +185,8 @@ admitted on `can_declare_grants` on the estate root in place of the object's own
 one the store lacked with `written = true`, before its tuple is written, and one somebody already held, granted at a
 door, with `written = false`, left as it stands. Its revoke removes a tuple it wrote; of a rung it found it drops the
 record and leaves the tuple, and it answers 200 for either and for a rung it never asked for, changing nothing, so a
-grant made at a door outlives every declaration of the same shape. The catalog's own tick reads only the rows it wrote
+grant made at a door outlives every declaration of the same shape. Its revoke on a namespace reaches the one that stands
+and each one in the trash that it recorded the rung on under that name, so an undrop brings back no rung git took away. The catalog's own tick reads only the rows it wrote
 (`source = 'converge'`, on the estate's own objects) and revokes none of the identity's. A project's or a warehouse's delete removes the identity's
 records on it with its row. A namespace that does not exist is answered 404 code 1. The last-administrator rule refuses
 the identity's revoke of a project's `admin` as it refuses anyone's (409 code 14). A rung the identity recorded that
@@ -206,74 +228,41 @@ store's grants through the catalog (`GET /management/v1/grants/census`), which p
 catalog's request deadline (`LANCE_REQUEST_DEADLINE_SECONDS`, 300 s by default); a page of 100 tuples took 5.5 ms on the
 development store (measured 2026-12-11), so the bound is about 54,000 pages. A store the catalog cannot read to its last
 page in that time is answered 503 (code 17) and logged `openfga_census_deadline_passed` (ERROR) by the catalog;
-maintenance logs `reconcile_source_unavailable` with source `fga:tuples`, its `reconcile_report` lists the six
-categories built on the census as unavailable (`ghost_projects`, `ghost_warehouses`, `unreferenced_projects`,
+maintenance logs `reconcile_source_unavailable` with source `fga:tuples`, its `reconcile_report` lists the seven
+categories built on the census as unavailable (`ghost_projects`, `ghost_warehouses`, `unreferenced_projects`, `untenanted_warehouses`,
 `ghost_tables`, `ghost_namespaces`, `ungoverned_tables`; their `maintenance_drift_items` series are absent, not 0), and
 the expired-trash purge waits, as it does on any report with a category unavailable. No alert fires on it: read those
 log lines. The bound moves with the chart's `catalog.requestDeadlineSeconds`, which sets the catalog's deadline and,
 with a few seconds' margin, maintenance's wait for the answer.
 
-**Reading whether it converged.** Until the operator exists there is no per-object status in Kubernetes; read the
-catalog:
+**Reading whether it converged.** A tenant resource says so itself: its `Ready` condition is true once the catalog holds
+what it declares, and otherwise names the reason and the catalog's own refusal (`kubectl get lakehouseprojects,lakehousewarehouses,lakehouseroles,lakehousegrants -A`,
+then `kubectl describe` the one that is not Ready). The estate's own grants have no resource; read the catalog:
 
-- the log line `declaration_converged` (logged when a tick changed something or failed), whose `converged`,
-  `released`, `grants_written`, `grants_revoked` and `failed` name what it did; `declaration_converge_failed` (WARNING)
+- the log line `declaration_converged` (logged when a tick changed something or failed), whose `grants_written`,
+  `grants_revoked`, `released` and `failed` say what it did; `declaration_converge_failed` (WARNING)
   for each object a tick could not converge, and `declaration_unreadable` (ERROR) for a file it could not read;
-- the counter `catalog.declaration_converge.failed`, labelled `lance.catalog.object` (`project:<id>`, `warehouse:<id>`,
-  `grant:…`, `revoke:…`, `declaration`);
+- the counter `catalog.declaration_converge.failed`, labelled `lance.catalog.object` (`grant:…`, `revoke:…`, `own:…`,
+  `release`, `grants`, `declaration`), which `CatalogDeclarationNotConverging` reads;
 - `managed_by` on `GET /management/v1/projects/{id}` and `GET /management/v1/warehouses/{id}` (`"git"`, or `"self"` for one its own doors manage), which
   the console shows as "Declared in git".
 
-**Procedure.** Each step is a change to the values in git, applied by Argo CD (or `make k3s-up` in development); the
-catalog converges it within a tick.
-
-1. Declare a project, a warehouse and a service grant:
-
-   ```yaml
-   catalog:
-     declared:
-       projects:
-         acme:
-           admins: ["dex~alice"]
-       warehouses:
-         acme-bronze:
-           project: acme
-           delete_profile: {mode: soft, grace_days: 7}
-       grants:
-         ingest-writes-bronze:
-           object: warehouse:acme-bronze
-           relation: writer
-           principal: "kubernetes~system:serviceaccount:pipelines:ingest"
-   ```
-
-   Read it back: `GET /management/v1/warehouses/acme-bronze` answers `managed_by: "git"`, and the catalog's log holds a
-   `declaration_converged` line naming `project:acme` and `warehouse:acme-bronze` with `grants_written` counting the
-   admin and the service grant. Names in the warehouse begin with its id: `POST /v1/namespace/acme-bronze$sales/create`.
-2. Change one: set `active: false` (or `protected: true`) on the warehouse in git. The next tick deactivates it; a
-   `POST /management/v1/warehouses/acme-bronze/activate` at the door is refused 403 code 15 while git declares it.
-3. Remove one: delete the grant's entry from `grants`, and the next tick revokes that tuple alone. Delete the
-   warehouse's entry from `warehouses`, and the next tick releases it (`released` names it): its tables stay, and its own doors (including
-   `DELETE`) apply to it again.
-
-**The operator comes later** (XC-210, ADR 0206 § 5) and is thinner than first planned: it would write the same
-declaration from custom resources and add a status per object, which today is read from the catalog's log and doors.
-It is not a prerequisite for GitOps. The state of record stays where it is: catalog and lakehouse state lives in **Lance manifests on S3** and the
-catalog's **Postgres** database (provenance among it, ADR 0231), and authorization in **OpenFGA**; the
-declaration is intent, never a copy of either. The chart's provisioning Jobs (the object store's policies, the bus
+**The operator keeps no state of its own.** Catalog and lakehouse state lives in **Lance manifests on S3** and the
+catalog's **Postgres** database (provenance among it, ADR 0231), and authorization in **OpenFGA**; a
+resource is intent, never a copy of either. The chart's provisioning Jobs (the object store's policies, the bus
 permissions, the signing pairs) stay idempotent Jobs for the development fixtures and the platform's own controllers in
 production (§ 3 for the streams): reconciling them continuously would mean holding the platform store's admin
-credential, the bus account's signing key and write access to the secret store, which zero trust refuses. The
-reference operators' source was read on 2026-11-10
-([architecture/operator-findings.md](architecture/operator-findings.md)).
+credential, the bus account's signing key and write access to the secret store, which zero trust refuses.
 
 ## 3 · Optional: NACK for the streams
 
 The NATS operator's declarative `Stream` and `Consumer` CRDs could replace the stream Job that declares `LINEAGE`, `DLQ`
 and `CATALOG_CONTROL` and the durable consumers (no service creates a stream or a consumer). The Job converges each
 object to its declared config on every reconcile and retires the consumers git no longer declares; NACK would remove a
-boot-ordering foot-gun, nothing more, and it would be the platform's operator, not rask's.
+boot-ordering foot-gun, nothing more, and it would be the platform's operator, not rask's. NACK deletes a stream when its
+resource is deleted, unless the resource sets `preventDelete`, so each of these would have to set it.
 
-## 4 · Does Lance need an operator story? (asked 2026-07-11)
+## 4 · Does Lance need an operator story?
 
 **No workflow engine.** Every multi-step path the lakehouse has (bytes-then-commit registration) is token-keyed
 idempotent, so JetStream's redeliver-the-whole-message model suffices; a workflow engine would add a state store
@@ -295,22 +284,15 @@ DOES have are already owned elsewhere:
 |---|---|---|
 | background maintenance (version expiry, trash purge, orphan scan, reconcile, the due list) | `services/maintenance`: per-table passes on a NATS work queue, held after each commit and at least every `maintenance.queue.recheckHours`, plus the hourly audit and the daily scan (ADR 0198; FAIL-visible) | shipped; compaction and index builds are a bring-your-own job's, judged at `version/create` (ADR 0162). Each due record lists Lance's own jobs in the order they run (`docs/MAINTENANCE-JOBS.md`). On an estate with no such job, `make maintain-due` runs the same caller by hand, as the person whose bearer is in the file `TOKEN_FILE` names (`scripts/maintain_due_tables.py`) |
 | stream/bucket/grant provisioning | chart Jobs + seed scripts (idempotent) | shipped; NACK could absorb the stream half |
-| version/feature pinning (`pylance`, data_storage_version) | image pins + probe-before-callsite (§0) + `lance_docs/` | process, not software |
+| version/feature pinning (`pylance`, data_storage_version) | image pins + a probe before a call site + `lance_docs/` | process, not software |
 
 So: nothing to install.
 
-## 5 · Secrets: the dev-mode fragility, and the operator plan (added 2026-07-14)
+## 5 · Secrets: what a restart of the store does
 
-**What we hit (2026-07-14).** Driving the #4 outbox live meant a helm upgrade that (via an unrelated interrupted
-run) restarted the OpenBao pod. OpenBao then ran `server -dev`, its KV store **in memory**, so the restart
-wiped every secret, and the seed that repopulated it was a **post-upgrade hook**, which fires on a helm
-release and not on a bare pod restart. Every app's start then found its secrets missing and retried with growing
-backoff: uvicorn stayed at "Waiting for application startup" and never bound `:8000`, a wait that read like a crash
-and was a **missing secret**. Fixed by re-running the seed and recreating the pod.
-
-**Where it stands.** The seed runs beside the dev server and seeds an in-place restart again (§ 6,
-`chart/templates/openbao-seed.yaml`), so a bare pod restart needs no release. The dev store stays in memory: it is
-the openbao fixture, not for production. Each service logs in to the store itself before it serves ([[XC-199]]), asks
+The development store keeps its contents **in memory**: it is the openbao fixture, not for production. Its seed runs
+beside the server and seeds an in-place restart again (§ 6, `chart/templates/openbao-seed.yaml`), so a bare pod restart
+needs no release. Each service logs in to the store itself before it serves ([[XC-199]]), asks
 again for about two minutes, and then fails its start naming its role, so an empty or unreachable store shows as a
 start that failed on its login. The chart renders
 no secret store ([[XC-149]]): production names the
@@ -337,11 +319,6 @@ rollout therefore carries every pair over; an in-place restart of either contain
 NKEYs, comma-separated, current first) written before `signing-key-<key>` (field `seed`: its NKEY user seed);
 `nk -gen user -pubout` prints a pair. Tooling for this is the production runbook, which waits for a production
 estate (owner, no-prod parking 2026-09-21). Until the keys exist no signer is Ready and none emits.
-
-**Retiring `service-token-<identity>` on the platform's store.** No door reads `secret/service-token-<identity>`
-(a service is the ServiceAccount its projected token names), and no deploy removes one from a store the chart never wrote
-to. Delete any that exist, one per identity (`bao kv metadata delete secret/service-token-<identity>`), and narrow the
-`lance-infra` ESO policy to its one path, `secret/data/lance`.
 
 **Rotation, at most once per 7 days** (the bus keeps 168 h and a retired key must stay listed until nothing signed
 with it remains to verify). On the dev OpenBao, with its pod Ready (2/2) and not recently restarted, because the
@@ -414,7 +391,7 @@ read-only: stream and consumer state, no messages). A grant only a flag's call s
 and is issued only while that flag is on.
 
 **A session user holds no credential.** A row with a ServiceAccount is a session user: the lakehouse's own rows take
-theirs from the chart (`catalog` -> `<release>-sa-catalog`, `maintenance` and
+theirs from the chart (`catalog` -> `<release>-sa-catalog`,
 `maintenance-worker` -> `<release>-sa-maintenance`, `admin` -> `<release>-sa-jobs`), and a row supplied by values names
 its own with `serviceAccount` (a ServiceAccount of the release's namespace, never one the lakehouse renders or
 `default`). Its pod projects the ServiceAccount token for the audience `nats.auth.audience` (default `rask-bus`, 600 s,
@@ -583,7 +560,7 @@ configuration (XC-025); the dev OpenBao's administrator token is generated in-cl
   hold it and its consumers restart right after:
   1. Change the key of the credential's Secret, `<release>-dev-credential-<key>` (a real deployment: the field in the store), with a value
      generated in the cluster; wait for the seed's "the mounted credentials changed; seeding again".
-  2. Force-sync every ExternalSecret that reads the store (`infra-credentials`, `object-store-root`, `observability-s3`)
+  2. Force-sync each ExternalSecret that reads the changed credential (`kubectl get externalsecret` lists them)
      with the `force-sync`
      annotation, and wait for Ready. Their refresh is otherwise `externalSecrets.refreshInterval`, and a pod
      restarted before it takes the old value.
@@ -681,32 +658,20 @@ other tenants' roles reach through PUBLIC, grant those roles `CONNECT` by name b
 
 That is all the DBA grants. The migrator owns the database, creates schema `rask` and owns every object in it; every
 other grant is made by the revision that creates the table, so least privilege is reviewed in git with the table
-(`services/catalog/src/catalog/migrations/versions/`). At revision `0004` the catalog's role holds `USAGE` on `rask`,
-`SELECT` on `rask.alembic_version`, `SELECT, INSERT` on `rask.principals` (a record is written once and never changed),
-`SELECT, INSERT, DELETE` on `rask.roles`, and `SELECT, INSERT, UPDATE, DELETE` on `rask.contracts` and
-`rask.maintenance_policies`; from revision `0007` it also holds `SELECT, INSERT, UPDATE, DELETE` on `rask.events_owed`,
-the rows it owes the bus, which it writes, marks sent or refused and prunes; from revision `0008` it holds `SELECT,
-INSERT` on `rask.provenance` (one row an announced commit, never changed), `SELECT, INSERT, UPDATE` on
-`rask.provenance_links` (never deleted) and `rask.provenance_tables` (ADR 0231); from revision `0009` it holds `SELECT,
-INSERT` on `rask.provenance_declared`, one row a pair of tables a door declared before a commit, never deleted. Revision `0010` adds no grant: it indexes `rask.provenance` by table and the time each row was recorded, which the commit reconcile reads a table's recent commits by. Maintenance's role holds `USAGE`, `SELECT`
-on `rask.alembic_version` and `SELECT` on the rows it judges a table by (the policies, the table rows, the
-registries, the trash), and writes only its own: from revision `0022` `SELECT, INSERT, UPDATE, DELETE` on
-`rask.maintenance_due` and `rask.cadence_stamps`, each row deleted with its table's, of which the catalog's role reads
-the due list for its door and writes neither. It holds no grant on `rask.events_owed`. From revision `0033` both roles hold `SELECT` on `rask.schema_floor`, the schema's floor, which each reads at its start beside the revision. A door that announces a change made in OpenFGA or the object store writes its events
+(`services/catalog/src/catalog/migrations/versions/`). The catalog's role writes the governance records, the provenance and
+the events owed; maintenance's reads what it judges a table by, writes its own rows (its due list, its cadence stamps, each
+pass's outcome) and the holds both services take, deletes the records of a commit's files once it has checked them, and owes
+the bus its events in the same table as the catalog. `\dp rask.*`
+on the server lists what stands.
+
+A door that announces a change made in OpenFGA or the object store writes its events
 `intended` before the change and marks them owed after it; the relay judges what a door that stopped left once the
-lease has passed (`catalog_events_owed_oldest_intended_age_seconds`, alert `CatalogEventsIntendedPastLease`). The
-catalog reads nothing under the control root's `_announcement_intents/`. An image that filed announcements there,
-and whose hourly maintenance audit asked the catalog to finish them, can leave filings there when it is upgraded:
-nothing judges them after the roll, so the announcements they hold are not sent. Before upgrading, list the prefix
-(`aws s3 ls s3://<objectStore.bucket>/_announcement_intents/ --recursive`, or the store's console); while any filing
-stands, let the previous image's hourly audit run once more (it settles every filing past its 15-minute lease), and
-upgrade once the listing is empty. After the roll what the prefix holds may be removed. A refused row an operator will not send again is ended at
+lease has passed (`catalog_events_owed_oldest_intended_age_seconds`, alert `CatalogEventsIntendedPastLease`). A refused row an operator will not send again is ended at
 `DELETE /management/v1/events-owed/{event_id}` (the estate's `can_replay_parked_events`), which takes it off the refused
-list and clears `CatalogEventsRefused`. The catalog reads nothing under `s3://<objectStore.bucket>/_control_outbox/`: what
-an earlier image staged there is never delivered from it, and the prefix may be removed. A write's announcement is a
+list and clears `CatalogEventsRefused`. A write's announcement is a
 row the catalog owes the bus too, written right after its Lance commit. Neither may create or alter anything. Size the server's connection
-limit for `postgres.catalog.pool.size` connections a catalog replica (by default `catalog.maxConcurrentWrites` + 4,
-20: each write admitted at once announces through the database after its commit, and a pool smaller than the writes
+limit for `postgres.catalog.pool.size` connections a catalog replica (by default `catalog.maxConcurrentWrites` + 4:
+each write admitted at once announces through the database after its commit, and a pool smaller than the writes
 admitted at once queues them, measured at 16 concurrent inserts as about 80 ms more on the median at 4 connections than at
 20) and `postgres.catalog.pool.maintenanceSize` (one) a
 maintenance replica, a readiness login of each pod beside them, one for each catalog timer whose tick a replica runs
@@ -787,7 +752,8 @@ it verifies (`sslmode=verify-full`, `RASK_DATABASE_SSLMODE`): the server must pr
 holds (key `postgres.tls.ca.key`), which each pod that dials it mounts (`RASK_DATABASE_SSLROOTCERT`); a server that
 offers no TLS, or one whose certificate that root does not sign for the host, is refused before any credential is shown.
 The image's trust store is its own `ca-certificates` bundle (`SSL_CERT_FILE`), which the OpenSSL psycopg-binary bundles
-reads for `system`. The chart's own OpenFGA dials its store on the same server `verify-full` against its image's trust
+reads for `system`. An object store under a private CA replaces it in the catalog and worker containers with the bundle the
+ConfigMap `objectStore.ca.configMap` holds, so that bundle carries the public roots beside the store's CA. The chart's own OpenFGA dials its store on the same server `verify-full` against its image's trust
 store, and so does the development store's database engine; a private CA needs the platform's OpenFGA and secret store,
 since those two cannot mount it, and the render refuses it beside them. The development fixture serves no TLS inside the
 namespace and is dialled `disable` by every one of them (ADR 0220); a real deployment refuses it. Every session of the catalog's and maintenance's pools also carries `idle_in_transaction_session_timeout`
@@ -796,7 +762,7 @@ its session, and the row and advisory locks it held, within that bound, and its 
 They carry `statement_timeout` too (`postgres.catalog.pool.statementTimeoutSeconds`, 30 s): the server cancels a statement
 nothing waits for any more (a request answered at its deadline leaves its statement running), and its door answers 503.
 The migration Job's statements are bounded by its deadline instead, and each revision's change waits at most 10 s for a
-lock another session holds (`RASK_DATABASE_LOCK_TIMEOUT_SECONDS`), so a live table's first `ALTER` cannot queue behind a
+lock another session holds, so a live table's first `ALTER` cannot queue behind a
 long transaction and hold that table's readers behind it. Every connection keeps TCP alive (a first probe after 30 s
 idle, three 10 s apart, and sent data unacknowledged for 60 s), so a server lost with no reset frees its pool slot in
 about a minute, not the node's two hours. **Connect them to Postgres directly or through a pooler in session mode**: each
@@ -814,7 +780,7 @@ written its role, and the store issues it no credential while its engine cannot 
 development, until the fixture's provisioning Job has run): that run fails and the Job runs it again within its
 deadline. It retries a server that refuses its connection for 600 s. Its log ends in one line:
 
-- `the catalog's database schema is at revision 0010`: done; a run that found the schema there applied nothing.
+- `the catalog's database schema is at revision <n>`, the image's newest: done; a run that found the schema there applied nothing.
 - `the catalog's database schema is at revision <r>` where `<r>` is newer than the image: a newer release migrated this
   database and its floor is at or below this image's head (a rollback's Job), so the Job applied nothing.
 - the "does not know" refusal below: a newer release migrated this database past what this image is right for, and the
@@ -843,6 +809,8 @@ Every revision therefore follows the expand/contract rule of
 [ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md) § 11: the previous image stays correct for its
 reads and writes until its pods are gone, and what it stopped needing is removed one release later. A revision that
 breaks the rule shows during the roll as refused writes or 500s from the replicas not yet replaced, not as a failed Job;
+a revision two images cannot share says so in its docstring and is deployed inside a read-only window (`readOnlyWindow:
+true`). Revisions `0039` and `0040` are the two, and every published release that has a schema is at `0040` or later;
 the schema-compatibility lane (`make schema-compat`) runs the previous release's image against the new schema. It fails a
 revision that breaks what the previous release's lifecycle e2e module drives (namespace and table create, insert, read,
 update, tag and drop, with authentication off); its restart has only taken the refusal branch (the pinned image
@@ -861,7 +829,7 @@ or provenance was refused. After the rollout a new pod reads it all again and un
 kept audit nor this tree's may report drift the audit after the seed did not. It does not see a value a new pod holds
 only inside its own door (as `0032`'s `judge`), one a door the step does not drive writes, or a row only the converge or
 a timer writes. Measured 2026-12-12 on aarch64 with warm caches: 10 m 4 s, 6 m 42 s of it the previous release's install. Both lanes are CI legs; the upgrade
-lane's has not yet run on a runner, and it is measured on aarch64 only. Since rows reach `main` without waiting for CI,
+lane's took 8 to 14 minutes on the x86_64 runner (11 green runs, 2026-12-21 and 22). Since rows reach `main` without waiting for CI,
 they report a break after the push. A previous-release pod that
 restarts during the roll starts when its image carries revision `0033` or later and the schema's floor is at or below
 its head, which it is unless a revision of the release contracted (raised the floor past it).
@@ -871,10 +839,10 @@ catalog.schema wait`, as its own base role) waits up to `postgres.catalog.schema
 to hold its image's revision, or a newer one whose floor is at or below the image's head, and a catalog checks again
 before it serves. Either refuses with one of two lines:
 
-- `the catalog's database schema is at revision none and this image needs 0010: the migration Job has not applied it`
+- `the catalog's database schema is at revision none and this image needs <n>: the migration Job has not applied it`
   (or `at revision <older>`): the schema is BEHIND the image. The migration Job has not run, is still running, or
   failed; read its log.
-- `the catalog's database schema is at revision <r>, which this image does not know (its newest is 0033), and serves
+- `the catalog's database schema is at revision <r>, which this image does not know (its newest is <n>), and serves
   images from revision <f> on: a newer release migrated this database past what this image is right for; run a release
   at least as new as that revision`: the schema is AHEAD of the image and its floor `<f>` above it, after a rollback past
   a contract step or a stale image. The init step refuses at once rather than wait, since no migration makes a schema

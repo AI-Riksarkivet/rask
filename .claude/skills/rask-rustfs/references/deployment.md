@@ -31,8 +31,8 @@ Each point read in source:
   (`values.yaml:260-264`); `resources: {}`; logs to a PVC at `/logs` instead of stdout (`values.yaml:205-206`).
 - Standalone mode needs both `mode.standalone.enabled=true` and `mode.distributed.enabled=false`; both true renders a
   Deployment and a StatefulSet (`rustfs@1.0.3:helm/rustfs/templates/deployment.yaml:6`; `statefulset.yaml:34-38`).
-- rask's NetworkPolicy and backup select the store by `app.kubernetes.io/component` on the pod and the PVC
-  (`chart/templates/network-policy.yaml:333`; `chart/templates/backup-snapshot.yaml:74`); the chart can stamp that only
+- rask's NetworkPolicy selects the store by `app.kubernetes.io/component` on the pod
+  (`chart/templates/network-policy.yaml`); the chart can stamp that only
   through `commonLabels`, on every object.
 - The chart overrides the command with `/usr/bin/rustfs` (`deployment.yaml:102`), skipping the image's
   `entrypoint.sh`, so the entrypoint's empty-value refusal and first-line file read do not apply.
@@ -47,16 +47,15 @@ ALL, read-only root, no privilege escalation, `values.yaml:282-293`). Its README
 ## The local fixture chart
 
 `deploy/fixtures/rustfs/fixture.env`: `RELEASE=rustfs`, `NAMESPACE=default`, `SHARED_NAMESPACE=true`, `CHART=chart`,
-`WAIT=false` (the root Secret comes from rask's ESO, so the fixture cannot be ready before rask installs). `scripts/fixtures.sh` layers `values.yaml` and `values-live-pins.yaml` and runs
-`helm upgrade --install --reset-then-reuse-values`.
+`WAIT=false` (the root Secret comes from rask's ESO, so the fixture cannot be ready before rask installs). `scripts/fixtures.sh` runs
+`helm upgrade --install --reset-values`.
 
 | Setting | Value | Why |
 |---|---|---|
 | Kind | StatefulSet, 1 replica, headless Service `<name>-hl` | stable claim name for the bytes |
 | Service | `rask-rustfs`, port `s3` 9000 only, NodePort 30900 | what rask dials; vended endpoint reachable off-cluster (LH-489) |
-| Image | `rustfs/rustfs:<GA tag>@sha256:<digest>`, same tag as `.dagger/storage.go:15` | one server version in fixture and CI; no signature to verify, so a digest. The bare tag is the musl build of `Dockerfile`; a `-glibc` suffix is `Dockerfile.glibc`, which also sets the console on (`rustfs@1.0.3:.github/workflows/docker.yml:344-351`; `rustfs@1.0.3:Dockerfile.glibc:119-126`) |
+| Image | `rustfs/rustfs:<GA tag>@sha256:<digest>`, same tag as `rustfsImage` in `.dagger/storage.go` | one server version in fixture and CI; no signature to verify, so a digest. The bare tag is the musl build of `Dockerfile`; a `-glibc` suffix is `Dockerfile.glibc`, which also sets the console on (`rustfs@1.0.3:.github/workflows/docker.yml:344-351`; `rustfs@1.0.3:Dockerfile.glibc:119-126`) |
 | Volumes | one PVC `data` at `/data`; `RUSTFS_VOLUMES=/data` | one drive (`rustfs@1.0.3:rustfs/src/config/cli.rs:1518-1524`); multiple local paths on one device are refused (`rustfs@1.0.3:crates/ecstore/src/layout/endpoints.rs:1590-1607`) |
-| PVC labels | `app.kubernetes.io/instance`, `app.kubernetes.io/component: <store component>` | backup selector |
 | Root pair | Secret volume (not optional) with `items` mapping the ESO keys to `access_key`/`secret_key`; env `RUSTFS_ACCESS_KEY_FILE`, `RUSTFS_SECRET_KEY_FILE` | no secret in env (`cli.rs:1551-1564`); set ONLY the `_FILE` pair, each is in a clap group with its inline form |
 | Security | pod `runAsUser`/`runAsGroup`/`fsGroup` 10001, `runAsNonRoot`; container read-only root, drop ALL, no privilege escalation | the image's user (`rustfs@1.0.3:Dockerfile:107-125`) |
 | SA token | `automountServiceAccountToken: false` | nothing in standalone mode needs the API: the store verifies each workload's token with the key set it reads from rask's issuer mirror, unauthenticated (`security.md` § Web identity) |
@@ -65,8 +64,8 @@ ALL, read-only root, no privilege escalation, `values.yaml:282-293`). Its README
 | Env | see `config.md` § Fixture env | console off, no update check, stdout logs, minimal health |
 | Resources | measure on the kind lane | no source-backed number for RustFS; the fixture's bounds (`deploy/fixtures/rustfs/chart/values.yaml`) are unmeasured |
 
-The product chart selects the store by `app.kubernetes.io/component: rustfs` on the pod and the claim
-(`chart/templates/network-policy.yaml`, `chart/templates/backup-snapshot.yaml`), dials it at `lance.objectStoreHost`
+The product chart selects the store by `app.kubernetes.io/component: rustfs` on the pod
+(`chart/templates/network-policy.yaml`), dials it at `lance.objectStoreHost`
 (`<fullname>-rustfs`), and provisions its buckets and canned policies through the native admin API from rask's own image
 (`chart/templates/object-store-provisioning.yaml`, `scripts/rustfs_admin.py`; `security.md` § Provisioning). No
 `MINIO_*` env in the pod: RustFS maps an allowlist of them silently when the canonical name is unset
@@ -75,7 +74,7 @@ The product chart selects the store by `app.kubernetes.io/component: rustfs` on 
 ## CI
 
 - The Dagger lanes run RustFS as a service bound to one exec (`.dagger/storage.go`), with a cache volume owned by
-  `rustfs` (`.dagger/storage.go:17-20`). Never docker.
+  `rustfs` (`rustfsUser`). Never docker.
 - The kind lane installs the fixture through `scripts/fixtures.sh` (`scripts/e2e_stack.sh`, `fixtures.sh rustfs`).
 - Startup: readiness must arrive within `RUSTFS_STARTUP_READINESS_MAX_WAIT_SECS` (default 120 s; `0` means the
   default) or startup returns an error (`rustfs@1.0.3:crates/config/src/constants/health.rs:60-61`;

@@ -2,20 +2,16 @@
 
 **Status:** accepted.
 
-**Decision.** Format-spec constraints any catalog/pipeline code must honor (each a silent footgun):
+**Decision.** Catalog code and pipeline code honour these constraints of the format and the spec. Breaking one passes
+tests and fails silently.
 
-- `enable_stable_row_ids` is **create-time-only** (silently no-ops later) → verify the `FLAG_STABLE_ROW_IDS`
-  bit rather than trusting the request.
-- `data_storage_version` is **immutable per dataset**; 2.2 is required for blob-v2 (why blob-create stays
-  server-side / centralized).
-- Secondary indices reference **row address, not `_rowid`**; compaction invalidates them
-  (stable-row-id-for-index is experimental).
-- The conflict matrix is **per-op**: `Append`↔`Append` auto-rebases, `Overwrite`/`Restore` do not — the
-  commit retry loop must classify the error, not blindly retry.
-- **Ref-plane mutations (tag/branch create) emit no version** → invisible to a version-tailing outbox.
-- Implement to the **model files, not the prose** (`RenameTableRequest.new_table_name` /
-  `new_namespace_id`, never `new_id`).
-
-**Rationale.** Each is a case where the wrong assumption passes tests but corrupts a property — a wrong-version
-table must be recreated, an invalidated index returns wrong rows, an un-tailed ref mutation is lost lineage.
-Recorded so nobody "cleans them up" back into the trap.
+- `enable_stable_row_ids` takes effect only at create and is ignored later, so check the `FLAG_STABLE_ROW_IDS` bit
+  rather than trust the request. A table created wrong must be recreated.
+- `data_storage_version` is fixed for a dataset, and blob v2 needs 2.2.
+- A secondary index references the row address, not `_rowid`, and compaction invalidates it. Stable row ids for indexes
+  are experimental.
+- Conflicts are judged per operation: `Append` rebases over `Append`, while `Overwrite` and `Restore` do not. A commit
+  retry loop classifies the error instead of retrying blindly.
+- Creating a tag or a branch makes no version, so anything that follows a table by its versions does not see it.
+- Implement to the spec's model files, not its prose: a rename takes `RenameTableRequest.new_table_name` and
+  `new_namespace_id`, never `new_id`.

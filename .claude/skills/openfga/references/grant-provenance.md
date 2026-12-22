@@ -23,7 +23,7 @@ needed** — the audit row carries all four coordinates of the grant, and a revi
 | audit field | meaning |
 | --- | --- |
 | `audit.action` | `access_grant` / `access_revoke` |
-| `audit.outcome` | `success` / `failure` — a refused attempt is recorded too |
+| `audit.outcome` | `success` / `failure`; a refused caller's attempt is an `authz` record with outcome `deny`, which carries `audit.grantee` too |
 | `audit.subject` | **the GRANTOR** — the verified OIDC principal that made the call |
 | `audit.grantee` | who received it (`user:bob`, or a userset like `team:x#member`) |
 | `audit.relation` | which rung (`owner` / `writer` / `reader` / …) |

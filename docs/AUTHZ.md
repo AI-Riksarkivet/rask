@@ -1,11 +1,12 @@
 # Who can see and do what in the console
 
-The estate has **two** identity facts, both from the frozen `GET /management/v1/me` contract
-(read through the console's `#lib/api`), both derived from FGA by the catalog:
+The console reads three identity facts from `GET /management/v1/me` (through its `#lib/api`), each derived from FGA by
+the catalog:
 
 | Fact                         | Type                       | Means                                                                 |
 | ---------------------------- | -------------------------- | --------------------------------------------------------------------- |
 | `estate_admin`               | `boolean`                  | `can_administer_estate` on the FGA root object: the estate owner.      |
+| `can_create_project`         | `boolean`                  | The caller may create a project (ADR 0143).                            |
 | `projects[].role`            | `'admin' \| 'member'`      | Per-project membership, one row per project the caller can see.        |
 
 A lookup OpenFGA does not answer within the request's budget is answered as granting nothing (`false`, no project)
@@ -13,9 +14,9 @@ and named in `unanswered` (`estate_admin`, `can_create_project`, `admin_projects
 "could not be read" rather than "you belong to no project". The project listing marks the same gap on each project
 whose `admins` it could not read (`admins_unanswered`).
 
-There is no third tier and no client-side role invention: anything finer (can this user drop THIS
-table, grant on THIS namespace) is an FGA check the backend makes per request. The frontend never
-decides authorization — it decides **disclosure**.
+The console invents no role of its own: anything finer (can this user drop THIS table, grant on THIS namespace) is an FGA
+check the catalog makes, asked ahead of a control at `POST /management/v1/access/my-permissions` and again on the call
+itself. The frontend never decides authorization: it decides **disclosure**.
 
 ## The three layers, and what each one is for
 
@@ -23,7 +24,7 @@ decides authorization — it decides **disclosure**.
    the identity cannot use: such a row is shown disabled with the denial's wording and hands out none of its
    children. `estate_admin` is the only fact it reads (`frontend/console/src/lib/nav.ts`). This is courtesy,
    not security.
-2. **The route guard** — the console's admin layout reads `/management/v1/me` in the browser and shows a
+2. **The route guard** — the console's `/admin` and `/settings` layouts read `/management/v1/me` in the browser and show a
    `403` page to a non-`estate_admin` before any admin component renders. Fail-closed on every ambiguity: no
    token, a 401/403, a timeout, an unreachable catalog, or a `/management/v1/me` response that drifted from the
    contract all land in the same branch as "not an admin". The console has no server of its own, so this guard runs
@@ -60,24 +61,25 @@ The console is a single-page app with no backend of its own, as Lakekeeper's con
   activity log kept in the tab's `sessionStorage` under the signed-in principal, at most 100 entries and none older than
   24 h, and cleared at sign-out. It is not `localStorage`, where the next person on the same browser profile would find
   it. Nothing in it comes from a server, so it discloses nothing the person's own calls did not answer (ADR 0193).
-- **Signed-out page loads start the sign-in**, and a call answered `401` does the same, so an expired session never
-  renders a half-loaded page as if it were empty.
+- **Signed-out page loads start the sign-in.** A call answered `401` exchanges the refresh token for a new access token;
+  where that fails the session has ended, and the console says so over the page and offers the sign-in, so nobody is
+  redirected away from a draft (`frontend/console/src/lib/auth.svelte.ts`).
 
 ## Per surface
 
 | Surface               | Anonymous (auth on)      | Signed in, no estate_admin                                     | estate_admin                     |
 | --------------------- | ------------------------ | -------------------------------------------------------------- | -------------------------------- |
-| `/`, `/projects`      | Sent to sign in.         | Landing + the project gallery, one card per `projects[]` row.    | Same, plus every project.        |
-| `/catalog/…`          | Sent to sign in.         | Catalog and governance views. Every read and write is FGA-checked per object by the catalog — the danger-zone controls RENDER, and the backend refuses the ones this identity cannot do. | Same; FGA still decides per object. |
-| `/admin/…`            | Sent to sign in.         | **403 page from the route guard.** No admin nav entries; every admin call is refused by the catalog. | Full access.                     |
+| `/`, `/projects`      | Sent to sign in.         | Home (what needs attention, recent tables) and the project picker, one entry per project the caller reaches. | Same, plus every project.        |
+| `/projects/{project}/…` | Sent to sign in.       | The project's warehouses, namespaces, tables, members, roles and access. Every read and write is FGA-checked per object by the catalog. `/estate/…` shows the same pages for the warehouse no project owns. | Same; FGA still decides per object. |
+| `/admin/…`, `/settings/…` | Sent to sign in.     | **403 page from the route guard.** The nav entries are disabled; every estate-admin call is refused by the catalog. | Full access.                     |
 
 ## Known and deliberate
 
-- **The data plane's destructive controls are not hidden by role.** Drop, deregister, grant and revoke
-  render for any signed-in user; the catalog's owner-tier gate (`can_drop`) refuses the call. That is
-  authorization-correct and disclosure-loose: the button tells you the operation exists. Hiding it
-  would need a per-object capability in `/management/v1/me`, which the contract does not carry — adding one is a
-  backend change, not a frontend one.
+- **A destructive control renders only on the caller's own allowed verdict.** A page asks the catalog what the caller may
+  do to the objects it shows (`POST /management/v1/access/my-permissions`), and drop, rename, deregister and protection
+  render only where the answer allows them; a verdict that did not come offers none and says so
+  (`frontend/console/src/lib/remote/my-permissions.svelte.ts`). The label controls render for every signed-in caller, and
+  the catalog refuses the ones without `can_label`.
 - **`projects[].role` drives display only.** The gallery and the projects list label a membership
   `admin` or `member`; nothing in the UI gates on it. Per-project authorization is FGA's, per request.
 - **Auth-off stacks are fully open** by construction — no OIDC env means no identities, and the

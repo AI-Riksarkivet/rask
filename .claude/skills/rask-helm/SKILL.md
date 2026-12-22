@@ -71,8 +71,8 @@ revision that the API server refuses.
 when it still sat in the chart, was 40,912 packed bytes.
 
 **Answer the ceiling by removing what fills it, not by trimming around it**: what fills it is rendered output and
-template source (above), never `chart/charts/*.tgz`, which by Helm's source is not stored. The ceiling's chronology
-and the storage-driver decision are `docs/adr/0038-helm-release-storage-the-sql-driver-stands-the-chart-is-not.md`'s.
+template source (above), never `chart/charts/*.tgz`, which by Helm's source is not stored. ADR 0153
+holds the decision; the release stays in Helm's default Secret storage (`scripts/helm.sh`).
 
 ## 2. Operators do not belong in the app chart
 
@@ -87,8 +87,7 @@ second case. Kueue's upstream docs only ever install it as its own release in `k
   `templates/crd/` with no switch — 0.18.1 and 0.19.6 alike, and the upstream request to move them was
   closed as not-planned. The conversion webhook's service name and namespace are templated, so a
   vendored copy must be pre-rendered with release `rask` and namespace `default` baked in.
-- `docs/adr/0038-helm-release-storage-the-sql-driver-stands-the-chart-is-not.md` (2026-08-15) already calls infra-separated-from-app "the architecturally correct
-  answer and … the intended end state". It was deferred, not rejected; ADR 0153 decides it.
+- **ADR 0153 decides it**: the app chart is the product, and operators, CRDs and compute go in their own releases.
 - **What leaves the chart lands in `deploy/fixtures/`** (ADR 0153, [[XC-124]]): one directory per prerequisite, an
   upstream chart pinned in `fixture.env`, installed as its own release by `scripts/fixtures.sh` before rask's
   (`make k3s-fixtures`, a prerequisite of `make k3s-up`; `FIXTURES` names which, default `external-secrets nats
@@ -121,7 +120,7 @@ second case. Kueue's upstream docs only ever install it as its own release in `k
   on the catalog are grants to its own identity: made at the catalog's access doors ([[LH-563]]), or declared as a
   `LakehouseGrant` beside its own `LakehouseProject` and `LakehouseWarehouse`, resources in the client's own repository
   the rask operator reconciles (§ 5). Every client lives outside this repository
-  (XC-192) and are recovered from git history (`64ef118a9`) as each moves to its own repository. A fixture's `SET_FILES` passes an
+  (XC-192) and is recovered from git history (`64ef118a9`) as each moves to its own repository. A fixture's `SET_FILES` passes an
   artefact from outside its chart with `--set-file` (the alert rules), and a local fixture chart with upstream
   `dependencies:` is vendored from its own `Chart.lock` (`scripts/fixtures.sh --vendor`, run by `make k3s-deps`, so a
   test can render it through `chart_render.render_fixture`). The e2e lanes install ESO and NATS through the same
@@ -167,8 +166,8 @@ measured 2026-09-25 on a maintenance setting, contained only because the rolling
   they added. `make k3s-values` prints the
   composition `helm get values rask -o json` equals afterwards. A new build reaches it by tag:
   `make k3s-pins TAGS="<stem>=<tag> ..."` writes the tags into the pins file without reading the cluster.
-- A hand-run upgrade that must keep the release's values uses `--reset-then-reuse-values` (helm ≥ 3.14; this estate
-  runs 3.20): chart defaults, then the release's values, then any `--set`.
+- A hand-run upgrade that must keep the release's values uses `--reset-then-reuse-values` (helm ≥ 3.14;
+  `.dagger/charts.go` pins 3.16.4): chart defaults, then the release's values, then any `--set`.
 - A fixture's install takes `--reset-values` (`scripts/fixtures.sh`): its values are its chart's defaults, its files in
   git and the caller's arguments, which every caller passes on each run, so a value set once by hand, or a client's
   `dex-values.yaml` deleted from the tree, does not outlive the next run.
@@ -204,9 +203,7 @@ provisioned by its operator and attested by `signing.provisioned`).
   changed declaration reaches the running pod with no roll; the `catalog-declaration-converge` timer
   (`catalog.declarationConverge.periodSeconds`, 60 s) converges the estate's grants onto it. `docs/OPERATORS.md` § 2 is
   the procedure. Pinned by `tests/chart/test_the_chart_declares_the_estate_the_catalog_converges.py`.
-- **The first segment of every name is its warehouse** ([[LH-593]]). There is no `catalog.warehouses` value and no `auth.lockRootCreate`: every namespace is created inside a warehouse,
-  and nothing reads either key (the schema refuses unknown keys only at the root, so a stale overlay setting one renders
-  silently).
+- **The first segment of every name is its warehouse** ([[LH-593]]): every namespace is created inside a warehouse.
 
 ## 6. Adopted — the generic baseline that fits
 
@@ -222,14 +219,12 @@ provisioned by its operator and attested by `signing.provisioned`).
   not a switch: every first-party pod runs as its own SA from `templates/security-sa.yaml`, tokenless
   on the SA object; a first-party pod mounts a token only where a binding gives its SA work: the pods
   whose templates carry their own RBAC (§8).
-- **`values.schema.json`** — validates the MERGED values at install and upgrade, so a value of the wrong type fails
-  before any pod starts. Its root admits only the top-level keys `values.yaml` declares and Helm's `global`
-  (`--schema-root.additional-properties=false` in `scripts/chart_docs.sh`, [[XC-194]]), so `--set catalogg.replicas=1`
-  or a dead overlay key fails the render. A misspelled or missing key below the root does not: the schema carries no
-  `required` and no nested `additionalProperties: false` (XC-086 #289). rask's is generated from `values.yaml`'s types and `# --` comments by helm-values-schema-json
-  (`make chart-docs`, beside the README; `make chart-docs-check` fails on a stale one). It refuses a number passed as a
-  string (measured 2026-10-12: a `--set-string` float re-imposed every `make k3s-up` by `-f <live values>`); `--set`
-  keeps a float a string, so set one with `--set-json`. It costs ~49 KB of the release.
+- **`values.schema.json`** validates the merged values at install and upgrade, so a value of the wrong type or under a
+  misspelled key fails before any pod starts, at the root and beneath it (`--set catalog.replicass=1`: "additional
+  properties 'replicass' not allowed"). A missing key passes, since the schema requires almost none: guard a value a
+  typed setting depends on with `required` (§4). The schema is generated from `values.yaml`'s types and `# --` comments
+  by helm-values-schema-json (`make chart-docs`, beside the README; `make chart-docs-check` fails on a stale one). `--set`
+  passes a float as a string, which the schema refuses, so set one with `--set-json`. It costs about 49 KB of the release.
 - **Lint and the empty-cluster install run in Dagger**: `dagger call charts` lints through the helm Dagger module
   (disaster37/dagger-library-go/helm, pinned) on the pinned helm, and `dagger call install-from-empty` installs the
   fixtures then the chart onto an empty k3s until every workload is Ready ([[XC-133]]).
@@ -402,8 +397,8 @@ maintenance, OpenBao and Dex, among others, ran as `default` with a mounted toke
   refused. The dev store's
   seed stays rask's (owner, 2026-10-16): only rask's values know what to seed.
 - **Every endpoint the platform serves outside the namespace is one row of `lance.platformEgress`** ([[XC-202]]): its
-  egress value, what it reaches, the components that dial it, and when it is required (the API server, OpenFGA, the
-  secret store, the telemetry backend, the S3 and STS with `objectStore.enabled` off, the IdP with `dex.enabled` off, the
+  egress value, what it reaches, the components that dial it, and when it is required (the API server, a public
+  ServiceAccount issuer with `auth.serviceAccountIssuerPublic`, OpenFGA, the secret store, the telemetry backend, the S3 and STS with `objectStore.enabled` off, the IdP with `dex.enabled` off, the
   Postgres with `postgres.enabled` off (`postgres.egress`: the catalog, its migration Job, and OpenFGA with its migrate
   Job while the chart runs OpenFGA), and on a real deployment the bus). Under `networkPolicy.enabled` the render refuses every empty
   row in ONE message naming them all, and the same rows render the egress policies, so a new endpoint is a new row, never
@@ -444,7 +439,8 @@ maintenance, OpenBao and Dex, among others, ran as `default` with a mounted toke
   that list with what would cross it. The secret store's and the IdP's https refusals sit in their own helpers.
 - **OpenFGA admits only a projected `rask-openfga` token from a listed ServiceAccount** ([[XC-077]]): OIDC
   against the cluster SA issuer, keys fetched through the issuer mirror in `templates/issuer-mirror.yaml`
-  (OpenFGA fetches discovery with no bearer and k3s answers that 401; the dev object store reads the same mirror), the subject allow-list from
+  (OpenFGA fetches discovery with no bearer and k3s answers that 401; the dev object store reads the same mirror; none
+  renders with `auth.serviceAccountIssuerPublic`, where every reader fetches from the issuer itself), the subject allow-list from
   `lance.openfgaSubjects` (a ConfigMap OpenFGA reads at start; the pod names the same clients in
   `openfga.podAnnotations."rask.dev/openfga-clients"`, which the render holds equal to `lance.openfgaClients`, so a
   change to them rolls OpenFGA at the next reconcile; maintenance is not on it, since it holds no OpenFGA token and asks
@@ -458,5 +454,5 @@ maintenance, OpenBao and Dex, among others, ran as `default` with a mounted toke
 - **The gate is the render, judged by what each role grants**, so a new subchart that binds a
   secret-reading or token-reviewing role to `default` fails without anyone listing it:
   `tests/chart/test_a_first_party_pod_cannot_read_a_secret_through_the_kube_api.py`. A `User` subject
-  named `system:serviceaccount:<ns>:<sa>` counts as that SA. The gate carries its own mutation check:
-  a template binding a `secrets: get` Role to `default` must fail it.
+  named `system:serviceaccount:<ns>:<sa>` counts as that SA. After a change to the gate, prove it still
+  fails: render once with a template that binds a `secrets: get` Role to `default`.

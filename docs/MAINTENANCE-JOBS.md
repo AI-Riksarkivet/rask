@@ -12,7 +12,8 @@ GET /api/catalog/management/v1/maintenance/due?limit=<n>[&page_token=<token>]
 Authorization: Bearer <token>
 ```
 
-The list holds the tables the caller holds `can_maintain` on (the maintainer rung, which an owner keeps). Each entry
+A page may be short, or empty, while more tables are due: read on until an answer has no `page_token`. The list holds the
+tables the caller holds `can_maintain` on (the maintainer rung, which an owner keeps). Each entry
 carries what made the table due (`compaction`, `indices`), the policy record that governed it, the version it was
 measured at, and `jobs`:
 
@@ -37,7 +38,11 @@ A job is Lance's own job format, the one the `lance-table-maintenance` skill def
 | `optimize_indices` | `dataset.optimize.optimize_indices(**options)` | `index_names`, always set; `num_indices_to_merge`, when the index's segments are to be merged |
 | `compact` | `dataset.optimize.compact_files(**options)`, or the distributed `Compaction.plan`, each task's `execute`, then `Compaction.commit` | `target_rows_per_fragment`, when the winning maintenance policy sets one |
 
-No job is a `cleanup`. Reclaiming old versions is maintenance's own expiry, under the table's retention policy.
+No job is a `cleanup`. Reclaiming old versions is maintenance's own expiry, under the table's retention policy. Whatever
+the policy says, a version is kept until every credential the catalog vended while it was current has expired
+(`vending.ttlSeconds`), so `retain_versions` alone keeps more than its count while commits come quickly.
+
+The list measures a table's main history only: what a branch's own fragments and indices need is not listed.
 
 ## The order is part of the contract
 
@@ -64,6 +69,12 @@ leaves the list.
   open the table with `lance.dataset(namespace_client=…, table_id=job["table"].split("$"))`. The catalog then vends the
   credentials and every commit goes through `version/create`. A dataset opened by its URI commits past the catalog, and
   the store refuses it.
+- **Read the token again for each request.** A namespace connected with one token, as above, keeps it, and a pod's
+  projected token expires, after an hour by default. A commit sent after that is answered 401 and does not land: Lance
+  reports that it "may or may not have been applied". The job's work is lost, and the job stays on the list. Give the namespace a `DynamicContextProvider` instead
+  (`lance.namespace.RestNamespace(uri=…, context_provider=…)`), which Lance asks before each request, and answer
+  `{"headers.Authorization": "Bearer <the file's token now>"}`. A key spelled `header.<name>` there is dropped without an
+  error. `TokenFile` in `scripts/maintain_due_tables.py` is a working example.
 - **Rungs.** Every job needs `can_get_metadata` and a vended read to open the table. On top of that:
   - a `compact` commits a `ReserveFragments` and a `Rewrite`, each judged at `can_maintain`;
   - an `optimize_indices` commits a `CreateIndex` that updates indices the table already has (same name, fields and

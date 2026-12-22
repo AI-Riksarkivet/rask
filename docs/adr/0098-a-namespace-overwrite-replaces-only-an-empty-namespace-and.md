@@ -1,28 +1,20 @@
 # 0098. A namespace Overwrite replaces only an empty namespace, and a Skip drop finishes the trailer (LH-037, 2026-10-05)
 
-**Status:** accepted.
+**Status:** accepted, amended by [ADR 0206](0206-the-tenant-stays-above-the-warehouse-names-belong-to-the-warehouse-and-the-catalog-converges-what-git-declares.md)
+(a namespace belongs to the warehouse its name starts with, so there is no binding to keep or remove).
 
-`CreateNamespaceRequest.mode` Overwrite (`lance_docs/ns_catalog/spec.yaml`: "the existing namespace is dropped and a
-new empty namespace with this name is created") is served as drop-then-create with RESTRICT semantics. An empty
-namespace needs what `POST /v1/namespace/{id}/drop` needs — `can_delete` on it and no deletion protection — on top of
-the create-on-parent rung the router already checked; its tuples, protection and maintenance policy are removed and
-the caller is seeded as owner of the new one. Its warehouse binding stays: the new namespace lives where the old one
-did. A namespace holding a table or a child namespace answers 409 code 3 (NamespaceNotEmpty) naming them. A cascade
+**Overwrite.** `CreateNamespaceRequest.mode` Overwrite ("the existing namespace is dropped and a new empty namespace with
+this name is created", `lance_docs/ns_catalog/spec.yaml`) drops an empty namespace and creates it afresh. It needs what a
+drop needs, `can_delete` and no deletion protection, beside the right to create. The old namespace's grants, protection
+and maintenance policy go with it, and the caller owns the new one.
 
-did. So an Overwrite of a BOUND top-level id passes the generic door's warehouse requirement (`LANCE_WAREHOUSES_ENABLED`,
-on in the chart) and seeds the replacement's parent edge to that binding's warehouse; only a new, unbound top-level
-namespace is still sent to `POST /v1/warehouses/{id}/namespaces`. A namespace holding a table or a child namespace answers 409 code 3 (NamespaceNotEmpty) naming them. A cascade
-is not offered on a create door: destroying a subtree, with its trash records and descendant grants, is asked for on
-the drop door with `behavior=Cascade`.
+A namespace that holds a table or a child namespace is refused 409 (code 3), naming what it holds. A create door offers no
+cascade: destroying a subtree is asked for on the drop door with `behavior=Cascade`.
 
-`DropNamespaceRequest.mode` Skip over an absent namespace runs the drop's idempotent trailer — protection, policy,
-binding, FGA tuples — before answering success, so a retry over a drop that removed the namespace and died before its
-trailer leaves nothing a reused id inherits. Not when a live namespace trash record exists: a recoverable drop keeps
-the grants and binding for undrop, and the create door refuses the id until the trash is purged. Descendants of an
-absent namespace cannot be enumerated, so their grants are not reached here.
+**Skip.** `DropNamespaceRequest.mode` Skip over an absent namespace still removes the protection, the policy and the grants
+a drop would have removed, and then answers success. A retry after a drop that died half-way therefore leaves nothing a
+reused name inherits. It does not do so while the namespace is in the trash, whose grants an undrop needs. What lay
+beneath an absent namespace cannot be listed, so grants there are not reached.
 
-The Skip answer is 200 with a `DropNamespaceResponse` body. The mode's prose says 204 while the DropNamespace
-operation declares only 200 (spec.yaml), and pylance 12.0.0's `RestNamespace.drop_namespace` refuses a 204 with an
-empty body ("Failed to parse response: EOF while parsing a value") and accepts 200 `{}` (measured 2026-10-05). The
-authorization gate is unchanged: a caller with no rung on an unknown id still gets the 403 the 2026-09-11 rule keeps
-on destructive doors, since `authorize` answers before the endpoint can tell absent from forbidden.
+Skip answers 200 with a body. The spec's prose for the mode says 204 while its operation declares only 200, and pylance's
+client cannot parse an empty 204.

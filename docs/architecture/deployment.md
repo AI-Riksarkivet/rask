@@ -160,8 +160,8 @@ Postgres off (`openfga.enabled: false`, `postgres.enabled: false`):
   `auth.serviceAccountIssuer`, subject `system:serviceaccount:<namespace>:<release>-sa-<component>`. The platform's
   OpenFGA takes OIDC against that issuer, fetching its keys from the cluster's ServiceAccount JWKS. rask's issuer
   mirror and subject ConfigMap serve only the in-chart OpenFGA. The subjects to admit are the ones
-  `lance.openfgaSubjects` (chart/templates/_helpers.tpl) computes for the overlay. A render with `openfga.enabled=true`
-  prints them in the `<release>-openfga-authn` ConfigMap.
+  `lance.openfgaSubjects` (chart/templates/_helpers.tpl) computes:
+  `<release>-sa-catalog` and `<release>-sa-hooks`.
 - A deployment that runs the chart's OpenFGA (`openfga.enabled: true`) names the platform's Postgres in
   `postgres.externalHost`, which then also needs the `postgres.database` database (`openfga`) owned by
   `postgres.user`. Its password is the secret store's `postgres` secret (field `password`), which ESO
@@ -169,14 +169,15 @@ Postgres off (`openfga.enabled: false`, `postgres.enabled: false`):
   `postgres.enabled` there.
 
 The render refuses `auth.fgaApiUrl` empty with `openfga.enabled` off, and `postgres.externalHost` empty with
-`postgres.enabled` off. Under the production NetworkPolicy (default-deny egress), every endpoint the platform serves outside the namespace takes its own egress rules, admitting only the pods that dial it: the API server its endpoints in `networkPolicy.apiServerEgress`, an external OpenFGA its addresses in `auth.fgaEgress`, the secret store in `openbao.egress`, the OTLP backend in `observability.export.egress`, the S3 and its STS in `objectStore.egress`, the NATS bus in `nats.egress`, the IdP in `auth.oidc.egress`, and the Postgres in `postgres.egress`. The render refuses every one left empty, in one message naming them all ([[XC-202]]); `networkPolicy.extraEgress` takes a rule for an endpoint none of them names. Every such rule names its `to` peers: the render refuses one that admits every destination. The Postgres, its availability and its
+`postgres.enabled` off. Under the production NetworkPolicy (default-deny egress), every endpoint the platform serves outside the namespace takes its own egress rules, admitting only the pods that dial it: the API server its endpoints in `networkPolicy.apiServerEgress`, a public ServiceAccount issuer its addresses in `auth.serviceAccountIssuerEgress` (with `auth.serviceAccountIssuerPublic`), an external OpenFGA its addresses in `auth.fgaEgress`, the secret store in `openbao.egress`, the OTLP backend in `observability.export.egress`, the S3 and its STS in `objectStore.egress`, the NATS bus in `nats.egress`, the IdP in `auth.oidc.egress`, and the Postgres in `postgres.egress`. The render refuses every one left empty, in one message naming them all ([[XC-202]]); `networkPolicy.extraEgress` takes a rule for an endpoint none of them names. Every such rule names its `to` peers: the render refuses one that admits every destination. The Postgres, its availability and its
 backups belong to the platform, and rask ships no database backup.
 
 ## Development stand-ins
 
 A real deployment brings its own identity provider, object store and secret store, and the chart takes them by
 reference (`auth.oidc.issuer`, https, and the lakehouse's own `auth.oidc.audience`, which the IdP
-issues to the clients it trusts; `objectStore.externalEndpoint`, https, with the store trusting the cluster's
+issues to the clients it trusts; `objectStore.externalEndpoint`, https, its private CA, if it has one, in a bundle beside
+the public roots in the ConfigMap `objectStore.ca.configMap`, with the store trusting the cluster's
 ServiceAccount issuer for `objectStore.identity.audience` and holding each workload's canned policy from
 `<release>-object-store-identities`; `openbao.externalAddr`, https).
 A real deployment's render also refuses authentication off and every other platform address it
@@ -218,14 +219,17 @@ Development runs stand-ins from `deploy/fixtures` (ADR 0153), and the chart rend
 
 ```bash
 make k3s-install      # one-time: k3s + helm (sudo)
-make k3s-build        # build the lakehouse image and the console as :dev, through Dagger
+make k3s-build        # build the lakehouse, console and operator images as :dev, through Dagger
 make k3s-import       # side-load the :dev images into k3s containerd
 make k3s-up K3S_REGISTRY=   # the fixtures (FIXTURES), each its own release, then rask's release from git's values
+make k3s-operator     # the rask operator, from the dev registry at the tag deploy/operator/values-local.yaml pins
+make k3s-tenants      # the tenants git declares (deploy/tenants), which the operator reconciles
 make k3s-down         # uninstall   |   make k3s-purge  # + delete PVCs
 ```
 
 **The release's values are composed from git ([[XC-194]]).** `make k3s-up` upgrades with `--reset-values`, so the
-release holds the chart's defaults and exactly what it supplies: `deploy/values-local.yaml`, where the images come from
+release holds the chart's defaults and exactly what it supplies: `deploy/values-local.yaml`,
+`deploy/values-e2e-suites.yaml` (what the live suites need), where the images come from
 (`image.repository=$(K3S_REGISTRY)`, the dev registry `localhost:5000` by default; `K3S_REGISTRY=` empty sets
 `image.localImages` for side-loaded images), the image tags in `deploy/values-live-pins.yaml`, and three
 values it derives: `auth.oidc.issuer` (`DEV_ISSUER`), `vending.endpoint` (the store fixture's node port on the node's
@@ -237,15 +241,17 @@ render.
 
 **Values written outside this repository are named, never copied in ([[XC-220]]).** What an install must carry for
 something that is not the lakehouse (a sign-in client at the dev issuer, a bus user, a store reader, a declared grant)
-lives in that thing's own repository and reaches the dev estate through two make variables, each a list of values files,
+lives in that thing's own repository and reaches the dev estate through four make variables, each a list of values files,
 empty by default and appended after rask's own:
 
 ```bash
 make k3s-up K3S_EXTRA_VALUES=<file for the rask release> K3S_DEX_EXTRA_VALUES=<file for the Dex fixture>
 ```
 
-They are two lists because the two charts take different keys, and the rask chart refuses a top-level key it does not
-declare. With both empty, `make k3s-values` prints what it prints without them. A file that cannot be read is refused
+`K3S_OPENBAO_EXTRA_VALUES` does the same for the secret store fixture (a file that declares only `clients`) and
+`K3S_OPERATOR_EXTRA_VALUES` for the operator's release (`make k3s-operator`). They are separate lists because the charts
+take different keys, and the rask chart refuses a top-level key it does not
+declare. With all of them empty, `make k3s-values` prints what it prints without them. A file that cannot be read is refused
 before anything is installed. The values `make k3s-up` derives and passes with `--set` win over any file. A host that
 always installs with the same files exports the variables in its own environment; run without them, the next
 `make k3s-up` drops what the files added, as it drops any value git does not supply.
@@ -268,8 +274,9 @@ file is git's declaration, never a read of the cluster), and `make k3s-converge 
 tag and upgrades past the split-stem check.
 
 `k3s-build` builds every image through `scripts/dagger-image.sh --out`, as an OCI tarball in `build/k3s-images/`:
-`lance-rest-catalog` (the lakehouse image that serves catalog and maintenance) and `web-console` (the console's
-static-file image, from `frontend.dockerfile`). `k3s-import` loads each tarball into k3s containerd as `<image>:dev` with
+`lance-rest-catalog` (the lakehouse image that serves catalog and maintenance), `web-console` (the console's
+static-file image, from `frontend.dockerfile`) and `lance-operator` (the rask operator's, a release `make k3s-operator`
+installs and `make k3s-up` does not). `k3s-import` loads each tarball into k3s containerd as `<image>:dev` with
 `sudo k3s ctr images import`; neither step runs docker. The release installs into `RELEASE_NAMESPACE` (default
 `default`, the fixtures' namespace), and `deploy/values-live-pins.yaml` is committed: it is the development estate's image
 declaration, so a reconciler re-applying git deploys the images the estate runs ([[XC-164]]). Its tags name builds in
@@ -290,6 +297,7 @@ locally and in CI.
 |---|---|---|
 | `lance-rest-catalog` | `rest-catalog.dockerfile` | The lakehouse image, one image for several deployments: `catalog` and `maintenance`, plus the chart's Jobs and hooks. It installs no client, so deleting a client changes nothing it builds. |
 | `web-console` | `frontend.dockerfile` | The console: the single-page app built to static files, served by its own small Bun server (`frontend/console/serve.ts`) with the runtime `config.json` the product chart mounts (`chart/templates/console.yaml`). No server-side rendering, no backend of its own; tini as PID 1, non-root `USER 10001`. |
+| `lance-operator` | `operator.dockerfile` | The rask operator (ADR 0235), built from `operator/` alone and installed by its own chart, `operator/charts/rask-operator`. |
 
 The console's topology (one route tree, its own shell on the `@ui-kit/core` design system, browser sign-in with PKCE) is documented in the
 `rask-frontend` project skill (`.claude/skills/rask-frontend`).
@@ -321,15 +329,15 @@ address, token, scrape job, alert or network peer (ADR 0189).
   anywhere and dials nothing.
 - **The cluster route** (`templates/route.yaml`) — Gateway API HTTPRoutes on the platform's Gateway
   (`route.parentRefs`): `<release>-api` sends each door a service publishes (the catalog's `/v1` and `/management/v1`; never a probe) to
-  its service under its public prefix, with a `URLRewrite` `ReplacePrefixMatch` where the service mounts another path
-  (the table is `rask.apiRoutes` in `_helpers.tpl`), and
+  its service with the path as it was sent, and the service strips its public prefix itself (the table is
+  `rask.apiRoutes` in `_helpers.tpl`), and
   `<release>-dex`, rendered only with `auth.enabled` and `dex.enabled`, sends `/dex` to the development Dex. Both
   are longer prefixes than the console's `/`, so they keep winning. A real deployment names the hosts the
   routes answer (`route.hostnames`), and the render refuses one that names none, since a host-less route claims every
   host its listener accepts ([[XC-146]]). No rask process sits at the edge: an
   unmatched `/api/*` reaches the console's `/` route, whose `serve.ts` answers it 404 (the Gateway's own 404 with
   `console.enabled: false`), and every service authenticates each request itself. Only Core matches
-  and `URLRewrite` are used, so any conformant implementation serves them (kgateway, the intended production edge;
+  are used, so any conformant implementation serves them (kgateway, the intended production edge;
   Envoy Gateway, Istio, Cilium); in development it is k3s's Traefik with its Gateway provider switched on by
   `deploy/k3s/traefik-gateway.yaml`, which `scripts/k3s-install.sh` installs (GatewayClass `traefik`, Gateway
   `traefik-gateway` in kube-system, listener `web` on the node's port 80). The Gateway must allow 64 MB request bodies;
@@ -367,12 +375,13 @@ repository supplies its values to a lakehouse install with `-f`. A platform brin
 ### The first estate admin
 
 `auth.bootstrapAdmin` names the first estate admin by principal, `<idp-id>~<user id>` (the idp id `auth.oidc.connectors`
-gives their Dex connector; `dex~<userID>` for a development Dex user, LH-063), and the render refuses a bare name: a
-the chart renders it into the catalog's declaration, whose converge tick grants that principal `owner` on the estate's
+gives their Dex connector; `dex~<userID>` for a development Dex user, LH-063), and the render refuses a bare name. The
+chart renders it into the catalog's declaration, whose converge tick grants that principal `owner` on the estate's
 own warehouse and `admin` on the estate root, the grants the estate-wide surfaces gate on, audits each tuple it writes
 or revokes, and moves both when the value changes ([[XC-011]]); the declaration also names it admin of each declared
 project that names none, the default project `default` included, which the catalog converges
-([OPERATORS.md § 2](../OPERATORS.md)). Empty seeds no human grant. `make k3s-up` names the Dex fixture's alice
+([OPERATORS.md § 2](../OPERATORS.md)). Empty declares no
+administrator, which a real deployment is refused at render (`prod-credentials.yaml`). `make k3s-up` names the Dex fixture's alice
 (`DEV_ADMIN_EMAIL`), derived by `scripts/dex_principal.py` as the live lanes derive it.
 
 ### StorageClasses: omit, don't guess

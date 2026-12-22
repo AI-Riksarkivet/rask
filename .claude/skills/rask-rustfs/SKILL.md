@@ -52,7 +52,7 @@ on RustFS", git history at `64ef118a9`; `scripts/rustfs_sts_measure.py`): 26 che
 | pyarrow 25 multipart (a service's own pyarrow writes, on its own session) (R12) | measured on 1.0.1 and 1.0.3; refused by 1.0.0-alpha.60 |
 | A prefix-scoped session is refused pyarrow's `HeadBucket` (an unprefixed `s3:ListBucket`) | measured (`rustfs@1.0.3:rustfs/src/storage/access.rs:2955-2960`) |
 | Conditional CompleteMultipartUpload (R11) | source only (`rustfs@1.0.3:crates/ecstore/src/set_disk/ops/multipart.rs:2702-2742`) |
-| Warehouse purge: DeleteObjects then DeleteBucket (R13) | not measured |
+| Warehouse purge: ListObjectVersions, DeleteObjects by version, then DeleteBucket (R13) | not measured |
 | Session policy at the 2,048-byte boundary (R5) | source only (`rustfs@1.0.3:rustfs/src/admin/service/session_policy.rs:34-39`) |
 | AssumeRoleWithWebIdentity for a Kubernetes-shaped token, granted the canned policy its `sub` names; another account's, another audience's, an expired, forged or other-issuer token refused (R18) | measured on 1.0.3 with a stand-in issuer, 20 of 20 (`scripts/rustfs_web_identity_measure.py`) |
 | `GetBucketNotificationConfiguration` answers a bucket's event configuration as it was put (empty for none), checked as `s3:GetBucketNotification` on the bucket; a rule naming a target the store lacks is taken and answered back, and no rule is taken while the store has no notify target (maintenance's hourly audit, ADR 0198) | measured on 1.0.3, 2026-11-10; the `rustfs-provisioning` lane reads it under maintenance's rendered policy |
@@ -85,8 +85,7 @@ on RustFS", git history at `64ef118a9`; `scripts/rustfs_sts_measure.py`): 26 che
   job (the dev store's operator stand-in for its change events, `deploy/fixtures/rustfs`) read it. It sits at
   `secret/object-store-root`, which only ESO's store policy reads, and in a Secret of its own,
   `<release>-object-store-root`; `tests/chart/test_every_secret_in_the_dev_store_has_exactly_its_readers.py` follows every
-  path the chart hands a secret through. Every plane presents its ServiceAccount token instead, the backups
-  included. The dev OpenBao publishes no token: each service logs in as
+  path the chart hands a secret through. Every plane presents its ServiceAccount token instead. The dev OpenBao publishes no token: each service logs in as
   its own ServiceAccount and reads only its own secrets, and the store's administrator token is generated in-cluster and held by its seed (ADR 0169).
 - **An SSE-KMS vend names its key and grants its use** ([[LH-262]]): `vending.encryption.kmsKeyId` is the key ARN under
   web_identity vending (refused at boot otherwise), and each session policy grants `kms:Decrypt` on it at every tier and
@@ -234,12 +233,12 @@ The fixture is **a local chart** (`deploy/fixtures/rustfs/chart`, `CHART=chart`,
   `rustfs@1.0.3:rustfs/src/startup_server.rs:100-109`). RustFS will not refuse; the fixture must (non-optional
   secret volume, and a render-time `required`).
 - **A volume the image's user cannot write stops the server**: `Permission denied (os error 13)` on a root-owned mount
-  (measured 2026-10-18, `.dagger/storage.go:17-20`). uid/gid 10001, `fsGroup: 10001`.
+  (measured 2026-10-18; `rustfsUser` in `.dagger/storage.go`). uid/gid 10001, `fsGroup: 10001`.
 - **Path-style only.** Without `RUSTFS_SERVER_DOMAINS` only path-style addressing works
   (`rustfs@1.0.3:rustfs/src/config/cli.rs:1535-1548`). rask's clients are path-style by default
   (`packages/lakehouse/src/lakehouse/storage/objectfs.py`, `lance_storage_options`); keep vended options path-style too.
 - **A pre-GA image refused pyarrow 25's multipart.** 1.0.0-alpha.60 answered `UploadPart` with
-  `XAmzContentSHA256Mismatch`; 1.0.1 and 1.0.3 take it (`.dagger/storage.go`; `docs/agents/lessons.md:97-101`). Pin a
+  `XAmzContentSHA256Mismatch`; 1.0.1 and 1.0.3 take it (`docs/agents/lessons.md`, "A pinned pre-release store"). Pin a
   GA tag, by digest, and re-run rask's own writer and `scripts/rustfs_sts_measure.py` on every bump.
 - **pyarrow cannot write through a vended credential.** Before a write, pyarrow's `S3FileSystem` asks `HeadBucket`,
   which RustFS authorizes as an unprefixed `s3:ListBucket` (`rustfs@1.0.3:rustfs/src/storage/access.rs:2955-2960`), as
@@ -271,8 +270,8 @@ The fixture is **a local chart** (`deploy/fixtures/rustfs/chart`, `CHART=chart`,
   locked version cannot be deleted. Lance keeps its own versions; rask buckets stay unversioned and unlocked
   (`references/operations.md` § Data features).
 - **Region.** The server defaults to `us-east-1` (`rustfs@1.0.3:crates/config/src/constants/app.rs:289-292`).
-  Whether it rejects another signing region is not traced (the check lives in the `s3s` dependency).
-  `AWS_REGION` in `chart/values.yaml` defaults to `us-east-1` for that reason. Sign with `us-east-1`.
+  Whether it rejects another signing region is not traced (the check lives in the `s3s` dependency), so rask signs for
+  `us-east-1` where a warehouse names no region (`lakehouse.storage.client.DEFAULT_REGION`).
 - **An admin route refuses a bare `?`.** A call with an empty query string answers 400 "failed to decode query"
   (found against 1.0.3, 2026-10-18); `scripts/rustfs_admin.py` sends no `?` without parameters.
 - **A refused token costs a round trip to the issuer.** A token that fails verification makes the store fetch discovery

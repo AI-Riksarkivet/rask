@@ -66,7 +66,7 @@ Citations: `rustfs@1.0.3:<path>:<line>`, `docs:<path>`, rask paths bare.
 
 - The docs give no on-disk compatibility, mixed-version or downgrade guarantee (`docs:operations/upgrade/index.md`);
   CHANGELOG carries per-feature caveats (`rustfs@1.0.3:CHANGELOG.md:22,59`). Every pin bump is re-measured.
-- rask's discipline: one tag for fixture and Dagger (`.dagger/storage.go:15`), pinned by digest; a bump re-runs the
+- rask's discipline: one tag for fixture and Dagger (`rustfsImage` in `.dagger/storage.go`), pinned by digest; a bump re-runs the
   CAS, STS and Lance lanes in the same commit; never delete the PVC to "fix" an upgrade.
 
 ## Scaling and healing (platform)
@@ -87,8 +87,9 @@ Citations: `rustfs@1.0.3:<path>:<line>`, `docs:<path>`, rask paths bare.
 ## Data features against Lance
 
 - **Versioning**: a delete on a versioned bucket writes a marker and frees nothing; the inline budget is divided by 8
-  (`storageclass.rs:243-256`). Lance keeps its own versions, so maintenance's version expiry, Lance cleanup and the warehouse
-  purge free bytes on a versioned bucket only once its noncurrent-version expiry runs. A platform store keeps versions
+  (`storageclass.rs:243-256`). Lance keeps its own versions, so maintenance's version expiry and Lance cleanup free
+  bytes on a versioned bucket only once its noncurrent-version expiry runs; the warehouse purge deletes every version
+  itself, since a bucket holding one cannot be removed. A platform store keeps versions
   anyway (SKILL.md § 8): a writer's vend can put over a committed file, maintenance's pass of the table names it ([[LH-419]]), and its
   noncurrent version is what restores it. The expiry is the platform's, set past the time it takes to answer the page.
 - **Object Lock**: needs versioning; a locked version blocks Lance cleanup, the orphan scan, trash purge and warehouse
@@ -110,6 +111,6 @@ Citations: `rustfs@1.0.3:<path>:<line>`, `docs:<path>`, rask paths bare.
   landed (inference): not a consistent Lance backup, and two writable sites would let two commits win.
 - **Delete bucket**: refused `BucketNotEmpty` (409) from a raw per-disk residue scan, logged and counted
   (`rustfs@1.0.3:crates/ecstore/src/store/bucket.rs:36-86,103`). Whether pending multipart uploads count as residue is
-  not confirmed. The catalog's purge (`catalog.services.warehouses.purge_bucket`) deletes every listed object by key and
-  then the bucket, and aborts no upload: a `BucketNotEmpty` after that is the store's refusal (`StoreRefusedError`), which
-  the warehouse delete answers as partly applied, to be issued again.
+  not confirmed. The catalog's purge (`catalog.services.warehouses.purge_bucket`) deletes every version and delete
+  marker `ListObjectVersions` answers and then the bucket, and aborts no upload: a `BucketNotEmpty` after that is the
+  store's refusal (`StoreRefusedError`), which the warehouse delete answers as partly applied, to be issued again.

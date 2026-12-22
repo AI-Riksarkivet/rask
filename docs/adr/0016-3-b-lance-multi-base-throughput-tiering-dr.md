@@ -1,15 +1,15 @@
 # 0016. #3-B — Lance multi-base (throughput, tiering, DR)
 
-**Status:** accepted.
+**Status:** accepted, amended by [ADR 0175](0175-a-data-base-is-its-tables-storage.md)
+(a data base is reached under the catalog's own identity, with no credential of its own).
 
-**Decision.** Expose `data_bases` so **one table can span N buckets** via `base_paths[]` + `base_id`
-(round-robin writes, fan-out reads) while staying strictly relative-path portable and governed per-base. The
-security crux: `data_bases` is restricted to an **allowlist** (`LANCE_MULTIBASE_DATA_BASES`) — an off-list
-base is rejected 400 — so a caller cannot point at an arbitrary bucket to exfil/write; `base_store_params`
-are runtime-only (no credential persistence).
+**Decision.** The catalog exposes Lance's `data_bases`, so one table can span several buckets through `base_paths[]` and
+`base_id`: writes go round-robin over the bases, reads fan out. A base must be on the allowlist
+`LANCE_MULTIBASE_DATA_BASES`; any other is refused 400, so a caller cannot point a table at an arbitrary bucket to read
+from it or write to it.
 
-**Rationale.** This is the differentiator (the Uber pattern): Iceberg (absolute paths) and Delta (hybrid,
-loses portability on shallow-clone) can't do it cleanly; Lance keeps relative-path portability **and**
-multi-location. #3-B is throughput/DR/tiering and is **orthogonal** to #3-A's isolation — do not conflate the
-two axes. Shipped + audit-hardened; a single small create redirects its fragment into a data base (not the
-primary root) and round-robin spread grows with fragment count.
+**Rationale.** Lance keeps a table portable while it spans locations, because its paths stay relative to each base.
+Iceberg stores absolute paths, and Delta loses portability on a shallow clone.
+
+Multi-base is for throughput, tiering and disaster recovery. Isolation between tenants is the warehouse's bucket
+([ADR 0015](0015-3-a-per-warehouse-bucket-physical-multi-tenancy.md)), a separate axis.

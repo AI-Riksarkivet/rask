@@ -7,8 +7,7 @@ What happens when a service goes down, can we get corrupted state, and how do we
 > catalog mid-commit, drive the doors a pipeline uses while it is gone, restore it, and hold the estate to criteria 1
 > and 4: every version a commit the pipeline made, and the catalog owing the bus nothing. The e2e-stack kind lane runs them on every push, last, with `--chaos`; the deployed release runs
 > them only when invoked explicitly (`bash scripts/e2e_live.sh -m phase1 --require-live --chaos`), and a plain live
-> drive selects none. Their measured record is the next section; the table after it is the earlier point-in-time
-> record, each row run once by hand.
+> drive selects none. Their measured record is the section after next.
 
 ## The core guarantee: at-least-once + idempotent → no corruption, no loss (within bounds)
 
@@ -46,8 +45,8 @@ again on the estate rebuilt on RustFS from empty the same day (helm rev 1, "XC-1
 
 **A bus outage of any length leaves every service pulling again once the bus is back, with no pod restarted.** Each
 service publishes and takes its deliveries on a connection of its own (`lakehouse.events.bus`). While that connection is away
-a publish fails at once: the catalog's event stays a row it owes the bus, which its relay sends once the bus is back,
-and a maintenance run report is lost and counted (`MaintenanceLineageEventsLost`). nats-py reconnects by itself through a
+a publish fails at once, and the event stays a row the catalog owes the bus, which its relay sends once the bus is back.
+Maintenance publishes nothing itself: its run reports are such rows too, so a bus outage loses none. nats-py reconnects by itself through a
 short cut; past its attempts, or when the bus ends the session, the service's own loop (`Bus.keep_connected`) opens a
 new client with the credential the secret store holds then. The catalog's control topic (`Bus.follow`) is followed again
 from the message after the last one it handed on. The connection loop is measured
@@ -57,17 +56,12 @@ The maintenance worker holds its work queue on a connection of its own (`mainten
 reconnects for ever. A bus that refuses its credential or ends its session ends the replica, and Kubernetes starts it
 again with the credential the store holds then.
 
-## Chaos experiments (all recovered with zero loss)
+## A delivery a reader cannot settle
 
-| Experiment | What happened | Result |
-| ---------- | ------------- | ------ |
-| **Poison-inject 2026-09-14: a NON-CloudEvent body** (`rawPayload`) | the sidecar could not deserialize the envelope, dead-lettered it in **21ms with ZERO retries** (ahead of any retry policy), and the dead letter reached the DLQ topic as the same unreadable bytes | **parked INVISIBLY** — `/dlq-event` never ran, so no ERROR log and nothing for a dead-lettering alert to fire on. Tracked as LH-151 |
+A body that is no event envelope reaches the reader's own handling: the commit feed passes it over and counts it
+`unparseable` on `catalog.commit_feed.events`.
 
-Since 2026-11-14 (XC-199 step D4) no sidecar stands between the bus and a reader, so a body that is no event envelope
-reaches the reader's own handling: the commit feed passes it over and counts it `unparseable` on
-`catalog.commit_feed.events`.
-
-So: **a service going down delays the pipeline; it does not lose or corrupt data.** A transient dependency failure is
+**A service going down delays the pipeline; it does not lose or corrupt data.** A transient dependency failure is
 asked for again by the lane that met it, on the numbers that lane names:
 
 - **The maintenance worker** hands an announcement it cannot settle back with a delay drawn at random up to a bound
@@ -95,10 +89,10 @@ asked for again by the lane that met it, on the numbers that lane names:
    exists on storage. The commit reconcile closes that window ([[LH-497]], "the commit is the outbox"): it reads each
    table's version log and announces every committed version the catalog's provenance rows lack, under the event id the
    row would have held. With the database not answering after the commit, the announcement is published once with no
-   row behind it; if the bus does not take it either, it waits for the reconcile. Maintenance publishes each run report
-   (`expire_versions`, COMPLETE or FAIL) once (owner, 2026-12-03): a report the bus does not take is lost, counted and
-   alerted (`MaintenanceLineageEventsLost`), and the run itself stays recorded on `lance.audit`. Nothing inside the
-   lakehouse reads those reports, so no copy is kept to resend. What the catalog owes is measured by its relay
+   row behind it; if the bus does not take it either, it waits for the reconcile. Maintenance writes each run report
+   (`expire_versions`, COMPLETE or FAIL), signed, as a row owed in the same table, and the catalog's relay publishes it.
+   A report it cannot sign, or whose row the database does not take, is lost, counted and alerted
+   (`MaintenanceLineageEventsLost`), and the run itself stays recorded on `lance.audit`. What the catalog owes is measured by its relay
    (`catalog.events_owed.owed`, `.oldest_age`) and refused rows are listed at `GET /management/v1/events-owed/refused`.
 
 2. **Durable cursors.** The worker's consumer is durable ([[LH-303]]): it keeps its place across pod death and
@@ -110,23 +104,23 @@ asked for again by the lane that met it, on the numbers that lane names:
    numbers its messages from 1: a replica that finds the topic's last message behind its place begins at the new
    stream's first and logs `bus_follow_began_again`.
 
-3. **Single points of failure (single-node infra).** Every stateful backing store runs as **one replica** on
-   kind — this is a **demo topology, not an HA one**. If any of these pods dies, the pipeline stalls until it
-   restarts (no data loss — PVCs persist — but no availability either):
-   - **Postgres** — OpenFGA's datastore: the `postgres` fixture's one StatefulSet pod in development, the
-     platform's in production. Down →
-     authz checks fail, and every governed door answers 503 code 17.
+3. **Single points of failure (the development estate).** Every backing store but NATS runs as **one replica** there. If
+   one of these pods dies, the pipeline stalls until it restarts. The volumes persist; the secret store is in memory and
+   its seed writes it again:
+   - **Postgres** — OpenFGA's datastore and the catalog's records and provenance: the `postgres` fixture's one
+     StatefulSet pod in development, the platform's in production. Down → authz checks fail, every commit is refused, and
+     every governed door answers 503 code 17.
    - **NATS / JetStream** — three nodes, `streamReplicas=3`, each on its own volume; the one bus every event rides. All
      down → no event flows: the catalog's writes still land and their announcements wait as rows it owes the bus, which
-     its relay delivers once the bus is back; a maintenance run report published meanwhile is lost and counted.
+     its relay delivers once the bus is back, maintenance's run reports among them.
    - **The object store** (the RustFS fixture in development) — the S3 data plane. Down → no Lance read/write.
    - **The secret store / OpenFGA / Dex** — one pod each in development (the store and Dex are fixtures; production
      names the platform's). The store sealed or unreachable: a signer goes on signing with the key it holds until the
      login the store last admitted it under has run out (`openbao.identity.tokenTtl`, 15m by default), drops the key at
      its next re-read (300 s), and from then the catalog refuses every write it would announce; the bus is dialled with the pod's own token, not a credential read from the store. OpenFGA down: every governed door answers 503 code 17. Dex down: a door that still holds
      its key set accepts the tokens it verifies for up to 300 s, and one that must fetch the key set answers 503 code 17.
-   *Fix (prod):* multi-replica + `streamReplicas=3` for NATS, the platform's Postgres HA behind OpenFGA, a replicated
-   object store. Tracked as infra work; **the app tier is already `replicas`-ready** (stateless, PDBs shipped).
+   *In production* each of these is the platform's, whose availability is its own; the lakehouse's services are stateless
+   and run several replicas with disruption budgets.
 
 4. **Lineage lifecycle emits.** **deregister** emits a lineage marker. **rename** emits one `RENAME` dataset change on
    the new name, naming the old one as `previousIdentifier` and the table's uuid, so a follower of the commit feed follows
@@ -149,9 +143,9 @@ asked for again by the lane that met it, on the numbers that lane names:
 Cloud-native guards on the *deployment*, complementing the event-path guarantees above. All applied via the
 chart and live-verified on kind.
 
-- **No plaintext secrets in the render.** OpenFGA's datastore DSN comes from `secretKeyRef`
-  (`datastore.existingSecret`), not a hardcoded `postgres://lance:lance@…`; the S3 secrets are
-  consumed from OpenBao at boot when a secret store is configured. `helm template -f values-prod.yaml` shows
+- **No plaintext secrets in the render.** OpenFGA reads its datastore DSN from a mounted config file, which the
+  External Secrets Operator writes into `<release>-infra-credentials`; the services hold no S3 secret, since each
+  exchanges its ServiceAccount token for a store session (ADR 0197). `helm template -f values-prod.yaml` shows
   zero plaintext secret values in env/args.
 - **Graceful rollout drain.** Every app Deployment has a `preStop` sleep + `terminationGracePeriodSeconds`
   (maintenance gets a longer budget, so a running table pass finishes inside `maintenance.queue.drainSeconds`) so endpoint removal propagates before SIGTERM —
@@ -160,7 +154,7 @@ chart and live-verified on kind.
   with no connection fails at once, so a bus that does not answer cannot hold a write handler.
 - **Liveness + readiness probes on every workload.** App pods get an HTTP `readinessProbe` (`/readyz`,
   dependency-aware) **and** `livenessProbe` (`/livez`, process-up only — never restarts on a slow backend);
-  a workload with no HTTP health route gets a `tcpSocket` probe (`lance.appProbes` / `lance.tcpProbes`).
+  the issuer mirror's liveness is a `tcpSocket` probe (`chart/templates/issuer-mirror.yaml`).
   `/readyz` answers from memory: each dependency is read in the background every 5 s (`lakehouse.process.health`);
   the catalog's store and OpenFGA gate, and the bus, the secret store and maintenance's object store are reported
   only (ADR 0203).
@@ -181,6 +175,7 @@ chart and live-verified on kind.
   login: a replica that dies holds nothing once the server finds its client gone (about a minute), and a replica whose
   lock the server ended cancels its running tick, so two replicas do not work at once. A timer whose claims stop moving
   pages (`LakehouseTimerStopped`).
+
 ## Invariants of the lakehouse's own background work
 
 The lakehouse runs no batch pipeline ([ADR 0155](adr/0155-the-medallion-is-tier-governance-in-the-catalog.md)); a
@@ -190,27 +185,13 @@ pipeline's own invariants are its engine's business. One rule binds the work the
   back to the bus undelayed (`maintenance.services.queue_worker.Worker._hand_on`), so another replica runs its pass
   rather than one that would end under the drain, and the hand-back spends no delivery the task needs.
 
-## Prod hardening backlog (delegate-to-platform — NOT dev-blocking)
-
-The 2026-07-05 don't-reinvent audit confirmed we **reinvent nothing Kubernetes owns** (zero code to delete), but
-several **native switches are off** — deliberately deferred because they are prod-only (kind's default CNI
-ignores NetworkPolicy) and footgun-sequenced. Full list + fix order in [`docs/adr/0009-12-prod-hardening-backlog-native-switches-off.md`](adr/0009-12-prod-hardening-backlog-native-switches-off.md) §12:
-the big one is **L3 network** (no default-deny; the OpenBao secret store is reachable by any pod today),
-then **least-privilege ServiceAccounts** (~13 pods on `default` with a mountable API token), **infra-pod
-securityContext** (app tier hardened, infra not), and **Pod Security Admission** enforcement. Do not rush
-these into the dev baseline — default-deny egress without a kube-dns allow bricks the cluster, and restricted
-PSA would reject `openfga-migrate` until its root init container is hardened.
-
 ## Bottom line
 
 - **Corruption:** not possible on the event path — the catalog's provenance writes are idempotent, and a follower keys
   each event on its id.
 - **Loss:** only in the commit-to-row window (a crash between the write and its row, or a row the database refuses
-  AND a publish that fails), which the commit reconcile closes from the version log; and a maintenance run report the
-  bus does not take, which is counted and pages while the run itself stays on `lance.audit`. Everything owed or
+  AND a publish that fails), which the commit reconcile closes from the version log; and a maintenance run report that
+  could not be signed or whose row the database did not take, which is counted and pages while the run itself stays on `lance.audit`. Everything owed or
   successfully published is durable and replayed.
 - **Recovery:** automatic — a delivery asked for again for transient faults, and JetStream buffer + replay for downed
   services.
-- **Hardening roadmap (for prod):** durable pull consumers the chart declares + each lane's retry and end (shipped)
-  · the catalog's events owed as rows of its database (shipped, ADR 0230 §7) · maintenance's run reports sent once and
-  a lost one counted (#881).

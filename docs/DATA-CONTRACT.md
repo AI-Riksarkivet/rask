@@ -1,7 +1,7 @@
 # The data contract: what it is here, and where it is enforced
 
 A data contract is the agreement between a table's **producer** and its **consumers** about what the data looks like and
-how it may change. This page answers, in order: what the contract is made of here, how a table's owner states one, where
+how it may change. This page answers, in order: what the contract is made of here, how a contract is stated, where
 the catalog holds a commit to it, what is deliberately not enforced, and what the bus adds. Every claim cites shipped
 code. The decision is [ADR 0212](adr/0212-publication-goes-and-a-tables-data-contract-is-checked-on-every-commit.md).
 
@@ -10,7 +10,7 @@ code. The decision is [ADR 0212](adr/0212-publication-goes-and-a-tables-data-con
 | Layer | The contract | Where it lives |
 |---|---|---|
 | **Storage** | The Lance manifest is the schema, and the version is the handshake. Every write commits an immutable, numbered version whose manifest holds the full schema, so a table describes itself at every version. | `lance_docs/lance/format/table/index.md`, `schema.md` |
-| **The table's own contract** | An ODCS v3 document its owner sets, naming the columns consumers rely on. The catalog refuses a commit that breaks one of them. | `catalog/services/contracts.py`, a row of `rask.contracts` in the catalog's database |
+| **The table's own contract** | An ODCS v3 document its owner or a modifier sets, naming the columns consumers rely on. The catalog refuses a commit that breaks one of them. | `catalog/services/contracts.py`, a row of `rask.contracts` in the catalog's database |
 | **Bus** | Events carry pointers, never data: a write's announcement names the table, its version, its branch and its author. | § 5 and § 7 |
 | **Identity** | One uuid threads every plane: the catalog mints it for a table and keeps it across a rename (ADR 0173). It is the OpenFGA object (`table:<uuid>`), the key of the table's contract, and the `tableUuid` on its events. | `catalog/services/table_claims.py` |
 
@@ -25,7 +25,7 @@ There is no schema registry: the manifest is the schema, and the contract is one
 ## 2 · Stating a contract
 
 A contract is an [ODCS v3](https://bitol-io.github.io/open-data-contract-standard/) document (Open Data Contract
-Standard, Bitol). The table's owner sets it at the catalog, and a producer keeps it in its own repository and applies it
+Standard, Bitol). The table's owner or a modifier sets it at the catalog, and a producer keeps it in its own repository and applies it
 from there:
 
 ```bash
@@ -55,7 +55,7 @@ curl -X POST "$CATALOG/management/v1/table/acme\$sales\$orders/contract/set" \
 
 | Door | Asks | Does |
 |---|---|---|
-| `POST /management/v1/table/{id}/contract/set` | `can_set_contract` (the table's owner) | Reads the document strictly, checks the table meets it, records it under the table's uuid, announces `table_contract_set` |
+| `POST /management/v1/table/{id}/contract/set` | `can_set_contract` (the modifier rung, which an owner holds) | Reads the document strictly, checks the table meets it, records it under the table's uuid, announces `table_contract_set` |
 | `POST /management/v1/table/{id}/contract/describe` | `can_get_metadata` | Answers the document as it was set, with who set it and when; `contract` is null for a table holding none |
 | `POST /management/v1/table/{id}/contract/delete` | `can_set_contract` | Removes it (idempotent), announces `table_contract_deleted` |
 
@@ -90,7 +90,7 @@ and the owner mends the table or the contract. It is checked where every commit 
 |---|---|---|
 | A stock Lance client | `POST /v1/table/{id}/version/create`, which judges the staged manifest before it is finalized | `catalog/services/managed_versions.py::judge` |
 | A catalog door (`alter_columns`, `drop_columns`, `restore`, …) | The stamped commit every door makes | `catalog/services/tables/commits.py::commit_stamped` |
-| `create?mode=Overwrite` over an existing table | Before the overwrite is written | `catalog/services/tables/creation.py::create_table` |
+| `create?mode=Overwrite` over an existing table | Before its rows are written, and again in the stamped commit | `catalog/services/tables/creation.py::create_table`, `commit_stamped` |
 
 A column is named by its path, so a rename reads as a removal. Adding a column passes. Nothing else is checked, and
 nothing is checked at any other time: the catalog holds no version back, scans no row and runs no freshness timer.
@@ -162,7 +162,7 @@ No — related species, different format and bigger scope on our side:
 | | **Lakekeeper** | **this platform** |
 |---|---|---|
 | What it is | Apache **Iceberg** REST catalog (Rust) | **Lance** REST catalog + lineage + governance, with opt-in write governance (the run rule, labels) in the catalog |
-| The "contract" | the Iceberg spec: snapshots, schema evolution via column IDs, hidden partitioning — metadata JSON managed by the catalog | the Lance manifest + immutable versions (§2) — self-describing storage, catalog is a thin adapter |
+| The "contract" | the Iceberg spec: snapshots, schema evolution via column IDs, hidden partitioning — metadata JSON managed by the catalog | the Lance manifest + immutable versions (§ 1) — self-describing storage, catalog is a thin adapter |
 | AuthZ | OpenFGA (same choice — we studied theirs) | OpenFGA, threaded through the SAME table uuid as lineage (`table:<uuid>`) |
 | Lineage | none | the catalog keeps each commit's run and inputs as rows of its database and answers a table's upstream, downstream and a version's run, judged per table; the graph tool is a client's, which follows the commit feed (ADR 0231) |
 | Change events | CloudEvents emitted on every change | OpenLineage events in CloudEvents envelopes, served at the catalog's commit feed |
@@ -193,16 +193,16 @@ the bus), so a relay's copy of an event carries the `id` its first publish carri
 deduplicates on. Its `traceparent` and `tracestate` are the publish's own, made in the trace of the request that caused
 the event, which a row the catalog owes keeps with the envelope (ADR 0209). Consumers
 read the envelope from the delivery (`Delivery.envelope()` in `lakehouse.events.bus_delivery`, None for a body that is no
-JSON object) and read its `data`: `Arrivals.hold_task` in `services/maintenance/services/arrival.py` and
-`ControlLane.handle` in `services/catalog/api/control_lane.py` treat it as untrusted and guard with `isinstance` before
-touching `data`.
+JSON object) and read its `data`: `Arrivals.hold_task` in `services/maintenance/src/maintenance/services/arrival.py` and
+`ControlLane.handle` in `services/catalog/src/catalog/api/control_lane.py` treat it as untrusted and guard with
+`isinstance` before touching `data`.
 
 ### 7.2 The topic is the compatibility unit
 
 | Topic | Producer → consumer | Schema (the pydantic model) | Where the name lives |
 |---|---|---|---|
-| `lineage.events.v1` | catalog (`catalog/core/lineage_emit.py`), maintenance (`maintenance/core/lineage_emit.py`) → the catalog's commit feed, reading the stream by sequence, and, under `maintenance.arrivalEnabled`, the maintenance worker's write-event lane (consumer `maintenance-arrival`, a durable pull consumer the stream Job declares) | the OpenLineage `RunEvent` and `DatasetEvent` (spec 2-0-2, the envelope's `dataschema`), built through `lakehouse.events.openlineage` | defaults on `RASK_LINEAGE_TOPIC` in each service's `core/config.py` |
-| `catalog.control.v1` | the catalog and maintenance through `packages/lakehouse/src/lakehouse/events/control_emit.py`, each signed as `control_signer_role` names → every catalog replica, each following the topic by reading its stream by sequence (`lakehouse.events.bus.Bus.follow`), each verifying the signature | `lakehouse.events.control_events.CatalogControlEvent`, whose model ignores the top-level `rask_signature` member | `CONTROL_TOPIC` in `packages/lakehouse/src/lakehouse/events/control_events.py`, imported by every producer and by the catalog subscriber |
+| `lineage.events.v1` | catalog (`catalog/core/lineage_emit.py`), maintenance (`maintenance/core/lineage_emit.py`), whose signed rows the catalog publishes → the catalog's commit feed, reading the stream by sequence, and, under `maintenance.arrivalEnabled`, the maintenance worker's write-event lane (consumer `maintenance-arrival`, a durable pull consumer the stream Job declares) | the OpenLineage `RunEvent` and `DatasetEvent` (spec 2-0-2, the envelope's `dataschema`), built through `lakehouse.events.openlineage` | defaults on `RASK_LINEAGE_TOPIC` in each service's `core/config.py` |
+| `catalog.control.v1` | the catalog (`catalog/services/owed_control.py`) and maintenance (`packages/lakehouse/src/lakehouse/events/control_emit.py`), whose signed events the catalog writes and publishes, each signed as `control_signer_role` names → every catalog replica, each following the topic by reading its stream by sequence (`lakehouse.events.bus.Bus.follow`), each verifying the signature | `lakehouse.events.control_events.CatalogControlEvent`, whose model ignores the top-level `rask_signature` member | `CONTROL_TOPIC` in `packages/lakehouse/src/lakehouse/events/control_events.py`, imported by every producer and by the catalog subscriber |
 | `dlq.*` | a subscriber outside the release, on `dlq.<its own name>` | what that subscriber parks; nothing of the lakehouse's | the `DLQ` stream binds `dlq.>` in `nats-stream-job.yaml` |
 
 The two **cross-plane** topics carry an explicit `.v1`: the version in the NAME is the compatibility
@@ -216,12 +216,12 @@ There is no schema artifact besides the model a consumer validates with (OpenLin
 garbage), and a handler never raises on malformed input — a raise would be read as *again* and delivered back.
 
 - maintenance's write-event lane: an event it cannot map to a table's task is acknowledged untouched and counted
-  `ignored` (`services/maintenance/services/arrival.py`).
+  `ignored` (`services/maintenance/src/maintenance/services/arrival.py`).
 - the catalog's commit feed: a message that is no OpenLineage run or dataset event in a CloudEvent is passed over and
-  counted `unparseable` (`services/catalog/api/v1/endpoints/commit_events.py`).
+  counted `unparseable` (`services/catalog/src/catalog/api/v1/endpoints/commit_events.py`).
 - catalog control: `CatalogControlEvent.model_validate(data)` → on failure log `control_event_invalid` and return, so
-  the event is taken (events are refresh hints; the audit trail is the durable record —
-  `services/catalog/api/control_lane.py`).
+  the event is taken (events are refresh hints; the audit trail is the durable record:
+  `services/catalog/src/catalog/api/control_lane.py`).
 
 ### 7.4 Evolution: additive-only within a topic; breaking = a new `.vN` topic
 
@@ -251,16 +251,10 @@ A notifier turns events into things addressed to a PERSON. It is a client of the
 the lakehouse runs none ([ADR 0193](adr/0193-the-inbox-is-retired-and-the-console-joins-the-product.md)) — so a service that wants its work to reach someone stamps
 the fields a notifier targets by, never a special case inside a notifier.
 
-**The targeting contract is deliberately NOT restated here.** It lives in exactly one place,
+The targeting contract is not restated here. It lives in one place,
 [`COMMIT-EVENTS.md`](COMMIT-EVENTS.md#telling-people-the-notifier-contract), the lakehouse's published contract for any
-notifier ([ADR 0190](adr/0190-the-notifications-inbox-is-a-client-of-the-lakehouses-events.md)), and the producer's
-how-to against it in `.claude/skills/rask-notifications`, maintained against the code, which the project rule
-requires be corrected *in the same commit* as any change it describes. This section used to carry a
-second copy, and it drifted exactly as a second copy does: it named **three** targeting sources long
-after the plane had six, and told producers they owed "exactly four things" while the real rule for a
-named action had become a three-file change with a stored-enum compatibility surface. A contract with
-two homes has none — and the stale half is worse than no half, because a published page asserts
-settledness whatever it says. Read the contract, then the skill.
+notifier ([ADR 0193](adr/0193-the-inbox-is-retired-and-the-console-joins-the-product.md)), and the producer's
+how-to against it in `.claude/skills/rask-notifications`, maintained against the code. Read the contract, then the skill.
 
 What belongs here is the FABRIC-level rule, which this document does own: **a producer never writes
 into a notifier.** It publishes; a notifier derives the audience, re-checks visibility per recipient, and
@@ -272,4 +266,4 @@ data.
 [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`DURABILITY.md`](DURABILITY.md) (CAS validation) ·
 [`LINEAGE.md`](LINEAGE.md) · [`RESILIENCE.md`](RESILIENCE.md)
 (delivery semantics) ·
-[`docs/adr/0012-schema-declaration-claim-check-hardening.md`](adr/0012-schema-declaration-claim-check-hardening.md) (schema declaration + claim-check hardening, the tracked gaps)
+[ADR 0212](adr/0212-publication-goes-and-a-tables-data-contract-is-checked-on-every-commit.md) (a table's data contract, checked on every commit)

@@ -14,10 +14,10 @@ boot in copied comments (docs/adr/0047-the-python-estate-audit-2026-08-07-2026-0
 DUP-12), and one lost its correlation layer in the copying. They still read their own `core/config.py` settings and
 keep the `api/v1/endpoints/` layout — the factory owns the boot, not the layout.
 
-| Service | Port | Composes package(s) | Factory | DB? | Notes |
+| Service | Port | Composes package(s) | Factory | Database role | Notes |
 |---|---|---|---|---|---|
-| `catalog` | 2333 | `lakehouse` | `build_service_app` | no | the Lance Namespace doors and the management doors, the commit feed and the lineage doors (ADR 0231); public `/api/catalog` |
-| `maintenance` | 8001 | `lakehouse` | `build_service_app` | no | the work-queue worker (table passes, the hourly audit, the daily scan, ADR 0198) and the write-event lane, one process that pulls everything from the bus; no public row, the port serves its probes |
+| `catalog` | 2333 | `lakehouse` | `build_service_app` | `rask_catalog` | the Lance Namespace doors and the management doors, the commit feed and the lineage doors (ADR 0231); public `/api/catalog` |
+| `maintenance` | 8001 | `lakehouse` | `build_service_app` | `rask_maintenance` | the work-queue worker (table passes, the hourly audit, the daily scan, ADR 0198) and the write-event lane, one process that pulls everything from the bus; no public row, the port serves its probes |
 
 ## The lakehouse runs no ingest, no stage and no engine
 
@@ -26,7 +26,7 @@ The lakehouse runs no ingest of its own (ADR 0154): data enters only through the
 ingest of an external source is a bring-your-own client job that commits through the catalog.
 
 **The lakehouse runs no stage, no training and no engine (ADR 0155).** Moving data between tables is the user's
-pipeline, on their own compute and orchestrator, writing each tier through the catalog's doors. The catalog announces
+pipeline, on their own compute and orchestrator, writing through the catalog's doors. The catalog announces
 every committed write as an OpenLineage `COMPLETE` event, and the NATS topics stay internal. A pipeline follows
 committed writes on the catalog's commit feed, `GET /management/v1/commit-events`, which follows forward from a `since=`
 cursor in the shape `docs/COMMIT-EVENTS.md` documents (ADR 0156 C7, LH-472, ADR 0231). The catalog keeps each announced commit's run and

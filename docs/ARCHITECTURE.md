@@ -54,8 +54,8 @@ data between tables is the user's job, while the rules a write must satisfy are 
 
 A client asks for a **credential** to reach object storage directly through the spec's own parameter,
 `DescribeTable` / `DeclareTable` with `vend_credentials` (`lance_docs/ns_catalog/spec.yaml`), or through rask's
-extension `POST /management/v1/table/{id}/credentials?tier=read|write`, which names a tier. Which tier the spec doors
-vend, and that write credentials never reach `_refs/` or a final manifest, is LH-229 (#149). Two pluggable modes
+extension `POST /management/v1/table/{id}/credentials?tier=read|write`, which names a tier. The spec doors
+vend the tier the caller's grants allow, and a write credential reaches neither `_refs/` nor a final manifest. Two pluggable modes
 (`chart` `vending.mode`; `services/catalog/src/catalog/core/vending.py`, `VendingMode`):
 
 1. **Web identity (`WebIdentityVendor`, `web_identity`) — the default.** The catalog exchanges its OWN projected
@@ -92,7 +92,8 @@ flowchart LR
   C[Client / a user's pipeline / curl] -->|Bearer token| API[FastAPI catalog]
   API -->|verify JWT via JWKS| DEX[(OIDC IdP — Dex in dev)]
   API -->|check can_* / write tuples| FGA[(OpenFGA)]
-  FGA --> PG[(OpenFGA datastore — Postgres or SQLite)]
+  FGA --> PG[(Postgres — OpenFGA's database and the catalog's)]
+  API -->|governance records, provenance| PG
   API -->|pylance DirectoryNamespace| OS[(Object store — S3)]
   OS --- L[Lance datasets, each at its warehouse root under its table uuid]
 ```
@@ -122,11 +123,11 @@ maintenance import it:
 ```
 HTTP request
   │
-  ├─ 1. Authn  (services/catalog/api/security.py)
+  ├─ 1. Authn  (catalog/api/security.py)
   │      verify the OIDC JWT (signature via JWKS, iss/aud/exp, alg allowlist).
   │      → CurrentToken (the caller's sub) or 401. Fail closed if verifier missing → 503.
   │
-  ├─ 2. Authz  (services/catalog/api/route_guard.authorize — a router-level dependency)
+  ├─ 2. Authz  (catalog/api/authz/route_guard.py, `authorize` — a router-level dependency)
   │      derive (object, can_* relation) from the route, e.g.
   │        describe table  -> check can_get_metadata on table:<uuid>
   │        insert  table   -> check can_write_data   on table:<uuid>
@@ -135,11 +136,11 @@ HTTP request
   │      OpenFGA says yes/no. No → 403. OpenFGA down → 503 (never silent allow).
   │
   ├─ 2b. Overwrite gate  (create mode=Overwrite of an EXISTING table, in the create handler)
-  │      Overwrite is spec-defined as drop+recreate, so it ADDITIONALLY requires owner-tier
+  │      Overwrite is spec-defined as drop+recreate, so it ADDITIONALLY requires modifier-tier
   │      can_drop on the existing table — BEFORE the destructive write. Without it a mere
   │      namespace writer could overwrite (destroy) another user's table's rows.
   │
-  ├─ 3. Handler  (services/catalog/api/v1/endpoints/*)
+  ├─ 3. Handler  (catalog/api/v1/endpoints/*)
   │      run the pylance backend op in a threadpool (it's blocking I/O).
   │
   ├─ 4. Seed  (only on create — object_grants.seed_ownership)
@@ -187,7 +188,7 @@ actions: can_get_metadata, can_read_data, can_write_data, can_drop, can_deregist
 - **Cascade**: a grant on a namespace flows to its nested namespaces and tables via the
   `parent` edge (which `seed_ownership` writes on create).
 - **Roles as subjects**: `role:data_eng#assignee` can be granted a rung on any object;
-  add people to the role and they all inherit it. (This is how "teams" work.)
+  add people to the role and they all inherit it. A team is a role: the model has no `team` type.
 - **`can_*` actions**: the app never checks a raw rung (`owner`, `writer`, `reader`, …); it checks an action
   like `can_write_data`, and the *model* decides that reduces to the writer rung. Move the
   policy in the model, not the code.
@@ -196,12 +197,11 @@ The model is in three kept-in-sync files: `model.fga` (human DSL, source of trut
 `model.json` (what the app loads into OpenFGA), `model.fga.yaml` (model tests over a
 scenario whose namespaces are named bronze/silver/gold, with ingestion/data_engineer/analyst roles).
 
-### The hierarchy as built
+### Rungs beside the ladder
 
-The model now carries `estate`, `project`, `warehouse`, `team`, `classification` and the `tagger`
-rung beside the types above (`model.fga`). A table lives in `project > warehouse > namespace > table`; a team is
-granted a rung on a project or a namespace, and `can_create_tag` / `can_update_tag` gate a table's tags. See
-[`AUTHZ.md`](AUTHZ.md) and the `openfga` skill.
+`creator`, on a warehouse or a namespace, creates tables and namespaces there and reads no table it did not make.
+`tagger` creates and moves a table's tags (`can_create_tag`, `can_update_tag`), which a modifier may also do. What the
+console shows each caller is in [`AUTHZ.md`](AUTHZ.md).
 
 ---
 
@@ -216,7 +216,7 @@ govern what a project chooses to:
   Under it, a write that adds data names its run and its inputs, and `update`, `add_columns`, `register` and a rename
   in from a namespace outside the rule are refused.
 - **Labels.** A project's admin defines its labels (a name, a scope, a kind: marker, free text or enumerated values),
-  and an object's owner attaches them to tables and namespaces. A project that layers bronze → silver → gold defines
+  and an object's owner or a modifier attaches them to tables and namespaces. A project that layers bronze → silver → gold defines
   that as an enumerated label. Labels classify and authorize nothing.
 
 Datasets are **Lance tables**, one bucket per warehouse, and a table the catalog makes lives at
@@ -232,7 +232,7 @@ flowchart LR
   B -->|read new versions| P1[the user's pipeline: transform]
   P1 -->|namespace doors, via catalog| S[cleaned tables, run rule]
   S --> P2[the user's pipeline: aggregate] -->|namespace doors, via catalog| G[reported tables, run rule]
-  CAT[catalog write path: permission, run rule, provenance, gate] -. governs .- B & S & G
+  CAT[catalog write path: permission, run rule, data contract, provenance] -. governs .- B & S & G
 ```
 
 **Moving data between tables is the user's pipeline, on its own compute; the rules a write must satisfy are the
@@ -259,8 +259,8 @@ data contract names. A pipeline marks the version it vetted with a tag of its ow
 | Resilience (retry + fail-closed incl. transport errors; one retry layer; bounded) | ✅ done |
 | Authorization model + tests (persona roles, the tagger rung) | ✅ done (model + `model.fga.yaml`) |
 | Data movement between tables | the user's pipeline, on its own compute ([ADR 0155](adr/0155-the-medallion-is-tier-governance-in-the-catalog.md)); the catalog judges every write (the run rule where a namespace declares it, and the table's data contract) ([`WRITE-GOVERNANCE.md`](WRITE-GOVERNANCE.md)) |
-| `project` type + governance (teams × projects × namespaces) | ✅ modeled (`model.fga`: project/warehouse/team) + fga-tested |
-| Orchestration | the lakehouse runs none ([ADR 0154](adr/0154-the-lakehouse-runs-no-ingest-and-no-workflow-engine.md)); maintenance runs a NATS work queue with message schedules (each table's pass, the hourly audit, the daily scan; ADR 0198), the catalog's eight ticks are fixed timers in its own process, each run on one replica at a time under the timer's lock on the catalog's database and each window claimed in its row (`catalog.services.timer_windows`), and NATS JetStream, the one bus (ADR 0199), carries the internal events |
+| `project` type + governance (roles × projects × namespaces) | ✅ modeled (`model.fga`: project/role/warehouse) + fga-tested |
+| Orchestration | the lakehouse runs none ([ADR 0154](adr/0154-the-lakehouse-runs-no-ingest-and-no-workflow-engine.md)); maintenance runs a NATS work queue with message schedules (each table's pass, the hourly audit, the daily scan; ADR 0198), the catalog's nine ticks (`catalog/api/timers.py`) are fixed timers in its own process, each run on one replica at a time under the timer's lock on the catalog's database and each window claimed in its row (`catalog.services.timer_windows`), and NATS JetStream, the one bus (ADR 0199), carries the internal events |
 | Lineage (the catalog's provenance rows, its upstream, downstream and version-provenance doors, the commit feed; the graph tool is a client's) | ✅ built & deployed, every answer judged per table (see §9, `docs/LINEAGE.md`, ADR 0231) |
 | OTel observability (OTel Collector + GreptimeDB + Perses) | ✅ built, deployed, `make e2e-observability`-verified |
 
@@ -274,12 +274,12 @@ client's `CreateTableVersion`). In a governed catalog you want a commit to be **
 
 | Concern | Question | Who answers it | Status |
 |---|---|---|---|
-| **(a) Authorization** | "May this caller commit to this table?" | **OpenFGA** — `authorize` checks `can_write_data` (or `can_commit`) on the table before the handler runs | ✅ already wired |
+| **(a) Authorization** | "May this caller commit to this table?" | **OpenFGA** — `authorize` checks the door's own action on the table before the handler runs: `can_write_data` for a write, `can_create_version` for a stock client's commit | ✅ already wired |
 | **(b) Audit trail** | "What versions exist; what changed?" | **Lance versioning** — every commit is an immutable, time-travelable version | ✅ free from the format |
 | **(c) Lineage** | "Where did this data come from?" | **OpenLineage** (emit on commit) → the catalog's provenance rows and commit feed; a client's graph tool follows the feed | ✅ built & deployed (see §9 + `docs/LINEAGE.md`) |
 
 So **commit auth already exists**: committing goes through the same `authorize` dependency that gates every write,
-checking `can_write_data` on `table:<uuid>`. A stock client commits through the spec's `CreateTableVersion`: the
+on `table:<uuid>`. A stock client commits through the spec's `CreateTableVersion`: the
 catalog answers `managed_versioning=true`, judges the staged version (the operation's rung, file versions, bases,
 footers, the primary key, protected columns) and finalizes it (ADR 0157, LH-471 #597). Under the run rule a commit
 names its run and its inputs, in the spec `Context` headers on the catalog's own write doors or as `rask.*` transaction
@@ -290,10 +290,9 @@ LH-225 #180, ADR 0231;
 
 ---
 
-## 9. Lineage (OpenLineage + graph DB) — a *separate* axis
+## 9. Lineage (OpenLineage) — a *separate* axis
 
-This is what your "OpenLineage + graph database + dummies in between" intuition is really
-about — and it's **provenance/observability, not access control**:
+Lineage is provenance, not access control:
 
 - **OpenLineage** = an open standard for emitting "a job *run* read inputs X, wrote outputs Y" events. A user's
   pipeline emits its own runs; the catalog emits an event for every write it commits, and under the run rule ADR 0156
@@ -327,9 +326,9 @@ Full design + API in [`docs/LINEAGE.md`](LINEAGE.md).
 ## 10. How to run / verify (dev)
 
 ```bash
-# unit + integration tests (no network)
-uv run pytest -q
-uvx ruff check . && uvx ty check
+# the offline suites, then lint and type-check at the locked versions
+make test
+uv run ruff check . && uv run ty check
 
 # the governed stack end-to-end (Dagger services: catalog + Dex + OpenFGA + Postgres + RustFS)
 make governance-chain           # = dagger call governance-chain: anon 401 → alice's creates seed her tuples → an outsider is refused
@@ -337,8 +336,7 @@ make governance-chain           # = dagger call governance-chain: anon 401 → a
 
 Config is env-driven and estate-wide — ONE name per setting, declared once in
 `packages/lakehouse/src/lakehouse/governed/settings.py`: `RASK_OIDC_ENABLED`, `RASK_FGA_ENABLED`,
-`RASK_FGA_API_URL`, `RASK_FGA_ROOT_OBJECT` (default `estate:rask`),
-`RASK_FGA_TIMEOUT_SECONDS`, etc.
+`RASK_FGA_API_URL`, `RASK_FGA_TIMEOUT_SECONDS`, etc.
 
 ---
 
@@ -358,5 +356,5 @@ Config is env-driven and estate-wide — ONE name per setting, declared once in
 - **Run rule** — `rask.requires_run = "true"`, which a namespace may declare at create and which binds every namespace
   beneath it; under it a write that adds data names its run and inputs. A namespace that declares none, under none
   that does, has no run rule.
-- **Label** — a classification a project defines and an object's owner attaches to a table or namespace; it authorizes
+- **Label** — a classification a project defines and an object's owner or a modifier attaches to a table or namespace; it authorizes
   nothing.

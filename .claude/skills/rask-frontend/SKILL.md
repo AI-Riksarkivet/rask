@@ -98,7 +98,8 @@ no second one. A 403 on one object's read is the catalog keeping existence to it
 <name> that you can see: it does not exist, or you hold no grant on it", never that the reader lacks access, and
 describes nothing of it (no count, no tabs); a 404 reads the same, so the wording never tells a missing object from a
 hidden one. The workbench names itself with a visually hidden `h1` (the dock is what it draws), and a list drawn in a
-project's tab or a workbench panel heads itself with an `h2`.
+project's tab or a workbench panel heads itself with an `h2`. A page says things in plain words, never in the terms only
+the catalog's own code uses ("rung", "door", "registry record", "links to follow").
 
 **A catalog object's page is under the project that holds it** (ADR 0236). The project is the one the object's
 warehouse record names (every id opens with its warehouse, ADR 0206), so `#lib/pages/ScopeCheck.svelte` reads
@@ -121,7 +122,8 @@ segment; its project, from `GET /management/v1/warehouses/{id}`), each ancestor 
 (`#lib/access/levels.ts`), a role named from the project's roles read. Never build this from `access/list`: that door is
 OpenFGA's ListUsers over every `can_*`, the EFFECTIVE holders after inheritance, so every level would repeat the people
 above it and "this table" would name people who hold nothing on the table. A level whose read is refused or fails is
-one line naming it and why ("not visible to you" for a 403 or a 404, else the status), never folded into empty. **Who
+one line naming it and why ("not visible to you" for a 403 or a 404, else the status), never folded into empty. A grant with an end says until when, or that it ended. On a warehouse and a namespace, **Grants inside** (`grants-within.svelte`, `fetchScopedGrants`)
+pages through the grants made on what is in it, a dropped object's among them, each marked as dropped and revocable there with the entry's `?uuid=`. **Who
 can do each action** is that effective view, read from the object's own `access/list` alone, and drawn CLOSED under a
 one-line summary (`@ui-kit/core/collapsible`: "Who can do each action, inherited access included (N actions)", or
 the listing's refusal in words), since it repeats the same principals across every action; its read is made as the
@@ -205,23 +207,21 @@ with a title row and a close button; picking a page (a tree leaf included) close
 Escape reaches it.
 
 **A project's lists are its own.** The Overview's Warehouses, Namespaces and Tables tabs (`WarehouseAdmin`,
-`NamespaceRegistry`, `TableRegistry`, each given `project`) show the rows whose project is this one, from the reads the
-catalog already answered within the caller's grants. A row's project is its warehouse's: every namespace and table id
-begins with its warehouse (ADR 0206), so `projectOf` (`#lib/data/project-of.ts`) reads the project of the warehouse an
-id opens with (`warehouseOf`, `#lib/api/identifiers.ts`) from an index of the warehouses read (`ProjectIndexRead`);
-while that index loads a list shows its loading state, and when it failed the list says why (`project-index-failed`)
-with no rows. The workbench's Tables panel (`TableRegistry project={null}`) lists every table with its project beside
-it, each linked under its own project. There is no project filter and no `?project=`.
+`NamespaceRegistry`, `TableRegistry`, each given `project`, the last two its `warehouses` from the project's record) show
+this project's rows. Every namespace and table id begins with its warehouse (ADR 0206), so a project's tables are those
+of its warehouses, one read each (`fetchTables({ warehouse })`, joined by `joinTables`, `#lib/data/warehouse-lists.ts`).
+The workbench's Tables panel (`TableRegistry project={null}`) lists the first 100 tables the reader may see, each with
+its project beside it (`projectOf` over `ProjectIndexRead`) and linked under it, says when there may be more, and sends
+its search text and label to the catalog. There is no project filter and no `?project=`.
 
 **Search finds the project's namespaces and tables by name** (`#lib/ProjectSearch.svelte`, on the Overview): once the
-reader types, it reads the tables listing and each of the project's warehouses' namespaces (reads the pages already
-make), keeps those in the project's warehouses and every namespace on a table's path, and matches the path
-case-insensitively. There is no search door; an empty namespace nested below the first level is found only once a
-table names it.
+typing pauses (`SettledText`, `#lib/settled-text.svelte.ts`), it searches the tables of each of the project's warehouses
+and reads those warehouses' namespaces, and offers every namespace on a found table's path too. An empty namespace
+nested below the first level is found by no listing.
 
-**The Namespaces tab reads and writes through the spec's own doors** (`NamespaceRegistry.svelte`,
-`estate-namespaces.ts`). It lists the root (`GET /v1/namespace/$/list`, the warehouses the caller may see), then each
-of the project's warehouses' own listing (`GET /v1/namespace/<warehouse>/list`), one request per warehouse; a
+**The Namespaces tab reads and writes through the catalog's own doors** (`NamespaceRegistry.svelte`,
+`warehouse-lists.ts`). It lists each of the project's warehouses (`GET /v1/namespace/<warehouse>/list`), one request per
+warehouse, and takes the counts and the nested namespaces from the warehouses' tables; a
 warehouse whose listing failed (a deactivated one answers 403) is named with why, never folded into "no namespaces".
 Its create makes a namespace directly under a warehouse with the spec's CreateNamespace on `<warehouse>$<name>`
 (`createWarehouseNamespace` in `warehouses.api.ts`). There is no warehouse-binding door.
@@ -334,9 +334,11 @@ so the catalog applies it once, and a new one once the write is settled or the r
 Retry while one is held.
 
 **One declaration per door.** A door is read by one `query` in one module, and every page that needs it imports that
-one (the estate's tables are `fetchTables` in `#lib/data/remote/catalog.api.ts`, the access page included): a second
-declaration is a second cache, which a write's refresh does not reach. The e2e mock's tuples door answers three to a
-page, so a reader that stopped at a first page fails the access specs.
+one (tables are `fetchTables({ warehouse, namespace, label, q, enough })` in `#lib/data/remote/catalog.api.ts`, over
+`GET /management/v1/tables`): a second declaration is a second cache, which a write's refresh does not reach. A reader of
+every warehouse gives `enough` and says so when `more` comes back, since the estate's tables have no bound.
+`tablesChanged(id)` re-reads each list on which `id` can stand. The e2e mocks answer three tuples and look at twenty tables
+a page (`e2e/mock-tables.ts`), so a reader that stops at a first or an empty page fails its spec.
 
 **`#lib/reads.svelte.ts` is the data layer**: `query` (a cached, refreshable read), `query.live` (a cursor that
 advances), and `command` (a write), in the browser. Every `*.api.ts` module (`#lib/remote/`, `#lib/data/remote/`,
@@ -411,7 +413,7 @@ moves and splits; the resizer is a focusable `separator`, the window-splitter pa
 active tab with `aria-activedescendant` and owns its tabs by `aria-owns`, so the tabs are not the list's DOM descendants
 (`e2e/workbench/dock.spec.ts` reads the owned ids), and after a keyboard move or split the focus goes to the tab list
 of the group the tab landed in. Two panels: `EventsPanel` (the catalog's commit feed through the workbench's
-one `EventFeed`, `#lib/dock/bench.svelte.ts`) and `TablesPanel` (the very registry a project's Tables tab renders, every project's rows). A panel
+one `EventFeed`, `#lib/dock/bench.svelte.ts`) and `TablesPanel` (the very registry a project's Tables tab renders, the first tables of every project). A panel
 RENDERS THE PAGE'S COMPONENT: it is not a smaller re-implementation. `Dock.svelte` adds what the library leaves to its
 host, from `@ui-kit/core` components: a close button on each tab (`tabControls`), and per group (`tabgroupControls`) the panel
 picker for closed panels, maximize (with a Restore bar above the dock while one is maximized) and pop out. There are no
@@ -421,7 +423,7 @@ floating groups and no context menu.
 
 1. **A panel holds nothing in component state that must survive a remount.** The library renders only the active tab
    of a group, and remounts a panel when it is moved, maximized or popped out. Data lives in a module
-   (`bench.svelte.ts`) or a shared read instance (`TableRegistry` seeds from `fetchTables().current`); scroll position,
+   (`bench.svelte.ts`) or a shared read instance (`TableRegistry` seeds from its reads' `.current`); scroll position,
    search text and sort order reset, and that is accepted. `e2e/workbench/dock.spec.ts` pins it with reads that stop
    answering.
 2. **A panel reads no context.** A popout mounts the panel in another window, outside the page's component tree, with
@@ -477,7 +479,7 @@ stand-in for the Gateway: one origin that routes each `/api/*` prefix to a seed-
 `e2e/*/mock-*.ts`) and everything else to the shipped `serve.ts`, so its CSP and SPA fallback are what the specs meet.
 Vite preview is not used: it crashes under Bun's `node:http` proxy, and the host has no Node. Three origins of the one
 build, one per family of specs: **auth-off** (`e2e/*.spec.ts`, `e2e/catalog/`, `e2e/workbench/`, served `e2e/console-config.off.json`,
-`{"signIn": false}`), **estate** (`e2e/projects/`, `e2e/settings/`, `e2e/activity/`) and **admin** (`e2e/admin/`).
+`{"signIn": false}`), **estate** (`e2e/projects/`, `e2e/settings/`, `e2e/activity/`, `e2e/home/`) and **admin** (`e2e/admin/`).
 An auth-on origin serves `e2e/console-config.json`, naming `e2e/mock-oidc.ts` under `/oidc`, so sign-in runs the app's
 real PKCE round trip: the mock issuer refuses, at `/auth`, any client but `rask-console`, a `redirect_uri` other than
 the origin's `/auth/callback` and a request without an S256 challenge, and at `/token` a verifier that does not match it, and serves an `end_session_endpoint` (omitted for a context
@@ -494,10 +496,8 @@ rather than in the browser (`serve.ts`, `playwright.config.ts`, `e2e/**`, with `
 **valibot**.
 
 **`derived_inert`.** Svelte warns `Reading a derived belonging to a now-destroyed effect` when a closing (inert) subtree's
-derived is read. bits-ui raised it from its dismissible and escape layers until 2.21.0's dismissible layer kept a
-snapshot; measured 2026-11-11 on bits-ui 2.21.0 and svelte 5.57.3 under `vite dev`, no unpatched layer open/close in the
-console (menus, the bell, a select, the row drawer, single, doubled and overlapping Escapes) warns, so
-no bits-ui patch is carried. To locate such a warning in a browser, use CDP (`Runtime.consoleAPICalled`'s
+derived is read. bits-ui 2.18.1, the pinned version, raises it from its dismissible and escape layers, and
+`patches/bits-ui@2.18.1.patch` stops it (`frontend/TOOLING.md` § The bits-ui patch). To locate such a warning in a browser, use CDP (`Runtime.consoleAPICalled`'s
 `stackTrace`), not `page.on('console')`, which Vite's client re-wraps.
 
 Run the Svelte autofixer on every `.svelte` file you touched (`svelte:svelte-code-writer`, or the `svelte` MCP when it

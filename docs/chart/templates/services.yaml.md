@@ -1,214 +1,114 @@
 # chart/templates/services.yaml
 
-Rationale for `chart/templates/services.yaml`. It lives here because Helm stores the chart's templates in
-every release revision, under a 1 MiB ceiling. Each section is headed by the template line it explains.
-
-## `apiVersion: apps/v1`
-
-Catalog (producer): creates Lance tables on S3 and publishes its OpenLineage events and its control-plane change events
-on NATS JetStream, over a connection of its own as the bus user `lance.busEnv` names it (`lakehouse.events.bus`). On the same
-connection each replica follows the control topic into its own buffer (`catalog.api.control_lane`).
-
-## `args:`
-
-No `command:`. Each image's ENTRYPOINT is its tini (`.docker/*.dockerfile`), and a container's `command` replaces the
-ENTRYPOINT, so a container that set one made uvicorn its PID 1 ([[LH-313]]). The kernel drops a PID 1's closing re-raise
-of SIGTERM, so a threaded request held a PID 1 uvicorn 25.1 s past a 3 s graceful-shutdown bound (measured 2026-09-28,
-uvicorn 0.51.0), and it drops a SIGKILL sent from inside the PID 1's own namespace, so nothing in the pod could kill it.
-The chart therefore passes uvicorn's whole command line as `args`, which the image's ENTRYPOINT runs, so the init
-survives whatever renders the pod: `opentelemetry-instrument` first when tracing is on, then `uvicorn`, the module, bind
-address, port and graceful-shutdown flag (`rask.shutdownArg`, sized from the pod's termination grace), one per line.
-Pinned by `tests/chart/test_uvicorn_drains_inside_its_pods_grace_period.py`; XC-095's catalog drill proves the PID 1 on
-the kind lane.
-
-`rask.proxyHeaderArgs` adds `--proxy-headers --forwarded-allow-ips=<forwardedAllowIps>`: the
-cluster route sends public traffic here through the Gateway's data plane, so without trusting its
-`X-Forwarded-For` every anonymous request carries the data plane's address and the rate limiter keys
-the whole public estate as one client.
-
-## `args: ["python", "-m", "catalog.schema", "wait"]`
-
-A NEW CATALOG POD WAITS FOR ITS SCHEMA, THEN REFUSES (ADR 0230 §11). Its init step, in the catalog's image with its
-security context and its database credential, asks the database's schema revision every 2 s until it is the image's
-(exit 0), refuses at once on a revision the image does not know (a newer release migrated the database) or on a statement
-the database refuses (a privilege its role lacks), each on one line, and refuses once
-`postgres.catalog.schemaWaitSeconds` pass while it is still behind, inside the release's own timeout. So during an
-upgrade the new pods hold until the release's migration Job (`catalog-migrate.yaml`) has applied their revision, and the
-old pods keep serving meanwhile (`lance.rollout`). The app checks again before it serves
-(`catalog.core.schema.require_schema`), so a pod started some other way refuses too.
+Several values here use `hasKey` with `ternary` instead of `| default`. Sprig's `default` replaces an explicit `false` or
+`0`, and a bare reference renders `""` for a key that `helm upgrade --reuse-values` left out, which the service refuses at
+boot. A value under `required` stops such an upgrade at the render.
 
 ## `{{- $_ := include "lance.databaseConnections" $root }}`
 
-Renders nothing: it fails the render when the connections every holder can keep at once outgrow the server the values
-name (`lance.databaseConnections` in `_helpers.tpl.md`). It sits at the head of the template, outside every block, so
-it judges each render whatever the catalog's pool values hold: the count is the whole release's, every holder's pool
-and the server's reserve, and no one container's.
+Renders nothing. It stops the render when every holder's pool together needs more connections than the Postgres server
+allows.
 
-## `{{- include "lance.databaseEnv" (list $root) | nindent 12 }}`
+## `args:`
 
-The catalog's database (ADR 0230): its address (`lance.databaseEnv`) and the pool each replica holds
-(`postgres.catalog.pool`: its size, by default `catalog.maxConcurrentWrites` + 4 since each write admitted at once
-announces through the database after its commit, how long a request waits for a connection before its door answers
-unavailable, and the age at which a connection is replaced, inside the life of the credential it opened with). The credential is the
-mounted file `lance.databaseCredential` gives, read at each new connection. The server's connection limit must cover
-every replica's pool beside OpenFGA's.
+Do not set `command:`. It would replace the image's ENTRYPOINT, which is tini, and make uvicorn PID 1. The kernel drops a
+signal PID 1 raises on itself, so uvicorn's closing SIGTERM is lost and a running request holds the pod past its grace
+period. It also drops a SIGKILL sent from inside the pod.
 
-## `- { name: LANCE_PUBLIC_PATH_PREFIX, value: {{ include "rask.catalogPublicPrefix" . | quote }} }`
+`rask.shutdownArg` sizes uvicorn's graceful shutdown from the pod's termination grace, and `rask.headerLimitArgs` sets the
+largest request header it reads.
 
-The prefix the cluster route publishes the catalog under, which its route forwards unrewritten and the catalog strips
-from the bytes its client sent (`catalog.api.path_reading`, [[LH-526]]). Named by the same helper as the route's row in
-`rask.apiRoutes`, so the prefix routed and the prefix stripped cannot drift; the route render test holds them equal.
+`rask.proxyHeaderArgs` makes uvicorn trust the Gateway's `X-Forwarded-For`. Without it every anonymous request carries the
+Gateway's address, and the rate limiter counts all of them as one client.
 
-## `- { name: LANCE_MAX_CONCURRENT_WRITES, value: {{ hasKey .Values.catalog "maxConcurrentWrites" | ternary .Va...`
+## `args: ["python", "-m", "catalog.schema", "wait"]`
 
-Load-shed cap on concurrent in-flight Arrow-IPC writes (each buffers up to maxBodyBytes).
-hasKey+ternary, not `| default`, for the same two reasons as RASK_AUDIT_ENABLED below: a
-key missing under `helm upgrade --reuse-values` must render the default (not "" → pydantic
-int_parsing crash), and the meaningful 0 (shedding off) must stay settable — Sprig's
-default() treats 0 as empty.
-
-## `- { name: LANCE_TRASH_GRACE_DAYS, value: {{ hasKey .Values.catalog "trashGraceDays" | ternary .Values.catal...`
-
-#75/#96 the recoverable-drop grace period. hasKey+ternary for the same two reasons as
-above: `--reuse-values` with the key missing must render the default, and the meaningful
-0 (recovery OFF, destroy immediately) must stay settable past Sprig's default(). No `| int`:
-a fraction of a day is a valid grace (the schema types it `number`), and truncating one would
-turn the dev estate's 0.04 into 0, which switches recoverable drops off ([[LH-518]]).
-
-## `- { name: LANCE_RESERVED_BUCKETS, value: {{ include "lance.platformBuckets" . | quote }} }`
-
-Buckets no warehouse may claim (audit 2026-07-23): the platform's own buckets (`objectStore.buckets`), so no tenant
-governs a bucket every tenant's data may sit in. The catalog root and registry bucket are always reserved in-app.
-
-## `- { name: LANCE_MULTIBASE_DATA_BASES, value: {{ .Values.catalog.multibase.dataBases | default (list) | join...`
-
-#3-B Lance multi-base DATA distribution: the ALLOWLIST of bucket URIs a create may spread its
-fragments across (?data_base=... per request, validated against this list). Empty = feature off.
-
-## `{{- $allow := .Values.catalog.multibase.dataBases | default (list) }}`
-
-[[LH-067]] A base's credential REFERENCE, rendered as the `base-uri=secret-ref` pairs the
-setting parses. REFUSED HERE when the base is not also on the allowlist above: the two
-values are independent, and the live estate carried a ref for a base the allowlist did
-not name — so the request was refused before the per-base credential was ever reached
-and nothing said why (measured 2026-09-22). A render-time failure names the mistake; the
-runtime one is indistinguishable from a caller inventing a bucket.
-
-## `{{- include "lance.objectStoreSessionEnv" (list $root "LANCE" "catalog") | nindent 12 }}`
-
-THE CATALOG'S STORE IDENTITY IS ITS SERVICEACCOUNT ([[XC-083]], ADR 0170). The pod projects a token for
-`objectStore.identity.audience` (the volume `lance.identityTokens` renders), and the catalog exchanges it through STS
-`AssumeRoleWithWebIdentity` for every session it signs with: its own IO's, renewed at half life, and each vend's
-(`lakehouse.storage.store_session`). It holds no key pair, in its environment or in the store, so nothing it reads outlives a
-session. The helper renders the four variables every store-reaching pod gets (`_helpers.tpl.md`
-`lance.objectStoreSessionEnv`): the token file, the STS endpoint, the role `objectStore.identity.roleArns.catalog` and
-the session length.
-
-The STS endpoint is the store's own, where RustFS and Ceph RGW serve STS. Always named: without it boto3 would send the
-catalog's token to the public AWS STS, and the catalog refuses to boot (`Settings._validate_store_identity`). An AWS
-deployment needs its regional STS endpoint here, for which the chart has no value yet.
-
-## `{{- include "lance.secretStoreEnv" (list $root .Values.services.catalog.appId) | nindent 12 }}`
-
-THE CATALOG LOGS IN TO THE SECRET STORE AS ITSELF ([[XC-199]]). The store's address, its role `<release>-catalog`, the
-mounts and the projected token's path (`lance.secretStoreEnv`, `_helpers.tpl.md`): its secrets (its signing key and its
-commit-id key) come ONLY from the store, read under the
-process's own login at boot and again on a TTL (ADR 0166). None is in pod env.
-
-## `- { name: LANCE_VENDING_MODE, value: {{ .Values.vending.mode | quote }} }`
-
-Data-plane credential vending (Track B). web_identity (default) = the catalog's own token exchanged through
-`AssumeRoleWithWebIdentity` with a per-table session policy (short-TTL scoped creds the client uses for direct object
-I/O, named for the caller); mode_b = server-mediated, no creds leave the catalog.
-
-## `{{- with .Values.vending.encryption }}`
-
-ENCRYPTION AT REST, carried INTO the vended credential (§ J5). Rendered only when
-asked for: an empty value would reach the writer as an option object_store does not
-recognise, and it drops those silently — plaintext under a config claiming otherwise.
-The catalog REFUSES an invalid pairing at boot rather than passing it on.
-
-## `- { name: LANCE_LINEAGE_EMIT_ENABLED, value: "true" }`
-
-The catalog announces every committed write on the bus. `lance.busEnv` renders `RASK_BUS_URL` and `RASK_BUS_USER` in
-every render, since `nats.url` is required, and a catalog told to emit on the bus with no bus named refuses to start
-(`catalog.core.config`), so the switch is on wherever the catalog runs. Pinned by
-`tests/chart/test_invariants.py::test_the_catalog_is_switched_to_publish_on_the_bus_it_is_named`.
-
-## `- { name: LANCE_CONTROL_EMIT_ENABLED, value: {{ hasKey .Values.catalog "controlEmit" | ternary .Values.cata...`
-
-Control-plane change-events (opt-in, best-effort: the governance/metadata stream). ON: mutations publish a
-CatalogControlEvent on catalog.control.v1 over the catalog's own connection to the bus, and every replica follows
-every event on that connection, by reading the stream by sequence, and
-buffers it for GET /management/v1/events. hasKey+
-ternary (NOT `| default`, which treats false as empty) so a key missing under
-`helm upgrade --reuse-values` renders the default, not "" (pydantic bool_parsing crash).
-
-## `{{- with include "lance.doorEnv" (list $root true (list "catalog" "maintenance")) }}{{ . | nindent 12 }}{{- end }}`
-
-The catalog's verifying doors, rendered whatever `controlEmit` says: the commit feed
-(`GET /management/v1/commit-events`) verifies every announcement it serves against the signers the catalog and
-maintenance sign as, so it serves only what verifies whether or not the catalog follows its control topic.
-
-## `- { name: LANCE_EVENTS_RELAY_PERIOD_SECONDS, value: {{ required "catalog.eventsRelay.periodSeconds is unset — ...`
-
-The relay of the events the catalog owes the bus, and how long it keeps what it sent. Every control event, and every
-lifecycle marker a door files, is a row of the catalog's database (ADR 0230 §7), published by its door once its change
-is made; `catalog/api/events_relay.py`, on the catalog's `catalog-events-relay` timer, judges what a door that stopped
-left filed past its lease, publishes what the bus did not take, in the order written and under each event's id, keeps
-what the bus can never take for the refused events door, and prunes the rows it sent after
-`LANCE_EVENTS_SENT_RETENTION_DAYS`. A control event lost to a NATS blip (a grant, a tag's move)
-would otherwise reach nobody, not a notifier on the control lane and not any replica's `GET /management/v1/events`, with
-every pod green.
-
-Each of the catalog's periodic ticks is a fixed timer (`catalog.services.timer_windows`, `catalog/api/timers.py`): a
-loop in every catalog replica that wakes once a period, takes the timer's session lock on the catalog's database, claims
-the window in the timer's row of `rask.timer_windows`, and runs the tick only where both held, so a tick runs once a
-window, on one replica at a time, whatever the replica count. A period of 0 runs no timer. Rendered whatever `controlEmit` says, since a door's lineage markers are owed with
-control emission off; the period stays well under the stream's two-minute duplicate window, so a resend is stored once.
-
-## `- { name: LANCE_ERASURE_RELEASE_PERIOD_SECONDS, value: {{ required "catalog.erasure.releasePeriodSeconds is un...`
-
-The periods of the catalog's other timers (`LANCE_ERASURE_RELEASE_PERIOD_SECONDS`,
-`LANCE_COMMIT_RECONCILE_PERIOD_SECONDS`,
-`LANCE_DECLARATION_CONVERGE_PERIOD_SECONDS`, `LANCE_MANIFEST_RECLAIM_PERIOD_SECONDS`), each claimed per window as the
-relay of events owed's is. Rendered whatever carries the bus: a timer needs only the object store and the catalog. Each is
-`required`, so a release upgraded with `--reuse-values` from one without them fails the render rather than running no
-timer.
+The pod waits until `catalog-migrate.yaml` has brought the database to its image's schema, while the old pods keep serving.
+It fails at once on a revision the image does not know or on a missing privilege, and after
+`postgres.catalog.schemaWaitSeconds` otherwise. The catalog checks again before it serves.
 
 ## `{{- if not .Values.autoscaling.enabled }}`
 
-While an HPA scales a service, its Deployment renders no `replicas`: a rendered count is desired state, and Argo CD's
-self-heal would set it back each time the HPA moved it, so the two would flap ([[XC-164]]). Without the field the
-Deployment keeps the count the HPA last set. Turning autoscaling on in an existing release removes the field, which sets
-the Deployment to one replica until the HPA scales it back to `autoscaling.minReplicas`, within its first sync period.
-`tests/chart/test_an_autoscaled_service_leaves_its_replica_count_to_the_autoscaler.py` holds it.
+Under an autoscaler the Deployment renders no `replicas`, because Argo CD would set the rendered count back each time the
+autoscaler changed it. Turning autoscaling on in a running release drops the Deployment to one replica until the
+autoscaler's first sync.
+
+## `{{- include "lance.databaseEnv" (list $root "catalog") | nindent 12 }}`
+
+The catalog's database (ADR 0230) and its pool. The pool holds one connection for each write admitted at once and four more.
+A connection must be replaced within the life of the credential it opened with, which `recycleSeconds` bounds. The
+credential is a mounted file, read again at each new connection.
+
+## `- { name: LANCE_PUBLIC_PATH_PREFIX, value: {{ include "rask.catalogPublicPrefix" . | quote }} }`
+
+The route forwards the path unchanged and the catalog strips this prefix from it. The route takes the prefix from the same
+helper.
+
+## `- { name: LANCE_MAX_CONCURRENT_WRITES, value: {{ $writes | quote }} }`
+
+Each admitted write holds a request thread and buffers up to `catalog.maxBodyBytes`. The render refuses a limit that,
+with the four threads that may wait for a commit turn, would reach `services.catalog.requestThreads`, because reads would
+then wait behind writes.
+
+## `- { name: LANCE_TRASH_GRACE_DAYS, value: {{ hasKey .Values.catalog "trashGraceDays" | ternary .Values.catal...`
+
+0 turns recovery off, and a drop deletes at once. A fraction of a day is valid, so do not add `| int`: it would turn 0.04
+into 0.
+
+## `- { name: LANCE_RESERVED_BUCKETS, value: {{ join "," (compact (concat (splitList "," (include "lance.platformBuckets" .)) (include "lance.storeClients" . | fromJson).buckets)) | quote }} }`
+
+Buckets no warehouse may claim: the platform's own and each client's on the development store. The catalog reserves its own
+root bucket itself.
+
+## `- { name: LANCE_MULTIBASE_DATA_BASES, value: {{ .Values.catalog.multibase.dataBases | default (list) | join...`
+
+The locations a create may spread its fragments over with `?data_base=`. Empty turns this off.
+
+## `{{- include "lance.objectStoreSessionEnv" (list $root "LANCE" "catalog") | nindent 12 }}`
+
+The catalog holds no store key (ADR 0170). It exchanges its ServiceAccount token at the store's STS for each session,
+its own and every one it vends. The STS endpoint is always named, because boto3 would otherwise send the token to AWS's
+public one. The chart has no value for a separate STS endpoint, which a deployment on AWS needs.
+
+## `{{- include "lance.secretStoreEnv" (list $root .Values.services.catalog.appId) | nindent 12 }}`
+
+The catalog logs in to the secret store under its own role and reads its signing key and its commit-id key there
+(ADR 0169). Do not pass a secret in the environment.
+
+## `- { name: LANCE_VENDING_MODE, value: {{ .Values.vending.mode | quote }} }`
+
+`web_identity` gives a client a short session limited to one table's files. With `mode_b` no credential leaves the catalog
+and clients read and write through it.
+
+## `{{- with .Values.vending.encryption }}`
+
+Rendered only when set. The client's object store library drops an option it does not know without an error, so an empty
+value would leave a writer sending plaintext under a config that says otherwise.
+
+## `- { name: LANCE_CONTROL_EMIT_ENABLED, value: {{ hasKey .Values.catalog "controlEmit" | ternary .Values.cata...`
+
+Publishes changes to grants, tags, projects and the like on `catalog.control.v1`. Every replica follows that topic and
+answers `GET /management/v1/events` from what it has seen.
+
+## `- { name: LANCE_EVENTS_RELAY_PERIOD_SECONDS, value: {{ required "catalog.eventsRelay.periodSeconds is unset: ...`
+
+An event is first a row in the catalog's database, and this timer publishes the ones a door did not (ADR 0230 §7). Keep the
+period well under the stream's two-minute duplicate window, so that an event sent twice is stored once. It renders whatever
+`controlEmit` says, because a door's lineage markers use the same rows.
+
+Each timer in this file runs once a period on one replica, however many there are. A period of 0 turns a timer off.
+
+## `{{- with include "lance.doorEnv" (list $root true (list "catalog" "maintenance")) }}{{ . | nindent 12 }}{{- end }}`
+
+The commit feed serves only announcements whose signature it can verify, so it needs the signers' names whether or not
+`controlEmit` is on.
 
 ## `- { name: LANCE_FGA_MAINTAINERS, value: {{ include "lance.fgaMaintainers" $root | quote }} }`
 
-MAINTENANCE'S OWN RUNG: maintenance rewrites HOW a dataset is stored and must hold
-`maintainer` and nothing else. `can_maintain` neither implies nor is implied by
-`can_write_data`, so no writer identity may ride this list. ADR 0156 C4 narrows the
-maintain vend tier to this identity alone (LH-473, #599).
-GATED by `maintenance.vendWriteCredentials` (`lance.fgaMaintainers`), so an
-estate that vends no write credentials grants nothing — a standing tuple for a
-service that is not using it is the kind nobody remembers to revoke.
-Measured 2026-09-15: without this the catalog's list was empty in every deployment,
-so `cascade_tuples` (the warehouse-create grants, `catalog/api/authz/warehouse_grants.py`) wrote no maintainer grant, and the 93 warehouses that had one
-had it written by hand into the live store.
+The identity that may rewrite how a table is stored. `can_maintain` and `can_write_data` do not imply each other, so never
+add a writer here. With `maintenance.vendWriteCredentials` off the list is empty and nothing is granted.
 
 ## `- { name: LANCE_OWN_ACCOUNTS, value: {{ include "lance.ownAccounts" $root | quote }} }`
 
-The release's own accounts (`lance.ownAccounts`), whose machine roles on the estate the catalog's declaration converge
-holds to what git declares ([[XC-011]]): it takes back a role only from one of these, so a role granted at an access door
-to an account outside the release stands ([[LH-563]]). Rendered empty, the converge takes back nothing, and a role the
-release stopped declaring stands.
-
-## `- { name: RASK_AUDIT_ENABLED, value: {{ hasKey .Values.auth "audit" | ternary .Values.auth.audit true | qu...`
-
-#41 compliance audit trail (who/what/outcome for authn/authz/vending) — configurable.
-hasKey+ternary, NOT `| default`: Sprig's default() treats boolean false as empty (making
-`false` un-settable), while a bare reference renders "" when the key is missing entirely —
-which `helm upgrade --reuse-values` from a pre-#41 release does (live crash 2026-07-15,
-pydantic bool_parsing on RASK_AUDIT_ENABLED=""). hasKey defaults a MISSING key to true and
-still honors an explicit false.
+The catalog takes an estate role back only from the accounts listed here, so a role granted at an access door to an account
+outside the release stands. With an empty list it takes back none, not even a role the release stopped declaring.

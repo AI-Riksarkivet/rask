@@ -1,33 +1,18 @@
 # chart/templates/ha.yaml
 
-Rationale for `chart/templates/ha.yaml`. It lives here because Helm stores the chart's templates in
-every release revision, under a 1 MiB ceiling. Each section is headed by the template line it explains.
-
 ## `{{- if .Values.podDisruptionBudget.enabled }}`
 
-HA for the stateless request-serving service, the catalog. Off by default
-(single-node kind); the prod overlay enables the PDB after bumping replicas. The stateful stores
-(Postgres, the object store) get HA from their operators or the platform, NOT from here. The maintenance
-worker gets a budget of its own, rendered only above one replica (`maintenance.worker.replicas`) for the rule below.
-
-ONE RULE THROUGHOUT, and it is why every block below is gated: a `minAvailable: 1` PDB over a SINGLE
-replica blocks every voluntary drain, so a node cordon hangs instead of proceeding. Scale first, bound
-second.
+Disruption budgets for the catalog, the maintenance worker, the console and the chart's own OpenFGA. The first three
+render only above one replica: `minAvailable: 1` over a single pod blocks every voluntary drain, so draining its node
+hangs. OpenFGA's has no such check, so give it more than one replica before turning budgets on.
 
 ## `{{- range $name := list "catalog" }}`
 
-The request-serving service the chart runs, named, so a key a release's values hold under `.Values.services` for a
-service the chart does not run (a client's) renders no budget. It is gated on the fewest replicas it runs
-(`lance.replicaBounds`: `autoscaling.minReplicas` while autoscaling is on, else its own `replicas`; while it is on the
-Deployment renders no `replicas`, `services.yaml`) being above one: an
-ungated budget, with PDBs enabled and a service left at one replica, writes `minAvailable: 1` over a single pod, which
-blocks EVERY voluntary drain — a node cordon then hangs instead of proceeding. That is this file's own header warning,
-applied to the backend. Scale first, bound second, never the inverse.
+The services are named here, so a key under `.Values.services` for a service the chart does not run renders no budget.
+The replica count is the lowest the service may run at: `autoscaling.minReplicas` while autoscaling is on, otherwise its
+own `replicas` (`lance.replicaBounds`).
 
 ## `behavior:`
 
-WITHOUT THIS THE HPA CHURNS. Kubernetes stabilises scale-UP by default and scale-DOWN not at
-all, so a burst that clears the utilization target takes the replica count to maxReplicas and
-the pass of that burst takes it straight back — repeatedly, on an I/O-bound service whose CPU
-is spiky by nature. kubernetes.md's own worked example carries this exact field with a
-five-minute cooldown, and the template had no `behavior` block at all.
+How long the load must stay low before a replica is removed. A shorter window lets the replica count follow each burst up
+and back down.

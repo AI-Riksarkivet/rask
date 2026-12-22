@@ -27,12 +27,12 @@ it and is recovered from git history at `64ef118a9`, the last commit that holds 
 own repository. The notifications inbox is retired, not moved: the lakehouse emits signed events and publishes their
 targeting contract for any notifier a client builds (ADR 0193).
 
-Polyglot monorepo: Python via [uv], JS/TS via [Bun] (oxlint + oxfmt), docs via [Zensical], hermetic builds via
+Polyglot monorepo: Python via [uv], JS/TS via [Bun] (oxlint + oxfmt), the operator in Go, docs via [Zensical], hermetic builds via
 [Dagger] (`.dagger/` — **every image**, local and CI).
 
 ## Layout
 
-Two language-pure planes: Python at the repo root, all JS/TS under `frontend/`.
+Three language-pure planes: Python at the repo root, all JS/TS under `frontend/`, Go under `operator/`.
 
 - `packages/` — reusable Python libraries (uv workspace members, no entrypoints): `lakehouse`, the lakehouse's one
   library (the app factory, the auth plane, the naming, the data plane with `lakehouse.storage`, its S3 client, STS
@@ -56,18 +56,20 @@ Two language-pure planes: Python at the repo root, all JS/TS under `frontend/`.
     system is `@ui-kit/core` (`ui`, pinned to a commit, read from source), and it holds its own
     shell (`src/lib/shell`), API client (`src/lib/api`), graph views (`src/lib/flow`) and the workbench's dock
     (`src/lib/dock`, on horizon-layout)
+- `operator/` — the rask operator (ADR 0235), a Go module with its own image and its own charts (`operator/charts/`): it
+  reconciles project, warehouse, role and grant resources through the catalog's doors
 - `scripts/` — all dev/ops scripts (the e2e stack drivers, the estate seed, the chart and store tooling)
 - `tests/` — cross-service suites: `unit`, `integration` and `e2e-py` (**live**, `-m e2e`, needs a
   deployed stack)
 - `chart/` — the product chart: the lakehouse's services, its console and their configuration, with OpenFGA as its only
-  (optional) subchart. NATS JetStream, the CloudNativePG operator, External Secrets, Dex, the object store
+  (optional) subchart. NATS JetStream, Postgres, External Secrets, Dex, the object store
   and observability are prerequisites, installed in development from `deploy/fixtures/` (ADR 0153)
 - `.docker/` — one dockerfile per deployable; `.dagger/` — the build + CI module; `docs/` — Zensical
   source (the depth lives here)
 
 Python workspace membership is **globbed**: `[tool.uv.workspace] members = ["packages/*",
 "services/*"]`. A new directory joins automatically — provided it ships a `pyproject.toml`, or uv
-refuses the workspace. `frontend/package.json` names its one member, `workspaces = ["console"]`. Deployables build from the root lock via `uv sync --package <name>`.
+refuses the workspace. `frontend/package.json` names its one member, `workspaces = ["console"]`. The Python image installs from the root lock (`uv sync --package catalog --package maintenance`).
 
 ## Quick start
 
@@ -78,7 +80,7 @@ from the old machine (memory, `.env`, local branches), and the k3s estate instal
 make install     # bun --cwd=frontend install + uv sync --all-packages + git hooks + make k3s-deps + make claude-bootstrap
 make build
 make test        # offline suites (deselects the live `e2e` mark)
-make check       # fmt + lint + lint-imports + typecheck + knip + fga-test + go-fmt + chart-docs-check
+make check       # fmt + lint + lint-imports + typecheck + knip + fga-test + go-fmt + operator-check + chart-docs-check + openlineage-models-check
 ```
 
 ## Run locally
@@ -142,9 +144,9 @@ Playwright suite. Everything hermetic runs identically on your machine: `dagger 
 
 | Target                                  | What it does                                                         |
 | --------------------------------------- | -------------------------------------------------------------------- |
-| `make install` / `make build`           | Install both planes / build everything                               |
+| `make install` / `make build`           | Install the Python and JS/TS planes / build everything               |
 | `make test`                             | pytest offline (`-m "not e2e"`)                                      |
-| `make check` / `make ci`                | fmt, lint, lint-imports, typecheck, knip, fga-test, go-fmt, chart-docs-check / + tests |
+| `make check` / `make ci`                | fmt, lint, lint-imports, typecheck, knip, fga-test, go-fmt, operator-check, chart-docs-check, openlineage-models-check / + tests |
 | `make dev` / `make dev-k3s`             | The console with Vite HMR / against the in-cluster Gateway           |
 | `make console-image`                    | The console's image through Dagger                                   |
 | `make k3s-up`                           | The long-lived k3s deploy, from the dev registry at the pinned tags (`K3S_REGISTRY=` after `k3s-build k3s-import` for side-loaded images) |

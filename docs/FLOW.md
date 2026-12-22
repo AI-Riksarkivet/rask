@@ -73,8 +73,9 @@ JetStream work queue that holds one task per table (ADR 0198): a commit holds it
 (`MAINTENANCE_MIN_VERSIONS_TO_EXPIRE`), checks the files its commits recorded, and records whether a compaction or an
 index optimize is due (`GET /management/v1/maintenance/due`). The hourly audit runs the cross-store drift report and its
 repairs, and the daily scan adds the orphan scan, the listing floors and the trash purge. Each expiry that reclaims
-versions gets a versionless `expire_versions` maintenance run report, published once on the commit topic, so the work
-shows up in the feed; a report the bus does not take is lost and counted, and the run stays on the `lance.audit` trail.
+versions gets a versionless `expire_versions` maintenance run report, a signed row the catalog's relay publishes on
+the commit topic, so the work shows up in the feed; a report no row holds is lost and counted, and the run stays on the
+`lance.audit` trail.
 Compaction and index builds are a bring-your-own job's, on its own compute, committed through `version/create`, which
 judges them.
 

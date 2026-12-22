@@ -1,78 +1,57 @@
 # 0227. A describer sees without reading, and a modifier runs the lifecycle without granting (2026-11-23)
 
-**Status:** accepted. Source: [[LH-570]] (#790), decided by the owner on 2026-11-22 through four questions ("All but
-granting", "Also on a project", "No, grant both", "Show it"), and audited on 2026-11-23 against Lakekeeper's OpenFGA
-model on `main` (`authz/openfga/v4.15`, `crates/authz-openfga`).
+**Status:** accepted.
 
 ## Context
 
-The data ladder was owner > writer > reader. Two needs had no rung:
+A ladder of owner, writer and reader leaves two needs without a rung:
 
-- **Seeing without reading.** A table's metadata (`can_get_metadata`) and its place in a listing asked `reader`, which
-  is data access. A data steward or a discovery page could not see that a table exists without being able to read its
+- **Seeing without reading.** A data steward or a discovery page could not see that a table exists without the right to read its
   rows.
-- **The lifecycle without grant authority.** Drop, protection, restore, rename, the refs, version deletes, retention,
-  maintenance, erasure, labels and the data contract asked `owner`, which outside managed access also grants. A
-  pipeline that retires or restores tables had to hold the authority to hand out access.
+- **The lifecycle without grant authority.** Drop, protection, restore, rename, the refs, retention, erasure, labels and the data
+  contract asked `owner`, which outside managed access also grants. A pipeline that retires or restores tables had to hold the
+  authority to hand out access.
 
 ## Decision
 
-The ladder is **owner > modifier > writer > reader > describer**, each rung holding the ones below it, and each a stored
-relation with an `_effective` twin as every rung already is ([[LH-222]]).
+The ladder is **owner > modifier > writer > reader > describer**. Each rung holds the ones below it and is a stored relation with an
+`_effective` twin.
 
-1. **`describer` sees.** `can_get_metadata` reads it, on a table, a namespace and a warehouse, and listings filter on
-   it. A describer gets the describe answer everyone gets, the storage path included, and no credential: the path is
-   the bucket and the table's id, which the answer already carries, and the store refuses a request without a
-   credential. Reading a row, a blob or a change feed, and being vended a credential, stay the reader's
-   (`can_read_data`). A describer refused a table's data is told the refusal (403), since an absence would deny what
-   its own listing shows it; a caller who cannot see the table is still told the absence. Two things a describer's
-   sight does not carry, because each is data: the `predicate` of a delete or an update in the commit history, which
-   names row values and is shown only to a caller who may read the rows; and standing as a run's input in lineage,
-   which asks `can_read_data` as the catalog asks it of a commit's inputs, so seeing a table is no licence to record
-   having read it.
-2. **`modifier` runs the lifecycle: all but granting.** Everything an owner does to an object except giving or taking
-   access and seeing who holds it: drop, undrop, rename, restore, branches and tags, version deletes, the retention
-   policy, maintenance runs, erasure, protection, labels and the data contract, and on a namespace its delete,
-   protection and labels. A modifier also writes and reads, because replacing or restoring a table already changes its
-   rows. Moving a table into another namespace still asks grant authority beside the drop's rung, so a modifier moves
-   none out.
-3. **Grant authority is untouched.** `manage_grants`, `pass_grants` and `can_revoke_grant` are as they were. The two
-   rungs are handed out as the others are: by a grant manager, or by a holder of the rung who also holds the grant
-   option. The doors that disclose who holds access (`access/list`, `access/check`, `access/graph`) on a table and a
-   namespace ask a verb of their own, `can_review_access` (`owner_effective or manage_grants`); they asked the drop's
-   rung, which a modifier now holds. An owner keeps the review, inside a managed scope too, and a modifier never has
-   it.
-4. **Both are grantable on a project**, where one grant covers every warehouse of the project, those made later
-   included. The project's admins hand them out: an admin already owns every warehouse of the project, so it gives
-   nothing it does not hold, where a security admin holds no data and grants no data rung on a warehouse. Membership
-   gives neither. A project-wide rung is not narrowed by a warehouse's managed access, which governs who may grant
-   beneath it, not what a grant from above reaches.
-5. **`classifier` and `tagger` do not include seeing.** A steward who labels and looks holds two grants, and the
-   console offers the pair as one choice, so nobody holding one of them gains a right from this change. Classifying
-   itself stays the classifier's and the owner's, not the modifier's: removing a classification reopens raw vending of
-   the column, which is a change to who may read it.
+Beside it, a warehouse and a namespace have a **`creator`** rung, which every writer holds. A creator creates tables and namespaces
+there and beneath, and sees those containers. The rung alone reads, writes and shows no table. The catalog makes a person the owner
+of what they create; a machine owns nothing it creates, and the project's admins own it through the parent. Registering existing
+storage is not creating: `RegisterTable` asks `modifier` on the parent (`can_register_table`).
 
-No tuple is rewritten or added: an existing grant keeps its meaning.
-
-## How it compares with Lakekeeper
-
-Lakekeeper's ladder is `ownership > modify > write > select > describe`, with the same stored-and-effective split, the
-same grant rule (`manage_grants`, or the rung with `pass_grants`), and upward visibility from any stored rung. This
-decision is that ladder under rask's names. It differs in three ways, each chosen:
-
-- rask's `modifier` covers doors Lakekeeper has no equivalent of (refs, version deletes, retention, erasure, labels,
-  the contract).
-- Lakekeeper lets anyone who may grant a rung list assignments; rask keeps that with `manage_grants`, so a modifier
-  never sees who holds access.
-- Lakekeeper offers five rungs on a project; rask offers these two, so nobody can be given project-wide read alone.
-
-Lakekeeper's `create` is a rung of its own outside the ladder; in rask creating stays the writer's. Not changed here.
+1. **`describer` sees.** `can_get_metadata` reads it on a table, a namespace and a warehouse, and listings filter on it. A describer
+   gets the describe answer everyone gets, the storage path included, and no credential. Reading a row, a blob or a change feed, and
+   being vended a credential, stay the reader's.
+   - A describer refused a table's data is told 403, since its own listing shows the table. A caller who cannot see the table is told
+     it is absent.
+   - Two things it does not get, because each is data: the `predicate` of a delete or an update in the commit history, which names
+     row values, and standing to name the table as a commit's input, which asks `can_read_data`.
+2. **`modifier` runs the lifecycle: all but granting.** It does everything an owner does to an object except giving or taking access,
+   seeing who holds it, and classifying (5). It also writes and reads, because replacing or restoring a table already changes its
+   rows. Moving a table into another namespace still asks grant authority beside the drop's rung.
+   - Two acts are the warehouse owner's alone, so neither a modifier nor a table's own owner has them: skipping the recovery window of
+     a drop (`can_skip_recovery_window`), and forcing a cascade over a protected descendant (`can_override_descendant_protection`).
+3. **Grant authority is untouched.** The two rungs are handed out as the others are. The doors that disclose who holds access ask a
+   verb of their own, `can_review_access` (`owner_effective or manage_grants`), which a modifier never has.
+4. **Both are grantable on a project**, where one grant covers every warehouse of the project, later ones included. The project's
+   admins hand them out, since an admin already owns every warehouse. Membership gives neither. A warehouse's managed access governs
+   who may grant beneath it, not what a grant from above reaches.
+5. **`classifier` and `tagger` do not include seeing.** A steward who labels and looks holds two grants, which the console offers as
+   one choice. Classifying stays the classifier's and the owner's: removing a classification reopens raw vending of the column, which
+   changes who may read it.
 
 ## Consequences
 
-- "Hands out nothing" is about grants, not about bytes. A modifier who also may create in a namespace can deregister a
-  table and register the same location again as a table it owns, as any writer can copy rows it reads into a table of
-  its own. The new table has a new uuid and none of the old one's grants.
-- The estate's projects can now carry a data rung; `project#member` still carries none.
-- A new `can_*` on these types that means "sees" reads `describer_effective`, and one that means "lifecycle" reads
-  `modifier_effective`; none reads a bare rung.
+- "Hands out nothing" is about grants, not bytes. A modifier of a table who is also a modifier of a namespace can deregister the
+  table and register the same location there as a table it owns. The new table has a new uuid and none of the old one's grants.
+- A new `can_*` that means "sees" reads `describer_effective`, one that means "lifecycle" reads `modifier_effective`, and none reads
+  a bare rung.
+
+## Considered options
+
+- **Every rung grantable on a project:** it would let project-wide read be given alone.
+- **Whoever may grant a rung also lists who holds access:** only an owner or a holder of `manage_grants` does, so a modifier never
+  sees it.

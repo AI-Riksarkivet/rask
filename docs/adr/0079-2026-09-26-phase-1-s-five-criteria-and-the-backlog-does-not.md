@@ -2,9 +2,15 @@
 
 **Status:** accepted.
 
-The owner confirmed the five conditions that finish the lakehouse, in these words: (1) provenance/lineage
-correct; (2) catalog correct for lance-ns and authz/governance; (3) not coupled to a workflow engine or
-Ray; (4) events correct; (5) resilient. XC-090 (#108) is the live scenario that
-proves them together. The same day, after the register grew from 241 to 282 rows while none closed,
-the owner ruled that a row is added only with their say: of the lakehouse map's 40 proposed rows only
-the 11 HIGH entered, and the rest are parked, uncounted, at the register's foot.
+**Decision.** Phase 1, the lakehouse, is finished when five conditions hold together on the estate:
+
+1. provenance and lineage are correct;
+2. the catalog is correct for lance-namespace and for authorization and governance;
+3. the lakehouse is not coupled to a workflow engine or to Ray;
+4. events are correct;
+5. it is resilient.
+
+One live scenario proves them together (XC-090, #108).
+
+A row is added to the backlog only with the owner's say. Without that rule the backlog had grown from 241 rows to 282
+while none closed.

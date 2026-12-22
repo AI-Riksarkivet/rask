@@ -64,7 +64,7 @@ GitOps first: GitOps, cloud native, Lance-namespace/table-idiomatic, zero trust 
   mapping, when the store loads it (`rustfs@1.0.3:crates/iam/src/store/object.rs:628-633`), and a full load walks every
   user (`object.rs:904-930`). A full load runs every 120 s unless `RUSTFS_SKIP_BACKGROUND_TASK` is set
   (`rustfs@1.0.3:crates/iam/src/manager.rs:209-224`), so the store holds about one identity for each vend of the last
-  900 + 120 s, plus each workload's own hour-long sessions, one per half hour, and one per backup run: bounded by the vend rate, since rask vends
+  900 + 120 s, plus each workload's own hour-long sessions, one per half hour: bounded by the vend rate, since rask vends
   per request and caches nothing. A vend cache (Lakekeeper keeps one,
   single-flight per table and permission) would shrink that and hand one credential to several callers, which the
   store's audit cannot tell apart; rask does not cache.
@@ -90,7 +90,7 @@ GitOps first: GitOps, cloud native, Lance-namespace/table-idiomatic, zero trust 
   STS without a session policy. On a Kubernetes issuer any pod may project a token for any audience as its own
   ServiceAccount, so rask sets NO role policy: with `..._CLAIM_NAME=sub` a verified token is granted the canned policy
   its `sub` names, which the hook writes only for the accounts git declares
-  (`system:serviceaccount:<ns>:<release>-sa-<component>` for the catalog, maintenance and each backup that is on,
+  (`system:serviceaccount:<ns>:<release>-sa-<component>` for the catalog and maintenance,
   `lance.objectStoreIdentities`, ADR 0170). Any other account's token maps to a policy that does not exist and is refused 400 `InvalidRequest`, "OIDC
   policy mapping did not resolve to current policies" (`federated_identity.rs:322-440`). A policy name may hold `:`
   (`rustfs@1.0.3:crates/iam/src/sys.rs:1888-1897`).
@@ -156,7 +156,7 @@ request bodies are capped at 1 MiB (`rustfs@1.0.3:crates/config/src/constants/bo
   docs imply a static token only (gap). Kubernetes auth gives SSE-KMS with no static secret. OpenBao compatibility is
   inferred from API compatibility, not stated or measured.
 - An SSE-S3 request without a master key or KMS is refused 400 (`rustfs@1.0.3:rustfs/src/storage/sse.rs:3588-3595`).
-  rask's `vending.encryption` is empty by default (`chart/values.yaml:864-875`); the fixture sets no SSE and no bucket
+  rask's `vending.encryption` is empty by default (`chart/values.yaml`); the fixture sets no SSE and no bucket
   default encryption.
 - SSE-C over plain HTTP is accepted by default (`RUSTFS_SSE_C_REQUIRE_TLS=false`,
   `rustfs@1.0.3:rustfs/src/server/ssec_transport.rs:56-57,107-132`). rask does not use SSE-C.
@@ -183,15 +183,15 @@ entry; an open design choice.
   (`rustfs@1.0.3:rustfs/src/server/prefix.rs:58-73`). rask is Lance only; no rask policy grants `admin:*Table*`, and no
   rask bucket is a table bucket (a table bucket refuses mutation of reserved keys,
   `rustfs@1.0.3:rustfs/src/table_catalog/identifier.rs:443-461`).
-- Bucket notifications: off (`RUSTFS_NOTIFY_ENABLE=false`, `env.rs:31,35`). rask's announcements come from the catalog's
-  governed write path; a store event stream would be an ungoverned side channel.
+- Bucket notifications: off by default (`env.rs:31,35`), on in the fixture (`events.busAddress`). They only time
+  maintenance's pass (ADR 0198); rask's announcements come from the catalog's governed write path.
 - Update check: on by default (`console.rs:93-96`). Off.
 
 ## Hardening checklist: the fixture
 
 - [ ] Root pair from ESO, mounted as files, `_FILE` env only; render fails on a missing Secret name.
 - [ ] Console off; Service exposes 9000 only; no route through the Gateway.
-- [ ] `RUSTFS_CHECK_UPDATE=false`, `RUSTFS_HEALTH_MINIMAL_RESPONSE_ENABLE=true`, notify/audit/gateways unset.
+- [ ] `RUSTFS_CHECK_UPDATE=false`, `RUSTFS_HEALTH_MINIMAL_RESPONSE_ENABLE=true`, audit/gateways unset.
 - [ ] Pod uid/gid/fsGroup 10001, read-only root, drop ALL, no SA token.
 - [ ] NetworkPolicy admits only the components holding a store credential on 9000.
 - [ ] The provisioning hook (`chart/templates/object-store-provisioning.yaml`) is the only root holder besides the store and its dev seeder (the root's own OpenBao
@@ -211,7 +211,7 @@ What rask demands of a production store, beyond the 2026-10-18 audit's list (R1-
   workload holds a store key (ADR 0170). The policies to create are the ConfigMap `<release>-object-store-identities`,
   which the chart renders in every mode.
 - An explicit `RUSTFS_RPC_SECRET` (or the equivalent) on multi-node.
-- TLS with a CA rask trusts; rask's vended endpoint is `https`.
+- TLS with a CA rask trusts (a private one named in the chart's `objectStore.ca`); rask's vended endpoint is `https`.
 - Console and admin API unreachable from workload namespaces, or reachable only by identities without `admin:*`.
 - Path-style accepted, or the server domain named so rask can be configured for virtual-hosted style.
 - `RUSTFS_DURABILITY_MODE=strict` (`operations.md`).

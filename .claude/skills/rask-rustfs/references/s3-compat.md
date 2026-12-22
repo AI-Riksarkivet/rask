@@ -6,7 +6,7 @@ not run), **open** (neither).
 
 | Operation | Who uses it in rask | Status | Evidence |
 |---|---|---|---|
-| PutObject `If-None-Match: *` → 412, one winner under contention | Lance commit (put-if-not-exists, `lance_docs/lance/format/table/transaction.md` § Commit Protocol), the catalog's warehouse validate probe (`services/catalog/src/catalog/api/v1/endpoints/warehouses.py:1289-1291`) | measured (16×20 race) + gated | `implemented_tests.txt:355-363`; lock re-check `rustfs@1.0.3:crates/ecstore/src/set_disk/ops/object.rs:4715-4728` |
+| PutObject `If-None-Match: *` → 412, one winner under contention | Lance commit (put-if-not-exists, `lance_docs/lance/format/table/transaction.md` § Commit Protocol), the catalog's warehouse validate probe (`services/catalog/src/catalog/services/storage_probe.py:264-272`) | measured (16×20 race) + gated | `implemented_tests.txt:355-363`; lock re-check `rustfs@1.0.3:crates/ecstore/src/set_disk/ops/object.rs:4715-4728` |
 | PutObject `If-Match: <etag>` | no rask caller | measured + gated | `rustfs@1.0.3:crates/ecstore/src/set_disk/core/io_primitives.rs:6425-6431` |
 | CompleteMultipartUpload conditional | Lance large commit | gated + source | `implemented_tests.txt:470-472`; `rustfs@1.0.3:crates/ecstore/src/set_disk/ops/multipart.rs:2702-2742` |
 | Multipart from pyarrow 25 (`STREAMING-UNSIGNED-PAYLOAD-TRAILER`) | a service's own pyarrow writes on its own session | measured on 1.0.1 and 1.0.3; refused by alpha.60 | `.dagger/storage.go`; audit § Measured |
@@ -14,7 +14,7 @@ not run), **open** (neither).
 | Multipart from Lance's object_store | Lance data files | measured (create + append) | audit § Measured |
 | Ranged GET | Lance reads | measured implicitly (reads after append); multi-page offsets not isolated | audit § Measured |
 | ListObjectsV2 prefix/delimiter | Lance listing, maintenance's table pass and orphan scan | measured (prefix-scoped list) + gated | `implemented_tests.txt` |
-| DeleteObjects (≤1,000 keys) | warehouse purge (`services/catalog/src/catalog/services/warehouses.py:698-699`), maintenance's purge, version expiry and base reclaim (`lakehouse.storage.stored_objects.delete_objects`) | gated; purge not measured | limit `rustfs@1.0.3:rustfs/src/app/object/delete.rs:471-474` |
+| DeleteObjects (≤1,000 keys) | warehouse purge, each key with its `VersionId` off ListObjectVersions (`lakehouse.storage.stored_objects.delete_every_version`), maintenance's purge, version expiry and base reclaim (`lakehouse.storage.stored_objects.delete_objects`) | gated; purge not measured | limit `rustfs@1.0.3:rustfs/src/app/object/delete.rs:471-474` |
 | CreateBucket / DeleteBucket | warehouse lifecycle | open (purge path not traced) | `rustfs@1.0.3:crates/ecstore/src/store/bucket.rs:36-86` |
 | STS AssumeRole + session token on every call | no rask caller (ADR 0170) | measured | `rustfs@1.0.3:rustfs/src/admin/handlers/sts.rs:212-333` |
 | AssumeRoleWithWebIdentity for a ServiceAccount token, the canned policy its `sub` names, an inline session policy | the catalog's own IO and every vend (`vending.mode: web_identity`, ADR 0170) | measured on 1.0.3 (stand-in issuer, `scripts/rustfs_web_identity_measure.py`) | `sts.rs:399-441`; `rustfs@1.0.3:crates/iam/src/federation/mapper.rs:257-298` |
@@ -30,8 +30,7 @@ not run), **open** (neither).
 - ListParts `max-parts` above 1,000 is refused 400, not clamped as on AWS
   (`rustfs@1.0.3:rustfs/src/storage/s3_api/multipart.rs:105`).
 - Object keys with a `.`/`..` segment, `//`, NUL, or over 32 KiB are refused
-  (`rustfs@1.0.3:crates/ecstore/src/bucket/utils.rs:109-162`). rask's key builders (`merge_prefix`, warehouse
-  prefixes) must never produce `//`.
+  (`rustfs@1.0.3:crates/ecstore/src/bucket/utils.rs:109-162`). rask's key builders must never produce `//`.
 - An upload must carry Content-Length or an aws-chunked decoded length; a proxy that re-chunks bodies breaks uploads
   (`rustfs@1.0.3:rustfs/src/app/object/put.rs:111-128`).
 - Storage classes: only STANDARD and REDUCED_REDUNDANCY (`rustfs@1.0.3:rustfs/src/app/object/extract.rs:1610-1623`).

@@ -245,7 +245,6 @@ from the root conftest.
 | OpenFGA, authz not the claim  | `RASK_FGA_ENABLED` / `RASK_OIDC_ENABLED` left at their default, off; with FGA off the checker allows everything. Where a route needs a named subject, override the catalog's `authenticate` (`catalog.api.security`); where it needs a decision, the catalog's `get_fga_client` (`catalog.api.dependencies`) |
 | OpenFGA, authz is the claim   | a real OpenFGA in the offline suite: root `conftest.py::openfga_store`, a store of the test's own on the pinned server, and for the catalog `services/catalog/tests/conftest.py::governed_catalog` (`references/fixtures.md` § The catalog with authorization on). Beyond one service: the model's `.fga.yaml` suite (`make fga-test`), a real Dex and OpenFGA via `dagger call governance-chain`, or on a deployed estate criterion 2's principal × door matrix (`tests/e2e-py/test_the_catalog_is_correct.py`). A live leg that is refused asserts through `tests/e2e-py/refusals.py::assert_refused`: the status and the spec code (`lance_namespace.ErrorCode`), what the door could change read before and after, and no name in the body the caller did not send. Fake the client only for a transport or fail-closed leg |
 | The chart                     | `tests/chart/chart_render.py`: `references/fixtures.md` § The chart                                          |
-| Evidence no door can write (a committed manifest that does not decode), on a deployed estate | `tests/e2e-py/plant.py::planted`: written from inside the catalog pod under its own store session, on a scratch object of the test's own, put back and read back equal when the block ends (owner, 2026-11-13: committed legs plant this way) |
 
 ## Properties, protocols and flakes in rask
 
@@ -260,15 +259,15 @@ from the root conftest.
 - **Protocols to model-check** (`testing-python` → `references/protocols.md`), each a claim on a row that expires and
   is taken over: a project's or warehouse's delete (`catalog.services.delete_runs`: `LEASE`, `free_for_another`), a
   request's owed steps (`catalog.services.request_lease.LEASE`, settled by the `catalog-owed-steps` timer,
-  `catalog.api.owed_steps`), a cascade's fence (`catalog.services.cascade_fences`) and the drift repair's claim
+  `catalog.api.owed_steps`), a namespace drop's fence (`catalog.services.namespace_fences`) and the drift repair's claim
   (`catalog.services.namespace_judgements`). The warehouse delete's is modelled:
   `services/catalog/tests/test_a_warehouse_delete_runs_alone_however_its_attempts_interleave.py`, a
   `RuleBasedStateMachine` over the real door that parks each delete at its renew. The others have none. A machine is
   proven by breaking the protocol, never by passing: patch each guard away and see it red, and count that the runs reach
   the sequence (a patch that never applies and a sequence never reached both read as green). It runs without
   hypothesis's shrink phase, which replays whole estates past the lane's 300 s per-test ceiling.
-- **Flakes** (`testing-python` § Flakes): look first at the `time.sleep` calls left in the offline suites, 38 in 29
-  files (measured 2026-12-20: `grep -rn "time.sleep" --include=*.py services/*/tests packages/*/tests tests/integration
+- **Flakes** (`testing-python` § Flakes): look first at the `time.sleep` calls left in the offline suites, 40 in 31
+  files (measured 2026-12-22: `grep -rn "time.sleep" --include=*.py services/*/tests packages/*/tests tests/integration
   tests/unit`), most in `services/catalog/tests/test_a_stock_client_commits_every_operation_through_version_create.py`
   (5) and `services/maintenance/tests/test_the_worker_is_a_process_of_its_own.py` (3).
 

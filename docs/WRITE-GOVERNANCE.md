@@ -51,19 +51,19 @@ notifier, a client the lakehouse does not run, targets a person from the catalog
 - **The platform's keys and the table's key are reserved.** The `lineage.*` / `rask.*` schema-metadata keys cannot be
   set or removed by a writer, and the table's primary key cannot be dropped, renamed or retyped
   (`catalog/core/provenance_guard.py`). Every column is the writer's: no table carries a workload-shaped schema.
-- **The table's data contract.** A table's owner sets an ODCS v3 contract naming the columns its consumers rely on
+- **The table's data contract.** A table's owner or a modifier sets an ODCS v3 contract naming the columns its consumers rely on
   (`POST /management/v1/table/{id}/contract/set`). From then on a commit that drops, renames, retypes or loosens one of
   them is refused 409 (code 19), from a stock client and from every catalog door alike. An additive change lands. See
   [`DATA-CONTRACT.md`](DATA-CONTRACT.md) and
   [ADR 0212](adr/0212-publication-goes-and-a-tables-data-contract-is-checked-on-every-commit.md).
-- **Labels classify and decide nothing.** A project's admin defines its labels, an object's owner attaches them, and no
+- **Labels classify and decide nothing.** A project's admin defines its labels, an object's owner or a modifier attaches them, and no
   door reads one to decide whether to answer ([ADR 0211](adr/0211-labels-a-project-defines-replace-tiers-and-the-run-rule-stands-alone.md)).
 
 ## Marking a version ready
 
 The catalog has no publish step, gate or approval. Which version is ready is the pipeline's to say, with a Lance tag
 under a name it chooses (`lance_docs/lance/guide/tags_and_branches.md`), through the spec's tag doors. Creating and
-moving a tag ask `can_create_tag` and `can_update_tag`, which the table's owner holds and which the `tagger` rung
+moving a tag ask `can_create_tag` and `can_update_tag`, which the table's owner and a modifier hold and which the `tagger` rung
 grants a pipeline that owns nothing. A tagged version is exempt from cleanup, and each move is announced as a
 `table_tag_updated` control event.
 

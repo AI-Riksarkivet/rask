@@ -1,12 +1,13 @@
 # 0002. P0.2 — claim-lint (the grep-provable invariants)
 
-**Status:** accepted.
+**Status:** accepted, amended by [ADR 0230](0230-the-catalogs-governance-records-live-in-postgres.md) (the outbox one of
+the invariants guarded is gone: an event owed is a row).
 
-**Decision.** The recurring bug classes are pinned as mechanical tests in `tests/unit/test_invariants.py`,
-run in CI: no bare lineage publish bypasses the outbox (the #4 uniformity invariant), every chart-injected
-env var is read somewhere in `services/`, every FGA relation the code writes/checks exists in the compiled
-`model.json`, and every `--set` key our scripts pass is defined in `values.yaml`.
+**Decision.** A bug class that has recurred is pinned as a mechanical test over every similar case, run in CI. The ones
+the chart can show are in `tests/chart/test_invariants.py` and are judged on the rendered manifests: every first-party
+Deployment is hardened, no workload is given one environment variable twice, and a values key the chart does not declare
+fails the render.
 
-**Rationale.** Each of these was violated silently before it was grep-proven (3 of 4 publishers bypassed
-the outbox; a `--set` on a non-existent key made an unconfigured stack *look* configured). The lint is the
-writing-python T6 "test every similar case in the same change" rule mechanized, so the class cannot regress.
+**Rationale.** Each such class was violated silently before a test covered it. A value set on a key that does not exist,
+for one, makes an unconfigured stack look configured. Testing every similar case at once keeps the next one from
+entering beside the fixed one.

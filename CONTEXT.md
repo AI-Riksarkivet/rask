@@ -14,7 +14,8 @@ _Avoid_: umbrella chart, platform chart, the chart
 
 **Prerequisite**:
 A service rask needs that someone other than rask installs and runs, named by reference: NATS JetStream, an OTLP
-endpoint, an object store, an OIDC issuer and the Postgres behind OpenFGA.
+endpoint, an object store, a secret store, an OIDC issuer, a Gateway, and the Postgres that holds OpenFGA's database and
+the catalog's own.
 _Avoid_: dependency, bundled service, platform component
 
 **Optional subchart**:
@@ -100,8 +101,8 @@ The path of segments a client uses to reach a table or namespace, which the Lanc
 warehouse and two warehouses may hold the same names; a one-segment name is the warehouse itself, a namespace has at
 least two segments and a table at least three. A rename changes it and keeps its warehouse. Two names are the same name only when they are equal
 exactly, case included, and a name not in Unicode NFC is refused rather than rewritten. Each segment is 1 to 255
-characters holding no `$`, `+`, `/` or control character and no leading or trailing whitespace; a bare `+` in a
-request's path reads as a space.
+characters holding no `$`, `+`, `/`, control, bidirectional control or invisible character and no leading or trailing
+whitespace; a bare `+` in a request's path reads as a space.
 _Avoid_: id, object id, identifier (for the minted key)
 
 **Table uuid**:
@@ -174,7 +175,7 @@ project owns the namespace), and every namespace beneath is bound by it. A name 
 _Avoid_: tier, silver/gold rule
 
 **Label**:
-A classification a project defines (a name, a scope, a kind) and an object's owner attaches to a table or namespace.
+A classification a project defines (a name, a scope, a kind) and an object's owner or a modifier attaches to a table or namespace.
 How a project layers its data (bronze, silver, gold, or anything else) is a label it defines. A label authorizes
 nothing (ADR 0211).
 _Avoid_: tier, tag (a Lance tag is a named version)
@@ -201,7 +202,7 @@ The event the catalog publishes for every committed write, read by a pipeline fr
 _Avoid_: cascade head, bronze arrival
 
 **Data contract**:
-The ODCS v3 document a table's owner sets, naming the columns its consumers rely on. The catalog refuses a commit that
+The ODCS v3 document a table's owner or a modifier sets, naming the columns its consumers rely on. The catalog refuses a commit that
 drops, renames, retypes or loosens one of them, and checks nothing else of it (ADR 0212).
 _Avoid_: quality gate, schema registry, promotion gate
 

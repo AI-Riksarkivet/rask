@@ -1,55 +1,28 @@
 # 0046. A rename moves a POINTER, not bytes (2026-09-04)
 
-**Status:** accepted.
+**Status:** accepted, amended by [ADR 0230](0230-the-catalogs-governance-records-live-in-postgres.md) (the rename is owed
+on the table's row, which arbitrates concurrent renames and lets the catalog finish one a request left half done) and
+[ADR 0191](0191-a-rename-is-one-renamed-dataset-and-a-commit-names-its-writers-run-as-parent.md) (a rename is announced as
+one renamed dataset).
 
-`rename_table` copied the dataset root in-process and deleted the source. It answered 200, which is
-why nothing flagged it, but the cost of a rename was the DATASET's size, paid inside a request
-handler — unbounded work no pod sizing fixes, the same class as the `maintenance/compact` door before
-it became a 202.
+**Problem.** Copying a dataset to its new name makes a rename cost the size of the dataset, paid inside a request
+handler. It also brings a half-made copy when the copy fails, a source delete that is not atomic, and a rewrite that
+loses the version history.
 
-**lance-ns already answers this.** `RenameTableRequest` carries `id`, `new_namespace_id` and
-`new_table_name` — identifiers, no location — so the operation is defined as a remap and nothing in
-the request could describe a relocation. What makes that servable here is the V2 storage layout: a
-table's directory is `<hash>_<object_id>` while the authoritative name→location mapping lives in the
-`__manifest` table, and the spec says the `object_id` suffix "ensures uniqueness and aids debugging"
-(`lance_docs/ns_catalog/catalog/dir/index.md` § *Manifest Table Directory*). It is a label, not a resolution path. The
-hash prefix exists for object-store throughput and for create/delete/recreate conflict prevention,
-not for addressing.
+**Decision.** A rename deregisters the source id and registers the destination id at the same location. No data byte is
+read, written or deleted, and rows and versions are unchanged.
 
-So the rename is: register the destination id at the source's existing location, deregister the
-source. **O(1) in the dataset.**
+**Why it is servable.** The spec's `RenameTableRequest` carries identifiers and no location, so the operation is a remap.
+In the V2 layout a table's directory is `<hash>_<object_id>` while the name resolves through the `__manifest` table, and
+the spec says the `object_id` suffix "ensures uniqueness and aids debugging"
+(`lance_docs/ns_catalog/catalog/dir/index.md` § *Manifest Table Directory*). It is a label, not a resolution path, so a
+table may keep the directory of its old name.
 
-MEASURED on the `dir` backend the chart runs (`LANCE_REST_IMPL=dir`, pylance 10.0.0):
+**What follows.**
 
-| | before | after |
-| --- | --- | --- |
-| destination resolves to | — | the SOURCE's own location, unchanged |
-| rows / versions | 4 / 2 | 4 / 2 |
-| `list_tables(ns1)` | `['old']` | `['new']` |
-| bytes moved | the whole dataset | none |
-
-Three failure modes go with the copy: the half-copy on a failed relocation, the non-atomic source
-delete that could strand a partially-deleted source, and the read-rewrite that would have collapsed
-version history (which the copy existed to avoid). What replaces them is one window: a failure
-between the two calls leaves BOTH ids resolving to ONE dataset — no data duplicated, no data at risk,
-recoverable by deregistering either id. `_copy_dataset` / `_delete_dataset` are deleted.
-
-**Two consequences worth stating, because both look like regressions and are not.**
-
-The source's terminal lineage marker is now `DEREGISTER_TABLE`, not `DROP_TABLE`. A DROP says the data
-is gone — `dropped_at()` fires and the reconciler stops expecting the location — which would be a lie
-about a dataset that is still there, still governed, and still the destination's own history.
-
-Protection still gates a rename exactly like a drop, even though no byte moves. The bytes surviving is
-not the point: the protection record, every policy and every grant are keyed on the ID, and a rename
-takes the table out from under all three.
-
-**One shape is REFUSED rather than served.** A V1 root-namespace table is stored under compatibility
-naming (`<name>.lance`), where the location IS the name, and the spec's rule is that renaming one
-"transitions to the V2 hash-based path naming" — a relocation. Serving that with a byte copy would put
-the unbounded work straight back, so it is an `InvalidInputError` naming the reason. rask's own
-`require_parent` guard refuses root tables, so no table reachable through these doors has that shape.
-
-The INDEX-BUILD half of docs/adr/0046-a-rename-moves-a-pointer-not-bytes-2026-09-04.md "A rename moves a POINTER, not bytes" is untouched by this and still stands: index builds
-run wherever they are invoked, and `create_index_uncommitted` / `commit_existing_index_segments` give
-them the same plan-elsewhere / commit-here split compaction now uses.
+- Deletion protection gates a rename as it gates a drop, although no byte moves: a rename takes the table out from under
+  the name it is protected at.
+- A rename emits no drop marker. A drop says the data is gone, and it is still there.
+- A V1 root-namespace table is refused 400. Its location is its name (`<name>.lance`), and the spec says renaming one
+  "transitions to the V2 hash-based path naming", which is a relocation. No table reachable through the catalog's doors
+  has that shape.

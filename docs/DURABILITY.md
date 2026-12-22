@@ -20,8 +20,8 @@ no-op for data.
 ### 2. Durable data — must persist + be backed up
 | Store | Holds | Persistence | Lifecycle |
 |-------|-------|-------------|-----------|
-| **Object store (S3)** | the **lakehouse** (Lance datasets), trash and the registries | the RustFS fixture's PVC in development; the platform's S3 in production | the permanent data asset — lives for months/years |
-| **Postgres** | OpenFGA's authz store, and the catalog's database: its governance records and the provenance of every announced commit (ADR 0230, ADR 0231) | the platform's Postgres; in development the `postgres` fixture's PVC, with no backup | grows with history; permanent |
+| **Object store (S3)** | the **lakehouse**: every Lance table's files, a trashed table's until its purge | the RustFS fixture's PVC in development; the platform's S3 in production | the permanent data asset — lives for months/years |
+| **Postgres** | OpenFGA's authz store, and the catalog's database: its governance records (the registries and the trash's records among them) and the provenance of every announced commit (ADR 0230, ADR 0231) | the platform's Postgres; in development the `postgres` fixture's PVC, with no backup | grows with history; permanent |
 | **NATS JetStream** | the commit topic's stream (the commit feed a follower reads at the catalog) and the control and maintenance streams | PVC (`fileStore`) | transient (replay window); survives restart so no event is lost across a roll |
 | **Secret store** | secrets | none in the chart ([[XC-149]]): the platform's Vault or OpenBao in production (tier 3); the dev OpenBao fixture is in memory and its seed writes it again | permanent, the platform's |
 
@@ -54,18 +54,13 @@ the apps at the external endpoint:
 | Service | Why external in prod | How (wired) |
 |---------|----------------------|-----|
 | **S3 lakehouse** | the permanent system of record; you want a managed, replicated, lifecycle-policied object store (AWS S3 / a multi-node RustFS or Ceph cluster) | `objectStore.enabled=false` + `objectStore.externalEndpoint=…` → catalog/maintenance + vending connect there |
-| **Postgres** | a managed DB for backups, HA, PITR | the chart runs none. With the platform's OpenFGA (`openfga.enabled=false`) it names none; with the chart's OpenFGA, `postgres.enabled=false` + `postgres.externalHost=…` (+ `postgres.user`/`postgres.database`) → OpenFGA's config file names it |
+| **Postgres** | a managed DB for backups, HA, PITR | the chart runs none and always names one, for the catalog's own database: `postgres.enabled=false` + `postgres.externalHost=…`, which the render refuses empty (+ `postgres.catalog.*`). With the chart's OpenFGA, its config file names the same server (`postgres.user`/`postgres.database`) |
 | **OpenBao / secrets — app tier** | a hardened external Vault / cloud KMS | `openbao.enabled=false` + `openbao.externalAddr=…` → each service logs in to the external Vault itself, as its own ServiceAccount, and reads its secrets there (`RASK_SECRET_STORE_ADDR`, `lakehouse.governed.secrets`), and there is **no** plaintext-env fallback; the chart renders no store in any mode, and `openbao.egress` admits only the store's readers to it |
 | **infra-tier Secret** | the `infra-credentials` Secret (OpenFGA's config file, carrying the Postgres password OpenFGA and its migrate Job read; rendered only while the chart runs OpenFGA) and, on the dev store, `object-store-root` must come from the secret store, never from chart values | always synced from the store by the External Secrets Operator, a prerequisite (the render refuses a cluster without `external-secrets.io/v1`): `<release>-infra-credentials` from the store's `postgres` key (with `openfga.enabled`), with the OpenFGA DSN assembled from the fetched password; `<release>-object-store-root` with `objectStore.enabled` (`chart/templates/external-secrets.yaml`) |
 | **Observability** (each service → the platform's OTLP gateway → its store) | you don't want observability to die with the cluster it observes — run the store on a separate platform/cluster | the product chart renders no Collector (ADR 0215): with `observability.enabled` each lakehouse service exports OTLP/HTTP to **`observability.export.endpoint`**, the platform's gateway, presenting its pod's ServiceAccount token for `observability.identity.audience`. Tailing logs, scraping OpenFGA, routing the `lance.audit` scope to its own table and the store, dashboards and alerting are the platform's (ADR 0153; development: the `observability` fixture's Collector and GreptimeDB); the alert rules are `deploy/alerting/rules.yml`. In transit a record is durable only to the SDK's in-memory batch per pod, then to the gateway; the fixture's gateway queues on `file_storage` so its own restart loses nothing |
 
-> All five overrides are **wired and verified** (`prod-render-check` legs 10–11 + the OTel decoupling assert:
-> no in-cluster DNS leaks into app env when externalized);
-> external-Vault keeps every app reading the store under its own login, with no plaintext fallback, **and TLS
-> verification on for an https Vault** in every reader (the services' own client and ESO);
-> the external-secrets operator owns the infra + observability Secrets — the object store's secret key + Postgres
-> password come from Vault, only the non-sensitive S3 access-key id stays templated). The
-> `values-prod.yaml` EXTERNALIZE block shows the full set.
+> `make prod-render-check` renders the production overlay and fails one that dials the development object store,
+> generates a credential, or renders no SecretStore. The `values-prod.yaml` EXTERNALIZE block shows the full set.
 >
 > No credential is a chart value ([[XC-004]]): the render refuses one by name, and a real deployment
 > with the dev OpenBao is refused. Every credential comes from the store, through ESO (a prerequisite) or the
@@ -79,7 +74,6 @@ The S3 store is permanent **infrastructure**; the *data within it* has a lifecyc
   held a short delay after a commit and at least once every `maintenance.queue.recheckHours` (ADR 0198), and the trash
   purge, the orphan scan and cross-store reconcile in its hourly audit and daily scan, honouring protection. It rewrites no
   data: compaction and index builds are a bring-your-own job's, committed through `version/create` (ADR 0162).
-- **`gold` + the catalog's registered tables** are what downstream consumers are anchored to.
 - **The commit feed** is the commit topic's stream, kept `nats.streamMaxAgeSeconds` (default seven days). Provenance
   is kept for good as rows of the catalog's database (a declared input is never deleted, ADR 0231), and answered at the
   catalog's `upstream`, `downstream` and `provenance` doors; a lineage tool is a client's, which reads the feed with an

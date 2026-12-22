@@ -2,8 +2,8 @@
 
 Symptom → cause → action for the known failure modes of the Lance-lakehouse estate. Grounded in how this
 stack actually fails. The proven rules (`deploy/alerting/rules.yml`) page through the platform's evaluator; in
-development the observability fixture's vmalert → Alertmanager evaluates them — note the live vmalert→GreptimeDB
-round-trip is still an unrehearsed drill (see [docs/adr/0032-p3b-alerting-rule-logic-proven-hermetically-the-live.md "P3b"](../adr/0032-p3b-alerting-rule-logic-proven-hermetically-the-live.md)). Without an evaluator,
+development the observability fixture's vmalert → Alertmanager evaluates them. `make alert-rules-drill` replays every
+rule against a real GreptimeDB, which proves the engine accepts it. Without an evaluator,
 these are found by watching the Perses dashboards (`perses.observability:8080` in development, the observability
 fixture's) or a user report — not a page.
 
@@ -13,8 +13,9 @@ fixture's) or a user report — not a page.
   answers a table's lineage and serves the commit feed, ADR 0231), `maintenance` (a NATS work queue its replicas share: each table's pass, the hourly audit with the drift report, the daily scan; and the write-event lane, ADR 0198),
   and the console's static-file server `rask-console`; public `/api/*` reaches the lakehouse through the platform's Gateway on the chart's HTTPRoutes (`chart/templates/route.yaml`), and `/` reaches the console on the chart's HTTPRoute `rask-console` (`chart/templates/console.yaml`). The lakehouse runs no stage and no pipeline: moving data
   between tables is the user's job on their own compute ([ADR 0155](../adr/0155-the-medallion-is-tier-governance-in-the-catalog.md)).
-- **Stores**: OpenFGA's Postgres (the platform's; the `rask-postgres` fixture in development),
-  the object store (RustFS in development: every Lance table and the registries), `openfga` (authz), the secret store (the openbao
+- **Stores**: the Postgres (the platform's; the `rask-postgres` fixture in development), which holds OpenFGA's tuples and
+  the catalog's database (its registries, governance records and provenance, ADR 0230),
+  the object store (RustFS in development: every Lance table), `openfga` (authz), the secret store (the openbao
   fixture in development; the platform's Vault or OpenBao in production), `greptimedb` (metrics), `dex` (OIDC).
 - **Signals**: Perses panels, `kubectl logs`, and the domain metrics —
   what the catalog owes the bus
@@ -69,10 +70,12 @@ answering.
 
 **Cause.** OpenFGA is the authz chokepoint — every governed call `fga_reads.check`s it and **fails closed**. A
 single-replica OpenFGA (kind) that is drained/OOMed/rescheduling takes the whole estate down until it
-returns. The prod overlay runs 3 replicas + a PDB, which makes this a quorum event, not a total outage.
+returns. The production overlay runs none (`openfga.enabled: false`): there OpenFGA is the platform's, at
+`auth.fgaApiUrl`, and its replicas are the platform's to keep.
 
-**Diagnose.** `kubectl get pods -l app.kubernetes.io/name=openfga`; check its datastore is
-up — OpenFGA stores tuples in a Postgres (`postgres.externalHost`, or `rask-postgres` in development).
+**Diagnose.** In production, the platform's OpenFGA. Where the chart runs it,
+`kubectl get pods -l app.kubernetes.io/name=openfga`, then its datastore: it stores tuples in a Postgres
+(`postgres.externalHost`, or `rask-postgres` in development).
 
 **Act.** Wait for reschedule / scale it back up; if the datastore is the real cause, see
 [Postgres down](#openfgas-postgres-down--fga). Never "fix" a fail-closed 503 by disabling auth in prod.
@@ -193,9 +196,10 @@ maintenance refused to plan is picked up by its table's next scheduled pass.
 `maintenance_lineage_emit_failed_total` rose, by `lance.maintenance.reason`, with the worker's
 `maintenance_event_withheld_unsigned` or `maintenance_event_unowed` log lines naming the table.
 
-**Cause.** Maintenance publishes nothing itself: it signs each run report (`expire_versions`, COMPLETE or FAIL) and each
-purge's control event and writes it as a row of `rask.events_owed`, which the catalog's relay verifies and publishes
-([ADR 0230](../adr/0230-the-catalogs-governance-records-live-in-postgres.md) §9). A report no row holds is lost:
+**Cause.** Maintenance publishes nothing itself: it signs each run report (`expire_versions`, COMPLETE or FAIL) and
+writes it as a row of `rask.events_owed`, which the catalog's relay verifies and publishes
+([ADR 0230](../adr/0230-the-catalogs-governance-records-live-in-postgres.md) §9). A purge's control event is not among
+them: the catalog writes its row with the end of the trash record. A report no row holds is lost:
 `unsigned` means the worker had no signing key or no canonical form for the report, `no_row` that the catalog's database
 refused the insert or did not answer it (a commit with no answer may have landed, and the relay then sends it). The run
 itself happened and is recorded on `lance.audit`, and a failing pass keeps paging on the maintenance metrics
@@ -219,7 +223,7 @@ written with the change it announces (a write's right after its Lance commit) an
 commits; the catalog's relay (`catalog-events-relay`, one replica a window) publishes
 what the bus did not take, in the order written, under each event's id. A row owed for minutes is a bus that takes
 nothing, a relay that does not run, or keys the relay cannot verify a row with. A refused row is one the bus can never
-take: too large for it (`oversize`), no control or lineage event (`invalid`), not signed by the catalog's own key (`signature`), or holding an event under another id than its row's (`identity`).
+take: too large for it (`oversize`), no control or lineage event (`invalid`), not signed by the role its event names (`signature`), holding an event under another id than its row's (`identity`), or under an id the stream holds another event for (`duplicate`).
 A door that announces a change made in OpenFGA or the object store writes its events `intended` before the change and
 marks them owed after it; the relay judges what a door that stopped left once the 15-minute lease has passed, marking
 each event owed where its change landed and deleting it where it did not. One intended for 30 minutes is a filing the
@@ -256,7 +260,7 @@ versions.
 door's commit names its operation, and the catalog's reconcile timer (`catalog-commit-reconcile`) announces every version older than
 `catalog.commitReconcile.graceSeconds` that the catalog's database holds no provenance row of (`rask.provenance`, written
 in one transaction with the commit's row of events owed), on each table a door filed a commit for
-(`_commit_pending/` on the control root); the walk (`catalog-commit-walk`, every `catalog.commitReconcile.walkPeriodSeconds`)
+(a row of `rask.commit_pending`); the walk (`catalog-commit-walk`, every `catalog.commitReconcile.walkPeriodSeconds`)
 does the same over every claimed table, and is the one that finds a version committed past every door. A re-announced version is a write whose own
 announcement the catalog holds no record of past the grace: lost between its commit and its row of events owed (a
 catalog restart mid-write), or published with no row because the database refused the row (`CatalogLineageEmitFailing`
@@ -264,7 +268,7 @@ beside it), in which case the stream may hold the event twice under one id and a
 version whose row is still owed is the relay's (`CatalogEventsOwedAging`), and one whose row was refused waits at the
 refused events door; the reconcile counts neither, since the catalog recorded both. An unauthored one is a version the catalog recorded no
 author for at that version, whatever `rask.author` or transaction uuid it carries: a manifest finalized past every catalog
-door, which only a credential that can write a final manifest can do, or a write Lance committed whose author record
+door, which only a credential that can write a final manifest can do, or an unkeyed insert whose author record
 failed just after it landed (a `commit_author_unrecorded` ERROR log names that version, counted on
 `catalog.commit_authors.unrecorded`). A version whose transaction cannot be read is counted the same way, and a
 `commit_reconcile_unidentified` WARN log names it: no catalog commit leaves one.
@@ -285,9 +289,8 @@ retained version or its commit time; it keeps that ref's mark until the read suc
 announced nothing for it; both are retried on the next tick (a table only the walk read is filed for it), and a table gone from the catalog is not one
 of them. A `commit_reannounce_failed` ERROR log names a missing version the tick could not open or announce (the store or
 the bus did not answer): the alert counts it too, the version stays missing, and the next tick announces it; the tick
-goes on with every other version and table. A `commit_pending_unreadable` ERROR log names a table whose filed entries (`_commit_pending/<table uuid>/` on the
-control root) do not read: they are kept, and the walk reads the table. A write door answering 503 "did not answer
-filing the commit about to be made" means the store refused such an entry, and the door committed nothing.
+goes on with every other version and table. A door files its commit in the catalog's database before it makes it, so
+while the database takes no filing a write door answers 503 code 17 and commits nothing.
 
 **Act.** A re-announcement needs nothing further once its cause is understood. An unauthored version is unjudged:
 treat it as an incident on the credential that wrote it, and restore the table to the last authored version if its
@@ -422,9 +425,22 @@ in that table.
 **Act.** Whoever may erase the listed table records an erasure obligation on it with `follows` naming the released
 obligation, and the bring-your-own job erases the subject there.
 
-`ErasureLateDerivedUnwatched` (warning): `erasure_late_derived_unread` ERROR logs name what the watch could not read, a
+`ErasureLateDerivedUnwatched` (warning): `erasure_late_derived_unread` ERROR logs name the class of the failure: a
 malformed claim, the store unreachable, or the catalog's database not answering. Until it reads, no late derived
 table is found; fix the claim, the store or the database and the next tick finds what it missed.
+
+## An erasure's pins are not released
+
+**Symptom.** `ErasureReleaseFailing` (warning): `erasure_release_failed` WARNING logs on the catalog name a release, its
+table and the class of the failure on every tick, and its row in `rask.erasure_releases` holds that class in `last_error`.
+
+**Cause.** The grace period is over and the tick cannot delete the tags or recreate the branches the release names: the
+store refuses or does not answer, or objects stand at the location and open as no table. A release whose location holds
+no object ends by itself (`erasure_release_bytes_gone`).
+
+**Act.** Open the row's `location` with stock pylance to read the error the log leaves out, since its text can name the
+person erased, and restore what it says. The next tick releases it. Never delete the row by hand: it is the only record
+that the refs still keep the subject's bytes.
 
 ## Object store down → data plane
 
@@ -528,7 +544,8 @@ declares is not there, the bus does not grant the service the read, or the bus d
 acknowledgement (`num_ack_pending`) and what waits behind them (`num_pending`), and the worker's
 `maintenance_arrival_retried` WARNING lines name the failing step and what it answered. For a followed subject, the
 service's `bus_follow_failed` WARNING line carries the bus's answer, and the stream Job's last run
-(`kubectl get jobs -l app.kubernetes.io/component=nats-streams`) whether the stream was declared. Then the dependency
+(`kubectl get jobs | grep nats-stream`, then `kubectl logs job/<release>-nats-stream-r<rev>`; a finished Job is removed
+after an hour) whether the stream was declared. Then the dependency
 named: [OpenFGA down](#openfga-down--503-everywhere), [Object store down](#object-store-down--data-plane).
 
 **Act.** Restore the dependency, or run the stream Job again; the redeliveries or reads then succeed and the retries
@@ -581,7 +598,7 @@ production.
 ## A request ran past its deadline or panicked
 
 **Symptom.** `request_deadline_passed` ERROR lines, callers answered 503 code 17 ("its outcome is unknown"), then a
-`request_past_its_deadline_finished`, `_failed` or `_cancelled` line for the same path; or `request_panicked` ERROR
+`request_past_its_deadline_finished`, `_refused_its_commit`, `_failed` or `_cancelled` line for the same path; or `request_panicked` ERROR
 lines with a native traceback, callers answered 500 code 18.
 
 **Cause.** A door with no answer begun after `requestDeadlineSeconds` (300 s per service, chart values) is answered
@@ -620,6 +637,10 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
 
 **Events** (see also [Events owed not sent](#events-owed-not-sent)):
 
+- `CatalogEventsSentWithoutRow` (warning): the catalog could not write the row that holds an announcement for its relay
+  and published it once with none; one the bus did not take then is lost to the relay (a commit's waits for the commit
+  reconcile, a control event's is gone). First check: the `event_not_owed` log, whose level says which (WARNING an
+  outage of the database, ERROR a fault such as a refused grant on `rask.events_owed`).
 - `CatalogEventsOwedAging` (critical), `CatalogEventsRefused` (warning): the catalog has owed an event to the bus for
   five minutes, a control event or a write's announcement, or holds events the bus refused. See
   [Events owed not sent](#events-owed-not-sent).
@@ -627,10 +648,9 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
   (`lance.catalog.reason`: `publish`, `unsigned` or `derive`; `lance.catalog.staged`: whether a row of events owed holds
   it for the relay). First check: the bus, then the catalog's `lineage_publish_failed` and
   `lineage_emit_withheld_unsigned` logs; one no row holds is found by the commit reconcile.
-- `ControlEventsLost` (critical): a service lost control events that nothing holds (it could not sign them, the
-  catalog's bus refused them and no row of events owed holds them, or maintenance's row was not taken by the catalog's
-  database). First check: the service's readiness (its signing key), the bus for the catalog, the catalog's database
-  for maintenance, and the `control_emit_withheld_unsigned`, `control_publish_failed` and `control_event_unowed` logs.
+- `ControlEventsLost` (critical): the catalog lost control events that nothing holds (it could not sign them, or the bus
+  refused them and no row of events owed holds them). First check: the catalog's readiness (its signing key), the bus,
+  and the `control_emit_withheld_unsigned` and `control_publish_failed` logs.
 - `ControlEmitFailing` (warning): control emits have failed at the bus for 15 minutes and wait as rows of events owed.
   First check: the bus.
 - `MaintenanceLineageEventsLost` (warning): a maintenance run report was written as no row of events owed and is lost,
@@ -641,7 +661,7 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
 - `LakehouseTimerFailing` (warning): a timer's work has raised on every window a replica claimed, none returning, for 20 minutes. First check: the
   service's `timer_work_failed` log.
 - `CatalogCommitAuthorsUnrecorded` (warning): the catalog could not record who committed a version. First check: the
-  `commit_author_unrecorded` log and the control root's store.
+  `commit_author_unrecorded` ERROR log (location, version, error), then the catalog's database (`rask.commit_authors`).
 - `BusConsumerUnreachable` (critical): the bus refuses every read of a followed subject, so its follower takes nothing.
   First check: the chart's stream Job's last run (a stream it did not converge), then the bus.
 - `BusPublishRefused` (warning): an event was built past the bus's claim-check size and refused unsent. First check: the
@@ -666,12 +686,12 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
 - `CatalogListingLoadReachedInteractiveFrequency` (warning): namespace, table or warehouse listing above 1 request/s for
   30 minutes. Nothing is broken: re-read the per-route rates against ADR 0217's parked query store (decision 3).
 - `CatalogEstateWarehouseFaulting` (warning): the catalog's estate-warehouse task has failed every try for 10 minutes
-  on a fault no wait clears; `CatalogEstateWarehouseWaitingOnADependency` (warning): for 30 minutes on the store or
-  OpenFGA not answering. The catalog keeps serving. First check: the boot task's WARN lines on the catalog (see
+  on a fault no wait clears; `CatalogEstateWarehouseWaitingOnADependency` (warning): for 30 minutes on the object store
+  not answering. The catalog keeps serving. First check: the boot task's WARN lines on the catalog (see
   [The estate warehouse's row is not made](#the-estate-warehouses-row-is-not-made)).
-- `CommittedFilesUnrecorded` (warning): a one-call commit's added files could not be recorded on the control root, so
-  maintenance never checks them. First check: the `committed_files_unrecorded` ERROR line (location, version, the
-  store's error), then the object store.
+- `CommittedFilesUnrecorded` (warning): a one-call commit's added files could not be recorded in the catalog's database
+  (`rask.committed_files`), so maintenance never checks them. First check: the `committed_files_unrecorded` ERROR line
+  (location, version, error), then the catalog's database, or the object store where the error is the store's.
 
 **A table's files and format:**
 
@@ -698,6 +718,25 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
   `maintenance_task_retried` lines.
 - `MaintenanceScanNotCompleting` (warning): no daily scan has completed in 26 hours, so no orphan scan, listing floor or
   trash purge ran. First check: the same two counters for kind `scan`.
+- `MaintenanceSchedulesNotQueued` (warning): for an hour the queue has not taken fired schedules, so those tables'
+  passes, trash releases and orphan checks do not run; each is tried again after a delay. First check: the
+  `maintenance_due_not_queued` WARNING line (subject, the bus's answer), then `nats stream info MAINTENANCE_TASKS` as
+  the monitor user; a missing stream is the chart's stream Job to run again (re-sync the release).
+- `MaintenanceStoreEventsEnded` (warning): the worker gave up on store events: `ended`, their handling was refused on
+  every delivery; `unreadable`, the body is no S3 event record. Each one's table is passed at its daily recheck instead.
+  First check: the `maintenance_store_event_ended` and `maintenance_store_event_unreadable` ERROR lines (subject,
+  error); for `unreadable`, what the store publishes against the contract at `objectStore.events` in the chart's values.
+- `MaintenanceBucketWithoutStoreEvents` (warning): a governed bucket sends no store events, so a committed file
+  overwritten in place is found only at its table's daily recheck. First check: the
+  `maintenance_bucket_without_store_events` WARNING line names the bucket; have it deliver every object write to
+  `store.events` (`objectStore.events`).
+- `MaintenanceBucketStoreEventsUnknown` (warning): the store refused or failed the read of a bucket's event
+  configuration. First check: the `maintenance_bucket_store_events_unknown` WARNING line, then whether maintenance's
+  store identity holds `s3:GetBucketNotification` on the bucket.
+- `MaintenanceStoreEventsStuck` (warning): 900 or more store events await an acknowledgement, and at 1000 the bus
+  delivers no more, so an overwritten file is found only at its table's daily recheck. First check: the
+  `maintenance_store_event_retried` WARNING lines, which carry the error, and `maintenance_store_events_settled_total`
+  by outcome (`retried` rising: the claim reads are refused).
 - `MaintenanceTasksEnded` (warning): a task failed or outlived its worker on every one of its
   `maintenance.queue.maxDeliver` deliveries and was ended. First check: the `maintenance_task_ended` ERROR line (subject,
   last error); kind `unreadable` is a message no task parses.
@@ -716,10 +755,26 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
   `MaintenanceOrphanChecksFailing` (warnings): a table declares a base nothing sanctions; the purge refused expired
   records; a table holds unreferenced files above its listing floor; orphan checks could not finish. First check: the
   `maintenance_unrecorded_base`, `trash_purge_refused` and `maintenance_orphan_check` logs.
+- `MaintenanceBaseFragmentsHoldingDeletedRows` (warning): a table on a data base holds rows a delete marked deleted, and
+  their bytes stay, since no compaction can rewrite a fragment on its base
+  ([ADR 0175](../adr/0175-a-data-base-is-its-tables-storage.md)). First check:
+  `base_fragments_holding_deleted_rows` in the `maintenance_dataset_outcome` log, which names the table. The bytes go
+  only with the table: its owner writes the live rows to a new one and drops this one, which matters where an erasure
+  names it.
 - `MaintenanceTableParked` (warning): maintenance of a table has been parked in the last day, so its
-  versions are not reclaimed. First check: `lance_maintenance_refused_by` — `vend_denied` (403: no `can_maintain` on the id, or a stale
-  `lineage.dataset_id` stamp) or `table_not_governed` (404); the `maintenance_vend_denied` and
+  versions are not reclaimed. First check: `lance_maintenance_refused_by` — `vend_denied` (403: no `can_maintain` on the table, or no
+  such table) or `table_not_governed` (404: the catalog knows no such table); the `maintenance_vend_denied` and
   `maintenance_table_not_governed` WARNING lines name the dataset.
 - `MaintenanceDriftRising` (warning): a drift category of the hourly audit's report grew in two hours, so something is
   producing it now; a gating category also blocks the trash purge. First check: the `reconcile_drift` log line for the
   category, which names the objects.
+
+**The audit trail:**
+
+- `AuditRecordsNotReachingTheTrail` (critical): the services emitted more audit records in an hour than the OTLP gateway
+  admitted, and the missing ones are in no other store. First check: `audit_records_total` by `service_name`, then that
+  service's `Failed to export logs` lines (its export queue filled or was refused) and whether the gateway's sender
+  filter lists its ServiceAccount.
+- `AuditAdmissionsUncounted` (warning): no `audit_records_admitted_total` series exists, so nothing compares the two
+  counts and the alert above cannot fire. First check: that the gateway's audit pipeline counts what it admits
+  (`docs/OPERATORS.md`, the OTLP gateway's prerequisites), and that `audit_records_total` exists at all.

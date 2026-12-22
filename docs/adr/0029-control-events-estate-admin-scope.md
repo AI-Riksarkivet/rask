@@ -2,16 +2,13 @@
 
 **Status:** accepted.
 
-**Decision.** `GET /v1/events` is gated by a real **catalog-side** FGA check of `can_observe_events` on
-the fixed root object (`settings.fga_root_object` = `warehouse:lance_catalog`), an owner-tier
-**platform** privilege — a mere project admin gets 403, and the client treats 403 as terminal. A
-*meaningful* poll (events delivered or a reset) is audited (`event_stream_opened`); empty ticks are not,
-so a 5s-polling console does not flood the audit trail.
+**Decision.** `GET /management/v1/events` asks `can_observe_events` on the estate's fixed root object
+(`settings.fga_root_object`), an owner-tier privilege. A project admin gets 403, and a client treats that 403 as final.
+A poll that delivers events or a reset is audited (`event_stream_opened`); an empty one is not, so a console polling every
+5 s does not flood the audit trail.
 
-**Rationale.** The feed is **estate-wide** — the buffer holds every project's governance changes
-(broadcast subscription, no per-tenant partition) — so authorization scope must equal data scope. The
-first draft's per-project `can_administer` param let any project admin read the whole estate (the #12
-review fix, 2026-07-23); and the `/audit` "admin bar" precedent lived only in the BFF, so this feature
-had to add the catalog-side gate itself. Honest limitation, accepted: live refresh is admin-only — the
-non-admin whose *own* access just changed does not get a live refresh; the benefit is for an admin
-observing the estate.
+**Rationale.** The control stream holds every project's governance changes with no partition per tenant, so the scope of
+the authorization has to equal the scope of the data. A check on a project the caller names would let any project admin
+read the whole estate.
+
+The cost is that live refresh is for estate admins only: a person whose own access just changed is not refreshed.

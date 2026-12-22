@@ -31,8 +31,8 @@ The catalog checks that each named input is a table the writer may read, declare
 can land (`rask.provenance_declared`, the record an erasure walks), and writes the commit's own row and its links in the
 transaction that owes the commit's event (`rask.provenance`, `rask.provenance_links`, `rask.provenance_tables`). A
 commit therefore has its event and its provenance, or neither. A declared input is kept for good: no commit, door or
-reconcile pass deletes one. The tables and their writes are in
-[`lh628-design.md`](research/postgres-move/lh628-design.md).
+reconcile pass deletes one. The writes are in
+`catalog.services.provenance`, and [ADR 0231](adr/0231-the-catalog-keeps-provenance-and-the-lakehouse-runs-no-lineage-service.md) decides them.
 
 A table is recorded under the uuid the catalog minted for it, so a rename does not split its lineage, and its current
 name is read from the table's row at each answer; a table that no longer stands is answered under the name it was
@@ -53,7 +53,9 @@ may not see is left out with every link that touches it, and the answer says `co
 
 A walk answers at most 500 tables; `complete` is also false when it stopped at the depth asked or at 500 tables with
 more beyond. A table reached only through a table the reader may not see carries `via_hidden: true` and no depth, and
-nothing of the hidden table is disclosed. The console's table page draws the `upstream` and `downstream` answers on its
+nothing of the hidden table is disclosed. The walk asks one query per level and stops when the answer is full. A single
+recursive query was measured at 879.7 ms and 51,406 rows walked for a full answer over 8,000 tables (2026-11-30,
+PostgreSQL 16.13), because its work grows with every reachable table whatever the limit. The console's table page draws the `upstream` and `downstream` answers on its
 Lineage tab, as the signed-in reader is answered, with a dashed edge to a `via_hidden` table and a line saying when an
 answer is incomplete. The catalog's erasure verification walks the same rows, every declared input
 among them, to the last table (ADR 0178, ADR 0183).
@@ -69,9 +71,9 @@ serves at most two pages at once (`catalog.commitFeed.maxConcurrentPages`) and a
 that, and a page for a reader judged per table ends before the event that would make it name more than 50 tables; a bus the catalog cannot read is 503. The full contract, the event's fields and the cursor rule:
 [`COMMIT-EVENTS.md`](COMMIT-EVENTS.md).
 
-Maintenance publishes its own run reports (`expire_versions`, COMPLETE or FAIL) on the same topic, once each: a report
-the bus does not take is lost and counted (`MaintenanceLineageEventsLost` warns, and pages no one), and the run itself is recorded on
-`lance.audit`. Nothing in the lakehouse reads those reports.
+Maintenance writes each of its run reports (`expire_versions`, COMPLETE or FAIL) as a row the catalog owes the bus, and
+the catalog's relay publishes it on the same topic: a report no row holds is lost and counted
+(`MaintenanceLineageEventsLost` warns, and pages no one), and the run itself is recorded on `lance.audit`. Nothing in the lakehouse reads those reports.
 
 ## Bring your own lineage tool
 
@@ -111,16 +113,17 @@ refuse an event and cannot forge one (`packages/lakehouse/src/lakehouse/events/s
   `rask_signature.signature` removed. The envelope's `actor` plays the author: a `user:` actor, the OpenFGA user of a
   caller the catalog authenticated, verifies only under a delegation (`onBehalfOf` equal to the whole actor) declared by
   a delegator, and an absent or non-`user:` actor is a service acting for itself, signed with no delegation. The
-  emitting service signs at emit: the catalog before it writes the event as a row it owes the bus
-  (`catalog.services.owed_control`), maintenance before it publishes (`lakehouse.events.control_emit`), each signer injected. Who signs which action is
+  emitting service signs the event before it is written as a row the catalog owes the bus: the catalog in
+  `catalog.services.owed_control`, maintenance in `lakehouse.events.control_emit`, each signer injected. Who signs which action is
   `lakehouse.events.control_events.control_signer_role`: the catalog signs every action it emits, for the person it
   authenticated; maintenance signs `table_purged` and `namespace_purged` as itself. No action is exempt: the lane carries only the
   lakehouse's own signed events, and a client tool publishes nothing on it (ADR 0171). A signer whose key
-  is unresolved publishes and owes nothing unsigned: it withholds the event, counts it under
-  `<service>_control_emit_failed_total{lance_<service>_reason="unsigned"}` and reports itself not ready, so a control
-  event emitted in that window is lost, not delayed. The catalog's relay of events owed signs nothing: it publishes an
-  owed row as it was written, in the envelope derived from it, only when it verifies as signed by the catalog's own
-  identity against the keys that identity publishes, and marks anything else refused, kept with its reason
+  is unresolved publishes and owes nothing unsigned, and reports itself not ready. The catalog withholds a control event
+  it emits after its change in that window and counts it under
+  `catalog_control_emit_failed_total{lance_catalog_reason="unsigned"}`: the event is lost, not delayed. A purge is not ended in that window: maintenance signs its event
+  before it asks the catalog to end the record, so the record waits for the key. The catalog's relay of events owed signs nothing: it publishes an
+  owed row as it was written, in the envelope derived from it, only when it verifies as signed by the
+  role its event names (the catalog, or maintenance for its own) against the keys that signer publishes, and marks anything else refused, kept with its reason
   (`catalog_events_owed_refused`, WARN `event_owed_refused`), so a row another writer put there never becomes a
   catalog-signed event. An event the bus can never carry (past the size the publish seam admits) is refused the same way,
   since left owed it would be tried on every tick; the refused events door lists both and asks for one again

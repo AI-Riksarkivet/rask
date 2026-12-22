@@ -2,9 +2,8 @@
 
 The lakehouse is **Lance-on-S3**, so any engine that can read the Lance format can consume the governed
 output directly — no export, no bespoke reader. DuckDB does this through its **core `lance` extension**
-([lance-format/lance-duckdb](https://github.com/lance-format/lance-duckdb)). This is a **read-side analytics
-consumer**, not an embedded query engine for the platform (the in-process query/consumption engine stays
-parked, `#20`); it is the "an analyst can point DuckDB at our tables" path.
+([lance-format/lance-duckdb](https://github.com/lance-format/lance-duckdb)). DuckDB is the analyst's own reader; the
+platform embeds no query engine.
 
 The read path below was proven live against pylance 8.0.0 datasets over RustFS; it
 has not been re-proven against pylance 14 datasets (file version 2.2). No test guards it: it exercises
@@ -24,7 +23,7 @@ A governed table is read with a credential the catalog vends for that table, so 
 (`lance_docs/ns_catalog/spec.yaml`, `DescribeTable`):
 
 ```bash
-curl -s -X POST "$CATALOG/v1/table/<warehouse>\$silver\$features/describe" \
+curl -s -X POST "$CATALOG/v1/table/<warehouse>\$<namespace>\$<table>/describe" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"vend_credentials": true}'
 # → {"location": "s3://…", "storage_options": {…}, …}
@@ -50,7 +49,8 @@ CREATE SECRET governed (
 );
 ```
 
-The vended credential expires; vend again when it does. Which tier the spec doors vend is LH-229 (#149).
+The vended credential expires; vend again when it does. It carries the highest tier OpenFGA grants the caller on the
+table, so an identity that may write is handed a credential that can write: ask as an identity that may only read.
 
 `SCOPE 's3://bucket/prefix'` narrows a secret to a URI prefix (the extension matches by longest prefix), so
 you can register different credentials per warehouse/bucket. For real AWS, drop `ENDPOINT`/`ALLOW_HTTP` and

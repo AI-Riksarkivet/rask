@@ -25,8 +25,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   branches, and a unit test covering what an integration test covers is deleted, not kept. A change adds at most
   one test per closes-when clause and replaces the test of the same seam rather than adding beside it; state the
   net test delta in the commit. No test reads source text, an AST, prose or file names: a code-shape rule belongs in
-  ruff or an import-linter contract, or nowhere. Measured 2026-12-05 (`pytest --collect-only`): 4,618 tests in
-  535 files (108k test lines against 94k production lines); measured 2026-09-28, before XC-192, 2,743 of the 12,066
+  ruff or an import-linter contract, or nowhere. Measured 2026-12-22 (`pytest --collect-only`): 4,960 tests in
+  547 files (107k test lines against 91k production lines); measured 2026-09-28, before XC-192, 2,743 of the 12,066
   tests then collected (22.7%) executed no production line at all.
 - **No silent scope-cuts.** If you bound coverage, sample, or defer something, say so
   explicitly. Don't let "partially done" read as "done".
@@ -155,7 +155,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | Run tests (excludes e2e)     | `make test` (= `uv run pytest -m "not e2e" -n 16`)                       |
 | Single Python test           | `uv run pytest services/catalog/tests/<file>.py::test_name`             |
 | Filter by name               | `uv run pytest -k <pattern>`                                             |
-| Format + lint + typecheck    | `make check` (= `make fmt` + `make lint` + `make lint-imports` + `make typecheck` + `make knip` + `make fga-test` + `make go-fmt` + `make operator-check` + `make chart-docs-check`) |
+| Format + lint + typecheck    | `make check` (= `make fmt` + `make lint` + `make lint-imports` + `make typecheck` + `make knip` + `make fga-test` + `make go-fmt` + `make operator-check` + `make chart-docs-check` + `make openlineage-models-check`) |
 | Scan dependencies for CVEs   | `make audit` (osv-scanner over every lockfile + `.dagger/go.mod`)        |
 | Scan dockerfiles + chart     | `make scan-config` (trivy misconfig + secret detection)                  |
 | Scan git history for secrets | `make scan-secrets` (trufflehog; gates on VERIFIED credentials only)     |
@@ -212,7 +212,7 @@ Two things bite when pushing to the local registry, and neither announces itself
   engine's own BuildKit config, which the auto-provisioned engine cannot receive — hence
   `make dagger-engine`. Re-run it when `dagger.json`'s `engineVersion` moves.
 
-**`make k3s-build` rebuilds EVERY image** (the lakehouse's and the console's) when usually one changed;
+**`make k3s-build` rebuilds EVERY image** (the lakehouse's, the console's and the operator's) when usually one changed;
 `scripts/dagger-image.sh --name <stem> --push <address>` (or `--out <tar>`) builds one.
 
 **The dev loop leaks disk in two places, and both grew past a terabyte before anyone looked.**
@@ -264,7 +264,7 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
     lance app factory (`lakehouse.service_app.factory`) and what it installs: exceptions, the request's trace (ADR 0209), logging
     (`lakehouse.process.log_handler`), the probes and the drain, the body cap; the auth plane (`lakehouse.governed`); the naming
     (`naming`); the spec's error mapping and the problem bodies (`lakehouse.problems`); the input and credential guards
-    (`arrow_ipc`, `storage.options`); the catalog's records, registries and governance guards on the control root
+    (`arrow_ipc`, `storage.options`); the catalog's records and registries, rows of its database
     (`lakehouse.records`: trash, history holds, the table rows that hold each table's location and data directories in `table_rows`, the maintenance policies); what every plane reads and judges a Lance table by (`lakehouse.lancekit`: versions,
     filters, absence and the commit verdict, the manifest's wire and names in `manifest_wire` and `manifest_names`, its
     feature checks in `features`, the table layout in `table_layout` and `branch_layout`, a location's spellings in
@@ -286,7 +286,7 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
   - `services/catalog`, `services/maintenance` — **the lakehouse**, built from the lance app factory
     and shipped as ONE image (`.docker/rest-catalog.dockerfile`) run with two commands. The catalog keeps provenance and
     answers lineage itself (ADR 0231); a lineage graph tool is a client's, following the catalog's commit feed.
-  - **Telling people is a notifier's, and the lakehouse runs none** (ADR 0190, ADR 0193). Its events and their published
+  - **Telling people is a notifier's, and the lakehouse runs none** (ADR 0193). Its events and their published
     targeting contract (`docs/COMMIT-EVENTS.md` § Telling people) serve any notifier a client builds. **COVERAGE IS
     DECIDED AT THE PRODUCER:** a state change that names nobody is not under-delivered, it is undeliverable — so a
     producer that stamps a role literal in `author.sub`, omits `lance.project`, or emits no event at all fails silently
@@ -391,7 +391,7 @@ Key facts that aren't obvious from any single file:
 - **LANCE ONLY, ALWAYS — a permanent ruling (owner, 2026-08-15), not a current-scope note.** The catalog
   stores Lance tables and **no other format, ever**. A create naming a non-Lance format is refused 400
   at the door (`core/formats.py::reject_unsupported_properties`; pinned by
-  `services/catalog/tests/test_create_validates_shape_before_round_trips.py::test_a_non_lance_format_is_refused_without_dialling_out`) —
+  `tests/integration/test_a_malformed_create_holds_no_idempotency_key.py::test_a_keyed_shape_refusal_lets_the_corrected_retry_run[a-non-lance-format]`) —
   that 400 is the final answer, not a gap awaiting Parquet/Iceberg/Delta support. This is load-bearing,
   not a preference: the catalog is deliberately format-AWARE (imports pylance, serves the data plane
   in-process, coordinates commits), and all three are only sound because the format is closed. It is
@@ -405,23 +405,17 @@ Key facts that aren't obvious from any single file:
   `enable_stable_row_ids=True` (both create-time-only through pylance); an append inherits the table's
   version. On pylance 12, 13 and 14.0.3 an append or fragment commit whose files are at another version is
   COMMITTED and stamps reader flag 256 (mixed data file versions), which no operation removes:
-  maintenance refuses the table, and pylance 11 and lancedb 0.34 cannot open it, while lancedb 0.41 (the
-  pinned one) can (`lance_docs/PROVENANCE.md`). The catalog's `version/create` (a stock client's commit, ADR 0157) and the register door refuse
+  maintenance refuses the table, and pylance 11 and lancedb 0.34 cannot open it, while lancedb 0.41.0
+  can (`lance_docs/PROVENANCE.md`). The catalog's `version/create` (a stock client's commit, ADR 0157) and the register door refuse
   such a set (`lakehouse.lancekit.features.describe_foreign_data_file_versions`), and the maintenance
   counter `maintenance.datasets.mixed_file_versions` pages on one. From pylance 13, `update()`,
   `merge_insert().data_storage_version()` and `compact_files()` also take a `data_storage_version` that
   can stamp the flag: a stock client's such commit is refused at `version/create`, and rask code never passes it.
 - **A workload is the user's, and the platform knows nothing about it.** Whatever a workload's stage graph, model or output format is, it reaches the platform as a client of the catalog's doors: bytes in, a governed table out, lineage emitted.
-- **The estate is AUTHENTICATED, and this bullet used to say the opposite.** It read *"No auth, no app
-  middleware. The services assume localhost / trusted network"* — which was true once and has been
-  false for a while: `chart/values.yaml` defaults auth ON, every service mixes in `GovernedAuthSettings`,
-  and `chart/templates/route.yaml` publishes every `/api/*` prefix at the edge. The stale sentence was not
-  harmless: read as policy, "trusted network" made an unguarded service look deliberate rather than
-  unfinished. Owner ruling 2026-08-26: authenticated is the truth, the ungated services get the door
+- **The estate is AUTHENTICATED.** `chart/values.yaml` defaults auth ON, every service mixes in `GovernedAuthSettings`,
+  and `chart/templates/route.yaml` publishes every `/api/*` prefix at the edge. Owner ruling 2026-08-26: authenticated is the truth, the ungated services get the door
   their siblings share, and body caps + rate limiting land as one seam rather than per route (the catalog's
-  `lakehouse.service_app.body_limit` cap and its write-concurrency shed). That work landed: the tracking
-  file, `open_fastapi-audit.md`, was **DRAINED AND DELETED 2026-08-28** — all 55 findings fixed
-  RED-first, every closure adversarially re-verified (the drain's own commits carry the record).
+  `lakehouse.service_app.body_limit` cap and its write-concurrency shed).
   **rask runs no edge process** (ADR 0165): the platform's
   Gateway (Kubernetes Gateway API) serves the chart's HTTPRoutes (`chart/templates/route.yaml`), which route each
   public `/api/*` prefix straight to its service's app port, forwarding the path as it was sent, which the service
@@ -445,20 +439,16 @@ Key facts that aren't obvious from any single file:
 - **The JS workspace runs plain bun scripts** (`frontend/package.json`): `build` builds the console (which compiles `@ui-kit/core` from source), and `check`/`lint`/`fmt`/`fmt:check`/`test` run each member's own script through `bun run --filter '*'`. The one member is the console (ADR 0223); code with one consumer lives in that consumer (ADR 0201). Only `knip` stays root-level, because it analyses the whole JS graph at once.
 - **The console is a client-rendered single-page app, Svelte 5 strict.** Every `.svelte` change is validated with the Svelte 5 skills + the `svelte` MCP autofixer. Its CSP is strict (no `unsafe-eval`): a dependency that builds code at runtime breaks under it, which is why `frontend/patches/` carries an apache-arrow patch.
 - **`ty` is configured with `error-on-warning = true`** — typecheck warnings fail CI.
-- **Comments carry rationale and provenance, never HISTORY** (owner ruling 2026-08-30). Three kinds of
-  prose live in these modules and only two may stay: **(1) rationale** — why it is this way, what is
-  load-bearing — stays; **(2) provenance** — "measured 2026-08-26", "pinned by `test_x.py`" — stays,
-  with its measurement; **(3) history** — "this used to say X", "an earlier version claimed Y" — is
-  **banned in new code**. Falsified prose is REWRITTEN, and rewriting means the old claim is gone, not
-  annotated as wrong. Where the history genuinely matters, it belongs in a new ADR under `docs/adr/` or
-  the commit message, both of which are built to hold it.
-  **The rule is FORWARD-ONLY and that is deliberate**: the ~35,000 existing prose lines are not to be
-  drained, because a retroactive pass is a large unreviewable diff that would delete the measurements
-  the prose exists to preserve. `scripts/comment_history_gate.py` enforces it on CHANGED lines only;
-  its `--report` mode is an advisory whole-tree count and never gates. Passing the gate is a floor
-  under the rule, not proof of conformance — only a reader can tell the three kinds apart. The reader's test: the
-  sentence makes sense to someone who saw neither the previous version nor the review that changed it, so a passage
-  is written as though the objection was never raised. A reason nobody stated or measured is left out.
+- **Comments are few and say why, never what changed** (owner, 2026-08-30 and 2026-12-22; ADR 0044). The default is no
+  comment and a docstring of one line. A sentence stays when a reader would do something wrong without it: what a caller
+  must know and the signature does not say (what is refused and with which error, a limit, a unit, what is left behind on
+  failure), or a reason the code cannot show (a security rule, a race, an upstream behaviour with the version it was seen
+  on). A measurement stays beside the constant it explains. Out of code: what the code or its comment used to be, ticket
+  ids, dates, who decided, a defence of a choice nobody questions, and another component's decision. A sentence the code
+  contradicts is replaced, never annotated. What the past explains goes in an ADR under `docs/adr/` or the commit message.
+  `scripts/comment_history_gate.py` checks the lines a change adds, and passing it is a floor: the test is that the
+  sentence makes sense to someone who saw neither the previous version nor the review that changed it. A reason nobody
+  stated or measured is left out.
 - **The code names no reference product** (owner, 2026-11-07: "I don't like you mentioning lakekeeper in code"). A
   comment, docstring, test, chart value or script states the rationale itself; the comparison with Lakekeeper (or any
   catalog the research reads) stays in questions, ADRs, `docs/`, issue bodies and commit messages.

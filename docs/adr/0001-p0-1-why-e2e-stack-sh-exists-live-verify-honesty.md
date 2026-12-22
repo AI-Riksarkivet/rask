@@ -2,13 +2,10 @@
 
 **Status:** accepted.
 
-**Decision.** CI boots a real kind stack and runs the e2e suites (outbox, warehouses, multibase,
-client-direct, CAS, governance) via `scripts/e2e_stack.sh`; a condition that cannot be proven by a grep,
-a CI test, or a live assertion with a durable artifact is **not a condition, it is a claim**. The runner
-additionally **fails if any test SKIPS**.
+**Decision.** CI boots a real kind stack and runs the e2e suites against it through `scripts/e2e_stack.sh`, and the
+runner fails if any test skips. A condition that no test and no live assertion with a durable artifact proves is a
+claim, not a condition.
 
-**Rationale.** Every "live-verified" claim used to rest on manual terminal runs while CI ran
-`pytest -m "not e2e"`. The e2e-stack job existed but had never once gone green — a silent
-`--set web.enabled=false` on a key that did not exist wedged it in `ImagePullBackOff` on every run. A CI
-job that has never been green is a decoration, not a proof; and a green tick over a suite that never ran
-(two suites skipped themselves on env-var name mismatches) actively buys false confidence.
+**Rationale.** A suite run by hand from a terminal proves nothing about the next commit, and a CI job that has never
+been green proves nothing at all. A skip is the same failure with a green tick: a suite whose environment variable is
+misnamed skips itself, and the run then reports success over tests that never ran.
