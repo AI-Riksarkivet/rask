@@ -171,7 +171,7 @@ lance-operator:$TAG operator"
 PF_PIDS+=("$BUILD_PID")
 
 step "2/8 cluster + platform fixtures"
-kind get clusters 2>/dev/null | grep -qx "$CLUSTER" || kind create cluster --config deploy/kind/kind-config.yaml --wait 180s
+kind get clusters 2>/dev/null | grep -qx "$CLUSTER" || kind create cluster --name "$CLUSTER" --config deploy/kind/kind-config.yaml --wait 180s
 # Without this, helm and kubectl act on whatever cluster the environment names, the live estate included.
 # RASK_EXPECT_CONTEXT makes scripts/helm.sh refuse any other context.
 kind export kubeconfig --name "$CLUSTER"
