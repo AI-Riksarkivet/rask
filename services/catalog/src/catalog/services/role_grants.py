@@ -1,6 +1,6 @@
 """Ends a role in OpenFGA and in the catalog's database.
 
-The order matters. The tuples that name the role and its assignees go first, then its row, and its `project` tuple last. A
+The order matters. The tuples that name the role, its owners and its assignees go first, then its row, and its `project` tuple last. A
 failure can therefore leave a grant missing but never one too many. Until the row is gone the `project` tuple still decides
 who may delete the role, so the delete can be repeated. A `project` tuple left after the row grants nothing.
 """
@@ -25,6 +25,10 @@ if TYPE_CHECKING:
 
 
 log = logging.getLogger(__name__)
+
+
+async def _on(client: OpenFgaClient, obj: str) -> list[fga_writes.ClientTuple]:
+    return [fga_writes.ClientTuple(user=t.user, relation=t.relation, object=obj) for t in await fga_reads.read_object_tuples(client, obj) if t.object == obj]
 
 
 async def end_role(
@@ -64,7 +68,10 @@ async def end_role(
     naming = await subject_tuples.tuples_naming(client, subject)
     await subject_tuples.refuse_stranding(client, subject, naming, who=f"role {role.name!r}", permit=permit)
     removed = await subject_tuples.revoke_naming(client, subject, naming, actor=actor, origin="lifecycle_delete", permit=permit)
-    on_it = [fga_writes.ClientTuple(user=t.user, relation=t.relation, object=obj) for t in await fga_reads.read_object_tuples(client, obj) if t.object == obj]
+    if owners := [t for t in await _on(client, obj) if t.relation == roles.OWNER]:
+        removed.extend(await fga_writes.delete_tuples(client, owners, actor=actor, origin="lifecycle_delete"))  # noqa: TID251
+    # Read once no owner is left, since an owner may have put someone in the role until then.
+    on_it = await _on(client, obj)
     if assigned := [t for t in on_it if t.relation != "project"]:
         removed.extend(await project_admins.withdraw(client, assigned, actor=actor, origin="lifecycle_delete", permit=permit))
     async with database.writing() as session:

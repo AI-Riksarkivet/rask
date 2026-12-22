@@ -119,7 +119,7 @@
 				);
 				continue;
 			}
-			for (const assignee of answer.data.assignees ?? []) {
+			for (const { user: assignee } of answer.data.assignees ?? []) {
 				const nested = roleIdOf(assignee);
 				add(
 					assignee,

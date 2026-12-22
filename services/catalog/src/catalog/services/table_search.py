@@ -16,6 +16,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import Text, Uuid, and_, any_, bindparam, exists, func, literal, literal_column, or_, text, tuple_
+from sqlalchemy import select as core_select
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, select
@@ -77,6 +78,7 @@ class FoundTable(BaseModel):
     Attributes:
         settled: Whether the row alone says the table opens: it owes no step but a rename.
         location: Where the row places the table, as `<bucket>/<key>`.
+        protected: Whether a drop is refused until the protection is lifted or the drop is forced.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -85,6 +87,7 @@ class FoundTable(BaseModel):
     uuid: UUID
     settled: bool
     location: str | None
+    protected: bool
 
     @property
     def key(self) -> SearchKey:
@@ -150,13 +153,21 @@ async def search_page(session: AsyncSession, wanted: TableSearch, *, after: Sear
 
     A text few names hold is slow: the index is read past `after` until the page fills.
     """
-    statement = select(
-        col(GovernedObjectRow.name), col(GovernedObjectRow.object_uuid), col(GovernedObjectRow.owed_step), col(GovernedObjectRow.claimed_path)
+    statement = core_select(
+        col(GovernedObjectRow.name),
+        col(GovernedObjectRow.object_uuid),
+        col(GovernedObjectRow.owed_step),
+        col(GovernedObjectRow.claimed_path),
+        col(GovernedObjectRow.protected),
     ).where(*_matching(wanted), *_narrowed(among))
     if after is not None:
         statement = statement.where(tuple_(col(GovernedObjectRow.name), col(GovernedObjectRow.object_uuid)) > tuple_(after.name, after.uuid))
-    rows = await session.exec(statement.order_by(col(GovernedObjectRow.name), col(GovernedObjectRow.object_uuid)).limit(limit))
-    return [FoundTable(name=str(name), uuid=object_uuid, settled=owed in (None, "rename"), location=location) for name, object_uuid, owed, location in rows]
+    in_order = statement.order_by(col(GovernedObjectRow.name), col(GovernedObjectRow.object_uuid)).limit(limit)
+    rows = await (await session.connection()).execute(in_order)
+    return [
+        FoundTable(name=str(name), uuid=object_uuid, settled=owed in (None, "rename"), location=location, protected=protected)
+        for name, object_uuid, owed, location, protected in rows
+    ]
 
 
 async def settled_by_name(session: AsyncSession, names: Collection[str]) -> dict[str, str]:

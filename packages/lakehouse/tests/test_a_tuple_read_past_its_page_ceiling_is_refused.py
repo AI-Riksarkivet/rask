@@ -62,7 +62,7 @@ def test_a_read_that_ends_on_its_last_admitted_page_answers_every_tuple(openfga_
     monkeypatch.setattr(fga_reads, "READ_PAGE_SIZE", 1)
     monkeypatch.setattr(fga_reads, "READ_MAX_PAGES", 3)
 
-    async def asked() -> list[fga_writes.ClientTuple]:
+    async def asked() -> list[fga_reads.StoredTuple]:
         async with fga_provision.make_client(openfga_store.url, openfga_store.store_id, openfga_store.model_id, token_file=None) as client:
             return await fga_reads.read_object_tuples(client, TABLE)
 

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { controlFeed } from '#lib/live/feeds.api.ts';
 	import {
+		changeInWords,
 		grantDetail,
 		objectLabel,
 		type ControlEvent,
@@ -30,7 +31,16 @@
 		const grant = grantDetail(e);
 		const shownActor = e.actor === null ? 'system' : principalKey(e.actor);
 		const shownSubject = grant === null ? '' : principalKey(grant.subject);
-		return [e.action, objectLabel(e), e.object_id, shownActor, shownSubject]
+		const change = changeInWords(e);
+		return [
+			e.action,
+			objectLabel(e),
+			e.object_id,
+			shownActor,
+			shownSubject,
+			change?.action ?? '',
+			change?.detail ?? '',
+		]
 			.filter((f) => f !== '')
 			.some((f) => f.toLowerCase().includes(needle));
 	}

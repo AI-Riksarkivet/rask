@@ -11,12 +11,14 @@ Every function runs in its caller's transaction.
 
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Final
 
-from lance_namespace import ConcurrentModificationError, InvalidInputError, NamespaceNotEmptyError, TableNotFoundError
-from pydantic import BaseModel, ConfigDict
+import psycopg
+from lance_namespace import ConcurrentModificationError, InvalidInputError, NamespaceAlreadyExistsError, NamespaceNotEmptyError, TableNotFoundError
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import ColumnElement, and_, func, tuple_
+from sqlalchemy import exc as sa_exc
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -24,7 +26,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from catalog.core.display_text import why_not_displayable
 from catalog.core.not_found import LabelNotFoundError
 from catalog.core.rows import LabelDefinitionRow, LabelRow
-from catalog.schemas import LabelDefinition, LabelKind, LabelScope, ObjectLabelsResponse
+from catalog.schemas import LabelAttachment, LabelDefinition, LabelKind, LabelScope, ObjectLabelsResponse
 from catalog.services import namespace_judgements
 from lakehouse.naming import PLATFORM_PREFIX
 from lakehouse.records.governed_objects import GovernedObjectRow
@@ -34,6 +36,7 @@ __all__ = [
     "NAME_RE",
     "VALUE_MAX",
     "Attached",
+    "Carried",
     "LabelledObject",
     "define",
     "definitions",
@@ -44,6 +47,7 @@ __all__ = [
     "labelled",
     "labels_of",
     "proposed",
+    "rename",
     "require_displayable",
     "require_name",
     "set_label",
@@ -187,7 +191,7 @@ async def define(session: AsyncSession, asked: LabelDefinitionRow) -> tuple[Labe
         The definition as it stands now, and whether this call changed anything.
 
     Raises:
-        InvalidInputError: The change is not one of those, or the label was deleted meanwhile.
+        InvalidInputError: The change is not one of those, or the label was deleted or renamed meanwhile.
     """
     created = await session.exec(
         insert(LabelDefinitionRow).values(**asked.model_dump(exclude={"defined_at"})).on_conflict_do_nothing().returning(LabelDefinitionRow)
@@ -196,11 +200,40 @@ async def define(session: AsyncSession, asked: LabelDefinitionRow) -> tuple[Labe
         return _shown(row), True
     stored = await _definition_row(session, asked.project, asked.name, for_update=True)
     if stored is None:
-        raise InvalidInputError(f"label {asked.name!r} was deleted while it was defined; define it again")
-    if not (changed := _evolution(stored, asked)):
+        raise InvalidInputError(f"label {asked.name!r} was deleted or renamed while it was defined; define it again")
+    return await _changed(session, stored, _evolution(stored, asked))
+
+
+async def _changed(session: AsyncSession, stored: LabelDefinitionRow, changes: dict[str, object]) -> tuple[LabelDefinition, bool]:
+    if not changes:
         return _shown(stored), False
-    evolved = await session.exec(update(LabelDefinitionRow).where(col(LabelDefinitionRow.id) == stored.id).values(**changed).returning(LabelDefinitionRow))
-    return _shown(evolved.scalars().one()), True
+    changed = await session.exec(update(LabelDefinitionRow).where(col(LabelDefinitionRow.id) == stored.id).values(**changes).returning(LabelDefinitionRow))
+    return _shown(changed.scalars().one()), True
+
+
+async def rename(session: AsyncSession, asked: LabelDefinitionRow, *, current: str) -> tuple[LabelDefinition, bool]:
+    """Give the label named `current` the definition `asked`, its name included, under the rules of `define`.
+
+    Objects carry a label by its definition's id, so each keeps it.
+
+    Returns:
+        The definition as it stands now, and whether this call changed anything.
+
+    Raises:
+        LabelNotFoundError: The project defines no label named `current`.
+        NamespaceAlreadyExistsError: The project defines another label of the new name.
+        InvalidInputError: The change is not one `define` makes.
+    """
+    stored = await _definition_row(session, asked.project, current, for_update=True)
+    if stored is None:
+        raise LabelNotFoundError(f"label not found: {current}")
+    changes = _evolution(stored, asked) | ({"name": asked.name} if asked.name != stored.name else {})
+    try:
+        return await _changed(session, stored, changes)
+    except sa_exc.IntegrityError as exc:
+        if isinstance(exc.orig, psycopg.errors.UniqueViolation):
+            raise NamespaceAlreadyExistsError(f"project {asked.project!r} already defines a label named {asked.name!r}") from exc
+        raise
 
 
 async def _definition_row(session: AsyncSession, project: str, name: str, *, for_update: bool = False) -> LabelDefinitionRow | None:
@@ -314,15 +347,34 @@ async def detach(session: AsyncSession, *, project: str, kind: LabelScope, objec
     return removed.first() is not None
 
 
-async def labels_of(session: AsyncSession, object_uuid: str) -> dict[str, str | None]:
-    """The value of each label the object carries, by the label's name. A `marker` label has `None`."""
+class Carried(BaseModel):
+    """The labels one object carries, each by its name."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: The value of each; a `marker` label has `None`.
+    values: dict[str, str | None] = Field(default_factory=dict)
+    attachments: dict[str, LabelAttachment] = Field(default_factory=dict)
+
+    def answer(self, kind: LabelScope, *, id: str, uuid: str, available: list[LabelDefinition] | None = None) -> ObjectLabelsResponse:
+        """The answer that names the object `id`."""
+        return ObjectLabelsResponse(kind=kind, id=id, uuid=uuid, labels=self.values, attachments=self.attachments, available=available)
+
+
+async def labels_of(session: AsyncSession, project: str, object_uuids: Collection[uuid.UUID]) -> dict[uuid.UUID, Carried]:
+    """The labels of `project` that each of the objects carries, ordered by name. An object that carries none is left out."""
     found = await session.exec(
-        select(LabelDefinitionRow.name, LabelRow.value)
+        select(LabelRow, LabelDefinitionRow.name)
         .join(LabelDefinitionRow, col(LabelDefinitionRow.id) == col(LabelRow.definition))
-        .where(col(LabelRow.object_uuid) == uuid.UUID(object_uuid))
+        .where(col(LabelRow.project) == project, col(LabelRow.object_uuid).in_(object_uuids))
         .order_by(col(LabelDefinitionRow.name))
     )
-    return dict(found.all())
+    carried: dict[uuid.UUID, Carried] = {}
+    for label, name in found.all():
+        on_it = carried.setdefault(label.object_uuid, Carried())
+        on_it.values[name] = label.value
+        on_it.attachments[name] = LabelAttachment.model_validate(label, from_attributes=True)
+    return carried
 
 
 def _scope(kind: str) -> LabelScope:
@@ -408,19 +460,8 @@ async def labelled(session: AsyncSession, project: str, *, label: str | None, af
     page = (await session.exec(objects)).all()
     if not page:
         return list[LabelledObject]()
-    labels = await session.exec(
-        select(LabelRow.object_uuid, LabelDefinitionRow.name, LabelRow.value)
-        .join(LabelDefinitionRow, col(LabelDefinitionRow.id) == col(LabelRow.definition))
-        .where(col(LabelRow.project) == project, col(LabelRow.object_uuid).in_([object_uuid for _, object_uuid, _ in page]))
-        .order_by(col(LabelDefinitionRow.name))
-    )
-    carried: dict[uuid.UUID, dict[str, str | None]] = {}
-    for object_uuid, name, value in labels.all():
-        carried.setdefault(object_uuid, {})[name] = value
+    carried = await labels_of(session, project, [object_uuid for _, object_uuid, _ in page])
     return [
-        LabelledObject(
-            key=f"{kind}:{object_uuid}",
-            labels=ObjectLabelsResponse(kind=_scope(kind), id=str(name), uuid=str(object_uuid), labels=carried.get(object_uuid, {})),
-        )
+        LabelledObject(key=f"{kind}:{object_uuid}", labels=carried.get(object_uuid, Carried()).answer(_scope(kind), id=str(name), uuid=str(object_uuid)))
         for kind, object_uuid, name in page
     ]

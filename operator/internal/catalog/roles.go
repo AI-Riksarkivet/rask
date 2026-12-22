@@ -33,7 +33,12 @@ func (d DeclaredRole) Assignees() []string {
 		return []string{}
 	}
 
-	return *d.Role.Assignees
+	users := make([]string, 0, len(*d.Role.Assignees))
+	for _, assignee := range *d.Role.Assignees {
+		users = append(users, assignee.User)
+	}
+
+	return users
 }
 
 // DeclareRole makes the role in its project, marked as git's, or sets the description of the one git already declares

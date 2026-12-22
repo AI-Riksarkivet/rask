@@ -21,6 +21,9 @@ from catalog.services.registries import GIT, Claim, judge_claim
 #: The OpenFGA relation for who is in a role.
 ASSIGNEE: Final = "assignee"
 
+#: The OpenFGA relation for the people who may fill and empty a role. It puts nobody in the role.
+OWNER: Final = "owner"
+
 _COLUMNS: Final = (
     col(RoleRow.id),
     col(RoleRow.project),
@@ -75,6 +78,26 @@ async def claim_role(session: AsyncSession, *, stood: RoleRecord, claim: Claim, 
     judge_claim(row.managed_by, claim, obj=role_object(row.id))
     written = await session.exec(update(RoleRow).where(col(RoleRow.id) == row.id).values(managed_by=GIT, description=description).returning(*_COLUMNS))
     return RoleRecord.model_validate(dict(written.mappings().one()))
+
+
+async def describe_role(session: AsyncSession, *, stood: RoleRecord, description: str | None) -> tuple[RoleRecord, RoleRecord] | None:
+    """Give the role `stood`, as the caller read it, the description, and return it as it was and as it is now.
+
+    `None` when the role does not exist. One that has the description already is not written.
+
+    Raises:
+        ConcurrentModificationError: The role passed between git and its doors after the caller read it.
+    """
+    row = (await session.exec(select(RoleRow).where(col(RoleRow.id) == stood.id).with_for_update())).first()
+    if row is None:
+        return None
+    before = RoleRecord.model_validate(row.model_dump())
+    if before.managed_by != stood.managed_by:
+        raise ConcurrentModificationError(f"{role_object(stood.id)} changed while it was described; retry")
+    if before.description == description:
+        return before, before
+    written = await session.exec(update(RoleRow).where(col(RoleRow.id) == stood.id).values(description=description).returning(*_COLUMNS))
+    return before, RoleRecord.model_validate(dict(written.mappings().one()))
 
 
 async def release_role(session: AsyncSession, role_id: uuid.UUID) -> RoleRecord | None:

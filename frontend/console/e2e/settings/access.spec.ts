@@ -623,8 +623,8 @@ test('one person’s grants are listed by object, and one confirmed press takes 
 		...over,
 	});
 	const tuples = [
-		held('reader', TABLE),
-		held('tagger', TABLE),
+		held('reader', TABLE, { since: '2026-07-20T10:15:00Z' }),
+		held('tagger', TABLE, { since: '2026-07-21T10:15:00Z' }),
 		held('admin', 'project:acme'),
 		held('writer', 'warehouse:db1', {
 			condition: {
@@ -679,7 +679,13 @@ test('one person’s grants are listed by object, and one confirmed press takes 
 	await page.getByRole('option', { name: `Use ${ADA}`, exact: true }).click();
 
 	const row = (text: string) => person.getByRole('row').filter({ hasText: text });
-	await expect(row('db1 › t')).toContainText('reader, tagger');
+	// One line for each grant, under the object's one name.
+	await expect(row('db1 › t')).toContainText(/reader.*2026-07-20/s);
+	await expect(
+		person.getByRole('cell', { name: '2026-07-20', exact: true }).locator('time'),
+	).toHaveAttribute('title', '2026-07-20 10:15:00 UTC');
+	await expect(row('tagger').getByRole('cell')).toHaveCount(2);
+	await expect(row('tagger').getByRole('cell', { name: '2026-07-21', exact: true })).toBeVisible();
 	await expect(row('acme › curators')).toContainText('assignee');
 	await expect(row('warehouse')).toContainText('writer for 4h, until 2026-07-29 13:00:00 UTC');
 	await expect(row('project')).toContainText('admin');

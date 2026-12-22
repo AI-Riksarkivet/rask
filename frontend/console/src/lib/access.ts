@@ -34,6 +34,8 @@ export const TupleSchema = mirrors<Wire['NamedAccessTuple']>()(
 		/** The current name of a table or namespace, which `object` names by uuid; `null` for any other
 		 *  object. */
 		name: v.optional(v.nullable(v.string()), null),
+		/** When the store took it; absent for one that is no stored tuple. */
+		since: v.optional(v.nullable(v.string())),
 	}),
 );
 export type Tuple = v.InferOutput<typeof TupleSchema>;

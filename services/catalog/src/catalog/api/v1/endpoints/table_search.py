@@ -21,10 +21,12 @@ _LISTING: Final = "tables-found"
 
 
 class FoundTableAnswer(BaseModel):
-    """A table the search found: its full name (`<warehouse>$<namespace>$<table>`) and its uuid."""
+    """A table the search found: its full name (`<warehouse>$<namespace>$<table>`), its uuid, and whether it is protected."""
 
     name: str
     uuid: UUID
+    #: Whether deletion protection is set on the table itself. One on its namespace or warehouse is not counted.
+    protected: bool
 
 
 class TableSearchListing(BaseModel):
@@ -70,4 +72,5 @@ async def search_tables(
         return TableSearchListing(tables=[])
     wanted = TableSearch(text=q, warehouse=warehouse, namespace=namespace, label=label)
     page, last = await table_pages.visible_tables(context, database, resolver, wanted=wanted, after=after, limit=limit)
-    return TableSearchListing(tables=[FoundTableAnswer(name=table.name, uuid=table.uuid) for table in page], page_token=tokens.seal(_LISTING, last))
+    tables = [FoundTableAnswer(name=table.name, uuid=table.uuid, protected=table.protected) for table in page]
+    return TableSearchListing(tables=tables, page_token=tokens.seal(_LISTING, last))

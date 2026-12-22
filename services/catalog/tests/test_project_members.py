@@ -34,7 +34,7 @@ def test_the_grant_door_writes_only_for_the_projects_admin(acme: Any, caller: st
     granted = ("user:dex~bob", "member", "project:acme")
     assert acme.store.tuples() - before == ({granted} if lands else set())
     if lands:
-        assert {"user": "user:dex~bob", "relation": "member", "managed_by": "self"} in answered.json()["members"]
+        assert ("user:dex~bob", "member", "self") in {(m["user"], m["relation"], m["managed_by"]) for m in answered.json()["members"]}
     else:
         assert answered.json()["code"] == 15, answered.text
 

@@ -32,6 +32,7 @@ from openfga_sdk.models.consistency_preference import ConsistencyPreference
 from openfga_sdk.models.error_code import ErrorCode
 from openfga_sdk.models.fga_object import FgaObject
 from openfga_sdk.models.read_request_tuple_key import ReadRequestTupleKey
+from openfga_sdk.models.relationship_condition import RelationshipCondition
 from openfga_sdk.models.user import User
 from openfga_sdk.models.user_type_filter import UserTypeFilter
 from pydantic import BaseModel, ConfigDict, Field
@@ -708,7 +709,15 @@ async def expand_tree(
     return await _ExpandWalk(client, retry=retry, depth_budget=depth_budget).walk(relation, obj, depth=1, path=frozenset())
 
 
-async def read_object_tuples(client: OpenFgaClient, obj: str, *, retry: RetryPolicy = DEFAULT_RETRY) -> list[ClientTuple]:
+class StoredTuple(ClientTuple):
+    """A tuple as the store holds it, and since when. A grant repeated keeps its first time; one given a new end has a new time."""
+
+    def __init__(self, *, user: str, relation: str, object: str, condition: RelationshipCondition | None, since: datetime) -> None:  # noqa: A002 — the SDK's own name
+        super().__init__(user=user, relation=relation, object=object, condition=condition)
+        self.since = since
+
+
+async def read_object_tuples(client: OpenFgaClient, obj: str, *, retry: RetryPolicy = DEFAULT_RETRY) -> list[StoredTuple]:
     """Every direct tuple on `obj`, or an error as `read_all_tuples` raises it."""
     return await read_all_tuples(client, obj=obj, retry=retry)
 
@@ -722,7 +731,7 @@ async def read_tuples(
     page_size: int | None = None,
     continuation_token: str | None = None,
     retry: RetryPolicy = DEFAULT_RETRY,
-) -> tuple[list[ClientTuple], str | None]:
+) -> tuple[list[StoredTuple], str | None]:
     """One page of the stored tuples that match the filter, and the token of the next page; nothing is derived.
 
     OpenFGA takes three filters: a whole object (`table:<uuid>`), with or without a user or a relation; a bare type
@@ -735,7 +744,7 @@ async def read_tuples(
     """
     tuple_key = ReadRequestTupleKey(user=user, relation=relation, object=obj)  # the SDK omits it when every field is None
 
-    async def _do_read_page() -> tuple[list[ClientTuple], str | None]:
+    async def _do_read_page() -> tuple[list[StoredTuple], str | None]:
         # Built for each attempt: the SDK takes the page size and token out of the dict it is handed.
         options = _fresh_read_options()
         if page_size is not None:
@@ -750,11 +759,12 @@ async def read_tuples(
             raise InvalidInputError("the continuation is not one a page of this read answered") from exc
         # Without its condition a time-limited grant would read as permanent.
         page = [
-            ClientTuple(
+            StoredTuple(
                 user=t.key.user,
                 relation=t.key.relation,
                 object=t.key.object,
                 condition=getattr(t.key, "condition", None),
+                since=t.timestamp,
             )
             for t in response.tuples or []
         ]
@@ -772,7 +782,7 @@ async def read_tuples(
 
 async def read_all_tuples(
     client: OpenFgaClient, *, user: str | None = None, obj: str | None = None, relation: str | None = None, retry: RetryPolicy = DEFAULT_RETRY
-) -> list[ClientTuple]:
+) -> list[StoredTuple]:
     """Every stored tuple that matches the filter, which is `read_tuples`' own.
 
     The answer is all of them or an error, since a caller that revokes what it is handed would otherwise leave grants
@@ -781,7 +791,7 @@ async def read_all_tuples(
     Raises:
         ServiceUnavailableError: OpenFGA did not answer a page, or there are more than `READ_MAX_PAGES`.
     """
-    found: list[ClientTuple] = []
+    found: list[StoredTuple] = []
     token: str | None = None
     for _ in range(READ_MAX_PAGES):
         page, token = await read_tuples(client, user=user, obj=obj, relation=relation, page_size=READ_PAGE_SIZE, continuation_token=token, retry=retry)
@@ -792,7 +802,7 @@ async def read_all_tuples(
     raise ServiceUnavailableError(f"a tuple read (object {obj}, user {user}) exceeded {READ_MAX_PAGES} pages — refusing to answer with a partial set")
 
 
-async def read_subject_tuples(client: OpenFgaClient, user: str, fga_type: str) -> list[ClientTuple]:
+async def read_subject_tuples(client: OpenFgaClient, user: str, fga_type: str) -> list[StoredTuple]:
     """Every direct tuple naming `user` on an object of `fga_type`, or an error as `read_all_tuples` raises it."""
     return await read_all_tuples(client, user=user, obj=f"{fga_type}:")
 
@@ -915,6 +925,7 @@ __all__ = [
     "CheckQuestion",
     "GrantCensus",
     "ObjectListing",
+    "StoredTuple",
     "UserListing",
     "batch_check",
     "census",

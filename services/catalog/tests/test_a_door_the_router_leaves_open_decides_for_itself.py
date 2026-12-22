@@ -173,6 +173,27 @@ _DOORS: list[_Door] = [
         refused=_NOT_FOUND,
     ),
     _Refusing(
+        method="PUT",
+        route="/management/v1/projects/{project_id}/roles/{role_id}/owners",
+        params={"project_id": PROJECT, "role_id": ROLE},
+        body={"user": f"dex~{STRANGER}"},
+        refused=_NOT_FOUND,
+    ),
+    _Refusing(
+        method="DELETE",
+        route="/management/v1/projects/{project_id}/roles/{role_id}/owners",
+        params={"project_id": PROJECT, "role_id": ROLE},
+        body={"user": "dex~alice"},
+        refused=_NOT_FOUND,
+    ),
+    _Refusing(
+        method="PUT",
+        route="/management/v1/projects/{project_id}/roles/{role_id}/description",
+        params={"project_id": PROJECT, "role_id": ROLE},
+        body={"description": "rival"},
+        refused=_NOT_FOUND,
+    ),
+    _Refusing(
         method="POST",
         route="/management/v1/projects/{project_id}/roles/{role_id}/release",
         params={"project_id": PROJECT, "role_id": ROLE},

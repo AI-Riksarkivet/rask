@@ -39,10 +39,13 @@ export const fetchLabelledObjects = query(
 		),
 );
 
-/** Defines a label, or changes the one with that name. Its scope and allowed values can only grow, and its kind
- *  cannot change. */
+/** Defines a label, or changes the one with that name; with `renamed_from`, renames that one. Its scope and allowed
+ *  values can only grow, and its kind cannot change. */
 export const defineLabel = command(
-	({ project, label }) => `Define label ${label.name} in project ${project}`,
+	({ project, label }) =>
+		label.renamed_from
+			? `Rename label ${label.renamed_from} to ${label.name} in project ${project}`
+			: `Define label ${label.name} in project ${project}`,
 	v.object({ project: v.string(), label: DefineLabelSchema }),
 	async ({ project, label }): Promise<ApiResult<LabelDefinition>> => {
 		const result = parsed(
@@ -52,7 +55,13 @@ export const defineLabel = command(
 			}),
 			LabelDefinitionSchema,
 		);
-		if (result.ok) void fetchLabelDefinitions(project).refresh();
+		if (result.ok) {
+			void fetchLabelDefinitions(project).refresh();
+			if (label.renamed_from) {
+				fetchLabelledObjects.refreshIfRead(project);
+				fetchObjectLabels.refreshEveryRead();
+			}
+		}
 		return result;
 	},
 );

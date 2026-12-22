@@ -53,7 +53,7 @@ modules are fine, and the data layer is `reads.svelte.ts`. `tsconfig.json` exten
 | `/` | Home for every reader (`+page.svelte`, ADR 0236's 2026-12-13 amendment): the wordmark, what needs the reader's attention (maintenance due or failed, trash about to expire, refused events, which link to the Events page's list; `#lib/home/NeedsAttention.svelte`, each count marked `N+` when its first page was full), the tables the estate's newest commits changed that the reader may see, and the projects the reader can reach, named once every listing answered (pending while they are out, a failed one with its reason and a retry, "No project yet" with the principal key to copy). It opens no project on its own: one project is reached from Home's list or the switcher |
 | `/projects` | the project picker (the gallery: the reachable projects, create gated on `can_create_project`, delete), opened by every reader from the switcher's "All projects"; it has no sidebar row |
 | `/projects/[project]` | the project's Overview: its search, admins, hierarchy, labels, latest commits, policies and lifecycle, and its warehouses, namespaces and tables as tabs (`?tab=warehouses\|namespaces\|tables`), each a list of the project's own with its writes |
-| `/projects/[project]/{members,roles}` | the project's members (`#lib/people/ProjectMembers.svelte`: add, change rung, remove through the members door) and roles (`ProjectRoles.svelte`: create, assignees, delete through the role doors), each write gated on the batch self-view |
+| `/projects/[project]/{members,roles}` | the project's members (`#lib/people/ProjectMembers.svelte`: add, change rung, remove through the members door) and roles (`ProjectRoles.svelte`: create, describe and delete; `RolePeople.svelte`: who owns a role and who is in it, each since when), each write gated on the batch self-view, which answers nothing about a role: a security admin of the project (`can_read_assignments`) has every control, and whoever the role's own read names as an owner fills it and nothing else |
 | `/projects/[project]/{access,activity}` | the project's grants (`GrantsPanel kind="project"`), and its commits with, for an estate admin, its governance changes |
 | `/projects/[project]/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | a catalog object's page under its project (`#lib/pages/WarehousePage.svelte`, `NamespacePage.svelte`, `#lib/data/TableDetail.svelte`). A table's page reads first (tabs `overview`, `preview`, `versions`, `lineage`, `connect`, `access`); every write it offers is behind its one Settings menu (`#lib/data/table-detail/TableSettings.svelte`), each item a side panel (columns, properties, rows, indexes, maintenance, and last "Rename, protect or drop", where a drop, a deregister and clearing the protection each wait for the table's name, typed) |
 | `/estate/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | the same pages for what lies in the estate's own warehouse, which no project owns; no client guard (the catalog authorizes each read: a reader granted an object there opens it, one it refuses gets "No <kind> <name> that you can see"); only the sidebar's row for the warehouse is an estate admin's |
@@ -117,7 +117,7 @@ section. All four render `#lib/access/grants-panel` (`GrantsPanel kind id`, ADR 
 click. **Grants held**: each grant at the level it is held, one table of who, rung and "held on", from the DIRECT
 tuples each level's `access/graph` answers (the edges into that level's object whose source is a grantee, `user:…` or
 a userset `…#…`: its `parent`/`project` container edge and the model's structural tuples, `child` and `admin_revision`,
-are no grant; a stored `user:` id is shown percent-decoded, as the principal key every door takes back), on the object and each container (its namespaces, the id's prefixes by `$` segment; its warehouse, the first
+are no grant; a stored `user:` id is shown percent-decoded, as the principal key every door takes back; the grant's `since` as a day with the whole moment in its title, `#lib/access/Since.svelte`, as on every list of direct grants; a phone shows it as a line under another cell), on the object and each container (its namespaces, the id's prefixes by `$` segment; its warehouse, the first
 segment; its project, from `GET /management/v1/warehouses/{id}`), each ancestor linked to its page
 (`#lib/access/levels.ts`), a role named from the project's roles read. Never build this from `access/list`: that door is
 OpenFGA's ListUsers over every `can_*`, the EFFECTIVE holders after inheritance, so every level would repeat the people
@@ -162,9 +162,9 @@ column reads the row, so no row asks the provenance door, and the console reads 
 are the row's aware `timestamp`; one without an offset is shown verbatim (`committedAt`). The selection is the page's address
 (`?version=`, `?branch=`): a commit the log does not list (one on a branch, or older than the newest commits read) gets
 a panel holding its run alone. Both Overviews hold the object's labels
-(`#lib/data/ObjectLabels.svelte`, ADR 0211): its chips and, for whoever the catalog lets label it, an add form offering the
+(`#lib/data/ObjectLabels.svelte`, ADR 0211): its chips, each a button that opens who set the label and when (`LabelChip.svelte`, on every list that shows labels), and, for whoever the catalog lets label it, an add form offering the
 `available` definitions its own `labels/describe` answers, so an owner who is no member of the project can label. A
-project's page defines its labels (`ProjectLabels.svelte`); the Tables and Namespaces lists carry a labels column and a
+project's page defines its labels and, for who holds `can_administer`, renames them (`ProjectLabels.svelte`; the objects keep a renamed label); the Tables and Namespaces lists carry a labels column and a
 `?label=` filter fed by `labels/objects` per project (`label-index.svelte.ts`). Nothing in the console reads a tier: a
 namespace's layer, where a project wants one, is a label it defines. Connect (`#lib/data/ConnectSnippets.svelte` over
 `#lib/data/connect.ts`) gives a pylance and a LanceDB snippet that reach the object through the catalog's Lance REST
@@ -212,7 +212,7 @@ Escape reaches it.
 `NamespaceRegistry`, `TableRegistry`, each given `project`, the last two its `warehouses` from the project's record) show
 this project's rows. Every namespace and table id begins with its warehouse (ADR 0206), so a project's tables are those
 of its warehouses, one read each (`fetchTables({ warehouse })`, joined by `joinTables`, `#lib/data/warehouse-lists.ts`).
-The workbench's Tables panel (`TableRegistry project={null}`) lists the first 100 tables the reader may see, each with
+A table whose own protection is on is marked Protected (`protected` in the listing; its namespace's or warehouse's protection is not told there). The workbench's Tables panel (`TableRegistry project={null}`) lists the first 100 tables the reader may see, each with
 its project beside it (`projectOf` over `ProjectIndexRead`) and linked under it, says when there may be more, and sends
 its search text and label to the catalog. There is no project filter and no `?project=`.
 

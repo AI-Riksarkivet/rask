@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from lance_namespace.errors import ServiceUnavailableError
 
-from lakehouse.governed import fga_ids, fga_provision, fga_reads, fga_writes
+from lakehouse.governed import fga_ids, fga_provision, fga_reads
 
 
 TABLE = "table:7c1e0d52-1f0b-4d8e-9a57-2b1d5a3e4c10"
@@ -49,7 +49,7 @@ def test_the_census_ends_on_a_cursor_that_does_not_advance(
     read_page = fga_reads.read_tuples
     handed: list[str | None] = []
 
-    async def a_cursor_that_does_not_advance(client: Any, *, page_size: int, continuation_token: str | None) -> tuple[list[fga_writes.ClientTuple], str | None]:
+    async def a_cursor_that_does_not_advance(client: Any, *, page_size: int, continuation_token: str | None) -> tuple[list[fga_reads.StoredTuple], str | None]:
         # The server's first page every time, under the case's cursor. After `ends_after` pages the cursor ends, so a census
         # that does not judge it fails the test and does not hang it.
         handed.append(continuation_token)

@@ -1,6 +1,6 @@
 # Comparison with Lakekeeper
 
-**Have we missed something? Yes: 107 things. 73 are fixed and 34 are open.** None of the 34 loses committed data or
+**Have we missed something? Yes: 107 things. 79 are fixed and 28 are open.** None of the 28 loses committed data or
 gives a caller data they were not granted. The one that matters most: every credential handed to a client costs a call
 to the store's token service.
 
@@ -28,16 +28,10 @@ These gaps are open today. "Do it?" is the reviewers' recommendation.
 | --- | --- | --- |
 | A release publishes images no lane has run. It is refused unless its commit passed CI, but the images are built again for it | A run of each architecture's image before it is published | Later, with the next release |
 | No cache for vended credentials: each vending describe is one call to the store's token service, and a burst on one table is one call each. When the call fails, a describe that did not ask for a credential answers 200 without one, and one that asked answers 503 | A short per-replica cache that joins identical requests, keyed by the caller as well as the table so the store's log still names who holds the credential | Measure on the production token service first. The only reason against it is written in a skill (`rask-rustfs`), and no decision record settles it |
-| Only a project's security admins can change who is in a role. The person who made the role cannot, and nobody can be given that right for one role | An owner of each role in the permission model, written for whoever makes the role | A product choice: yes, if teams are to run their own groups |
-| A list of grants does not say since when each one stands, so a review cannot pick out the old ones | The time, which the permission store already sends, as a field of the answer and a column in the console | Yes, small |
 | No page shows how to use rask from Python: how a long job stays signed in, how it names its run, and what to do when a refused write is reported as "may or may not have been applied" | One page of recipes whose code a test runs | Yes |
 | The operations in the API document have long automatic names, and none matches the Lance specification's | Set each name, and regenerate the operator's client and the console's types | Yes, before anyone else generates a client |
 | No published schema of the audit record, and no id on a record. A consumer cannot learn which fields an action carries, or tell a record stored twice from two events | A model of the fields per action, a generated JSON Schema, an id per record, and a test that fails when the file is stale | Yes, small |
 | A client cannot ask which version of the catalog it talks to, or whether the read-only window is open | Both on `GET /management/v1/me` | Yes, small |
-| The description of a role made at the doors cannot be changed; one that git declares takes it from git. Deleting and recreating a role loses its grants | An update of the description only; the name stays the role's key | Yes, small |
-| Who attached a label, and when, is stored but not shown | Two fields on the label answer | Yes, small |
-| A label definition cannot be renamed, and one in use cannot be deleted. A misspelt label has to be defined again and attached everywhere | A new name at the door that defines labels. The objects keep the label | Yes, small |
-| A listing of tables does not say which of them are protected | One more field in the search door's answer | Yes, small |
 | No `SECURITY.md`: a stranger who finds a hole has no address to report it to | One page, with an address the owner chooses | Yes |
 
 ### When somebody needs it
@@ -126,7 +120,7 @@ The doors that administer the catalog.
 | People: sign-in record, names, search, delete | `api/management/v1/user.rs:294` | `C/services/principal_profiles.py`, `POST /management/v1/principals/{names,search}` | Was missing, fixed | A person removed from rask is not written back at a later sign-in. Lakekeeper brings them back |
 | Roles and their members | `api/management/v1/role.rs`, `role_membership.rs:812` | `C/api/v1/endpoints/{roles,members}.py` | Same | |
 | A role cannot outlive its project | migration `20241009122911_users_and_roles.sql:25` | `C/services/roles.py` | Was missing, fixed | A role made while its project was being deleted stood on, and a new project of the same id would have had it |
-| Change a role's name or description | `api/management/v1/role.rs:326` | the description only, and only of a role git declares, `C/services/roles.py` | Missing | Grants name a role by its id, so a rename would break none |
+| Change a role's name or description | `api/management/v1/role.rs:326` | `C/api/v1/endpoints/roles.py` | Was missing, fixed | The description. rask keeps the name, because git names a role by it |
 | List grants on an object, below a container and by principal | `api/management/v1/grant.rs`, `authz-openfga/src/grant.rs:536` | `C/services/scoped_grants.py`, the `/grants` doors | Was missing, fixed | Lakekeeper answers "not implemented" for the container and principal listings when OpenFGA is its authorizer. A rask listing also shows when a time-limited grant ends |
 | Several grants in one request, and revoke all below a container | `api/management/v1/grant.rs:106,1982` | none | Missing | |
 | Refuse a grant to a role that does not exist | `api/management/v1/grant.rs:949` | `C/api/authz/grant_authority.py` | Was missing, fixed | Such a grant answered "granted" and reached nobody. Refused by id; a name is read as an estate-wide role and still accepted |
@@ -135,9 +129,9 @@ The doors that administer the catalog.
 | Fail a check on an object that does not exist, when asked | `api/management/v1/check.rs:347` | `C/api/v1/endpoints/access.py` | Different on purpose | rask answers the same for a missing and a hidden object, so nobody learns which it was |
 | Labels (Lakekeeper: tags) that a project defines | `api/management/v1/tag.rs` | `C/api/v1/endpoints/labels.py` | Different on purpose | rask labels tables and namespaces only, never columns, and a label is not inherited (ADR 0211) |
 | Characters and size of a label | `api/management/v1/tag.rs:55` | `C/core/display_text.py`, `C/services/object_labels.py` | Was missing, fixed | A definition's description and its list of allowed values are bounded, because every labelled object answers them |
-| Who attached a label, and when | `api/management/v1/tag.rs:239` | none | Missing | The row holds both. Lakekeeper shows only when |
+| Who attached a label, and when | `api/management/v1/tag.rs:239` | `C/services/object_labels.py` | Was missing, fixed | Lakekeeper shows only when |
 | Set a label to the value it already has | `lakekeeper-storage-postgres/src/tag.rs:489` | `C/services/object_labels.py` | Was missing, fixed | rask recorded a new setter and announced a change that did not happen |
-| Rename a label definition | `api/management/v1/tag.rs:140` | none | Missing | |
+| Rename a label definition | `api/management/v1/tag.rs:140` | `C/services/object_labels.py` | Was missing, fixed | What carries the label keeps it |
 | Search for a table by name or id | `api/management/v1/tabular.rs:40` | `GET /management/v1/tables` | Was missing, fixed | |
 | Search by storage path | `api/management/v1/tabular.rs:141` | none | Missing | |
 | Label filters, role search, batch restore | `api/management/v1/{tag,role}.rs`, `warehouse/mod.rs:2077` | `GET /management/v1/tables` filters by label, warehouse and namespace; `.../labels/objects` by label only | Missing | |
@@ -159,7 +153,7 @@ The Iceberg REST catalog. rask's counterpart is the Lance Namespace doors.
 | Refuse to drop a namespace that holds only dropped tables | `lakekeeper-storage-postgres/src/namespace.rs:1291` | `C/api/v1/endpoints/namespaces.py` | Was missing, fixed | The drop succeeded and ended their recovery |
 | Tables: create, register, load, list, drop, exists | `server/tables.rs:220,322,644,810` | `C/api/v1/endpoints/tables.py` | Same | |
 | Take in files that already lie in the bucket | `server/tabular.rs:38` | `can_register_table` in `L/governed/auth/model.fga` | Different on purpose | Lakekeeper asks for a right on the warehouse as well as on the namespace. rask asks for the modifier's right on the namespace (ADR 0227), so a modifier of one namespace can take in any files of the warehouse's bucket that no table holds and the catalog did not lay out |
-| Say in a listing which tables are protected | `api/iceberg/v1/tables.rs:68` | one call per table | Missing | |
+| Say in a listing which tables are protected | `api/iceberg/v1/tables.rs:68` | `C/services/table_search.py` | Was missing, fixed | A field of the search door's answer. Whoever sees a table sees whether it is protected |
 | Undo a failed create without touching what another request wrote | `server/tables/create_table.rs:93` | `C/api/v1/endpoints/tables.py`, `C/services/tables/creation.py` | Was missing, fixed | A failed declare could drop a table another caller had filled meanwhile, and a failed create into a declared table could leave one that nobody could drop |
 | Finish what a stopped request left behind | `server/io.rs:41`, best effort | `C/api/{owed_steps,name_steps}.py` | Different on purpose | rask writes what a request still owes as a row, and a timer finishes it (ADR 0230) |
 | Rename a table, and refuse when the target namespace was replaced meanwhile | `server/tables/rename_table.rs:38` | `C/services/tables/rename.py` | Was missing, fixed | The table could land in a new namespace of the same name |
@@ -295,8 +289,8 @@ The authorizer that keeps grants in OpenFGA.
 | Read the OpenFGA token from a file | `token_file.rs:91` | `L/governed/projected_token.py` | Same | rask reads it at each request |
 | Checks, and grants as tuples | `check.rs:618`, `grant.rs:393` | `L/governed/{fga_reads,fga_writes}.py`, `C/api/authz/grant_authority.py` | Same | rask adds grants that end at a set time. The comparison found holes in those, now closed |
 | A new project or warehouse starts without old grants | `authorizer.rs:1602`: refuses the create | `C/services/granted_creates.py` | Was missing, fixed | A create that stopped half-way left its grants, and the next create of the same id kept them, another project's included. The create now removes them first |
-| Someone of its own who may fill a role | `authorizer.rs:804` | the project's security admins, `L/governed/auth/model.fga:42` | Missing | |
-| Say since when a grant stands | `grant.rs:580` | none | Missing | |
+| Someone of its own who may fill a role | `authorizer.rs:804` | `role#owner` in `L/governed/auth/model.fga` | Was missing, fixed | The person who makes a role owns it, and may fill and empty it and nothing more. A role that holds a right only a project's admin may give is still filled by an admin alone |
+| Say since when a grant stands | `grant.rs:580` | `L/governed/fga_reads.py` | Was missing, fixed | On every list of direct grants |
 | Read or write rights over a whole project | the model's `project.fga` | `modifier` on a project, `L/governed/auth/model.fga:70` | Different on purpose | rask gives reading and writing together, with the lifecycle. It gives neither alone over a whole project (ADR 0227) |
 | A right to apply one label | the model's `lakekeeper_catalog_tag.fga` | none | Different on purpose | An object's owner or modifier attaches any label of its project (ADR 0211) |
 | Every role in the model can be granted at a door | `grant.rs:393` | `L/governed/auth/model.fga` | Was missing, fixed | Three could not: the tagger, the security admin and the role creator |

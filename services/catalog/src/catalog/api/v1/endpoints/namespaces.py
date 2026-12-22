@@ -1213,7 +1213,7 @@ class _SubtreeNotClaimedError(Exception):
 async def get_namespace_protection(*, id: str, ns: NamespaceDep, database: DatabaseDep, resolver: ResolverDep) -> ProtectionResponse:
     """Return whether a namespace is protected from being dropped, and who protected it.
 
-    Requires `can_get_protection` on the namespace. Refused with 404 when it does not exist.
+    Requires `can_get_metadata` on the namespace. Refused with 404 when it does not exist.
     """
     segments = parse_identifier(id)
     canonical = fga_ids.canonical_object_id(segments)

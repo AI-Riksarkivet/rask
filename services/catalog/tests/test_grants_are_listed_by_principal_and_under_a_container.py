@@ -4,6 +4,7 @@ Asking about somebody else needs `can_read_assignments` on the project, and show
 caller may read. Asking about oneself needs membership.
 """
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -164,6 +165,29 @@ def test_a_namespaces_grants_leave_out_a_sibling_whose_name_begins_or_matches_as
     listed = _every_page(estate, f"/management/v1/namespace/{asked}/grants")
 
     assert {name for _, name, _, _ in listed} == {asked, f"{asked}$t"}
+
+
+def test_every_list_of_direct_grants_says_since_when_each_stands(estate: Any) -> None:  # noqa: ANN401 — the GovernedCatalog above
+    """erin is granted two rungs between two readings of the clock. The times are OpenFGA's own, on the same host."""
+    table, project = f"table:{estate.uuid('table', TABLE, 'alice')}", "/management/v1/projects/acme"
+    began = datetime.now(UTC)
+    estate.ok(f"/management/v1/table/{TABLE}/access/grant", "alice", json={"user": "dex~erin", "relation": "reader"})
+    headers = estate.bearer("alice")
+    estate.client.put(f"{project}/members", json={"user": "dex~erin", "relation": "member"}, headers=headers).raise_for_status()
+    ended = datetime.now(UTC)
+
+    beneath = estate.client.get(f"/management/v1/warehouses/{WAREHOUSE}/grants", params={"user": "dex~erin"}, headers=headers).json()
+    listed = {
+        "a warehouse's grants": beneath["grants"],
+        "a table's graph": estate.ok(f"/management/v1/table/{TABLE}/access/graph", "alice", json={})["edges"],
+        "a project's members": estate.client.get(f"{project}/members", headers=headers).json()["members"],
+        "the tuple browser": estate.client.get("/management/v1/access/tuples", params={"object": table}, headers=headers).json()["tuples"],
+    }
+
+    erins = {where: [grant["since"] for grant in grants if "user:dex~erin" in grant.values()] for where, grants in listed.items()}
+    undated = {where: times for where, times in erins.items() if len(times) != 1 or times[0] is None}
+    assert undated == {}
+    assert [where for where, (at,) in erins.items() if not began <= datetime.fromisoformat(at) <= ended] == [], (began, erins, ended)
 
 
 def test_a_grant_held_in_a_time_box_is_listed_with_when_it_ends(estate: Any) -> None:  # noqa: ANN401 — the GovernedCatalog above

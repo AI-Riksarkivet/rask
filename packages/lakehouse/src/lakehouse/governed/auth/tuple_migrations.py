@@ -15,7 +15,7 @@ No event is announced for what a migration changes. One that takes a person's ac
 """
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Final
 
 from openfga_sdk import OpenFgaClient
@@ -73,7 +73,7 @@ class TupleMigration(BaseModel):
     run: Callable[[OpenFgaClient, MigrationInputs], Awaitable[MigrationOutcome]]
 
 
-async def _deleted(client: OpenFgaClient, tuples: list[ClientTuple]) -> int:
+async def _deleted(client: OpenFgaClient, tuples: Sequence[ClientTuple]) -> int:
     """Delete `tuples`, audited under `ACTOR`; how many the store removed."""
     removed = await fga_writes.delete_tuples(client, tuples, actor=ACTOR, origin="tuple_migration")  # noqa: TID251 — the tuple migrations' revoking site
     return len(removed)

@@ -62,7 +62,14 @@ const GcBoundsSchema = v.object({
 
 const FoundTablesSchema = mirrors<components['schemas']['TableSearchListing']>()(
 	v.object({
-		tables: v.array(v.object({ name: v.string(), uuid: v.string() })),
+		tables: v.array(
+			v.object({
+				name: v.string(),
+				uuid: v.string(),
+				/** By its own protection, not by that of its namespace or warehouse. */
+				protected: v.boolean(),
+			}),
+		),
 		page_token: v.optional(v.nullable(v.string())),
 	}),
 );

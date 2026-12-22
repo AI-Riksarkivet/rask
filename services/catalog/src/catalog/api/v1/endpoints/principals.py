@@ -150,13 +150,13 @@ _READS_AT_ONCE: Final = 20
 
 
 async def _roles_held(authz: Authorization, principals: Sequence[str]) -> dict[str, set[uuid.UUID]]:
-    """The roles each principal is directly assigned to."""
+    """The roles each principal is directly in or owns."""
     held: dict[str, set[uuid.UUID]] = {}
     for start in range(0, len(principals), _READS_AT_ONCE):
         wave = principals[start : start + _READS_AT_ONCE]
         read = await asyncio.gather(*(fga_reads.read_subject_tuples(authz.client, fga_ids.user_object(principal), "role") for principal in wave))
         for principal, tuples in zip(wave, read, strict=True):
-            held[principal] = {role for t in tuples if t.relation == roles.ASSIGNEE and (role := _role_id(t.object)) is not None}
+            held[principal] = {role for t in tuples if t.relation in (roles.ASSIGNEE, roles.OWNER) and (role := _role_id(t.object)) is not None}
     return held
 
 
@@ -173,8 +173,8 @@ async def _key_visible_in_projects(
 ) -> _Visible:
     """The principals of `judged` whose key the caller can already read in some project.
 
-    That is an assignee of a role in a project where the caller holds `can_list_roles`, and a member of a project where it
-    holds `can_read_assignments`.
+    That is an assignee or owner of a role in a project where the caller holds `can_list_roles`, and a member of a project
+    where it holds `can_read_assignments`.
 
     Everything but the membership checks is asked for all of `others`, and the bound on projects is computed from
     `others`, so neither the status nor `complete` tells the caller which keys have a profile.
@@ -245,8 +245,8 @@ async def _visible(authz: Authorization | None, database: Database, settings: Fg
 async def name_principals(*, context: AuthzContextDep, database: DatabaseDep, body: PrincipalNamesRequest) -> PrincipalNames:
     """The name and email behind each principal key, where the caller may already see that key.
 
-    A caller may see itself, the assignees of roles in a project where it holds `can_list_roles`, and the members of a
-    project where it holds `can_read_assignments`. An estate admin may see everybody.
+    A caller may see itself, the assignees and owners of roles in a project where it holds `can_list_roles`, and the members
+    of a project where it holds `can_read_assignments`. An estate admin may see everybody.
 
     A key the caller may not see is answered like an unknown one, with no name and no email. A machine has neither, and a
     person has them only after calling `GET /management/v1/me`. A malformed key is refused with 400.

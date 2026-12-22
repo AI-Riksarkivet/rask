@@ -25,10 +25,18 @@ const MemberListSchema = mirrors<Wire['MemberList']>()(
 				user: v.string(),
 				relation: v.picklist(RUNGS),
 				managed_by: v.picklist(MANAGED_BY),
+				/** When the grant was made. */
+				since: v.optional(v.nullable(v.string())),
 			}),
 		),
 	}),
 );
+
+/** Someone in a role or an owner of one, and since when. */
+const RoleHolderSchema = mirrors<Wire['RoleHolder']>()(
+	v.object({ user: v.string(), since: v.string() }),
+);
+export type RoleHolder = v.InferOutput<typeof RoleHolderSchema>;
 
 const RoleSchema = mirrors<Wire['Role']>()(
 	v.object({
@@ -36,7 +44,9 @@ const RoleSchema = mirrors<Wire['Role']>()(
 		project: v.string(),
 		name: v.string(),
 		description: v.optional(v.nullable(v.string())),
-		assignees: v.optional(v.nullable(v.array(v.string()))),
+		assignees: v.optional(v.nullable(v.array(RoleHolderSchema))),
+		/** The people who may fill and empty the role. */
+		owners: v.optional(v.nullable(v.array(RoleHolderSchema))),
 		managed_by: v.optional(v.picklist(MANAGED_BY)),
 	}),
 );
@@ -78,7 +88,7 @@ export const fetchProjectMembers = query(
 	},
 );
 
-/** The listing leaves out the assignees; `fetchProjectRole` answers them. */
+/** The listing leaves out the assignees and the owners; `fetchProjectRole` answers them. */
 export const fetchProjectRoles = query(
 	v.string(),
 	async (project): Promise<ApiResult<ProjectRole[]>> => {
@@ -90,7 +100,7 @@ export const fetchProjectRoles = query(
 	},
 );
 
-/** A role with its direct assignees. */
+/** A role with its direct assignees and its owners. */
 export const fetchProjectRole = query(
 	v.object({ project: v.string(), role: v.string() }),
 	async ({ project, role }): Promise<ApiResult<ProjectRole>> =>
@@ -170,10 +180,13 @@ export const revokeMember = command(
 	(change) => changeMember('DELETE', change),
 );
 
+/** The longest description of a role, in characters. */
+export const ROLE_DESCRIPTION_MAX = 1024;
+
 const RoleCreate = v.object({
 	project: v.string(),
 	name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(255)),
-	description: v.optional(v.pipe(v.string(), v.maxLength(1024))),
+	description: v.optional(v.pipe(v.string(), v.maxLength(ROLE_DESCRIPTION_MAX))),
 });
 
 /** Needs `can_create_role` on the project. */
@@ -213,14 +226,35 @@ export const deleteRole = command(
 	},
 );
 
-const Assignee = v.object({ ...RoleTarget.entries, user: v.string() });
+/** Needs `can_update` on the role. `null` leaves the role without a description. */
+export const describeRole = command(
+	({ project, name }) => `Change the description of role ${name} of project ${project}`,
+	v.object({
+		...RoleTarget.entries,
+		description: v.nullable(v.pipe(v.string(), v.maxLength(ROLE_DESCRIPTION_MAX))),
+	}),
+	async ({ project, role, description }): Promise<ApiResult<ProjectRole>> => {
+		const result = parsed(
+			await catalogJSON(`/management/v1/projects/${enc(project)}/roles/${enc(role)}/description`, {
+				method: 'PUT',
+				body: JSON.stringify({ description }),
+			}),
+			RoleSchema,
+		);
+		if (result.ok) void fetchProjectRoles(project).refresh();
+		return result;
+	},
+);
 
-async function changeAssignee(
+const RolePerson = v.object({ ...RoleTarget.entries, user: v.string() });
+
+async function changeRolePeople(
+	door: 'assignees' | 'owners',
 	method: 'PUT' | 'DELETE',
-	{ project, role, user }: v.InferOutput<typeof Assignee>,
+	{ project, role, user }: v.InferOutput<typeof RolePerson>,
 ): Promise<ApiResult<ProjectRole>> {
 	const result = parsed(
-		await catalogJSON(`/management/v1/projects/${enc(project)}/roles/${enc(role)}/assignees`, {
+		await catalogJSON(`/management/v1/projects/${enc(project)}/roles/${enc(role)}/${door}`, {
 			method,
 			body: JSON.stringify({ user }),
 		}),
@@ -232,20 +266,40 @@ async function changeAssignee(
 
 /** Needs `can_manage_assignees` on the role. `user` may be another role of the project. */
 export const assignRole = command(
-	({ name, user }: v.InferInput<typeof Assignee>) => ({
+	({ name, user }: v.InferInput<typeof RolePerson>) => ({
 		text: `Add ${who(user)} to role ${name}`,
 		principals: [principalKey(user)],
 	}),
-	Assignee,
-	(change) => changeAssignee('PUT', change),
+	RolePerson,
+	(change) => changeRolePeople('assignees', 'PUT', change),
 );
 
 /** Needs `can_manage_assignees` on the role. */
 export const unassignRole = command(
-	({ name, user }: v.InferInput<typeof Assignee>) => ({
+	({ name, user }: v.InferInput<typeof RolePerson>) => ({
 		text: `Remove ${who(user)} from role ${name}`,
 		principals: [principalKey(user)],
 	}),
-	Assignee,
-	(change) => changeAssignee('DELETE', change),
+	RolePerson,
+	(change) => changeRolePeople('assignees', 'DELETE', change),
+);
+
+/** Needs `can_manage_owners` on the role. `user` must be a person, and not the caller. */
+export const addRoleOwner = command(
+	({ name, user }: v.InferInput<typeof RolePerson>) => ({
+		text: `Make ${who(user)} an owner of role ${name}`,
+		principals: [principalKey(user)],
+	}),
+	RolePerson,
+	(change) => changeRolePeople('owners', 'PUT', change),
+);
+
+/** Needs `can_manage_owners` on the role. */
+export const removeRoleOwner = command(
+	({ name, user }: v.InferInput<typeof RolePerson>) => ({
+		text: `Remove ${who(user)} as an owner of role ${name}`,
+		principals: [principalKey(user)],
+	}),
+	RolePerson,
+	(change) => changeRolePeople('owners', 'DELETE', change),
 );

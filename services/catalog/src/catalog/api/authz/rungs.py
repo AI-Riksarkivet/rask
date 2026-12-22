@@ -73,12 +73,11 @@ FGA_TYPE: Final[frozendict[str, str]] = frozendict(
 
 #: The relations of a route that only reads. The path does not tell: `access/list` ends in "list" and discloses who holds
 #: access.
-READ_RELATIONS: Final = frozenset({"can_get_metadata", "can_read_data", "can_read", "can_get_protection"})
+READ_RELATIONS: Final = frozenset({"can_get_metadata", "can_read_data", "can_read"})
 
 
-#: What a `GET` asks at a path whose other method sets what it reads. The audit record names the relation and not the
-#: route, so a read must not ask the relation of the set.
-_READ_AT_A_SET_DOOR: Final = frozendict({("table", "protection"): "can_get_protection", ("namespace", "protection"): "can_get_protection"})
+#: What a `GET` asks at a path whose other method sets what it reads.
+_READ_AT_A_SET_DOOR: Final = frozendict({("table", "protection"): "can_get_metadata", ("namespace", "protection"): "can_get_metadata"})
 
 
 #: The routes that make a new object, authorized on its parent.

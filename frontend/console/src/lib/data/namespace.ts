@@ -82,6 +82,8 @@ export const AccessGraphSchema = mirrors<components['schemas']['AccessGraphRespo
 				target: v.string(),
 				/** When a time-limited grant ends, or ended. */
 				expires_at: v.optional(v.nullable(v.string())),
+				/** When the grant was made. */
+				since: v.optional(v.nullable(v.string())),
 			}),
 		),
 	}),
@@ -97,6 +99,8 @@ export const ScopedGrantPageSchema = mirrors<components['schemas']['ScopedGrantP
 				name: v.string(),
 				user: v.string(),
 				relation: v.string(),
+				/** When the grant was made. */
+				since: v.optional(v.nullable(v.string())),
 				expires_at: v.optional(v.nullable(v.string())),
 				/** Set on a dropped object; `expires_at` is when it can no longer be restored. */
 				trashed: v.optional(v.nullable(v.object({ uuid: v.string(), expires_at: v.string() }))),

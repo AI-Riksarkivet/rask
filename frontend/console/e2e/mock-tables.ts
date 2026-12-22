@@ -1,12 +1,12 @@
 // The table search of both mock catalogs, `GET /management/v1/tables`. A test sets the estate's tables as the answer of
-// that path, by name: `{tables, hidden?}`. A `{status, body}` is answered as it is.
+// that path, by name: `{tables, hidden?, protected?}`. A `{status, body}` is answered as it is.
 
 import { labelsOf } from './mock-labels';
 
 export const TABLES_PATH = '/management/v1/tables';
 
 /** `hidden` are tables the reader may not see: they take room on a page and are not in the answer. */
-export type Estate = { tables: string[]; hidden?: string[] };
+export type Estate = { tables: string[]; hidden?: string[]; protected?: string[] };
 
 /** How many tables one request looks at. Small, so that a page which stops at a short or empty page fails its test. */
 const LOOKED_AT = 20;
@@ -21,7 +21,7 @@ function uuidOf(name: string): string {
 export function tablesDoor(url: URL, estate: unknown, bearer = ''): Response {
 	const { status, body } = estate as { status?: unknown; body?: unknown };
 	if (typeof status === 'number') return Response.json(body ?? {}, { status });
-	const { tables, hidden = [] } = estate as Estate;
+	const { tables, hidden = [], protected: kept = [] } = estate as Estate;
 	const wanted = (name: string): string | null => url.searchParams.get(name);
 	const [warehouse, namespace, label, after] = [
 		wanted('warehouse'),
@@ -45,7 +45,7 @@ export function tablesDoor(url: URL, estate: unknown, bearer = ''): Response {
 	return Response.json({
 		tables: page
 			.filter((name) => !hidden.includes(name))
-			.map((name) => ({ name, uuid: uuidOf(name) })),
+			.map((name) => ({ name, uuid: uuidOf(name), protected: kept.includes(name) })),
 		page_token: candidates.length > page.length ? page.at(-1) : null,
 	});
 }

@@ -42,8 +42,28 @@ test('renders recent control-plane events on load', async ({ page }) => {
 			subject: 'user:kubernetes~system%3Aserviceaccount%3Adefault%3Arask-sa-maintenance',
 		},
 	});
+	await control('add', {
+		action: 'role_updated',
+		object_type: 'role',
+		object_id: 'role:6f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f',
+		actor: 'user:alice',
+		extra: { project: 'acme', name: 'stewards', before: 'curate gold', after: 'keep gold' },
+	});
+	await control('add', {
+		action: 'label_defined',
+		object_type: 'label',
+		object_id: 'label:0e9d8c7b-6a5f-4e3d-8c2b-1a0f9e8d7c6b',
+		actor: 'user:alice',
+		extra: { project: 'acme', name: 'secrecy', renamed_from: 'sensitivity' },
+	});
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.goto('/admin/events');
+	await expect(page.locator('li', { hasText: 'role updated' })).toContainText(
+		'role stewards of project acme: described as “keep gold”, was “curate gold”',
+	);
+	await expect(page.locator('li', { hasText: 'label renamed' })).toContainText(
+		'label sensitivity of project acme is now secrecy',
+	);
 	await expect(page.getByText('warehouse deactivated')).toBeVisible({ timeout: 15_000 });
 	await expect(page.getByText('warehouse:acme')).toBeVisible();
 	const grant = page.locator('li', { hasText: 'grant revoked' });

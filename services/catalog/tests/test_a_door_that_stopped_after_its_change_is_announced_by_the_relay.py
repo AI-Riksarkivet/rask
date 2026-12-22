@@ -218,11 +218,11 @@ _GRANT_DAVE = {"user": "dex~dave", "relation": "member"}
             {},
             (project_doors, "_end_its_records"),
             (1, 2, 1, 0),
-            # The door told of the role it ended itself, before it stopped.
-            [("role_deleted", None), ("grant_revoked", ADMIN), ("grant_revoked", MEMBER)],
+            # The door told of the role it ended itself, and of its owner's, before it stopped.
+            [("role_deleted", None), ("grant_revoked", ADMIN), ("grant_revoked", ADMIN), ("grant_revoked", MEMBER)],
             id="a-project-emptied-and-not-ended",
         ),
-        pytest.param("DELETE /management/v1/projects/acme/roles/{role}", {}, (role_grants, "end_role"), (1, 0, 1, 0), [], id="a-role-not-ended"),
+        pytest.param("DELETE /management/v1/projects/acme/roles/{role}", {}, (role_grants, "end_role"), (1, 0, 2, 0), [], id="a-role-not-ended"),
     ],
 )
 def test_a_tenancy_door_that_stopped_tells_of_what_landed_and_of_nothing_else(  # noqa: PLR0913 — the fixtures and the case

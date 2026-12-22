@@ -24,12 +24,13 @@
 	import { untrack } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
 	import { Button } from '@ui-kit/core/button';
 	import { Skeleton } from '@ui-kit/core/skeleton';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { formatBytes, formatZoned } from '@ui-kit/core/utils';
 	import type { ApiResult } from '#lib/api/client.ts';
-	import { fetchTables, type FoundTables } from './remote/catalog.api';
+	import { fetchTables, type FoundTable, type FoundTables } from './remote/catalog.api';
 	import TableDeclareForm from './TableDeclareForm.svelte';
 	import { projectOf } from './project-of.ts';
 	import { joinTables } from './warehouse-lists.ts';
@@ -42,7 +43,7 @@
 	import LabelChips from './LabelChips.svelte';
 	import LabelFilter from './LabelFilter.svelte';
 	import LabelIndexNotice from './LabelIndexNotice.svelte';
-	import { labelChips, type Labels } from './labels.ts';
+	import { labelChips, type Attachments, type Labels } from './labels.ts';
 	import { catalogPath, pathInWarehouse } from '#lib/catalog-trail.ts';
 	import { CopyButton } from '@ui-kit/core/copy-button';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
@@ -81,11 +82,12 @@
 	);
 	const listsKey = $derived(JSON.stringify(lists));
 
-	const namesOf = (found: FoundTables): string[] => found.tables.map((t) => t.name).sort();
+	const byName = (found: FoundTables): FoundTable[] =>
+		found.tables.toSorted((a, b) => (a.name < b.name ? -1 : 1));
 
 	// The workbench mounts this again each time its tab is shown, so it starts with the last rows read.
 	const lastRead = untrack(() => joinTables(lists.map((list) => fetchTables(list).current)));
-	let tables = $state<string[] | null>(lastRead?.ok ? namesOf(lastRead.data) : null);
+	let tables = $state.raw<FoundTable[] | null>(lastRead?.ok ? byName(lastRead.data) : null);
 	let more = $state(lastRead?.ok === true && lastRead.data.more);
 	let lastStatus = $state(lastRead?.ok ? 200 : 0);
 	let settled = $state(lastRead !== undefined); // `lastStatus` is 0 both before the first answer and after a network error
@@ -133,7 +135,7 @@
 		if (res === undefined || key !== listsKey) return;
 		settled = true;
 		if (res.ok) {
-			tables = namesOf(res.data);
+			tables = byName(res.data);
 			more = res.data.more;
 			lastStatus = 200;
 			// A commit may have changed any table, so the figures on screen are read again.
@@ -163,6 +165,9 @@
 		id: string;
 		namespace: string;
 		labels: Labels;
+		attachments: Attachments;
+		/** By its own protection; its namespace's or warehouse's is not told here. */
+		protected: boolean;
 		project: string | null;
 		/** The figures are `undefined` until read, which sorts the row last. */
 		rows: number | undefined;
@@ -178,10 +183,11 @@
 	};
 
 	const baseRows = $derived(
-		(tables ?? []).map((id) => ({
+		(tables ?? []).map(({ name: id, protected: isProtected }) => ({
 			id,
 			namespace: parentNamespace(id),
-			labels: labels.of('table', id),
+			protected: isProtected,
+			...labels.of('table', id),
 			project: scope ?? (projects.index ? projectOf(projects.index, id) : null),
 		})),
 	);
@@ -356,6 +362,7 @@
 		class="text-foreground font-mono no-underline hover:underline"
 		href={tableHref(row.project, row.id)}>{leafSegment(row.id)}</Link
 	>
+	{#if row.protected}<Badge variant="secondary" class="ml-1.5 align-middle">Protected</Badge>{/if}
 {/snippet}
 {#snippet projectCell(row: Row)}
 	{#if row.project}<span class="font-mono">{row.project}</span>{:else}<span
@@ -363,7 +370,7 @@
 		>{/if}
 {/snippet}
 {#snippet labelsCell(row: Row)}
-	<LabelChips labels={row.labels} />
+	<LabelChips labels={row.labels} attachments={row.attachments} />
 {/snippet}
 {#snippet nsCell(row: Row)}
 	<Link
@@ -514,7 +521,9 @@
 				>
 			</dd>
 			<dt class="text-muted-foreground">labels</dt>
-			<dd class="m-0"><LabelChips labels={drawerRow.labels} /></dd>
+			<dd class="m-0">
+				<LabelChips labels={drawerRow.labels} attachments={drawerRow.attachments} />
+			</dd>
 		</dl>
 		<div class="flex gap-2">
 			<Button variant="outline" size="sm" href={tableHref(drawerRow.project, drawerRow.id)}

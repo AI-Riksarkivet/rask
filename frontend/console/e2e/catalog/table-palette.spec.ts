@@ -25,7 +25,7 @@ const WAREHOUSE = {
 const FOUND = [
 	{ name: 'acme-gold$sales$catalog', uuid: '6f1c8a52-1d0e-4a4b-9a55-0b5d0c3f9e01' },
 	{ name: 'acme-gold$sales$catalog_v2', uuid: '6f1c8a52-1d0e-4a4b-9a55-0b5d0c3f9e02' },
-];
+].map((table) => ({ ...table, protected: false }));
 
 test('⌘K or Ctrl+K opens the palette, the catalog finds the tables by name, and Enter goes to one', async ({
 	page,

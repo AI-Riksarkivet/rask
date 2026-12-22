@@ -25,12 +25,29 @@ const carol = "dex~carol"
 
 // role is the catalog's record of a role.
 type role struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Project     string   `json:"project"`
-	Description *string  `json:"description"`
-	ManagedBy   string   `json:"managed_by"`
-	Assignees   []string `json:"assignees"`
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Project     string     `json:"project"`
+	Description *string    `json:"description"`
+	ManagedBy   string     `json:"managed_by"`
+	Assignees   []assignee `json:"assignees"`
+}
+
+// assignee is someone in a role.
+type assignee struct {
+	User string `json:"user"`
+}
+
+// users are the role's direct assignees, sorted.
+func (r *role) users() []string {
+	users := make([]string, 0, len(r.Assignees))
+	for _, held := range r.Assignees {
+		users = append(users, held.User)
+	}
+
+	slices.Sort(users)
+
+	return users
 }
 
 // roleOf is the catalog's record of role id of project, or nil where it holds none.
@@ -41,8 +58,6 @@ func roleOf(t *testing.T, project, id string) *role {
 
 	switch status := catalogGet(t, "/management/v1/projects/"+project+"/roles/"+id, &record); status {
 	case http.StatusOK:
-		slices.Sort(record.Assignees)
-
 		return &record
 	case http.StatusNotFound:
 		return nil
@@ -107,7 +122,7 @@ func holds(t *testing.T, project, id string, principals ...string) {
 
 	var held *role
 	for time.Now().Before(deadline) {
-		if held = roleOf(t, project, id); held != nil && held.ManagedBy == byGit && slices.Equal(held.Assignees, want) {
+		if held = roleOf(t, project, id); held != nil && held.ManagedBy == byGit && slices.Equal(held.users(), want) {
 			return
 		}
 
@@ -164,7 +179,7 @@ func TestADeclaredRoleIsMadeWithItsMembersAndReady(t *testing.T) {
 	slices.Sort(want)
 
 	if held == nil || held.Name != "stewards" || held.ManagedBy != byGit || held.Description == nil ||
-		*held.Description != "keeps the tables" || !slices.Equal(held.Assignees, want) {
+		*held.Description != "keeps the tables" || !slices.Equal(held.users(), want) {
 		t.Fatalf("the catalog holds %+v, want stewards git's, described, with %v", held, want)
 	}
 
@@ -260,7 +275,7 @@ func TestDeletingARoleResourceRetainsOrEndsItsRole(t *testing.T) {
 	gone[raskv1alpha1.LakehouseRole](t, retained)
 
 	if held := roleOf(t, "lane-role-ending", keptID); held == nil || held.ManagedBy != byDoors ||
-		!slices.Equal(held.Assignees, []string{catalog.UserOf(bob)}) {
+		!slices.Equal(held.users(), []string{catalog.UserOf(bob)}) {
 		t.Errorf("the catalog holds %+v, want kept released to its doors with %s in it", held, bob)
 	}
 

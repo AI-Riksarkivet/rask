@@ -18,6 +18,7 @@
 	import { formatZoned } from '@ui-kit/core/utils';
 	import { endsInWords, refusalReason } from '../levels.ts';
 	import { principalKey } from '../principal.ts';
+	import Since from '../Since.svelte';
 
 	let {
 		kind,
@@ -98,6 +99,7 @@
 				<Table.Head class="pl-0">who</Table.Head>
 				<Table.Head>access level</Table.Head>
 				<Table.Head>held on</Table.Head>
+				<Table.Head class="max-sm:hidden">since</Table.Head>
 				<Table.Head><span class="sr-only">revoke</span></Table.Head>
 			</Table.Row>
 		</Table.Header>
@@ -105,7 +107,7 @@
 			{#each grants as g (rowKey(g))}
 				{@const ends = endsInWords(g.expires_at, Date.now())}
 				<Table.Row class="hover:bg-transparent">
-					<Table.Cell class="pl-0 align-baseline whitespace-normal">
+					<Table.Cell class="min-w-24 pl-0 align-baseline whitespace-normal">
 						<div class="flex flex-wrap items-baseline gap-1">
 							{@render who(principalKey(g.user))}
 						</div>
@@ -131,7 +133,11 @@
 						{:else}
 							{g.kind} {g.name}
 						{/if}
+						<Since at={g.since} phone />
 					</Table.Cell>
+					<Table.Cell class="text-muted-foreground align-baseline max-sm:hidden"
+						><Since at={g.since} /></Table.Cell
+					>
 					<Table.Cell class="align-baseline">
 						{#if g.trashed && mayRevoke}
 							<Button

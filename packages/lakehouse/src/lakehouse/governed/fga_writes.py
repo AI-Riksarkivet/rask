@@ -5,7 +5,7 @@ under `banned-api` in `pyproject.toml`.
 """
 
 import logging
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from http import HTTPStatus
 from typing import Any, Literal, Protocol, cast
 
@@ -219,7 +219,7 @@ class RevokeInterruptedError(ServiceUnavailableError):
 
 async def delete_tuples(
     client: OpenFgaClient,
-    tuples: list[ClientTuple],
+    tuples: Sequence[ClientTuple],
     *,
     actor: str,
     origin: TupleOrigin,
@@ -463,7 +463,7 @@ async def cut_reach(
     return await delete_tuples(client, reach, actor=actor, origin=origin, retry=retry)
 
 
-def _reach_of(obj: str, parents: list[ClientTuple]) -> tuple[str | None, list[ClientTuple]]:
+def _reach_of(obj: str, parents: Sequence[ClientTuple]) -> tuple[str | None, list[ClientTuple]]:
     """The object's parent, and the `child` edge on it if its type has one. A read of the object does not return that edge."""
     parent = next((t.user for t in parents if t.user), None)
     return parent, [ClientTuple(user=obj, relation="child", object=parent)] if parent and parent.split(":", 1)[0] in CHILD_EDGE_PARENT_TYPES else []

@@ -278,6 +278,12 @@ def grants_on(admin: Caller, kind: str, name: str) -> dict[str, list[str]]:
     return {f"{kind} {name} {held['relation']}": sorted(held["users"]) for held in listed["grants"]}
 
 
+def assignees_of(admin: Caller, role: str) -> list[str]:
+    """Who is directly in a role, sorted. A release answers each as `{user, since}`, or as the bare user before it said since when."""
+    assignees = admin.call("GET", f"/management/v1/projects/{PROJECT}/roles/{role}").get("assignees") or []
+    return sorted(held if isinstance(held, str) else held["user"] for held in assignees)
+
+
 def read_estate(pod: Pod, *, people: dict[str, str], role: str) -> Estate:
     """Everything these phases made, as `pod` answers it."""
     admin, stock = pod.admin, pod.pipeline.namespace()
@@ -297,7 +303,7 @@ def read_estate(pod: Pod, *, people: dict[str, str], role: str) -> Estate:
         tables=tables,
         asked=asked,
         grants=grants,
-        assignees=sorted(admin.call("GET", f"/management/v1/projects/{PROJECT}/roles/{role}").get("assignees") or []),
+        assignees=assignees_of(admin, role),
         labels=admin.call("POST", f"/management/v1/table/{path(DAILY)}/labels/describe")["labels"],
         contract=admin.call("POST", f"/management/v1/table/{path(DAILY)}/contract/describe").get("contract"),
         provenance={

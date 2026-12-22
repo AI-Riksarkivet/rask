@@ -630,7 +630,7 @@ async def read_ghost_trees(context: AuthzContext, roots: Sequence[str], *, limit
         return trees
     left = limit
 
-    async def read(node: str) -> list[fga_writes.ClientTuple]:
+    async def read(node: str) -> list[fga_reads.StoredTuple]:
         nonlocal left
         left -= 1
         edges = await fga_reads.read_object_tuples(client, node)

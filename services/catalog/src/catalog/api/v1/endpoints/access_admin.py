@@ -6,6 +6,7 @@ a 400 that reaches the caller as a 503, or that a write takes for a duplicate an
 
 import logging
 import uuid
+from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import lru_cache, partial
 from typing import Annotated, Final, Literal
@@ -295,7 +296,8 @@ def _as_access_tuple(t: fga_writes.ClientTuple, *, name: str | None = None) -> N
     condition = None
     if (c := getattr(t, "condition", None)) is not None and getattr(c, "name", None):
         condition = TupleCondition(name=c.name, context=dict(getattr(c, "context", None) or {}))
-    return NamedAccessTuple(user=t.user, relation=t.relation, object=t.object, condition=condition, name=name)
+    since = t.since if isinstance(t, fga_reads.StoredTuple) else None
+    return NamedAccessTuple(user=t.user, relation=t.relation, object=t.object, condition=condition, name=name, since=since)
 
 
 def _validated_write_tuple(body: AccessTuple, *, evaluated: bool) -> fga_writes.ClientTuple:
@@ -477,7 +479,7 @@ async def delete_access_tuple(
     """Delete one authorization tuple, and answer it as removed.
 
     Requires `can_administer_authz` on the estate. A tuple that is not stored is answered the same way. The body may be a
-    tuple as the list answered it: its `name` is not read, and `object` decides what is revoked.
+    tuple as the list answered it: its `name` and `since` are not read, and `object` decides what is revoked.
 
     Refused with 400 for a type or relation the model does not define or that no tuple can name, 404 when the table or
     namespace named does not exist, and 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps
@@ -753,7 +755,7 @@ def _role_uuid(obj: str) -> uuid.UUID | None:
     return uuid.UUID(role_id) if kind == "role" and is_spelled_as_a_uuid(role_id) else None
 
 
-async def _declared_by_resources(user: str, naming: list[fga_writes.ClientTuple], database: Database) -> list[str]:
+async def _declared_by_resources(user: str, naming: Sequence[fga_writes.ClientTuple], database: Database) -> list[str]:
     """The grants and role memberships of `user` that git's resources declare, which the operator would write back."""
     held_in = [role_id for t in naming if t.relation == roles.ASSIGNEE and (role_id := _role_uuid(t.object)) is not None]
     async with database.reading() as session:
@@ -762,7 +764,7 @@ async def _declared_by_resources(user: str, naming: list[fga_writes.ClientTuple]
     return [f"{g.relation} on {g.object}" for g in granted] + [f"{roles.ASSIGNEE} on {roles.role_object(role.id)}" for role in declared_roles]
 
 
-def _refuse_a_principal_git_declares(key: str, naming: list[fga_writes.ClientTuple], settings: Settings, *, in_git: list[str]) -> None:
+def _refuse_a_principal_git_declares(key: str, naming: Sequence[fga_writes.ClientTuple], settings: Settings, *, in_git: list[str]) -> None:
     """Refuse a principal whose grants would be written again from git or the catalog's settings.
 
     A machine role on the estate root that git does not declare was granted through the API, so it is revoked like any other.

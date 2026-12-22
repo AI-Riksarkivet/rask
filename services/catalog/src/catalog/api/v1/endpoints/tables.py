@@ -1171,7 +1171,7 @@ async def get_table_protection(
 ) -> ProtectionResponse:
     """Read whether a table is protected from being dropped.
 
-    Requires `can_get_protection` on the table. `set_by` names who protected it.
+    Requires `can_get_metadata` on the table. `set_by` names who protected it.
     """
     canonical = fga_ids.canonical_object_id(table.segments)
     table_uuid = table.require_uuid()

@@ -23,6 +23,7 @@
 	import GrantsWithin from './grants-within.svelte';
 	import { fetchProjectRoles, roleIdOf } from '#lib/remote/people.api.ts';
 	import WhyAccess from './why-access.svelte';
+	import Since from '../Since.svelte';
 	import * as Collapsible from '@ui-kit/core/collapsible';
 	import { ChevronRight } from '@lucide/svelte';
 	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
@@ -107,6 +108,7 @@
 		rung: string;
 		/** When the grant ends, in words. */
 		ends: string | null;
+		since: string | null;
 	};
 	const rows = $derived(
 		graphs.flatMap(({ level, read }, i): Row[] => {
@@ -127,6 +129,7 @@
 					subject: principalKey(e.source),
 					rung: e.relation,
 					ends: endsInWords(e.expires_at, Date.now()),
+					since: e.since ?? null,
 				}));
 		}),
 	);
@@ -212,6 +215,7 @@
 						<Table.Head class="pl-0">who</Table.Head>
 						<Table.Head>access level</Table.Head>
 						<Table.Head>held on</Table.Head>
+						<Table.Head class="max-sm:hidden">since</Table.Head>
 					</Table.Row>
 				</Table.Header>
 				<Table.Body>
@@ -235,6 +239,10 @@
 								{:else}
 									{@render levelLink(row.level)}
 								{/if}
+								<Since at={row.since} phone />
+							</Table.Cell>
+							<Table.Cell class="text-muted-foreground align-baseline max-sm:hidden">
+								<Since at={row.since} />
 							</Table.Cell>
 						</Table.Row>
 					{/each}

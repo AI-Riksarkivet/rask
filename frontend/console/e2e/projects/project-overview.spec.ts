@@ -197,8 +197,15 @@ test('a visit to a project reads the project once', async ({ page }) => {
 	expect(reads).toHaveLength(1);
 });
 
-test('a project admin defines a label on the project page, and evolves it', async ({ page }) => {
-	await seed(page, { 'GET /management/v1/projects/acme': DETAIL });
+test('a project admin defines a label on the project page, evolves it and renames it', async ({
+	page,
+}) => {
+	await seed(page, {
+		'GET /management/v1/projects/acme': DETAIL,
+		'POST /management/v1/access/my-permissions': {
+			results: [{ kind: 'project', id: 'acme', permissions: { can_administer: true } }],
+		},
+	});
 	await page.goto('/projects/acme');
 	const labels = page.getByTestId('project-labels');
 	await expect(labels).toContainText('This project defines no label yet.');
@@ -225,6 +232,25 @@ test('a project admin defines a label on the project page, and evolves it', asyn
 	await evolve.getByRole('checkbox', { name: 'namespaces' }).click();
 	await evolve.getByRole('button', { name: 'Save label' }).click();
 	await expect(row).toContainText('namespaces, tables');
+
+	await form.getByLabel('Label name').fill('pii');
+	await form.getByRole('button', { name: 'Define label' }).click();
+	await expect(labels.getByRole('row').filter({ hasText: 'pii' })).toBeVisible();
+	await row.getByRole('button', { name: 'Rename label sensitivity' }).click();
+	const rename = page.getByRole('dialog', { name: 'Rename label sensitivity' });
+	await expect(rename).toContainText('The tables and namespaces that carry it keep it');
+	await rename.getByLabel('New name').fill('pii');
+	await rename.getByRole('button', { name: 'Rename label' }).click();
+	await expect(rename.getByRole('alert')).toHaveText(
+		"project 'acme' already defines a label named 'pii'",
+	);
+	await rename.getByLabel('New name').fill('secrecy');
+	await rename.getByRole('button', { name: 'Rename label' }).click();
+	await expect(rename).toHaveCount(0);
+	await expect(labels.getByRole('row').filter({ hasText: 'secrecy' })).toContainText(
+		'internal, restricted',
+	);
+	await expect(row).toHaveCount(0);
 });
 
 test('a label still attached is not deleted, and the catalog’s reason is said', async ({

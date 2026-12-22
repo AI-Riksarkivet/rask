@@ -1,7 +1,7 @@
 <script lang="ts">
-	// A project's roles, with the controls the reader may use to create, fill and delete them. A role that git declares
-	// has none.
-	import { ChevronRight, Trash2 } from '@lucide/svelte';
+	// A project's roles, with the controls the reader may use to create, describe, fill and delete them. A role that git
+	// declares has none.
+	import { ChevronRight, Pencil, Trash2 } from '@lucide/svelte';
 	import { AlertDialog } from '@ui-kit/core/alert-dialog';
 	import { Button, buttonVariants } from '@ui-kit/core/button';
 	import * as Collapsible from '@ui-kit/core/collapsible';
@@ -16,11 +16,15 @@
 	import {
 		createRole,
 		deleteRole,
+		describeRole,
 		fetchProjectRoles,
 		managedByGit,
+		ROLE_DESCRIPTION_MAX,
 		type ProjectRole,
 	} from '#lib/remote/people.api.ts';
-	import RoleAssignees from './RoleAssignees.svelte';
+	import OneFieldDialog from '#lib/OneFieldDialog.svelte';
+	import { refusedInWords, roleRefusedInWords } from './refused.ts';
+	import RolePeople from './RolePeople.svelte';
 	import WriteGateNote from './WriteGateNote.svelte';
 
 	let { project }: { project: string } = $props();
@@ -31,8 +35,8 @@
 		answer?.ok ? [...answer.data].sort((a, b) => a.name.localeCompare(b.name)) : [],
 	);
 
-	/** Held on the project by those who may fill and delete its roles. The catalog's `my-permissions` answers nothing
-	 *  about a role itself. */
+	/** Held on the project by its security admins, who hold every action on its roles. The catalog's `my-permissions`
+	 *  answers nothing about a role itself. */
 	const SECURITY_ADMIN = 'can_read_assignments';
 	const CREATE = 'can_create_role';
 	$effect(() => {
@@ -46,16 +50,6 @@
 	let description = $state('');
 	let busy = $state(false);
 	let message = $state<{ ok: boolean; text: string } | null>(null);
-
-	function failed(status: number, detail: string, what: string): void {
-		message = {
-			ok: false,
-			text:
-				status === 0
-					? `Not confirmed: the catalog did not answer, so ${what} may have happened.`
-					: `${what} was refused: ${refusalReason(status, detail)}.`,
-		};
-	}
 
 	async function create(): Promise<void> {
 		const wanted = name.trim();
@@ -72,10 +66,34 @@
 				message = { ok: true, text: `Created role ${wanted}.` };
 				name = '';
 				description = '';
-			} else failed(res.status, res.detail, `Creating role ${wanted}`);
+			} else
+				message = {
+					ok: false,
+					text: refusedInWords(res.status, res.detail, `Creating role ${wanted}`),
+				};
 		} finally {
 			busy = false;
 		}
+	}
+
+	/** The role whose description is being changed. */
+	let describing = $state<ProjectRole | null>(null);
+	async function describe(role: ProjectRole, text: string): Promise<string | null> {
+		message = null;
+		const res = await describeRole({
+			project,
+			role: role.id,
+			name: role.name,
+			description: text || null,
+		});
+		if (!res.ok)
+			return refusedInWords(
+				res.status,
+				res.detail,
+				`Changing the description of role ${role.name}`,
+			);
+		message = { ok: true, text: `Changed the description of role ${role.name}.` };
+		return null;
 	}
 
 	/** The role whose delete is being confirmed; it revokes every grant made to the role. */
@@ -97,7 +115,11 @@
 					ok: true,
 					text: `Deleted role ${role.name} (${res.data.tuples_revoked} grants revoked).`,
 				};
-			else failed(res.status, res.detail, `Deleting role ${role.name}`);
+			else
+				message = {
+					ok: false,
+					text: roleRefusedInWords(res.status, res.detail, `Deleting role ${role.name}`),
+				};
 		} finally {
 			busy = false;
 			confirmOpen = false;
@@ -147,7 +169,16 @@
 								<Button
 									variant="ghost"
 									size="xs"
-									class="text-muted-foreground hover:text-destructive ml-auto"
+									class="text-muted-foreground ml-auto"
+									aria-label={`Describe role ${role.name}`}
+									onclick={() => (describing = role)}
+								>
+									<Pencil size={12} /> describe
+								</Button>
+								<Button
+									variant="ghost"
+									size="xs"
+									class="text-muted-foreground hover:text-destructive"
 									disabled={busy}
 									aria-label={`Delete role ${role.name}`}
 									onclick={() => askDelete(role)}
@@ -156,8 +187,8 @@
 								</Button>
 							{/if}
 						</div>
-						<Collapsible.Content class="pt-2">
-							<RoleAssignees {project} {role} {roles} writable={mayManage && !git} />
+						<Collapsible.Content class="flex flex-col gap-4 pt-3">
+							<RolePeople {project} {role} {roles} manage={manageGate} />
 						</Collapsible.Content>
 					</Collapsible.Root>
 				</li>
@@ -201,6 +232,20 @@
 		</Alert.Root>
 	{/if}
 </section>
+
+{#if describing}
+	{@const role = describing}
+	<OneFieldDialog
+		title="Describe role {role.name}"
+		explanation="What the role is for. Leave it empty for no description."
+		label="Description"
+		initial={role.description ?? ''}
+		maxlength={ROLE_DESCRIPTION_MAX}
+		action="Save description"
+		save={(text) => describe(role, text)}
+		onclose={() => (describing = null)}
+	/>
+{/if}
 
 <AlertDialog.Root bind:open={confirmOpen}>
 	<AlertDialog.Content>

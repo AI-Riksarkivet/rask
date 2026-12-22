@@ -278,7 +278,7 @@ export interface paths {
          * @description Delete one authorization tuple, and answer it as removed.
          *
          *     Requires `can_administer_authz` on the estate. A tuple that is not stored is answered the same way. The body may be a
-         *     tuple as the list answered it: its `name` is not read, and `object` decides what is revoked.
+         *     tuple as the list answered it: its `name` and `since` are not read, and `object` decides what is revoked.
          *
          *     Refused with 400 for a type or relation the model does not define or that no tuple can name, 404 when the table or
          *     namespace named does not exist, and 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps
@@ -995,7 +995,7 @@ export interface paths {
         put?: never;
         /**
          * Describe Namespace Labels
-         * @description The labels the namespace carries, and the labels of its project it could carry.
+         * @description The labels the namespace carries, who set each and when, and the labels of its project it could carry.
          *
          *     Requires `can_get_metadata`. The root and a warehouse carry no labels: the root is refused with 403, a warehouse
          *     with 400.
@@ -1177,7 +1177,7 @@ export interface paths {
          * Get Namespace Protection
          * @description Return whether a namespace is protected from being dropped, and who protected it.
          *
-         *     Requires `can_get_protection` on the namespace. Refused with 404 when it does not exist.
+         *     Requires `can_get_metadata` on the namespace. Refused with 404 when it does not exist.
          */
         get: operations["get_namespace_protection_management_v1_namespace__id__protection_get"];
         put?: never;
@@ -1267,8 +1267,8 @@ export interface paths {
          * Name Principals
          * @description The name and email behind each principal key, where the caller may already see that key.
          *
-         *     A caller may see itself, the assignees of roles in a project where it holds `can_list_roles`, and the members of a
-         *     project where it holds `can_read_assignments`. An estate admin may see everybody.
+         *     A caller may see itself, the assignees and owners of roles in a project where it holds `can_list_roles`, and the members
+         *     of a project where it holds `can_read_assignments`. An estate admin may see everybody.
          *
          *     A key the caller may not see is answered like an unknown one, with no name and no email. A machine has neither, and a
          *     person has them only after calling `GET /management/v1/me`. A malformed key is refused with 400.
@@ -1655,11 +1655,15 @@ export interface paths {
         put?: never;
         /**
          * Define Label
-         * @description Define a label in the project, or extend the definition of that name.
+         * @description Define a label in the project, extend the definition of that name, or rename one.
          *
          *     Requires `can_administer` on the project. Labels already attached must stay valid, so a change of the label's kind, or
          *     a smaller scope or set of allowed values, is refused with 400. Sending the definition again as it stands changes
          *     nothing.
+         *
+         *     `renamed_from` names the label to rename to `name`, and the rest of the body is its definition from then on, under the
+         *     same rules. The objects that carry the label keep it. Refused with 404 when the project defines no label of that name,
+         *     and with 409 (code 2) when it defines another one named `name`.
          */
         post: operations["define_label_management_v1_projects__id__labels_define_post"];
         delete?: never;
@@ -1886,7 +1890,7 @@ export interface paths {
         };
         /**
          * List Roles
-         * @description List a project's roles by name, without who is in them.
+         * @description List a project's roles by name, without who is in them or owns them.
          *
          *     Requires `can_list_roles` on the project. Refused with 404 when the project does not exist or the caller may not list
          *     its roles.
@@ -1895,7 +1899,9 @@ export interface paths {
         put?: never;
         /**
          * Create Role
-         * @description Create a role in a project, with nobody in it.
+         * @description Create a role in a project, with nobody in it and the person who creates it as its owner.
+         *
+         *     An owner may fill and empty the role and nothing more. A role a machine creates, or git declares, has no owner.
          *
          *     Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
          *     when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
@@ -1924,7 +1930,7 @@ export interface paths {
         };
         /**
          * Get Role
-         * @description Return one role with the people and roles directly in it.
+         * @description Return one role with its owners and the people and roles directly in it.
          *
          *     Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
          */
@@ -1959,8 +1965,11 @@ export interface paths {
          * Assign Role
          * @description Add a person, or another role of the project, to a role.
          *
-         *     Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
-         *     someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+         *     Requires `can_manage_assignees` on the role. Where the role, or a role it is in at any depth, holds `admin`,
+         *     `security_admin` or `role_creator` on a project, it also requires that rung's `can_grant_*` there, which only the
+         *     project's admins hold (`can_declare_grants` on the estate where git declares the role). Nothing more is asked for
+         *     `member` or a rung on data: who gets those through the role is for whoever fills it to decide. Adding someone already
+         *     in the role changes nothing. Name a role as `role:<id>#assignee`.
          *
          *     Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
          *     access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
@@ -1985,6 +1994,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/management/v1/projects/{project_id}/roles/{role_id}/description": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Describe Role
+         * @description Change a role's description, keeping its name, its owners, who is in it and its grants.
+         *
+         *     Requires `can_update` on the role, which its project's security admins hold and an owner does not. Refused with 404 when
+         *     the role does not exist or the caller may not change it, with 403 when git declares the role and the caller is not the
+         *     identity that applies the declaration, and with 409 (code 14) when git took the role over during the call.
+         */
+        put: operations["describe_role_management_v1_projects__project_id__roles__role_id__description_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/projects/{project_id}/roles/{role_id}/owners": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add Role Owner
+         * @description Make a person an owner of a role, who may then fill and empty it and nothing more.
+         *
+         *     Requires `can_manage_owners` on the role, which its project's security admins hold and an owner does not. An owner is
+         *     not in the role, and needs what anyone else does to fill or empty one that holds a project's `admin`, `security_admin`
+         *     or `role_creator`. Naming someone who already owns the role changes nothing.
+         *
+         *     Refused with 404 when the role does not exist or the caller may not say who owns it; with 403 when the caller names
+         *     themselves and does not own the role, or when git declares the role and the caller is not the identity that applies the
+         *     declaration; and with 400 when `user` is not a person.
+         */
+        put: operations["add_role_owner_management_v1_projects__project_id__roles__role_id__owners_put"];
+        post?: never;
+        /**
+         * Remove Role Owner
+         * @description Take a role from one of its owners, who stays in the role if they are in it.
+         *
+         *     Requires `can_manage_owners` on the role. Naming someone who does not own the role changes nothing, and a role may be
+         *     left without an owner. Refused with 404 when the role does not exist or the caller may not say who owns it, and with 403
+         *     when git declares the role and the caller is not the identity that applies the declaration.
+         */
+        delete: operations["remove_role_owner_management_v1_projects__project_id__roles__role_id__owners_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/management/v1/projects/{project_id}/roles/{role_id}/release": {
         parameters: {
             query?: never;
@@ -1999,7 +2068,7 @@ export interface paths {
          * @description Stop managing a role from git, keeping the people in it and its grants.
          *
          *     Requires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does
-         *     not declare, a caller holding `can_manage_assignees` is answered the role unchanged. Refused with 404 when the role does
+         *     not declare, a caller holding `can_update` is answered the role unchanged. Refused with 404 when the role does
          *     not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
          *     them in `holds`, while the role is in roles git declares: take it out of them first.
          */
@@ -2505,7 +2574,7 @@ export interface paths {
         put?: never;
         /**
          * Describe Table Labels
-         * @description The labels the table carries, and the labels of its project it could carry.
+         * @description The labels the table carries, who set each and when, and the labels of its project it could carry.
          *
          *     Requires `can_get_metadata`. A label that is only a marker has no value.
          */
@@ -2707,7 +2776,7 @@ export interface paths {
          * Get Table Protection
          * @description Read whether a table is protected from being dropped.
          *
-         *     Requires `can_get_protection` on the table. `set_by` names who protected it.
+         *     Requires `can_get_metadata` on the table. `set_by` names who protected it.
          */
         get: operations["get_table_protection_management_v1_table__id__protection_get"];
         put?: never;
@@ -6329,7 +6398,7 @@ export interface components {
             uuid: string;
         };
         /** @enum {string} */
-        ControlAction: "grant_added" | "grant_revoked" | "project_created" | "project_deleted" | "project_protected" | "project_unprotected" | "warehouse_created" | "warehouse_updated" | "warehouse_activated" | "warehouse_deactivated" | "warehouse_deleted" | "warehouse_protected" | "warehouse_unprotected" | "policy_set" | "policy_deleted" | "namespace_created" | "namespace_dropped" | "table_created" | "table_dropped" | "table_renamed" | "table_registered" | "table_deregistered" | "table_declared" | "table_protected" | "table_unprotected" | "namespace_protected" | "namespace_unprotected" | "table_undropped" | "namespace_undropped" | "table_purged" | "namespace_purged" | "table_branch_created" | "table_branch_deleted" | "table_tag_created" | "table_tag_updated" | "table_tag_deleted" | "erasure_release_scheduled" | "principal_deleted" | "role_created" | "role_deleted" | "label_defined" | "label_deleted" | "table_labelled" | "table_unlabelled" | "namespace_labelled" | "namespace_unlabelled" | "table_contract_set" | "table_contract_deleted";
+        ControlAction: "grant_added" | "grant_revoked" | "project_created" | "project_deleted" | "project_protected" | "project_unprotected" | "warehouse_created" | "warehouse_updated" | "warehouse_activated" | "warehouse_deactivated" | "warehouse_deleted" | "warehouse_protected" | "warehouse_unprotected" | "policy_set" | "policy_deleted" | "namespace_created" | "namespace_dropped" | "table_created" | "table_dropped" | "table_renamed" | "table_registered" | "table_deregistered" | "table_declared" | "table_protected" | "table_unprotected" | "namespace_protected" | "namespace_unprotected" | "table_undropped" | "namespace_undropped" | "table_purged" | "namespace_purged" | "table_branch_created" | "table_branch_deleted" | "table_tag_created" | "table_tag_updated" | "table_tag_deleted" | "erasure_release_scheduled" | "principal_deleted" | "role_created" | "role_updated" | "role_deleted" | "label_defined" | "label_deleted" | "table_labelled" | "table_unlabelled" | "namespace_labelled" | "namespace_unlabelled" | "table_contract_set" | "table_contract_deleted";
         /** @enum {string} */
         ControlObjectType: "project" | "grant" | "warehouse" | "policy" | "namespace" | "table" | "principal" | "role" | "label";
         /**
@@ -7096,6 +7165,8 @@ export interface components {
             held: boolean;
             /** Relation */
             relation: string;
+            /** Since */
+            since?: string | null;
             /** Written */
             written: boolean;
         };
@@ -8133,11 +8204,13 @@ export interface components {
         FailedStep: "open" | "refs" | "maintain" | "auto_cleanup" | "committed files" | "pass";
         /**
          * FoundTableAnswer
-         * @description A table the search found: its full name (`<warehouse>$<namespace>$<table>`) and its uuid.
+         * @description A table the search found: its full name (`<warehouse>$<namespace>$<table>`), its uuid, and whether it is protected.
          */
         FoundTableAnswer: {
             /** Name */
             name: string;
+            /** Protected */
+            protected: boolean;
             /**
              * Uuid
              * Format: uuid
@@ -8401,6 +8474,8 @@ export interface components {
             expires_at?: string | null;
             /** Relation */
             relation: string;
+            /** Since */
+            since?: string | null;
             /** Source */
             source: string;
             /** Target */
@@ -8625,6 +8700,19 @@ export interface components {
             } | null;
         };
         /**
+         * LabelAttachment
+         * @description Who gave an object a label with the value it carries, and when.
+         */
+        LabelAttachment: {
+            /**
+             * Set At
+             * Format: date-time
+             */
+            set_at: string;
+            /** Set By */
+            set_by?: string | null;
+        };
+        /**
          * LabelDefinition
          * @description One label a project defines.
          */
@@ -8665,6 +8753,8 @@ export interface components {
             kind: components["schemas"]["LabelKind"];
             /** Name */
             name: string;
+            /** Renamed From */
+            renamed_from?: string | null;
             /** Scope */
             scope: components["schemas"]["LabelScope"][];
         };
@@ -9192,6 +9282,8 @@ export interface components {
              */
             managed_by: "git" | "self";
             relation: components["schemas"]["Rung"];
+            /** Since */
+            since?: string | null;
             /** User */
             user: string;
         };
@@ -9287,7 +9379,8 @@ export interface components {
          * NamedAccessTuple
          * @description A relationship with the current name of its object.
          *
-         *     `name` is null for an object that is no table or namespace, and for one that no longer exists.
+         *     `name` is null for an object that is no table or namespace, and for one that no longer exists. `since` is when the store
+         *     took the relationship, and is null for one it was not read from.
          */
         NamedAccessTuple: {
             condition?: components["schemas"]["TupleCondition"] | null;
@@ -9297,6 +9390,8 @@ export interface components {
             object: string;
             /** Relation */
             relation: string;
+            /** Since */
+            since?: string | null;
             /** User */
             user: string;
         };
@@ -9333,6 +9428,10 @@ export interface components {
          * @description The labels a table or namespace carries, each with its value (null for a marker).
          */
         ObjectLabelsResponse: {
+            /** Attachments */
+            attachments: {
+                [key: string]: components["schemas"]["LabelAttachment"];
+            };
             /** Available */
             available?: components["schemas"]["LabelDefinition"][] | null;
             /** Id */
@@ -10310,14 +10409,11 @@ export interface components {
         };
         /**
          * Role
-         * @description A role and who is in it directly.
-         *
-         *     An assignee is a user (`user:<principal>`) or another role (`role:<id>#assignee`), in the form a revoke takes. A listing
-         *     leaves the assignees out.
+         * @description A role, who is in it directly and who owns it, each ordered by `user`. A listing leaves both out.
          */
         Role: {
             /** Assignees */
-            assignees?: string[] | null;
+            assignees?: components["schemas"]["RoleHolder"][] | null;
             /**
              * Created At
              * Format: date-time
@@ -10340,6 +10436,8 @@ export interface components {
             managed_by?: "git" | "self";
             /** Name */
             name: string;
+            /** Owners */
+            owners?: components["schemas"]["RoleHolder"][] | null;
             /** Project */
             project: string;
         };
@@ -10369,10 +10467,39 @@ export interface components {
             /** Tuples Revoked */
             tuples_revoked: number;
         };
+        /**
+         * RoleDescriptionRequest
+         * @description The description a role is given; null leaves it without one.
+         */
+        RoleDescriptionRequest: {
+            /** Description */
+            description: string | null;
+        };
+        /**
+         * RoleHolder
+         * @description Someone in a role, or who owns it, and since when.
+         */
+        RoleHolder: {
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /** User */
+            user: string;
+        };
         /** RoleList */
         RoleList: {
             /** Roles */
             roles: components["schemas"]["Role"][];
+        };
+        /**
+         * RoleOwnerRequest
+         * @description The person to make an owner of a role, or to take it from: a principal (`dex~gina`) or its `user:` id.
+         */
+        RoleOwnerRequest: {
+            /** User */
+            user: string;
         };
         /**
          * RoleRecord
@@ -10420,6 +10547,8 @@ export interface components {
             object: string;
             /** Relation */
             relation: string;
+            /** Since */
+            since?: string | null;
             trashed?: components["schemas"]["TrashedObject"] | null;
             /** User */
             user: string;
@@ -15904,6 +16033,183 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["AssigneeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Role"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    describe_role_management_v1_projects__project_id__roles__role_id__description_put: {
+        parameters: {
+            query?: {
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleDescriptionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Role"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    add_role_owner_management_v1_projects__project_id__roles__role_id__owners_put: {
+        parameters: {
+            query?: {
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleOwnerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Role"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    remove_role_owner_management_v1_projects__project_id__roles__role_id__owners_delete: {
+        parameters: {
+            query?: {
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleOwnerRequest"];
             };
         };
         responses: {

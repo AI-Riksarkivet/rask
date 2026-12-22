@@ -33,8 +33,14 @@ _TUPLES_PER_WRITE: Final = 100
 #: for relations the model may gain.
 MAX_ROLE_CHAIN: Final = 10
 
-#: Called with the projects whose administration a change touches. Raises to refuse the caller.
-type Permit = Callable[[list[str]], Awaitable[None]]
+#: The rungs beside `admin` that only a project's admin may grant, so a holder of one cannot make another.
+_ONLY_AN_ADMIN_GRANTS: Final = frozenset({"security_admin", "role_creator"})
+
+#: A rung on a project, as `(relation, project)`.
+type ProjectRung = tuple[str, str]
+
+#: Called with the rungs on projects that a change gives its subject, or takes. Raises to refuse the caller.
+type Permit = Callable[[list[ProjectRung]], Awaitable[None]]
 
 
 def is_admin(t: fga_writes.ClientTuple) -> bool:
@@ -133,9 +139,9 @@ async def administration(client: OpenFgaClient, project: str) -> Administration:
     return Administration(project=project, tuples=tuples, assignees=assignees)
 
 
-async def _projects_of(client: OpenFgaClient, role: str) -> list[str]:
-    """The project `role` belongs to, and each project it administers, itself or through the roles it is nested in."""
-    projects = sorted(user for user in await _on(client, role, "project") if user.startswith("project:"))
+async def _held_on_projects(client: OpenFgaClient, role: str) -> set[ProjectRung]:
+    """Every rung on a project granted to `role`, or to a role it is nested in at any depth."""
+    held: set[ProjectRung] = set()
     pending, asked = [role], set[str]()
     while pending:
         current = pending.pop()
@@ -143,9 +149,9 @@ async def _projects_of(client: OpenFgaClient, role: str) -> list[str]:
             continue
         asked.add(current)
         subject = f"{current}#{ASSIGNEE}"
-        projects.extend(t.object for t in await fga_reads.read_subject_tuples(client, subject, "project") if is_admin(t))
+        held.update((t.relation, t.object) for t in await fga_reads.read_subject_tuples(client, subject, "project"))
         pending.extend(t.object for t in await fga_reads.read_subject_tuples(client, subject, "role") if is_assignment(t))
-    return projects
+    return held
 
 
 async def _chain(role: str, following: Callable[[str], Awaitable[set[str]]]) -> int:
@@ -192,20 +198,35 @@ async def refuse_a_chain_past_the_bound(client: OpenFgaClient, target: fga_write
         )
 
 
+async def _affected(client: OpenFgaClient, targets: list[fga_writes.ClientTuple]) -> tuple[dict[str, Administration], list[ProjectRung]]:
+    """What `administrations` answers, and the rungs of `_ONLY_AN_ADMIN_GRANTS` that being in a role of `targets` gives."""
+    projects: list[str] = []
+    held: set[ProjectRung] = set()
+    for target in targets:
+        if is_admin(target):
+            projects.append(target.object)
+            continue
+        projects.extend(sorted(user for user in await _on(client, target.object, "project") if user.startswith("project:")))
+        rungs = await _held_on_projects(client, target.object)
+        projects.extend(sorted(project for relation, project in rungs if relation == ADMIN))
+        held |= rungs
+    scope = {project: await administration(client, project) for project in dict.fromkeys(projects)}
+    return scope, sorted(rung for rung in held if rung[0] in _ONLY_AN_ADMIN_GRANTS)
+
+
 async def administrations(client: OpenFgaClient, targets: list[fga_writes.ClientTuple]) -> dict[str, Administration]:
     """The administration of every project a change to `targets` can touch, by project.
 
-    That is an `admin` tuple's own project, and for a role assignment the role's project and each one the role administers.
+    That is an `admin` tuple's own project, and for a role assignment the role's project and each one the role administers,
+    itself or through the roles it is nested in.
     """
-    projects: list[str] = []
-    for target in targets:
-        projects.extend([target.object] if is_admin(target) else await _projects_of(client, target.object))
-    return {project: await administration(client, project) for project in dict.fromkeys(projects)}
+    scope, _ = await _affected(client, targets)
+    return scope
 
 
-def touched(scope: dict[str, Administration], targets: list[fga_writes.ClientTuple]) -> list[str]:
-    """The projects of `scope` whose administrators `targets` change."""
-    return sorted(project for project, held in scope.items() if any(t.object == project or held.bears(t.object) for t in targets))
+def touched(scope: dict[str, Administration], targets: list[fga_writes.ClientTuple]) -> list[ProjectRung]:
+    """The `admin` of each project of `scope` whose administrators `targets` change."""
+    return [(ADMIN, project) for project, held in sorted(scope.items()) if any(t.object == project or held.bears(t.object) for t in targets)]
 
 
 async def _held(client: OpenFgaClient, targets: list[fga_writes.ClientTuple]) -> list[fga_writes.ClientTuple]:
@@ -250,8 +271,8 @@ async def _commit(
 async def confer(client: OpenFgaClient, target: fga_writes.ClientTuple, *, actor: str, origin: fga_writes.TupleOrigin, permit: Permit | None = None) -> bool:
     """Write `target`, a project's `admin` tuple or a role assignment. `False` if it was already held.
 
-    `permit` is called with every project the tuple makes its subject an administrator of, on the same read the Write is
-    judged by. A role nested at any depth beneath one that holds a project's `admin` confers that `admin`.
+    `permit` is called with the `admin`, `security_admin` and `role_creator` the tuple gives its subject on any project, on
+    the same read the Write is judged by. A role confers what every role it is nested in holds, at any depth.
 
     Raises:
         ConcurrentModificationError: Other changes moved the administrations it touches, twice.
@@ -259,9 +280,9 @@ async def confer(client: OpenFgaClient, target: fga_writes.ClientTuple, *, actor
             ring.
     """
     for _ in range(READS):
-        scope = await administrations(client, [target])
+        scope, only_an_admin_grants = await _affected(client, [target])
         if permit is not None:
-            await permit(touched(scope, [target]))
+            await permit([*touched(scope, [target]), *only_an_admin_grants])
         if await _held(client, [target]):
             return False
         await refuse_a_chain_past_the_bound(client, target)
@@ -276,7 +297,8 @@ async def withdraw(
 ) -> list[fga_writes.ClientTuple]:
     """Delete `targets`, project `admin` tuples and role assignments, and return those this call removed.
 
-    `permit` is called as `confer` calls it. More targets than one Write takes are removed in halves, so when a later half is
+    `permit` is called with the `admin` they take from anyone on any project, and with no other rung: a project's security
+    admin may take the rest away. More targets than one Write takes are removed in halves, so when a later half is
     refused the earlier ones stay removed.
 
     Raises:

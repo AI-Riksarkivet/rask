@@ -11,6 +11,7 @@
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { refusalReason } from '#lib/access/levels.ts';
 	import { principalKey } from '#lib/access/principal.ts';
+	import Since from '#lib/access/Since.svelte';
 	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
 	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
 	import {
@@ -155,6 +156,7 @@
 				<Table.Row>
 					<Table.Head>who</Table.Head>
 					<Table.Head>access level</Table.Head>
+					<Table.Head class="max-sm:hidden">since</Table.Head>
 					<Table.Head><span class="sr-only">managed by</span></Table.Head>
 					<Table.Head><span class="sr-only">actions</span></Table.Head>
 				</Table.Row>
@@ -165,7 +167,10 @@
 					{@const to = other(m.relation)}
 					<Table.Row data-testid="member-row">
 						<Table.Cell>{@render who(m.user)}</Table.Cell>
-						<Table.Cell class="font-mono">{m.relation}</Table.Cell>
+						<Table.Cell class="font-mono">{m.relation}<Since at={m.since} phone /></Table.Cell>
+						<Table.Cell class="text-muted-foreground max-sm:hidden"
+							><Since at={m.since} /></Table.Cell
+						>
 						<Table.Cell>
 							{#if git}<DeclaredInGit reason={DECLARED_GRANT_REASON} />{/if}
 						</Table.Cell>

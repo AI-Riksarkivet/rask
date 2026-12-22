@@ -71,6 +71,15 @@ def _found(catalog: GovernedCatalog, user_id: str, **params: str) -> list[str]:
 
 
 def test_a_search_finds_by_name_uuid_place_and_label_and_answers_only_what_its_caller_may_see(estate: GovernedCatalog) -> None:
+    """`refunds` is protected, which each page says of its tables to whoever sees them. A protection set on the namespace is the
+    namespace's own."""
+    estate.ok(f"/management/v1/table/{REFUNDS}/protection", "alice", json={"protected": True})
+    estate.ok(f"/management/v1/namespace/{HR}/protection", "alice", json={"protected": True})
+    _, everything = _get(estate, "/management/v1/tables", "alice")
+    assert {table["name"]: table["protected"] for table in everything["tables"]} == {ORDERS: False, REFUNDS: True, ORDERS_EU: False, STAFF: False}
+    _, carols = _get(estate, "/management/v1/tables", "carol")
+    assert [(table["name"], table["protected"]) for table in carols["tables"]] == [(REFUNDS, True)]
+    assert _get(estate, f"/management/v1/table/{REFUNDS}/protection", "carol") == (200, {"id": REFUNDS, "protected": True, "set_by": estate.person("alice")})
     staff = estate.uuid("table", STAFF, "alice")
     first_status, first = _get(estate, "/management/v1/tables", "alice", namespace=SALES, limit="2")
     rest = _found(estate, "alice", namespace=SALES, limit="2", page_token=first["page_token"])

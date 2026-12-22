@@ -944,6 +944,15 @@ test('a person who may change a table attaches a label its project defines, and 
 	await labels.getByRole('button', { name: 'Add label' }).click();
 	await expect(labels.getByRole('listitem')).toHaveText(['pii', 'sensitivity=restricted']);
 
+	// By keyboard, because a touch or a key must reach it as well as a pointer.
+	await labels.getByRole('button', { name: 'pii', exact: true }).focus();
+	await page.keyboard.press('Enter');
+	const set = page.getByRole('dialog', { name: 'Label pii' });
+	await expect(set).toContainText('Set by e2e');
+	await expect(set).toContainText('2026-11-16 08:30:00 UTC');
+	await page.keyboard.press('Escape');
+	await expect(set).toHaveCount(0);
+
 	await labels.getByRole('button', { name: 'Remove label pii' }).click();
 	await expect(labels.getByRole('listitem')).toHaveText(['sensitivity=restricted']);
 });

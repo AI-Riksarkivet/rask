@@ -4,6 +4,7 @@ Nothing here may leave a project with no administrator, whether the subject is o
 through which the project reaches its administrators.
 """
 
+from collections.abc import Sequence
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
@@ -33,11 +34,11 @@ def types_holding(user_type: str, relation: str | None) -> tuple[str, ...]:
     return tuple(sorted(td["type"] for td in fga_model.load_model()["type_definitions"] if _holds_directly(td, user_type, relation)))
 
 
-async def tuples_naming(client: OpenFgaClient, user: str) -> list[fga_writes.ClientTuple]:
+async def tuples_naming(client: OpenFgaClient, user: str) -> list[fga_reads.StoredTuple]:
     """Every direct tuple that names `user`, written `user:<key>` or `<type>:<id>#<relation>`."""
     # OpenFGA reads a user's tuples only within one object type.
     subject, _, relation = user.partition("#")
-    found: list[fga_writes.ClientTuple] = []
+    found: list[fga_reads.StoredTuple] = []
     for fga_type in types_holding(subject.split(":", 1)[0], relation or None):
         found.extend(await fga_reads.read_subject_tuples(client, user, fga_type))
     return found
@@ -48,7 +49,7 @@ def _decides_who_administers(t: fga_writes.ClientTuple) -> bool:
 
 
 async def refuse_stranding(
-    client: OpenFgaClient, user: str, naming: list[fga_writes.ClientTuple], *, who: str, permit: project_admins.Permit | None = None
+    client: OpenFgaClient, user: str, naming: Sequence[fga_writes.ClientTuple], *, who: str, permit: project_admins.Permit | None = None
 ) -> None:
     """Refuse to end `user` where a project would be left with no administrator.
 
@@ -57,7 +58,7 @@ async def refuse_stranding(
         user: The subject that is ending.
         naming: What `tuples_naming` answered for `user`.
         who: How the message names the subject.
-        permit: Called first, with the projects `user` helps to administer. It raises to refuse the caller.
+        permit: Called first, with the `admin` of each project `user` helps to administer. It raises to refuse the caller.
 
     Raises:
         ConcurrentModificationError: A project would have no administrator. Nothing was revoked.
@@ -74,7 +75,7 @@ async def refuse_stranding(
 async def revoke_naming(
     client: OpenFgaClient,
     user: str,
-    naming: list[fga_writes.ClientTuple],
+    naming: Sequence[fga_writes.ClientTuple],
     *,
     actor: str,
     origin: fga_writes.TupleOrigin,

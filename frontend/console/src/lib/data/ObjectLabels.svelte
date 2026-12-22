@@ -6,14 +6,14 @@
 	 */
 	import { X } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
-	import { Badge } from '@ui-kit/core/badge';
 	import * as Empty from '@ui-kit/core/empty';
 	import * as Field from '@ui-kit/core/field';
 	import { Button } from '@ui-kit/core/button';
 	import { Input } from '@ui-kit/core/input';
 	import { Select } from '@ui-kit/core/select';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
-	import { definitionsFor, labelChip, type LabelDefinition, type LabelScope } from './labels.ts';
+	import { definitionsFor, type LabelDefinition, type LabelScope } from './labels.ts';
+	import LabelChip from './LabelChip.svelte';
 	import { fetchObjectLabels, removeObjectLabel, setObjectLabel } from './remote/labels.api.ts';
 	import { fetchWarehouses } from './remote/warehouses.api.ts';
 
@@ -128,20 +128,22 @@
 			{:else}
 				<ul class="flex flex-wrap gap-1.5" aria-label="Labels on this {kind}">
 					{#each names as name (name)}
-						<li>
-							<Badge variant="outline" class="gap-1 pr-1 font-mono tracking-normal normal-case">
-								{labelChip(name, carried.data.labels[name] ?? null)}
-								<Button
-									variant="ghost"
-									size="icon-xs"
-									class="text-muted-foreground hover:text-foreground size-4"
-									aria-label="Remove label {name}"
-									disabled={busy}
-									onclick={() => void remove(name)}
-								>
-									<X size={12} />
-								</Button>
-							</Badge>
+						<li class="inline-flex items-center gap-0.5">
+							<LabelChip
+								{name}
+								value={carried.data.labels[name] ?? null}
+								attachment={carried.data.attachments[name]}
+							/>
+							<Button
+								variant="ghost"
+								size="icon-xs"
+								class="text-muted-foreground hover:text-foreground size-5"
+								aria-label="Remove label {name}"
+								disabled={busy}
+								onclick={() => void remove(name)}
+							>
+								<X size={12} />
+							</Button>
 						</li>
 					{/each}
 				</ul>

@@ -24,6 +24,21 @@ To check an estate, read the catalog's log and the root's `tuple_migration` tupl
 - `openfga_tuple_migration_step_skipped`: a migration lacked an input. `waiting` lists the ones held back behind it.
 - `openfga_tuple_migrations_current`: logged at each boot.
 
+## 2026-12-22: a role has owners
+
+```text
+MODIFIES_TUPLES: FALSE
+ADDS_TUPLES:     FALSE
+```
+
+- **Added:** `owner` on `role`, a stored relation that names people and never a role, and `can_manage_owners` and
+  `can_update` on `role` (each `security_admin from project`), which the owner doors and the description door ask.
+- **Changed:** `can_manage_assignees` and `can_read` on `role` are also held by its `owner`.
+- **Removed:** `can_get_protection` on `table` and `namespace`. `GET …/protection` asks `can_get_metadata`, as the labels
+  and the contract do, so whoever sees an object reads whether it is protected and who protected it.
+- **Tuples:** none. A role that stands has no owner until a project's security admin names one; the create door writes
+  one for the person who makes a role. No stored tuple names `can_get_protection`, which was computed.
+
 ## 2026-12-22: `namespace#can_update_properties` is removed
 
 ```text

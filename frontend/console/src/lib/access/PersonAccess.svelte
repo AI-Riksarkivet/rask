@@ -26,6 +26,7 @@
 	import { subjectForms } from './model-graph';
 	import { isPrincipalKey } from './principal-names.ts';
 	import { principalKey, storeSubject } from './principal.ts';
+	import Since from './Since.svelte';
 	import { timeBoxLabel } from './time-box.ts';
 
 	const person = $derived(page.url.searchParams.get('person') ?? '');
@@ -188,25 +189,40 @@
 					<Table.Head>Kind</Table.Head>
 					<Table.Head>Object</Table.Head>
 					<Table.Head>Access level</Table.Head>
+					<Table.Head class="max-sm:hidden">Since</Table.Head>
 				</Table.Row>
 			</Table.Header>
 			<Table.Body>
 				{#each objects as row (row.object)}
 					{@const place = placeOf(row)}
-					<Table.Row>
-						<Table.Cell class="text-muted-foreground">{row.kind.replaceAll('_', ' ')}</Table.Cell>
-						<Table.Cell class="min-w-40 font-mono whitespace-normal [overflow-wrap:anywhere]">
-							{#if place.href}<Link href={place.href}>{place.path}</Link>{:else}{place.path}{/if}
-							{#if row.name === null && (row.kind === 'table' || row.kind === 'namespace')}
-								<span class="text-muted-foreground block font-sans"
-									>The catalog gave no name for it: it may be dropped.</span
+					<!-- One line for each grant, under the object it is on. -->
+					{#each row.tuples as tuple, i (tuple.relation)}
+						<Table.Row class="hover:bg-transparent">
+							{#if i === 0}
+								<Table.Cell rowspan={row.tuples.length} class="text-muted-foreground align-baseline"
+									>{row.kind.replaceAll('_', ' ')}</Table.Cell
 								>
+								<Table.Cell
+									rowspan={row.tuples.length}
+									class="min-w-40 align-baseline font-mono whitespace-normal [overflow-wrap:anywhere]"
+								>
+									{#if place.href}<Link href={place.href}>{place.path}</Link
+										>{:else}{place.path}{/if}
+									{#if row.name === null && (row.kind === 'table' || row.kind === 'namespace')}
+										<span class="text-muted-foreground block font-sans"
+											>The catalog gave no name for it: it may be dropped.</span
+										>
+									{/if}
+								</Table.Cell>
 							{/if}
-						</Table.Cell>
-						<Table.Cell class="font-mono whitespace-normal"
-							>{row.tuples.map(levelOf).join(', ')}</Table.Cell
-						>
-					</Table.Row>
+							<Table.Cell class="align-baseline font-mono whitespace-normal"
+								>{levelOf(tuple)}<Since at={tuple.since} phone /></Table.Cell
+							>
+							<Table.Cell class="text-muted-foreground align-baseline max-sm:hidden"
+								><Since at={tuple.since} /></Table.Cell
+							>
+						</Table.Row>
+					{/each}
 				{/each}
 			</Table.Body>
 		</Table.Root>

@@ -33,7 +33,7 @@
 	import LabelChips from './LabelChips.svelte';
 	import LabelFilter from './LabelFilter.svelte';
 	import LabelIndexNotice from './LabelIndexNotice.svelte';
-	import { labelChips, type Labels } from './labels.ts';
+	import { labelChips, type Attachments, type Labels } from './labels.ts';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import { parentNamespace, warehouseOf } from '#lib/api/identifiers.ts';
 	import { Button } from '@ui-kit/core/button';
@@ -102,6 +102,7 @@
 		ns: string;
 		count: number;
 		labels: Labels;
+		attachments: Attachments;
 		warehouse: string;
 	};
 
@@ -117,7 +118,7 @@
 			.map(([ns, count]): Row => ({
 				ns,
 				count,
-				labels: labels.of('namespace', ns),
+				...labels.of('namespace', ns),
 				warehouse: warehouseOf(ns),
 			}))
 			.sort((a, b) => a.ns.localeCompare(b.ns));
@@ -259,7 +260,7 @@
 	>
 {/snippet}
 {#snippet labelsCell(row: Row)}
-	<LabelChips labels={row.labels} />
+	<LabelChips labels={row.labels} attachments={row.attachments} />
 {/snippet}
 {#snippet warehouseCell(row: Row)}
 	<Link
@@ -375,7 +376,9 @@
 			<dt class="text-muted-foreground">warehouse</dt>
 			<dd class="m-0 font-mono">{drawerRow.warehouse}</dd>
 			<dt class="text-muted-foreground">labels</dt>
-			<dd class="m-0"><LabelChips labels={drawerRow.labels} /></dd>
+			<dd class="m-0">
+				<LabelChips labels={drawerRow.labels} attachments={drawerRow.attachments} />
+			</dd>
 			<dt class="text-muted-foreground">tables</dt>
 			<dd class="m-0 tabular-nums">{drawerRow.count}</dd>
 		</dl>

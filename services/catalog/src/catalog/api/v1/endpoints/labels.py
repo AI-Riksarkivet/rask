@@ -7,6 +7,7 @@ project endpoint checks its caller itself.
 import logging
 from collections.abc import Sequence
 from typing import Annotated, Final
+from uuid import UUID
 
 from fastapi import APIRouter, Query
 from lance_namespace import InvalidInputError, LanceNamespace, PermissionDeniedError
@@ -72,15 +73,9 @@ async def _describe(database: Database, resolver: Resolver, *, kind: LabelScope,
     """The object's labels, and the labels its project defines for its kind."""
     project = await _project_of(resolver, segments)
     async with database.reading() as session:
-        carried = await object_labels.labels_of(session, uuid)
+        carried = (await object_labels.labels_of(session, project, [UUID(uuid)])).get(UUID(uuid), object_labels.Carried())
         defined = await object_labels.definitions(session, project)
-    return ObjectLabelsResponse(
-        kind=kind,
-        id=fga_ids.canonical_object_id(list(segments)),
-        uuid=uuid,
-        labels=carried,
-        available=[d for d in defined if kind in d.scope],
-    )
+    return carried.answer(kind, id=fga_ids.canonical_object_id(list(segments)), uuid=uuid, available=[d for d in defined if kind in d.scope])
 
 
 async def _set(
@@ -151,7 +146,7 @@ async def _remove(
 
 @table_router.post("/{id}/labels/describe", response_model_exclude_none=True)
 async def describe_table_labels(*, id: str, table: ResolvedTableDep, database: DatabaseDep, resolver: ResolverDep) -> ObjectLabelsResponse:  # noqa: ARG001
-    """The labels the table carries, and the labels of its project it could carry.
+    """The labels the table carries, who set each and when, and the labels of its project it could carry.
 
     Requires `can_get_metadata`. A label that is only a marker has no value.
     """
@@ -214,7 +209,7 @@ async def _namespace(id: str, resolver: Resolver, ns: LanceNamespace) -> objects
 
 @namespace_router.post("/{id}/labels/describe", response_model_exclude_none=True)
 async def describe_namespace_labels(*, id: str, ns: NamespaceDep, database: DatabaseDep, resolver: ResolverDep) -> ObjectLabelsResponse:
-    """The labels the namespace carries, and the labels of its project it could carry.
+    """The labels the namespace carries, who set each and when, and the labels of its project it could carry.
 
     Requires `can_get_metadata`. The root and a warehouse carry no labels: the root is refused with 403, a warehouse
     with 400.
@@ -305,11 +300,15 @@ async def list_label_definitions(*, id: str, context: AuthzContextDep, database:
 async def define_label(
     *, id: str, body: LabelDefinitionRequest, context: AuthzContextDep, database: DatabaseDep, control: ControlEmitterDep
 ) -> LabelDefinition:
-    """Define a label in the project, or extend the definition of that name.
+    """Define a label in the project, extend the definition of that name, or rename one.
 
     Requires `can_administer` on the project. Labels already attached must stay valid, so a change of the label's kind, or
     a smaller scope or set of allowed values, is refused with 400. Sending the definition again as it stands changes
     nothing.
+
+    `renamed_from` names the label to rename to `name`, and the rest of the body is its definition from then on, under the
+    same rules. The objects that carry the label keep it. Refused with 404 when the project defines no label of that name,
+    and with 409 (code 2) when it defines another one named `name`.
     """
     project = await _administered_project(id, context, database)
     asked = object_labels.proposed(
@@ -321,9 +320,10 @@ async def define_label(
         allowed_values=body.allowed_values,
         actor=actor_of(context.token),
     )
+    current = object_labels.require_name(body.renamed_from) if body.renamed_from is not None else None
     async with database.writing() as session:
         await project_registry.require_held(session, project)
-        defined, changed = await object_labels.define(session, asked)
+        defined, changed = await (object_labels.define(session, asked) if current is None else object_labels.rename(session, asked, current=current))
         owed = (
             await owe_control(
                 control,
@@ -332,7 +332,7 @@ async def define_label(
                 object_type="label",
                 object_id=object_labels.label_object(defined.uuid),
                 actor=actor_of(context.token),
-                extra={"project": project, "name": defined.name},
+                extra={"project": project, "name": defined.name} | ({"renamed_from": current} if current not in (None, defined.name) else {}),
             )
             if changed
             else None

@@ -161,9 +161,9 @@ a project or warehouse git declares is refused like any other change to it. Gran
 A role of a declared project is declared the same way (`POST /management/v1/projects/{id}/roles` with `managed_by: "git"`,
 `adopt: true` to take over a role of that name with whoever is in it; a declared create of a role git already declares
 answers it 200 as it stands, with the description it names or none, so the identity finds a role by its name; 409 code 14 means the role changed while it was claimed, and the create is sent again). While
-git declares a role, its `assignees`, its `DELETE` and its `release` (`POST .../roles/{role_id}/release`) admit that
-identity alone, and every other caller its own door would admit is answered 403 code 15; reading it and granting to
-it stay with their doors. So that nobody else decides who a declared role reaches or whether it stands: a declared
+git declares a role, its `assignees`, its `owners`, its `description`, its `DELETE` and its `release` (`POST .../roles/{role_id}/release`) admit that
+identity alone, and every other caller its own door would admit is answered 403 code 15, an owner of the role included; reading it and granting to
+it stay with their doors. A role git declares is made with no owner. One adopted keeps the owners it had, who fill nothing until it is released. So that nobody else decides who a declared role reaches or whether it stands: a declared
 create in a project git does not declare is refused 409 code 2; a declared role holds only people and declared roles
 (another role as its assignee is refused 400, and an adopt of a role holding one 409 code 2); and a role, or a
 project, is released only once no declared role is held by it (409, the roles in `holds`). Deleting a declared

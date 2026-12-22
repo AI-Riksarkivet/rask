@@ -151,6 +151,8 @@ class ScopedGrant(BaseModel):
     #: `role:<id>#assignee`.
     user: str
     relation: str
+    #: When the grant was made. A time-limited grant given another end was made anew.
+    since: AwareDatetime | None = None
     #: When a time-limited grant ends or ended; `None` for a permanent one.
     expires_at: AwareDatetime | None = None
 
@@ -234,10 +236,12 @@ class AccessTuple(RequestBody):
 class NamedAccessTuple(AccessTuple):
     """A relationship with the current name of its object.
 
-    `name` is null for an object that is no table or namespace, and for one that no longer exists.
+    `name` is null for an object that is no table or namespace, and for one that no longer exists. `since` is when the store
+    took the relationship, and is null for one it was not read from.
     """
 
     name: str | None = None
+    since: AwareDatetime | None = None
 
 
 class AccessTuplesPage(BaseModel):
@@ -468,6 +472,8 @@ class GraphEdge(BaseModel):
     source: str
     target: str
     relation: str
+    #: When the grant or the edge was made.
+    since: AwareDatetime | None = None
     #: When a time-limited grant ends or ended; `None` for a permanent one and for a `parent` edge.
     expires_at: AwareDatetime | None = None
 
@@ -891,6 +897,8 @@ class LabelDefinitionRequest(RequestBody):
     """
 
     name: str
+    #: The name the label has now, to rename it to `name`. The objects that carry it keep it under the new name.
+    renamed_from: str | None = None
     description: str | None = Field(default=None, max_length=1024)
     #: The kinds of object it may be attached to.
     scope: list[LabelScope]
@@ -913,6 +921,14 @@ class RemoveLabelRequest(RequestBody):
     name: str
 
 
+class LabelAttachment(BaseModel):
+    """Who gave an object a label with the value it carries, and when."""
+
+    #: The OpenFGA user that set it (`user:<principal>`), `anonymous` when no caller was verified.
+    set_by: str | None = None
+    set_at: AwareDatetime
+
+
 class ObjectLabelsResponse(BaseModel):
     """The labels a table or namespace carries, each with its value (null for a marker)."""
 
@@ -920,6 +936,8 @@ class ObjectLabelsResponse(BaseModel):
     id: str
     uuid: str
     labels: dict[str, str | None]
+    #: Who set each of `labels` and when, by the label's name.
+    attachments: dict[str, LabelAttachment]
     #: The labels that may be attached to this kind of object, answered when one object is described.
     available: list[LabelDefinition] | None = None
 
@@ -1089,6 +1107,8 @@ class Member(BaseModel):
     #: `git` when the identity that applies the git declaration made the grant and may take it back; `self` when it was made
     #: through this API, which that identity leaves alone. It has no default, so a grant cannot go unmarked.
     managed_by: Literal["git", "self"]
+    #: When the grant was made.
+    since: AwareDatetime | None = None
 
 
 class MemberList(BaseModel):
@@ -1107,6 +1127,8 @@ class DeclaredGrant(BaseModel):
     held: bool
     #: False when the grant already stood when it was asked for; withdrawing it then leaves it in place.
     written: bool
+    #: When the grant was made, which is before it was asked for where `written` is false. `None` while it is not held.
+    since: AwareDatetime | None = None
 
 
 class DeclaredGrantList(BaseModel):
@@ -1159,14 +1181,22 @@ class RoleRecord(BaseModel):
         return "self" if value is None else value
 
 
+class RoleHolder(BaseModel):
+    """Someone in a role, or who owns it, and since when."""
+
+    #: `user:<principal>`, or `role:<id>#assignee` for a role in the role: the form a removal takes.
+    user: str
+    since: AwareDatetime
+
+
 class Role(RoleRecord):
-    """A role and who is in it directly.
+    """A role, who is in it directly and who owns it, each ordered by `user`. A listing leaves both out."""
 
-    An assignee is a user (`user:<principal>`) or another role (`role:<id>#assignee`), in the form a revoke takes. A listing
-    leaves the assignees out.
-    """
-
-    assignees: list[str] | None = None
+    #: The people and roles directly in it.
+    assignees: list[RoleHolder] | None = None
+    #: The people who may fill and empty the role besides the project's security admins. An owner is not in the role for
+    #: owning it.
+    owners: list[RoleHolder] | None = None
 
 
 class RoleList(BaseModel):
@@ -1180,6 +1210,18 @@ class AssigneeRequest(RequestBody):
     """
 
     user: str = Field(min_length=1, max_length=256)
+
+
+class RoleOwnerRequest(RequestBody):
+    """The person to make an owner of a role, or to take it from: a principal (`dex~gina`) or its `user:` id."""
+
+    user: str = Field(min_length=1, max_length=256)
+
+
+class RoleDescriptionRequest(RequestBody):
+    """The description a role is given; null leaves it without one."""
+
+    description: str | None = Field(max_length=1024)
 
 
 class RoleDeleted(BaseModel):

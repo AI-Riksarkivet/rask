@@ -8,6 +8,7 @@ import { catalogJSON, parsed } from '#lib/doors.ts';
 import { command, query } from '#lib/reads.svelte.ts';
 import { TableDescribeSchema } from '../catalog';
 import type { SchemaField } from '../table-detail/type-name';
+import { tableListsChanged } from './catalog.api.ts';
 
 const enc = encodeURIComponent;
 
@@ -125,14 +126,17 @@ export const setTableProtection = command(
 	({ table, protect }) =>
 		protect ? `Protect table ${table} from a drop` : `Clear the drop protection of table ${table}`,
 	v.object({ table: v.string(), protect: v.boolean() }),
-	async ({ table, protect }): Promise<ApiResult<Protection>> =>
-		parsed(
+	async ({ table, protect }): Promise<ApiResult<Protection>> => {
+		const result = parsed(
 			await catalogJSON(`/management/v1/table/${enc(table)}/protection`, {
 				method: 'POST',
 				body: JSON.stringify({ protected: protect }),
 			}),
 			ProtectionSchema,
-		),
+		);
+		if (result.ok) tableListsChanged(table);
+		return result;
+	},
 );
 
 /** The table's fields at `version` of its main branch. */

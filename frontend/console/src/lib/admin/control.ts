@@ -70,3 +70,40 @@ export function grantDetail(e: ControlEvent): GrantDetail | null {
 }
 
 export const objectLabel = (e: ControlEvent): string => e.object_name ?? e.object_id;
+
+const RoleUpdateSchema = v.object({
+	name: v.string(),
+	project: v.string(),
+	before: v.optional(v.nullable(v.string()), null),
+	after: v.optional(v.nullable(v.string()), null),
+});
+
+const LabelRenameSchema = v.object({
+	name: v.string(),
+	project: v.string(),
+	renamed_from: v.string(),
+});
+
+/** What an event did, where its `action` alone does not tell: a role's new description, and a label's new name. */
+export function changeInWords(e: ControlEvent): { action: string; detail: string } | null {
+	if (e.action === 'role_updated') {
+		const { success, output } = v.safeParse(RoleUpdateSchema, e.extra);
+		if (!success) return null;
+		const { name, project, before, after } = output;
+		const change =
+			after === null
+				? `no description now${before === null ? '' : `, was “${before}”`}`
+				: `described as “${after}”${before === null ? '' : `, was “${before}”`}`;
+		return { action: 'role updated', detail: `role ${name} of project ${project}: ${change}` };
+	}
+	if (e.action === 'label_defined') {
+		const { success, output } = v.safeParse(LabelRenameSchema, e.extra);
+		if (!success) return null;
+		const { name, project, renamed_from } = output;
+		return {
+			action: 'label renamed',
+			detail: `label ${renamed_from} of project ${project} is now ${name}`,
+		};
+	}
+	return null;
+}

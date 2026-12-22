@@ -200,7 +200,7 @@ async def _namespaces_in(reading: Reading, scope: Scope) -> dict[str, Named]:
     return {fga_ids.namespace_object(uuid): Named(name=name) for uuid, name in recorded.by_uuid.items() if _beneath(scope, name)}
 
 
-def grants(tuples: Iterable[fga_writes.ClientTuple], names: dict[str, Named]) -> list[ScopedGrant]:
+def grants(tuples: Iterable[fga_reads.StoredTuple], names: dict[str, Named]) -> list[ScopedGrant]:
     """The grants among `tuples` on the objects in `names`, ordered by object. A tuple that is no grant is left out."""
     return sorted(
         (
@@ -211,6 +211,7 @@ def grants(tuples: Iterable[fga_writes.ClientTuple], names: dict[str, Named]) ->
                 trashed=names[t.object].trashed,
                 user=t.user,
                 relation=t.relation,
+                since=t.since,
                 expires_at=end_of(t),
             )
             for t in tuples
@@ -295,7 +296,7 @@ async def page_of(
     return page, objects[read - 1] if read < len(objects) else None
 
 
-async def tuples_on(client: OpenFgaClient, objects: Sequence[str]) -> list[fga_writes.ClientTuple]:
+async def tuples_on(client: OpenFgaClient, objects: Sequence[str]) -> list[fga_reads.StoredTuple]:
     """Every tuple on each of `objects`, read concurrently.
 
     Raises:

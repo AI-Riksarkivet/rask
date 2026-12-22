@@ -38,10 +38,14 @@ type role
     # objects. A role with no project is estate-wide.
     define project: [project]
     define assignee: [user, role#assignee]
-    # A role_creator makes a role and does not decide who is in it.
-    define can_manage_assignees: security_admin from project
+    # Whoever fills and empties the role. `[user]` alone: held through a role, ownership would pass to people the owner
+    # puts there. An owner has no rung the role holds, since those reach its assignees.
+    define owner: [user]
+    define can_manage_assignees: owner or security_admin from project
+    define can_manage_owners: security_admin from project
+    define can_update: security_admin from project
     define can_delete: security_admin from project
-    define can_read: can_list_roles from project
+    define can_read: owner or can_list_roles from project
 
 # The subject of `project#admin_revision`. It confers nothing.
 type revision
@@ -321,7 +325,6 @@ type namespace
     define can_delete: modifier_effective
     # Each act has a verb of its own at the rung of the delete, because the audit trail records the relation checked.
     define can_set_protection: modifier_effective
-    define can_get_protection: modifier_effective
     # Attaching or removing a label the project defines. A label authorizes nothing.
     define can_label: modifier_effective
 
@@ -392,7 +395,6 @@ type table
     define can_skip_recovery_window: can_skip_recovery_window from parent
     # Each act has a verb of its own at the rung of the drop, because the audit trail records the relation checked.
     define can_set_protection: modifier_effective
-    define can_get_protection: modifier_effective
     # Attaching or removing a label the project defines. A label authorizes nothing.
     define can_label: modifier_effective
     # The data contract, which decides what a commit may do to the schema.

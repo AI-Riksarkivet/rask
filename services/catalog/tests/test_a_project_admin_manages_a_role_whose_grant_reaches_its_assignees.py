@@ -8,15 +8,18 @@ import asyncio
 import itertools
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from typing import Any
 
 import httpx2
+import psycopg
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.services import roles, subject_tuples
 from lakehouse.governed import fga_writes
 from lakehouse.problems.ns_errors import DatabaseUnansweredError
+from tests.postgres_server import PostgresDatabase
 
 
 #: The Lance Namespace spec's error codes a stock client reads.
@@ -29,6 +32,10 @@ def _status(response: httpx2.Response, status: int, code: int | None = None) -> 
     if code is not None:
         assert response.json()["code"] == code, response.text
     return response
+
+
+def _users(holders: list[dict[str, str]]) -> list[str]:
+    return [holder["user"] for holder in holders]
 
 
 def test_a_project_admin_manages_a_role_and_its_grant_reaches_its_assignees(governed_catalog: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
@@ -59,7 +66,7 @@ def test_a_project_admin_manages_a_role_and_its_grant_reaches_its_assignees(gove
     catalog.store.write(("project:beta", "project", elsewhere))
     _status(catalog.client.put(assignees, json={"user": f"{elsewhere}#assignee"}, headers=alice), 400, INVALID_INPUT)
 
-    assert _status(catalog.client.put(assignees, json={"user": "dex~dave"}, headers=alice), 200).json()["assignees"] == [catalog.person("dave")]
+    assert _users(_status(catalog.client.put(assignees, json={"user": "dex~dave"}, headers=alice), 200).json()["assignees"]) == [catalog.person("dave")]
     _status(catalog.client.post("/management/v1/namespace/acme-wh$lake/access/grant", json={"user": member, "relation": "reader"}, headers=alice), 200)
     _status(catalog.client.post("/v1/namespace/acme-wh$lake/describe", json={}, headers=dave), 200)
 
@@ -68,7 +75,8 @@ def test_a_project_admin_manages_a_role_and_its_grant_reaches_its_assignees(gove
 
     _status(catalog.client.put(assignees, json={"user": "dex~dave"}, headers=alice), 200)
     deleted = _status(catalog.client.delete(f"{ROLES}/{role['id']}", headers=alice), 200).json()
-    assert deleted["tuples_revoked"] == 3, deleted
+    # dave's assignment, the role's grant on `lake`, alice's ownership of the role and the role's project.
+    assert deleted["tuples_revoked"] == 4, deleted
     _status(catalog.client.post("/v1/namespace/acme-wh$lake/describe", json={}, headers=dave), 403, PERMISSION_DENIED)
     _status(catalog.client.get(f"{ROLES}/{role['id']}", headers=alice), 404, NAMESPACE_NOT_FOUND)
     # The deleted role is granted nothing more, on a namespace or as a member of the project, and a revoke still names it.
@@ -77,6 +85,103 @@ def test_a_project_admin_manages_a_role_and_its_grant_reaches_its_assignees(gove
     _status(catalog.client.put("/management/v1/projects/acme/members", json={"user": member, "relation": "member"}, headers=alice), 400, INVALID_INPUT)
     assert _status(catalog.client.post(f"{on_lake}/revoke", json=to_nobody, headers=alice), 200).json()["changed"] is False
     assert not [t for t in catalog.store.tuples() if f"role:{role['id']}" in (t[0].split("#")[0], t[2])], "a tuple of the deleted role survived"
+
+
+def test_a_roles_owner_fills_and_empties_it_and_may_do_nothing_else_to_it(administered: Any, catalog_database: PostgresDatabase) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog and its control emitter
+    """alice administers acme, makes the role `analysts` and makes olga an owner of it. olga puts others in it, never olga,
+    and does not describe it, say who else owns it, delete it or fill another role. An owner fills nothing while git declares
+    the role, and an offboarding ends the ownership."""
+    catalog, announced = administered
+    alice, olga, root = catalog.bearer("alice"), catalog.bearer("olga"), catalog.bearer("root")
+    _status(catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=root), 200)
+    members = "/management/v1/projects/acme/members"
+    _status(catalog.client.put(members, json={"user": "dex~alice", "relation": "admin"}, headers=root), 200)
+    made = _status(catalog.client.post(ROLES, json={"name": "analysts"}, headers=alice), 201).json()
+    other = _status(catalog.client.post(ROLES, json={"name": "auditors"}, headers=alice), 201).json()["id"]
+    role, everyone_in = f"{ROLES}/{made['id']}", f"role:{made['id']}#assignee"
+    assert (_users(made["owners"]), made["assignees"]) == ([catalog.person("alice")], [])
+
+    def ask(method: str, path: str, who: dict[str, str], user: str) -> httpx2.Response:
+        return catalog.client.request(method, path, json={"user": user}, headers=who)
+
+    _status(catalog.client.get(role, headers=olga), 404, NAMESPACE_NOT_FOUND)
+    for nobody in ("user:*", everyone_in, "kubernetes~system:serviceaccount:jobs:loader"):
+        _status(ask("PUT", f"{role}/owners", alice, nobody), 400, INVALID_INPUT)
+    before = len(announced.events)
+    given, again = (_status(ask("PUT", f"{role}/owners", alice, "dex~olga"), 200).json()["owners"] for _ in range(2))
+    assert (_users(given), given[0], again) == ([catalog.person("alice"), catalog.person("olga")], made["owners"][0], given)
+    assert datetime.fromisoformat(given[0]["since"]) < datetime.fromisoformat(given[1]["since"])
+    assert [(e.action, e.extra["subject"], e.extra["relation"]) for e in announced.events[before:]] == [("grant_added", catalog.person("olga"), "owner")]
+
+    assert _users(_status(ask("PUT", f"{role}/assignees", olga, "dex~dave"), 200).json()["assignees"]) == [catalog.person("dave")]
+    assert _status(ask("DELETE", f"{role}/assignees", olga, "dex~dave"), 200).json()["assignees"] == []
+    _status(ask("PUT", f"{role}/assignees", olga, "dex~olga"), 403, PERMISSION_DENIED)
+    standing = sorted(catalog.store.tuples())
+    refused = [
+        ask("PUT", f"{role}/owners", olga, "dex~dave"),
+        ask("DELETE", f"{role}/owners", olga, "dex~alice"),
+        catalog.client.put(f"{role}/description", json={"description": "olga's"}, headers=olga),
+        catalog.client.post(f"{role}/release", headers=olga),
+        catalog.client.delete(role, headers=olga),
+        ask("PUT", f"{ROLES}/{other}/assignees", olga, "dex~dave"),
+        catalog.client.post(ROLES, json={"name": "olgas"}, headers=olga),
+        catalog.client.get(ROLES, headers=olga),
+    ]
+    assert [(r.status_code, r.json()["code"]) for r in refused] == [(404, NAMESPACE_NOT_FOUND)] * len(refused), [r.text for r in refused]
+    assert sorted(catalog.store.tuples()) == standing, "a refused change wrote or removed a tuple"
+
+    # Filling a role hands out what the role, or one it is in, holds on acme. What only acme's admin grants is not olga's to give.
+    _status(catalog.client.put(members, json={"user": everyone_in, "relation": "admin"}, headers=root), 200)
+    _status(ask("PUT", f"{role}/assignees", olga, "dex~dave"), 404, NAMESPACE_NOT_FOUND)
+    _status(catalog.client.request("DELETE", members, json={"user": everyone_in, "relation": "admin"}, headers=root), 200)
+    outer = _status(catalog.client.post(ROLES, json={"name": "stewards"}, headers=alice), 201).json()["id"]
+    _status(ask("PUT", f"{ROLES}/{outer}/assignees", alice, everyone_in), 200)
+    in_acme = "/management/v1/projects/acme/access"
+    for holder, rung in ((everyone_in, "security_admin"), (f"role:{outer}#assignee", "role_creator")):
+        _status(catalog.client.post(f"{in_acme}/grant", json={"user": holder, "relation": rung}, headers=alice), 200)
+        standing = sorted(catalog.store.tuples())
+        _status(ask("PUT", f"{role}/assignees", olga, "dex~erin"), 404, NAMESPACE_NOT_FOUND)
+        assert sorted(catalog.store.tuples()) == standing, f"filling a role that holds {rung} wrote a tuple"
+        _status(ask("PUT", f"{role}/assignees", alice, "dex~erin"), 200)
+        _status(ask("DELETE", f"{role}/assignees", olga, "dex~erin"), 200)
+        _status(catalog.client.post(f"{in_acme}/revoke", json={"user": holder, "relation": rung}, headers=alice), 200)
+    _status(catalog.client.put(members, json={"user": everyone_in, "relation": "member"}, headers=alice), 200)
+    _status(ask("PUT", f"{role}/assignees", olga, "dex~erin"), 200)
+    with psycopg.connect(catalog_database.url) as database:
+        database.execute("UPDATE rask.roles SET managed_by = 'git' WHERE id = %s", (made["id"],))
+    _status(ask("PUT", f"{role}/assignees", olga, "dex~dave"), 403, PERMISSION_DENIED)
+    with psycopg.connect(catalog_database.url) as database:
+        database.execute("UPDATE rask.roles SET managed_by = NULL WHERE id = %s", (made["id"],))
+
+    assert _status(ask("DELETE", f"{role}/owners", alice, "dex~alice"), 200).json()["owners"] == given[1:]
+    # alice may still say who owns the role, and may not take ownership, which would outlast alice's rung on the project.
+    _status(ask("PUT", f"{role}/owners", alice, "dex~alice"), 403, PERMISSION_DENIED)
+    _status(catalog.client.delete("/management/v1/access/principals/dex~olga", headers=root), 200)
+    assert _status(catalog.client.get(role, headers=alice), 200).json()["owners"] == []
+
+
+def test_a_roles_description_changes_and_its_grants_stay(administered: Any, catalog_database: PostgresDatabase) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog and its control emitter
+    """A description sent again as it stands announces nothing, and one git declares is changed in git."""
+    catalog, announced = administered
+    root = catalog.bearer("root")
+    _status(catalog.client.post("/management/v1/projects", json={"id": "acme"}, headers=root), 200)
+    made = _status(catalog.client.post(ROLES, json={"name": "analysts", "description": "reads"}, headers=root), 201).json()
+    described = f"{ROLES}/{made['id']}/description"
+    held, before = sorted(catalog.store.tuples()), len(announced.events)
+
+    answers = [_status(catalog.client.put(described, json={"description": text}, headers=root), 200).json() for text in ("writes", "writes", None)]
+
+    assert [answer["description"] for answer in answers] == ["writes", "writes", None]
+    assert answers[0] == {**made, "description": "writes"}
+    assert [(e.action, e.object_id, e.extra) for e in announced.events[before:]] == [
+        ("role_updated", f"role:{made['id']}", {"project": "acme", "name": "analysts", "before": was, "after": now})
+        for was, now in (("reads", "writes"), ("writes", None))
+    ]
+    assert sorted(catalog.store.tuples()) == held
+    _status(catalog.client.put(described, json={}, headers=root), 400, INVALID_INPUT)
+    with psycopg.connect(catalog_database.url) as database:
+        database.execute("UPDATE rask.roles SET managed_by = 'git' WHERE id = %s", (made["id"],))
+    _status(catalog.client.put(described, json={"description": "mine"}, headers=root), 403, PERMISSION_DENIED)
 
 
 def test_roles_nest_only_as_deep_as_the_store_resolves_at_the_deepest_namespace(governed_catalog: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
@@ -264,7 +369,7 @@ def test_a_role_made_an_admin_while_it_is_ended_is_emptied_only_by_who_may_unmak
 
 def test_a_role_whose_ending_failed_part_way_is_ended_by_calling_its_door_again(governed_catalog: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
     """The role's grants go before its row, so a failure between them leaves a role with too few grants and never one with too
-    many."""
+    many. An owner who puts erin in the role until the ownership ends leaves nobody in it."""
     catalog = governed_catalog
     root = catalog.bearer("root")
     catalog.store.write((catalog.person("root"), "admin", "estate:rask"))
@@ -277,8 +382,17 @@ def test_a_role_whose_ending_failed_part_way_is_ended_by_calling_its_door_again(
         monkeypatch.setattr(roles, "end_role", ending)
         raise DatabaseUnansweredError
 
+    delete_tuples, written = fga_writes.delete_tuples, (catalog.person("erin"), "assignee", f"role:{role['id']}")
+
+    async def an_owner_fills_it_first(client: Any, tuples: list[fga_writes.ClientTuple], **kwargs: Any) -> list[fga_writes.ClientTuple]:  # noqa: ANN401 — delete_tuples' signature
+        if any(t.relation == roles.OWNER for t in tuples):
+            await asyncio.to_thread(catalog.store.write, written)
+        return await delete_tuples(client, tuples, **kwargs)
+
     monkeypatch.setattr(roles, "end_role", fails_once)
+    monkeypatch.setattr(fga_writes, "delete_tuples", an_owner_fills_it_first)
     _status(catalog.client.delete(f"{ROLES}/{role['id']}", headers=root), 503)
+    assert written not in catalog.store.tuples()
     assert [listed["id"] for listed in _status(catalog.client.get(ROLES, headers=root), 200).json()["roles"]] == [role["id"]]
     assert (catalog.person("dave"), "assignee", f"role:{role['id']}") not in catalog.store.tuples()
 

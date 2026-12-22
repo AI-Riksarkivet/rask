@@ -25,6 +25,7 @@ type Labelled = {
 	uuid: string;
 	project: string;
 	labels: Record<string, string | null>;
+	attachments: Record<string, { set_at: string; set_by: string | null }>;
 };
 
 type World = {
@@ -35,6 +36,8 @@ type World = {
 
 const NAME = /^[a-z0-9][a-z0-9_-]{0,62}(\.[a-z0-9][a-z0-9_-]{0,62}){0,3}$/;
 const DEFINED_AT = '2026-11-15T12:00:00Z';
+/** Who set a label, and when, where a test does not say. */
+const SET = { set_at: '2026-11-16T08:30:00Z', set_by: 'user:e2e' };
 
 const worlds = new Map<string, World>();
 const worldOf = (bearer: string): World => {
@@ -52,6 +55,7 @@ const json = (data: unknown, status = 200): Response =>
 /** The title of a problem body, by Lance Namespace error code. */
 const TITLES: Record<number, string> = {
 	1: 'NamespaceNotFoundError',
+	2: 'NamespaceAlreadyExistsError',
 	3: 'NamespaceNotEmptyError',
 	13: 'InvalidInputError',
 };
@@ -80,6 +84,7 @@ const answer = (o: Labelled): Record<string, unknown> => ({
 	id: o.id,
 	uuid: o.uuid,
 	labels: o.labels,
+	attachments: o.attachments,
 });
 
 /** An object's record. One without labels gets a new record, in the project of the warehouse its id starts with. */
@@ -91,6 +96,7 @@ function objectOf(world: World, kind: Scope, id: string): Labelled {
 			uuid: `uuid-${kind}-${id}`,
 			project: world.warehouses.get(id.split('$')[0] ?? '') ?? '',
 			labels: {},
+			attachments: {},
 		}
 	);
 }
@@ -99,6 +105,10 @@ const described = (world: World, o: Labelled): Record<string, unknown> => ({
 	...answer(o),
 	available: world.definitions.filter((d) => d.project === o.project && d.scope.includes(o.kind)),
 });
+
+/** `of` with the key `from` called `to`. */
+const rekeyed = <T>(of: Record<string, T>, from: string, to: string): Record<string, T> =>
+	Object.fromEntries(Object.entries(of).map(([key, value]) => [key === from ? to : key, value]));
 
 async function body(req: Request): Promise<Record<string, unknown>> {
 	return ((await req.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
@@ -116,7 +126,18 @@ function define(world: World, project: string, b: Record<string, unknown>): Resp
 	const allowed = (Array.isArray(b.allowed_values) ? b.allowed_values : null) as string[] | null;
 	if (kind === 'enumerated' && (allowed ?? []).length === 0)
 		return problem(400, 13, 'an enumerated label lists its allowed values');
-	const held = world.definitions.find((d) => d.project === project && d.name === name);
+	const from = typeof b.renamed_from === 'string' ? b.renamed_from : name;
+	const held = world.definitions.find((d) => d.project === project && d.name === from);
+	if (from !== name) {
+		if (!held) return problem(404, 1, `project '${project}' defines no label named '${from}'`);
+		if (world.definitions.some((d) => d.project === project && d.name === name))
+			return problem(409, 2, `project '${project}' already defines a label named '${name}'`);
+		for (const o of world.objects.values()) {
+			if (o.project !== project) continue;
+			o.labels = rekeyed(o.labels, from, name);
+			o.attachments = rekeyed(o.attachments, from, name);
+		}
+	}
 	if (held) {
 		if (held.kind !== kind) return problem(400, 13, `label '${name}' is a ${held.kind}`);
 		if (held.scope.some((s) => !scope.includes(s)))
@@ -159,6 +180,7 @@ function setLabel(world: World, kind: Scope, id: string, b: Record<string, unkno
 		...held,
 		project: definition.project,
 		labels: { ...held.labels, [name]: value },
+		attachments: { ...held.attachments, [name]: SET },
 	};
 	world.objects.set(objectKey(kind, id), next);
 	return json(answer(next));
@@ -190,6 +212,9 @@ export async function labelDoor(req: Request, url: URL, bearer: string): Promise
 				uuid: o.uuid ?? `uuid-${kind}-${id}`,
 				project: o.project ?? '',
 				labels: o.labels ?? {},
+				attachments:
+					o.attachments ??
+					Object.fromEntries(Object.keys(o.labels ?? {}).map((name) => [name, SET])),
 			});
 		}
 		return json({ ok: true });
@@ -242,8 +267,13 @@ export async function labelDoor(req: Request, url: URL, bearer: string): Promise
 		if (m[3] === 'set') return setLabel(world, kind, id, await body(req));
 		const name = (await body(req)).name;
 		const held = objectOf(world, kind, id);
-		const labels = Object.fromEntries(Object.entries(held.labels).filter(([n]) => n !== name));
-		const next = { ...held, labels };
+		const without = <T>(of: Record<string, T>): Record<string, T> =>
+			Object.fromEntries(Object.entries(of).filter(([n]) => n !== name));
+		const next = {
+			...held,
+			labels: without(held.labels),
+			attachments: without(held.attachments),
+		};
 		world.objects.set(objectKey(kind, id), next);
 		return json(answer(next));
 	}

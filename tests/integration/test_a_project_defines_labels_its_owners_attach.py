@@ -5,6 +5,7 @@ reads another.
 """
 
 from collections.abc import Mapping
+from datetime import datetime
 from functools import partial
 
 import anyio.to_thread
@@ -152,7 +153,8 @@ def test_only_the_projects_admin_defines_a_label_and_a_definition_only_grows(est
 def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(
     estate: GovernedCatalog, warehouse: WarehouseRecord, catalog_database: PostgresDatabase
 ) -> None:
-    """bob labels `orders`, which he owns, and not `refunds`. A renamed table keeps its labels. `tier` is another project's."""
+    """bob labels `orders`, which bob owns, and not `refunds`. A renamed table keeps its labels, and so does a table whose
+    label is renamed. `tier` is another project's."""
     client = estate.client
     estate.serve_warehouse({"id": "beta-bucket", "project": "beta"})
     estate.store.write((estate.person("alice"), "admin", "project:beta"))
@@ -186,13 +188,36 @@ def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(
 
     renamed = client.post(f"/v1/table/{ORDERS}/rename", json={"new_table_name": "ledger", "new_namespace_id": [WAREHOUSE, "sales"]})
     assert renamed.status_code == 200, renamed.text
-    described = client.post(f"/management/v1/table/{SALES}$ledger/labels/describe", json={})
-    assert described.json()["labels"] == {"domain": "finance", "pii": None}
+    described = client.post(f"/management/v1/table/{SALES}$ledger/labels/describe", json={}).json()
+    assert described["labels"] == {"domain": "finance", "pii": None}
+    # bob set both. Each says when, as its row holds it.
+    shown = client.get(f"/management/v1/projects/{PROJECT}/labels/objects", params={"label": "pii"}).json()["objects"]
+    set_at = {str(definition): at for definition, _, _, at in stood}
+    for attachments in (described["attachments"], shown[0]["attachments"]):
+        assert {name: (by.get("set_by"), datetime.fromisoformat(by["set_at"])) for name, by in attachments.items()} == {
+            d["name"]: (estate.person("bob"), set_at[d["uuid"]]) for d in described["available"] if d["uuid"] in set_at
+        }
+
+    # A renamed label stays on the table. bob may not rename one.
+    renaming = {**PII, "name": "personal", "renamed_from": "pii"}
+    estate.act_as("bob")
+    assert _code(_define(client, renaming)) == (403, 15)
+    estate.act_as("alice")
+    assert _code(_define(client, {**renaming, "name": "note"})) == (409, 2)
+    assert _code(_define(client, {**renaming, "scope": ["table"]})) == (400, 13)
+    assert _code(_define(client, {**renaming, "renamed_from": "absent"})) == (404, 1)
+    assert _define(client, renaming).json()["name"] == "personal"
+    assert [(event.action, event.extra) for event in announced.events if event.object_type == "label"] == [
+        ("label_defined", {"project": PROJECT, "name": "personal", "renamed_from": "pii"})
+    ]
+    assert client.post(f"/management/v1/table/{SALES}$ledger/labels/describe", json={}).json()["labels"] == {"domain": "finance", "personal": None}
+    # The old name is free again, and what is defined under it is another label.
+    assert _define(client, PII).status_code == 200
     # An owner outside the project sees, on its own object, which labels it may attach.
     estate.store.write((estate.person("erin"), "owner", _table_object(warehouse, f"{SALES}$ledger", catalog_database.url)))
     estate.act_as("erin")
     offered = client.post(f"/management/v1/table/{SALES}$ledger/labels/describe", json={}).json()["available"]
-    assert sorted(d["name"] for d in offered) == ["domain", "note", "pii"]
+    assert sorted(d["name"] for d in offered) == ["domain", "note", "personal", "pii"]
 
 
 def test_a_member_finds_the_objects_carrying_a_label_among_those_it_may_see(

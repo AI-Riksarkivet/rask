@@ -3322,6 +3322,7 @@
           "erasure_release_scheduled",
           "principal_deleted",
           "role_created",
+          "role_updated",
           "role_deleted",
           "label_defined",
           "label_deleted",
@@ -5115,6 +5116,18 @@
           "relation": {
             "title": "Relation",
             "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
           },
           "written": {
             "title": "Written",
@@ -7455,11 +7468,15 @@
         "type": "string"
       },
       "FoundTableAnswer": {
-        "description": "A table the search found: its full name (`<warehouse>$<namespace>$<table>`) and its uuid.",
+        "description": "A table the search found: its full name (`<warehouse>$<namespace>$<table>`), its uuid, and whether it is protected.",
         "properties": {
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "protected": {
+            "title": "Protected",
+            "type": "boolean"
           },
           "uuid": {
             "format": "uuid",
@@ -7469,7 +7486,8 @@
         },
         "required": [
           "name",
-          "uuid"
+          "uuid",
+          "protected"
         ],
         "title": "FoundTableAnswer",
         "type": "object"
@@ -8106,6 +8124,18 @@
             "title": "Relation",
             "type": "string"
           },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
           "source": {
             "title": "Source",
             "type": "string"
@@ -8629,6 +8659,32 @@
         "title": "JsonArrowSchema",
         "type": "object"
       },
+      "LabelAttachment": {
+        "description": "Who gave an object a label with the value it carries, and when.",
+        "properties": {
+          "set_at": {
+            "format": "date-time",
+            "title": "Set At",
+            "type": "string"
+          },
+          "set_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Set By"
+          }
+        },
+        "required": [
+          "set_at"
+        ],
+        "title": "LabelAttachment",
+        "type": "object"
+      },
       "LabelDefinition": {
         "additionalProperties": false,
         "description": "One label a project defines.",
@@ -8746,6 +8802,17 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "renamed_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Renamed From"
           },
           "scope": {
             "items": {
@@ -9969,6 +10036,18 @@
           "relation": {
             "$ref": "#/components/schemas/Rung"
           },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
           "user": {
             "title": "User",
             "type": "string"
@@ -10185,7 +10264,7 @@
       },
       "NamedAccessTuple": {
         "additionalProperties": false,
-        "description": "A relationship with the current name of its object.\n\n`name` is null for an object that is no table or namespace, and for one that no longer exists.",
+        "description": "A relationship with the current name of its object.\n\n`name` is null for an object that is no table or namespace, and for one that no longer exists. `since` is when the store\ntook the relationship, and is null for one it was not read from.",
         "properties": {
           "condition": {
             "anyOf": [
@@ -10215,6 +10294,18 @@
           "relation": {
             "title": "Relation",
             "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
           },
           "user": {
             "title": "User",
@@ -10302,6 +10393,13 @@
       "ObjectLabelsResponse": {
         "description": "The labels a table or namespace carries, each with its value (null for a marker).",
         "properties": {
+          "attachments": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LabelAttachment"
+            },
+            "title": "Attachments",
+            "type": "object"
+          },
           "available": {
             "anyOf": [
               {
@@ -10346,7 +10444,8 @@
           "kind",
           "id",
           "uuid",
-          "labels"
+          "labels",
+          "attachments"
         ],
         "title": "ObjectLabelsResponse",
         "type": "object"
@@ -12574,13 +12673,13 @@
         "type": "object"
       },
       "Role": {
-        "description": "A role and who is in it directly.\n\nAn assignee is a user (`user:<principal>`) or another role (`role:<id>#assignee`), in the form a revoke takes. A listing\nleaves the assignees out.",
+        "description": "A role, who is in it directly and who owns it, each ordered by `user`. A listing leaves both out.",
         "properties": {
           "assignees": {
             "anyOf": [
               {
                 "items": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/RoleHolder"
                 },
                 "type": "array"
               },
@@ -12627,6 +12726,20 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "owners": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RoleHolder"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owners"
           },
           "project": {
             "title": "Project",
@@ -12707,6 +12820,49 @@
         "title": "RoleDeleted",
         "type": "object"
       },
+      "RoleDescriptionRequest": {
+        "additionalProperties": false,
+        "description": "The description a role is given; null leaves it without one.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          }
+        },
+        "required": [
+          "description"
+        ],
+        "title": "RoleDescriptionRequest",
+        "type": "object"
+      },
+      "RoleHolder": {
+        "description": "Someone in a role, or who owns it, and since when.",
+        "properties": {
+          "since": {
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "user": {
+            "title": "User",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user",
+          "since"
+        ],
+        "title": "RoleHolder",
+        "type": "object"
+      },
       "RoleList": {
         "properties": {
           "roles": {
@@ -12721,6 +12877,23 @@
           "roles"
         ],
         "title": "RoleList",
+        "type": "object"
+      },
+      "RoleOwnerRequest": {
+        "additionalProperties": false,
+        "description": "The person to make an owner of a role, or to take it from: a principal (`dex~gina`) or its `user:` id.",
+        "properties": {
+          "user": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "User",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user"
+        ],
+        "title": "RoleOwnerRequest",
         "type": "object"
       },
       "RoleRecord": {
@@ -12815,6 +12988,18 @@
           "relation": {
             "title": "Relation",
             "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
           },
           "trashed": {
             "anyOf": [
@@ -15378,7 +15563,7 @@
     },
     "/management/v1/access/tuples": {
       "delete": {
-        "description": "Delete one authorization tuple, and answer it as removed.\n\nRequires `can_administer_authz` on the estate. A tuple that is not stored is answered the same way. The body may be a\ntuple as the list answered it: its `name` is not read, and `object` decides what is revoked.\n\nRefused with 400 for a type or relation the model does not define or that no tuple can name, 404 when the table or\nnamespace named does not exist, and 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps\nfor itself.",
+        "description": "Delete one authorization tuple, and answer it as removed.\n\nRequires `can_administer_authz` on the estate. A tuple that is not stored is answered the same way. The body may be a\ntuple as the list answered it: its `name` and `since` are not read, and `object` decides what is revoked.\n\nRefused with 400 for a type or relation the model does not define or that no tuple can name, 404 when the table or\nnamespace named does not exist, and 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps\nfor itself.",
         "operationId": "delete_access_tuple_management_v1_access_tuples_delete",
         "parameters": [
           {
@@ -18556,7 +18741,7 @@
     },
     "/management/v1/namespace/{id}/labels/describe": {
       "post": {
-        "description": "The labels the namespace carries, and the labels of its project it could carry.\n\nRequires `can_get_metadata`. The root and a warehouse carry no labels: the root is refused with 403, a warehouse\nwith 400.",
+        "description": "The labels the namespace carries, who set each and when, and the labels of its project it could carry.\n\nRequires `can_get_metadata`. The root and a warehouse carry no labels: the root is refused with 403, a warehouse\nwith 400.",
         "operationId": "describe_namespace_labels_management_v1_namespace__id__labels_describe_post",
         "parameters": [
           {
@@ -19356,7 +19541,7 @@
     },
     "/management/v1/namespace/{id}/protection": {
       "get": {
-        "description": "Return whether a namespace is protected from being dropped, and who protected it.\n\nRequires `can_get_protection` on the namespace. Refused with 404 when it does not exist.",
+        "description": "Return whether a namespace is protected from being dropped, and who protected it.\n\nRequires `can_get_metadata` on the namespace. Refused with 404 when it does not exist.",
         "operationId": "get_namespace_protection_management_v1_namespace__id__protection_get",
         "parameters": [
           {
@@ -19799,7 +19984,7 @@
     },
     "/management/v1/principals/names": {
       "post": {
-        "description": "The name and email behind each principal key, where the caller may already see that key.\n\nA caller may see itself, the assignees of roles in a project where it holds `can_list_roles`, and the members of a\nproject where it holds `can_read_assignments`. An estate admin may see everybody.\n\nA key the caller may not see is answered like an unknown one, with no name and no email. A machine has neither, and a\nperson has them only after calling `GET /management/v1/me`. A malformed key is refused with 400.",
+        "description": "The name and email behind each principal key, where the caller may already see that key.\n\nA caller may see itself, the assignees and owners of roles in a project where it holds `can_list_roles`, and the members\nof a project where it holds `can_read_assignments`. An estate admin may see everybody.\n\nA key the caller may not see is answered like an unknown one, with no name and no email. A machine has neither, and a\nperson has them only after calling `GET /management/v1/me`. A malformed key is refused with 400.",
         "operationId": "name_principals_management_v1_principals_names_post",
         "parameters": [
           {
@@ -21473,7 +21658,7 @@
     },
     "/management/v1/projects/{id}/labels/define": {
       "post": {
-        "description": "Define a label in the project, or extend the definition of that name.\n\nRequires `can_administer` on the project. Labels already attached must stay valid, so a change of the label's kind, or\na smaller scope or set of allowed values, is refused with 400. Sending the definition again as it stands changes\nnothing.",
+        "description": "Define a label in the project, extend the definition of that name, or rename one.\n\nRequires `can_administer` on the project. Labels already attached must stay valid, so a change of the label's kind, or\na smaller scope or set of allowed values, is refused with 400. Sending the definition again as it stands changes\nnothing.\n\n`renamed_from` names the label to rename to `name`, and the rest of the body is its definition from then on, under the\nsame rules. The objects that carry the label keep it. Refused with 404 when the project defines no label of that name,\nand with 409 (code 2) when it defines another one named `name`.",
         "operationId": "define_label_management_v1_projects__id__labels_define_post",
         "parameters": [
           {
@@ -22636,7 +22821,7 @@
     },
     "/management/v1/projects/{project_id}/roles": {
       "get": {
-        "description": "List a project's roles by name, without who is in them.\n\nRequires `can_list_roles` on the project. Refused with 404 when the project does not exist or the caller may not list\nits roles.",
+        "description": "List a project's roles by name, without who is in them or owns them.\n\nRequires `can_list_roles` on the project. Refused with 404 when the project does not exist or the caller may not list\nits roles.",
         "operationId": "list_roles_management_v1_projects__project_id__roles_get",
         "parameters": [
           {
@@ -22731,7 +22916,7 @@
         ]
       },
       "post": {
-        "description": "Create a role in a project, with nobody in it.\n\nRequires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404\nwhen the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a\nrole of the name, and 400 when the name is not valid.\n\n`managed_by: git` declares the role as managed from git. It requires `can_declare_roles` on the estate: without it\na caller who may create roles in the project is refused with 403, and anyone else with 404. The project must be one\nthat git declares, or it is refused with 409. When a declared role of the name exists, it is given the description\nsent and answered with 200. A role of the name that git does not declare is refused with 409 and left unchanged,\nunless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared\ntoo. A 409 with code 14 means the role changed during the call: send it again.",
+        "description": "Create a role in a project, with nobody in it and the person who creates it as its owner.\n\nAn owner may fill and empty the role and nothing more. A role a machine creates, or git declares, has no owner.\n\nRequires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404\nwhen the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a\nrole of the name, and 400 when the name is not valid.\n\n`managed_by: git` declares the role as managed from git. It requires `can_declare_roles` on the estate: without it\na caller who may create roles in the project is refused with 403, and anyone else with 404. The project must be one\nthat git declares, or it is refused with 409. When a declared role of the name exists, it is given the description\nsent and answered with 200. A role of the name that git does not declare is refused with 409 and left unchanged,\nunless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared\ntoo. A 409 with code 14 means the role changed during the call: send it again.",
         "operationId": "create_role_management_v1_projects__project_id__roles_post",
         "parameters": [
           {
@@ -22953,7 +23138,7 @@
         ]
       },
       "get": {
-        "description": "Return one role with the people and roles directly in it.\n\nRequires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.",
+        "description": "Return one role with its owners and the people and roles directly in it.\n\nRequires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.",
         "operationId": "get_role_management_v1_projects__project_id__roles__role_id__get",
         "parameters": [
           {
@@ -23175,7 +23360,7 @@
         ]
       },
       "put": {
-        "description": "Add a person, or another role of the project, to a role.\n\nRequires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding\nsomeone already in the role changes nothing. Name a role as `role:<id>#assignee`.\n\nRefused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own\naccess, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the\nassignee is neither a person nor another role of the project, when git declares this role but not that one, and when the\nroles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the\ncall: send it again.",
+        "description": "Add a person, or another role of the project, to a role.\n\nRequires `can_manage_assignees` on the role. Where the role, or a role it is in at any depth, holds `admin`,\n`security_admin` or `role_creator` on a project, it also requires that rung's `can_grant_*` there, which only the\nproject's admins hold (`can_declare_grants` on the estate where git declares the role). Nothing more is asked for\n`member` or a rung on data: who gets those through the role is for whoever fills it to decide. Adding someone already\nin the role changes nothing. Name a role as `role:<id>#assignee`.\n\nRefused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own\naccess, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the\nassignee is neither a person nor another role of the project, when git declares this role but not that one, and when the\nroles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the\ncall: send it again.",
         "operationId": "assign_role_management_v1_projects__project_id__roles__role_id__assignees_put",
         "parameters": [
           {
@@ -23290,9 +23475,358 @@
         ]
       }
     },
+    "/management/v1/projects/{project_id}/roles/{role_id}/description": {
+      "put": {
+        "description": "Change a role's description, keeping its name, its owners, who is in it and its grants.\n\nRequires `can_update` on the role, which its project's security admins hold and an owner does not. Refused with 404 when\nthe role does not exist or the caller may not change it, with 403 when git declares the role and the caller is not the\nidentity that applies the declaration, and with 409 (code 14) when git took the role over during the call.",
+        "operationId": "describe_role_management_v1_projects__project_id__roles__role_id__description_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "maxLength": 63,
+              "minLength": 3,
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Role Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleDescriptionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Role"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Describe Role",
+        "tags": [
+          "roles"
+        ]
+      }
+    },
+    "/management/v1/projects/{project_id}/roles/{role_id}/owners": {
+      "delete": {
+        "description": "Take a role from one of its owners, who stays in the role if they are in it.\n\nRequires `can_manage_owners` on the role. Naming someone who does not own the role changes nothing, and a role may be\nleft without an owner. Refused with 404 when the role does not exist or the caller may not say who owns it, and with 403\nwhen git declares the role and the caller is not the identity that applies the declaration.",
+        "operationId": "remove_role_owner_management_v1_projects__project_id__roles__role_id__owners_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "maxLength": 63,
+              "minLength": 3,
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Role Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleOwnerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Role"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Remove Role Owner",
+        "tags": [
+          "roles"
+        ]
+      },
+      "put": {
+        "description": "Make a person an owner of a role, who may then fill and empty it and nothing more.\n\nRequires `can_manage_owners` on the role, which its project's security admins hold and an owner does not. An owner is\nnot in the role, and needs what anyone else does to fill or empty one that holds a project's `admin`, `security_admin`\nor `role_creator`. Naming someone who already owns the role changes nothing.\n\nRefused with 404 when the role does not exist or the caller may not say who owns it; with 403 when the caller names\nthemselves and does not own the role, or when git declares the role and the caller is not the identity that applies the\ndeclaration; and with 400 when `user` is not a person.",
+        "operationId": "add_role_owner_management_v1_projects__project_id__roles__role_id__owners_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "maxLength": 63,
+              "minLength": 3,
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Role Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleOwnerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Role"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Add Role Owner",
+        "tags": [
+          "roles"
+        ]
+      }
+    },
     "/management/v1/projects/{project_id}/roles/{role_id}/release": {
       "post": {
-        "description": "Stop managing a role from git, keeping the people in it and its grants.\n\nRequires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does\nnot declare, a caller holding `can_manage_assignees` is answered the role unchanged. Refused with 404 when the role does\nnot exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming\nthem in `holds`, while the role is in roles git declares: take it out of them first.",
+        "description": "Stop managing a role from git, keeping the people in it and its grants.\n\nRequires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does\nnot declare, a caller holding `can_update` is answered the role unchanged. Refused with 404 when the role does\nnot exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming\nthem in `holds`, while the role is in roles git declares: take it out of them first.",
         "operationId": "release_role_management_v1_projects__project_id__roles__role_id__release_post",
         "parameters": [
           {
@@ -25381,7 +25915,7 @@
     },
     "/management/v1/table/{id}/labels/describe": {
       "post": {
-        "description": "The labels the table carries, and the labels of its project it could carry.\n\nRequires `can_get_metadata`. A label that is only a marker has no value.",
+        "description": "The labels the table carries, who set each and when, and the labels of its project it could carry.\n\nRequires `can_get_metadata`. A label that is only a marker has no value.",
         "operationId": "describe_table_labels_management_v1_table__id__labels_describe_post",
         "parameters": [
           {
@@ -26339,7 +26873,7 @@
     },
     "/management/v1/table/{id}/protection": {
       "get": {
-        "description": "Read whether a table is protected from being dropped.\n\nRequires `can_get_protection` on the table. `set_by` names who protected it.",
+        "description": "Read whether a table is protected from being dropped.\n\nRequires `can_get_metadata` on the table. `set_by` names who protected it.",
         "operationId": "get_table_protection_management_v1_table__id__protection_get",
         "parameters": [
           {

@@ -10,9 +10,11 @@ from typing import Any
 import psycopg
 import pytest
 from announcement_filings import filed_doors
+from lance_namespace import ServiceUnavailableError
 
 from catalog.services import roles, warehouses
 from lakehouse.database import Database
+from lakehouse.governed import fga_reads
 from lakehouse.records.maintenance_policies import governing_policy
 
 
@@ -357,7 +359,7 @@ def _role_is_gits(role_id: str) -> tuple[int, int, str]:
     return (
         403,
         15,
-        f"role:{role_id} is declared in git, which owns who is in it and its existence. Change its declaration in git; a door admits only the identity that reconciles it.",
+        f"role:{role_id} is declared in git, which owns its description, who owns it, who is in it and its existence. Change its declaration in git; a door admits only the identity that reconciles it.",
     )
 
 
@@ -371,6 +373,10 @@ def declared_project(estate: Any) -> Any:  # noqa: ANN401 — the conftest's Gov
 
 def _role_tuples(estate: Any, role_id: str) -> list[tuple[str, str, str]]:  # noqa: ANN401 — the conftest's GovernedCatalog
     return sorted(t for t in estate.store.tuples() if f"role:{role_id}" in (t[0].split("#")[0], t[2]))
+
+
+def _in_it(answer: Any) -> list[str]:  # noqa: ANN401 — an httpx Response
+    return [held["user"] for held in answer.json()["assignees"]]
 
 
 def test_the_operator_makes_a_role_git_declares_and_fills_it_and_is_granted_nothing(declared_project: Any) -> None:  # noqa: ANN401
@@ -391,8 +397,8 @@ def test_the_operator_makes_a_role_git_declares_and_fills_it_and_is_granted_noth
     assert _refusal(by_root) == (403, 15, "can_declare_roles on estate:rask is required to declare a role as git's")
     assert (plain.status_code, plain.json()["code"]) == (404, 1)
     assert (made.status_code, role["name"], role["managed_by"], role["assignees"]) == (201, "analysts", "git", [])
-    assert (filled.status_code, filled.json()["assignees"]) == (200, [estate.person("dave")])
-    as_filled = role | {"description": "reads the lake", "assignees": [estate.person("dave")]}
+    assert (filled.status_code, _in_it(filled)) == (200, [estate.person("dave")])
+    as_filled = role | {"description": "reads the lake", "assignees": filled.json()["assignees"]}
     assert (again.status_code, again.json()) == (200, as_filled)
     assert (read.status_code, read.json()) == (200, as_filled)
     assert _role_tuples(estate, role["id"]) == [
@@ -409,8 +415,9 @@ def test_a_role_is_marked_only_by_adopting_it_and_released_only_by_its_release(d
     estate = declared_project
     stood = estate.client.post(ROLES, json={"name": "analysts", "description": "reads the lake"}, headers=estate.bearer(ROOT)).json()
     role, assignees = f"{ROLES}/{stood['id']}", f"{ROLES}/{stood['id']}/assignees"
-    estate.client.put(assignees, json={"user": "dex~dave"}, headers=estate.bearer(ROOT))
-    as_made = stood | {"assignees": [estate.person("dave")]}
+    filled = estate.client.put(assignees, json={"user": "dex~dave"}, headers=estate.bearer(ROOT))
+    assert _in_it(filled) == [estate.person("dave")]
+    as_made = stood | {"assignees": filled.json()["assignees"]}
 
     def refused_to_the_operator() -> list[int]:
         operator = estate.bearer(OPERATOR)
@@ -435,7 +442,7 @@ def test_a_role_is_marked_only_by_adopting_it_and_released_only_by_its_release(d
     as_declared = as_made | {"description": None}
     assert (adopted.status_code, adopted.json()) == (200, as_declared | {"managed_by": "git"})
     assert (released.status_code, released.json()) == (200, as_declared)
-    assert (refilled.status_code, refilled.json()["assignees"]) == (200, sorted([estate.person("dave"), estate.person("erin")]))
+    assert (refilled.status_code, _in_it(refilled)) == (200, sorted([estate.person("dave"), estate.person("erin")]))
 
 
 def test_a_role_git_declares_refuses_every_caller_but_the_operator(declared_project: Any) -> None:  # noqa: ANN401
@@ -456,7 +463,7 @@ def test_a_role_git_declares_refuses_every_caller_but_the_operator(declared_proj
     ended = estate.client.delete(role, headers=estate.bearer(OPERATOR))
 
     assert [_refusal(answer) for answer in refused] == [_role_is_gits(made["id"])] * 4
-    assert (stands.status_code, stands.json()["assignees"], stands.json()["managed_by"]) == (200, [estate.person("dave")], "git")
+    assert (stands.status_code, _in_it(stands), stands.json()["managed_by"]) == (200, [estate.person("dave")], "git")
     assert (ended.status_code, ended.json()["tuples_revoked"]) == (200, 2)
     assert _role_tuples(estate, made["id"]) == []
 
@@ -481,7 +488,7 @@ def test_the_operator_fills_a_role_that_administers_a_project_and_may_not_empty_
 
     assert [answer.status_code for answer in (first, *handed)] == [200] * 3
     assert (itself.status_code, itself.json()["code"]) == (403, 15)
-    assert (second.status_code, second.json()["assignees"]) == (200, sorted([estate.person("dave"), estate.person("erin")]))
+    assert (second.status_code, _in_it(second)) == (200, sorted([estate.person("dave"), estate.person("erin")]))
     assert [(answer.status_code, answer.json().get("code")) for answer in emptied] == [(200, None), (409, 14)]
 
 
@@ -516,20 +523,36 @@ def test_nobody_but_the_operator_decides_who_a_declared_role_reaches_or_whether_
     )
     assert (adopting_its_holder.status_code, adopting_its_holder.json()["code"], adopting_its_holder.json()["type"]) == (409, 2, NOT_GITS)
     assert estate.client.get(f"{ROLES}/{staff}", headers=root).json()["managed_by"] == "self"
-    assert (nested.status_code, nested.json()["assignees"]) == (200, [f"role:{helpers}#assignee"])
+    assert (nested.status_code, _in_it(nested)) == (200, [f"role:{helpers}#assignee"])
     assert (releasing_the_nested.status_code, releasing_the_nested.json()["holds"]) == (409, [f"role:{analysts}"])
     assert (releasing_the_project.status_code, releasing_the_project.json()["holds"]) == (409, [f"role:{analysts}", f"role:{helpers}"])
     assert _project(estate, ROOT)["managed_by"] == "git"
 
 
-def test_a_declared_role_made_while_its_project_is_released_is_not_made(
+def test_a_role_whose_create_is_refused_part_way_is_not_made(
     declared_project: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
+    administered: Any,  # noqa: ANN401 — the conftest's GovernedCatalog and its control emitter double
     catalog_database: Any,  # noqa: ANN401 — the root conftest's PostgresDatabase
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The project's release lands between the create's read of the project and its write of the role."""
-    estate = declared_project
-    read_named = roles.read_named
+    """First OpenFGA takes the role's tuples and does not answer the read after them. Then the project's release lands between
+    a declared create's read of the project and its write of the role."""
+    estate, (_, announced) = declared_project, administered
+    read_named, read_object_tuples = roles.read_named, fga_reads.read_object_tuples
+
+    async def no_answer_about_a_role(client: Any, obj: str, **kwargs: Any) -> Any:  # noqa: ANN401 — the read's own arguments and answer
+        if obj.startswith("role:"):
+            raise ServiceUnavailableError("OpenFGA did not answer")
+        return await read_object_tuples(client, obj, **kwargs)
+
+    with monkeypatch.context() as outage:
+        outage.setattr(fga_reads, "read_object_tuples", no_answer_about_a_role)
+        unanswered = estate.client.post(ROLES, json={"name": "analysts"}, headers=estate.bearer(ROOT))
+
+    assert unanswered.status_code == 503, unanswered.text
+    listed = [role["name"] for role in estate.client.get(ROLES, headers=estate.bearer(ROOT)).json()["roles"]]
+    assert (listed, [event.action for event in announced.events if event.object_type == "role"]) == ([], [])
+    assert [t for t in estate.store.tuples() if t[2].startswith("role:")] == []
 
     async def released_then_read(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the read's own arguments and answer
         with psycopg.connect(catalog_database.url, autocommit=True) as rival:
@@ -688,8 +711,13 @@ def test_the_operator_reads_the_rungs_it_granted_and_which_still_stand(lake: Any
     def git(grantee: str, relation: str, *, held: bool = True, written: bool = True) -> dict[str, Any]:
         return {"grantee": grantee, "relation": relation, "held": held, "written": written}
 
+    def dated(answer: dict[str, Any]) -> dict[str, Any]:
+        """The answer without the times, once each grant that is held, and no other, has one."""
+        assert [grant["since"] is not None for grant in answer["grants"]] == [grant["held"] for grant in answer["grants"]], answer
+        return {"grants": [{key: value for key, value in grant.items() if key != "since"} for grant in answer["grants"]]}
+
     assert [answer.status_code for answer in declared] == [200] * 3, [answer.text for answer in declared]
-    assert [answer.json() for answer in declared] == [
+    assert [dated(answer.json()) for answer in declared] == [
         {"grants": [git("dex~carol", "decider"), git("dex~dave", "member", written=False)]},
         {"grants": [git("dex~carol", "reader"), git("dex~erin", "reader", written=False)]},
         {"grants": [git("dex~carol", "writer", held=False)]},
@@ -698,7 +726,7 @@ def test_the_operator_reads_the_rungs_it_granted_and_which_still_stand(lake: Any
     assert (let_go.status_code, let_go.json()["changed"]) == (200, False), let_go.text
     assert ("reader", f"warehouse:{WAREHOUSE}") in _held_by(lake, "erin")
     assert ("member", f"project:{PROJECT}") in _held_by(lake, "dave")
-    assert after == [{"grants": [git("dex~carol", "decider")]}, {"grants": [git("dex~carol", "reader")]}]
+    assert [dated(answer) for answer in after] == [{"grants": [git("dex~carol", "decider")]}, {"grants": [git("dex~carol", "reader")]}]
 
     # gina's grant is recorded as not written by the operator, then deleted at the raw tuple door. The operator's next ask
     # writes it, so the record says written and the operator's revoke removes it.
@@ -710,7 +738,7 @@ def test_the_operator_reads_the_rungs_it_granted_and_which_still_stand(lake: Any
     written = lake.client.post(f"{ON_WAREHOUSE}/grant", json=gina, headers=operator)
     listed = lake.client.get(f"{ON_WAREHOUSE}/declared", headers=operator).json()
     taken_back = lake.client.post(f"{ON_WAREHOUSE}/revoke", json=gina, headers=operator)
-    assert (written.json()["changed"], listed) == (True, {"grants": [git("dex~carol", "reader"), git("dex~gina", "reader")]}), written.text
+    assert (written.json()["changed"], dated(listed)) == (True, {"grants": [git("dex~carol", "reader"), git("dex~gina", "reader")]}), written.text
     assert (taken_back.json()["changed"], _held_by(lake, "gina")) == (True, set()), taken_back.text
 
 

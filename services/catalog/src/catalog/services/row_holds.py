@@ -56,7 +56,7 @@ class GrantedTuple(BaseModel):
         """
         return bool(await self._found())
 
-    async def _found(self) -> list[fga_writes.ClientTuple]:
+    async def _found(self) -> list[fga_reads.StoredTuple]:
         found, _ = await fga_reads.read_tuples(self.client, user=self.tuple.user, relation=self.tuple.relation, obj=self.tuple.object, page_size=1)
         return found
 

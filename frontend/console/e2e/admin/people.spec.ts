@@ -3,6 +3,8 @@ import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { pasteSubject } from '../principal-field';
 
+test.use({ timezoneId: 'UTC' });
+
 // A project's Members and Roles pages. They offer a write only where `access/my-permissions` allows it, and never on what
 // git declares.
 
@@ -14,7 +16,7 @@ const SA = 'kubernetes~system:serviceaccount:rask:rask-operator';
 const ROLE = '6f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f';
 const GIT_ROLE = '0e9d8c7b-6a5f-4e3d-8c2b-1a0f9e8d7c6b';
 
-const role = (id: string, name: string, managed_by: 'git' | 'self', assignees?: string[]) => ({
+const role = (id: string, name: string, managed_by: 'git' | 'self', people: Body = {}) => ({
 	id,
 	project: 'acme',
 	name,
@@ -22,13 +24,20 @@ const role = (id: string, name: string, managed_by: 'git' | 'self', assignees?: 
 	created_at: '2026-12-01T00:00:00Z',
 	created_by: 'user:dex~e2e',
 	managed_by,
-	...(assignees ? { assignees } : {}),
+	...people,
 });
+
+const holder = (key: string, since = '2026-12-02T10:15:00Z') => ({ user: `user:${key}`, since });
 
 const MEMBERS = {
 	grantable: ['admin', 'member'],
 	members: [
-		{ user: `user:${GINA}`, relation: 'member', managed_by: 'self' },
+		{
+			user: `user:${GINA}`,
+			relation: 'member',
+			managed_by: 'self',
+			since: '2026-12-03T10:15:00Z',
+		},
 		{ user: `user:${OLLE}`, relation: 'admin', managed_by: 'git' },
 		{
 			user: 'user:kubernetes~system%3Aserviceaccount%3Arask%3Arask-operator',
@@ -73,25 +82,29 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 			'auditors',
 			'self',
 		),
-		[`GET /management/v1/projects/acme/roles/${ROLE}`]: role(ROLE, 'stewards', 'self', [
-			`user:${GINA}`,
-		]),
-		[`PUT /management/v1/projects/acme/roles/${ROLE}/assignees`]: role(ROLE, 'stewards', 'self', [
-			`user:${GINA}`,
-		]),
-		[`DELETE /management/v1/projects/acme/roles/${ROLE}/assignees`]: role(
-			ROLE,
-			'stewards',
-			'self',
-			[],
-		),
+		[`GET /management/v1/projects/acme/roles/${ROLE}`]: role(ROLE, 'stewards', 'self', {
+			assignees: [holder(GINA, '2026-12-04T10:15:00Z')],
+			owners: [holder(OLLE, '2026-12-05T10:15:00Z')],
+		}),
+		[`PUT /management/v1/projects/acme/roles/${ROLE}/assignees`]: role(ROLE, 'stewards', 'self', {
+			assignees: [holder(GINA, '2026-12-04T10:15:00Z')],
+			owners: [holder(OLLE, '2026-12-05T10:15:00Z')],
+		}),
+		[`DELETE /management/v1/projects/acme/roles/${ROLE}/assignees`]: role(ROLE, 'stewards', 'self'),
+		[`PUT /management/v1/projects/acme/roles/${ROLE}/owners`]: role(ROLE, 'stewards', 'self'),
+		[`DELETE /management/v1/projects/acme/roles/${ROLE}/owners`]: {
+			status: 409,
+			body: { detail: 'the catalog keeps this owner' },
+		},
+		[`PUT /management/v1/projects/acme/roles/${ROLE}/description`]: role(ROLE, 'stewards', 'self'),
 		[`DELETE /management/v1/projects/acme/roles/${ROLE}`]: {
 			role: role(ROLE, 'stewards', 'self'),
 			tuples_revoked: 3,
 		},
-		[`GET /management/v1/projects/acme/roles/${GIT_ROLE}`]: role(GIT_ROLE, 'platform', 'git', [
-			`user:${OLLE}`,
-		]),
+		[`GET /management/v1/projects/acme/roles/${GIT_ROLE}`]: role(GIT_ROLE, 'platform', 'git', {
+			assignees: [holder(OLLE)],
+			owners: [holder(GINA)],
+		}),
 		'POST /management/v1/principals/search': {
 			principals: [
 				{ principal: 'dex~nils', display_name: 'Nils Holm', email: 'nils@x.se', kind: 'person' },
@@ -120,6 +133,9 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 	const rows = page.getByTestId('member-row');
 	const gina = rows.filter({ hasText: 'Gina Ek' });
 	await expect(gina).toContainText('member');
+	await expect(
+		gina.getByRole('cell', { name: '2026-12-03', exact: true }).locator('time'),
+	).toHaveAttribute('title', '2026-12-03 10:15:00 UTC');
 	await expect(gina).not.toContainText(GINA);
 	await expect(gina.getByRole('button', { name: `Copy ${GINA}` })).toBeVisible();
 	// A ServiceAccount's name is in its key, so the catalog is not asked for it.
@@ -133,7 +149,9 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 	expect(new Set(asked).size).toBe(asked.length);
 
 	// One request asks for everything that the page needs to know.
-	const judged = await callsTo(page, '/management/v1/access/my-permissions');
+	const judged = (await callsTo(page, '/management/v1/access/my-permissions'))
+		// The Overview, where the visit started, asks this for its labels.
+		.filter((c) => !JSON.stringify(c.body).includes('can_administer'));
 	expect(judged).toHaveLength(1);
 	expect(judged[0]?.body).toEqual({
 		items: [{ kind: 'project', id: 'acme', relations: ['can_grant_admin', 'can_grant_member'] }],
@@ -194,6 +212,8 @@ test('Roles lists, creates, fills, empties and deletes through the role doors, a
 	await expect(platform.getByRole('button', { name: 'Delete role platform' })).toHaveCount(0);
 	await platform.getByRole('button', { name: 'platform', exact: true }).click();
 	await expect(platform.getByTestId('assignee')).toContainText('Olle Ås');
+	await expect(platform.getByTestId('role-owner')).toContainText('Gina Ek');
+	await expect(platform.getByRole('button', { name: /^Describe role/ })).toHaveCount(0);
 	await expect(platform.getByRole('button', { name: /^Remove / })).toHaveCount(0);
 	await expect(platform.getByRole('form')).toHaveCount(0);
 
@@ -203,11 +223,34 @@ test('Roles lists, creates, fills, empties and deletes through the role doors, a
 
 	await stewards.getByRole('button', { name: 'stewards', exact: true }).click();
 	await expect(stewards.getByTestId('assignee')).toContainText('Gina Ek');
+	await expect(stewards.getByTestId('assignee').getByText('2026-12-04')).toHaveAttribute(
+		'title',
+		'2026-12-04 10:15:00 UTC',
+	);
+	await expect(stewards.getByTestId('role-owner')).toContainText('since 2026-12-05');
 	await pasteSubject(page, stewards, 'Principal to add to role stewards', OLLE);
 	await stewards.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(stewards).toContainText('Added to role stewards.');
 	await stewards.getByRole('button', { name: `Remove ${GINA} from role stewards` }).click();
 	await expect(stewards).toContainText('Removed from role stewards.');
+
+	await expect(stewards.getByTestId('role-owner')).toContainText('Olle Ås');
+	await pasteSubject(page, stewards, 'Owner to add to role stewards', 'dex~nils');
+	await stewards.getByRole('button', { name: 'Add owner' }).click();
+	await expect(stewards).toContainText('Added an owner of role stewards.');
+	await stewards.getByRole('button', { name: `Remove ${OLLE} as owner of role stewards` }).click();
+	await expect(stewards.getByRole('alert')).toHaveText(
+		'Removing an owner of role stewards was refused: the catalog keeps this owner',
+	);
+
+	await stewards.getByRole('button', { name: 'Describe role stewards' }).click();
+	const describe = page.getByRole('dialog', { name: 'Describe role stewards' });
+	await expect(describe.getByLabel('Description')).toHaveValue('curate the gold tables');
+	await describe.getByLabel('Description').fill('keep the gold tables');
+	await describe.getByRole('button', { name: 'Save description' }).click();
+	await expect(page.getByTestId('roles-message')).toHaveText(
+		'Changed the description of role stewards.',
+	);
 
 	await stewards.getByRole('button', { name: 'Delete role stewards' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
@@ -230,13 +273,29 @@ test('Roles lists, creates, fills, empties and deletes through the role doors, a
 		['DELETE', { user: `user:${GINA}` }],
 	]);
 	expect(
+		(await callsTo(page, `/management/v1/projects/acme/roles/${ROLE}/owners`)).map((c) => [
+			c.method,
+			c.body,
+		]),
+	).toEqual([
+		['PUT', { user: 'dex~nils' }],
+		['DELETE', { user: `user:${OLLE}` }],
+	]);
+	expect(
+		(await callsTo(page, `/management/v1/projects/acme/roles/${ROLE}/description`)).map(
+			(c) => c.body,
+		),
+	).toEqual([{ description: 'keep the gold tables' }]);
+	expect(
 		(await callsTo(page, `/management/v1/projects/acme/roles/${ROLE}`)).filter(
 			(c) => c.method === 'DELETE',
 		),
 	).toHaveLength(1);
 });
 
-test('a reader the self-view refuses sees the people and no write control', async ({ page }) => {
+test('a reader the self-view refuses sees the people and no write control, and fills only a role they own', async ({
+	page,
+}) => {
 	await deny(page, [
 		'can_grant_admin',
 		'can_grant_member',
@@ -260,6 +319,37 @@ test('a reader the self-view refuses sees the people and no write control', asyn
 	await expect(stewards.getByTestId('assignee')).toContainText('Gina Ek');
 	await expect(page.getByRole('button', { name: /^(Remove|Delete role) / })).toHaveCount(0);
 	await expect(page.getByLabel('Role name')).toHaveCount(0);
+
+	// The self-view answers about the project, which does not know who owns one of its roles.
+	await seed(page, {
+		[`GET /management/v1/projects/acme/roles/${ROLE}`]: role(ROLE, 'stewards', 'self', {
+			assignees: [holder(GINA, '2026-12-04T10:15:00Z')],
+			owners: [holder('e2e')],
+		}),
+	});
+	await page.reload();
+	await stewards.getByRole('button', { name: 'stewards', exact: true }).click();
+	await stewards.getByRole('button', { name: `Remove ${GINA} from role stewards` }).click();
+	await expect(stewards).toContainText('Removed from role stewards.');
+	// The catalog hides the role from whoever may not give the access that it gives.
+	await seed(page, {
+		[`PUT /management/v1/projects/acme/roles/${ROLE}/assignees`]: {
+			status: 404,
+			body: { detail: `role not found: ${ROLE}` },
+		},
+	});
+	// A plain field: the directory answers only someone who may grant.
+	await stewards
+		.getByRole('textbox', { name: 'Principal to add to role stewards' })
+		.fill('dex~nils');
+	await stewards.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(stewards.getByRole('alert')).toHaveText(
+		'Adding to role stewards was refused: the role is gone, or it gives access that you may not give or take away.',
+	);
+	await expect(stewards.getByRole('button', { name: /as owner of role|^Add owner/ })).toHaveCount(
+		0,
+	);
+	await expect(page.getByRole('button', { name: /^(Describe role|Delete role)/ })).toHaveCount(0);
 });
 
 test('an unanswered self-view offers no write control, and says so', async ({ page }) => {

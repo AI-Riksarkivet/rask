@@ -5,6 +5,8 @@
 	 * cannot be deleted (409).
 	 */
 	import { Trash2 } from '@lucide/svelte';
+	import OneFieldDialog from '#lib/OneFieldDialog.svelte';
+	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
 	import { Button } from '@ui-kit/core/button';
 	import { Checkbox } from '@ui-kit/core/checkbox';
 	import { Input } from '@ui-kit/core/input';
@@ -29,6 +31,13 @@
 	const sorted = $derived(
 		definitions?.ok ? [...definitions.data].sort((a, b) => a.name.localeCompare(b.name)) : [],
 	);
+
+	/** What defining a label asks of the project. */
+	const DEFINE = 'can_administer';
+	$effect(() => {
+		judge([{ kind: 'project', id: project, relations: [DEFINE] }]);
+	});
+	const mayRename = $derived(gateOf('project', project, [DEFINE]).state === 'allowed');
 
 	let name = $state('');
 	let description = $state('');
@@ -127,6 +136,31 @@
 		}
 	}
 
+	/** The label whose rename is open. */
+	let renaming = $state<LabelDefinition | null>(null);
+
+	async function rename(d: LabelDefinition, to: string): Promise<string | null> {
+		message = null;
+		const res = await defineLabel({
+			project,
+			label: {
+				name: to,
+				renamed_from: d.name,
+				description: d.description,
+				scope: d.scope,
+				kind: d.kind,
+				allowed_values: d.allowed_values,
+			},
+		});
+		if (!res.ok)
+			return res.status === 0
+				? 'Not confirmed: the catalog did not answer, so the label may have been renamed.'
+				: res.detail;
+		if (evolving?.name === d.name) reset();
+		message = { ok: true, text: `Renamed label ${d.name} to ${to}.` };
+		return null;
+	}
+
 	async function remove(d: LabelDefinition): Promise<void> {
 		if (busy) return;
 		busy = true;
@@ -189,6 +223,14 @@
 								aria-label="Evolve label {d.name}"
 								onclick={() => evolve(d)}>Evolve</Button
 							>
+							{#if mayRename}
+								<Button
+									variant="ghost"
+									size="sm"
+									aria-label="Rename label {d.name}"
+									onclick={() => (renaming = d)}>Rename</Button
+								>
+							{/if}
 							<Button
 								variant="ghost"
 								size="sm"
@@ -300,3 +342,18 @@
 		</Alert.Root>
 	{/if}
 </section>
+
+{#if renaming}
+	{@const label = renaming}
+	<OneFieldDialog
+		title="Rename label {label.name}"
+		explanation="The tables and namespaces that carry it keep it, and show the new name."
+		label="New name"
+		initial={label.name}
+		required
+		mono
+		action="Rename label"
+		save={(to) => rename(label, to)}
+		onclose={() => (renaming = null)}
+	/>
+{/if}

@@ -1,4 +1,4 @@
-"""The endpoints that create, list, fill, release and delete a project's roles.
+"""The endpoints that create, list, describe, fill, release and delete a project's roles, and say who owns each.
 
 A caller who may not act on a project or role is answered the same 404 as for a missing one, so nobody can find out which
 exist. A role git declares (ADR 0235) belongs to a declared project and holds only declared roles, so that nobody but the
@@ -23,7 +23,7 @@ from catalog.api.security import actor_of
 from catalog.api.v1.endpoints.members import ProjectId
 from catalog.core.identifiers import require_new_name
 from catalog.core.not_found import ProjectNotFoundError, RoleNotFoundError
-from catalog.schemas import AssigneeRequest, Role, RoleCreateRequest, RoleDeleted, RoleList, RoleRecord
+from catalog.schemas import AssigneeRequest, Role, RoleCreateRequest, RoleDeleted, RoleDescriptionRequest, RoleHolder, RoleList, RoleOwnerRequest, RoleRecord
 from catalog.services import project_admins, role_grants, roles, subject_tuples
 from catalog.services import projects as project_registry
 from catalog.services.owed_control import CatalogControl, owe_control
@@ -31,6 +31,7 @@ from catalog.services.registries import GIT, Claim, NotDeclaredByGitError
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
+from lakehouse.governed.subjects import is_person_subject
 from lakehouse.problems.ns_errors import CommitOutcomeUnknownError
 
 
@@ -139,9 +140,18 @@ async def _changeable_role(
     return decisions.require_fga(context.settings, context.client, feature="roles"), role
 
 
-async def _assignees(client: OpenFgaClient, role_id: uuid.UUID) -> list[str]:
-    obj = roles.role_object(role_id)
-    return sorted(t.user for t in await fga_reads.read_object_tuples(client, obj) if t.object == obj and t.relation == roles.ASSIGNEE)
+def _with_holders(role: RoleRecord, on_it: list[fga_reads.StoredTuple]) -> Role:
+    """The role with who is in it and who owns it, from the tuples on it."""
+
+    def holders(relation: str) -> list[RoleHolder]:
+        return sorted((RoleHolder(user=t.user, since=t.since) for t in on_it if t.relation == relation), key=lambda held: held.user)
+
+    return Role(**role.model_dump(), assignees=holders(roles.ASSIGNEE), owners=holders(roles.OWNER))
+
+
+async def _answered(client: OpenFgaClient, role: RoleRecord) -> Role:
+    """The role with who is in it and who owns it, as OpenFGA holds them now."""
+    return _with_holders(role, await fga_reads.read_object_tuples(client, roles.role_object(role.id)))
 
 
 @management_router.post(
@@ -158,7 +168,9 @@ async def create_role(
     database: DatabaseDep,
     control: ControlEmitterDep,
 ) -> Role:
-    """Create a role in a project, with nobody in it.
+    """Create a role in a project, with nobody in it and the person who creates it as its owner.
+
+    An owner may fill and empty the role and nothing more. A role a machine creates, or git declares, has no owner.
 
     Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
     when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
@@ -179,29 +191,36 @@ async def create_role(
         wired = await _declaring_gate(context=context, database=database, project_id=project_id)
         if (stood := await _claimed(wired, context, database=database, project_id=project_id, body=body, claim=claim)) is not None:
             response.status_code = status.HTTP_200_OK
-            return Role(**stood.model_dump(), assignees=await _assignees(wired, stood.id))
+            return await _answered(wired, stood)
     return await _minted(wired, context, database=database, control=control, project_id=project_id, body=body)
 
 
 async def _minted(
     wired: OpenFgaClient, context: AuthzContext, *, database: Database, control: CatalogControl, project_id: str, body: RoleCreateRequest
 ) -> Role:
-    """Write the role's `project` tuple, then its row, so a role is listed only once its permissions work.
+    """Write the role's `project` tuple and its owner's, then its row, so a role is listed only once its permissions work.
 
-    The tuple is deleted again when the row is not written. One left by a request that stopped in between, or whose commit
-    has an unknown outcome, names no role and grants nothing.
+    The person who makes a role owns it. One a machine makes, or git declares, has no owner.
+
+    The tuples are deleted again when the row is not written. Those left by a request that stopped in between, or whose
+    commit has an unknown outcome, are on no role and grant nothing.
 
     Raises:
         ProjectNotFoundError: The project is gone, or it is being deleted.
         NamespaceAlreadyExistsError: The project already has a role of the name.
         NotDeclaredByGitError: The role is declared, and git no longer declares its project.
+        ServiceUnavailableError: OpenFGA did not answer. No role was made.
     """
     actor = caller_subject(context.token)
     role_id = uuid.uuid4()
     obj = roles.role_object(role_id)
     edge = fga_writes.ClientTuple(user=fga_ids.project_object(project_id), relation="project", object=obj)
-    await fga_writes.write_tuples(wired, [edge], actor=actor, origin="create")  # noqa: TID251
+    owned = body.managed_by is None and is_person_subject(actor)
+    seed = [fga_writes.ClientTuple(user=fga_ids.user_object(actor), relation=roles.OWNER, object=obj), edge] if owned else [edge]
+    await fga_writes.write_tuples(wired, seed, actor=actor, origin="create")  # noqa: TID251
     try:
+        # Read before the row is written, so a read that fails leaves no role behind its error. Nobody else knows the role's id yet.
+        on_it = await fga_reads.read_object_tuples(wired, obj)
         async with database.writing() as session:
             project = await project_registry.require_held(session, project_id)
             if body.managed_by is not None and project.managed_by != GIT:
@@ -225,14 +244,14 @@ async def _minted(
     except CommitOutcomeUnknownError:
         raise
     except BaseException:
-        await fga_writes.delete_tuples(wired, [edge], actor=actor, origin="create")  # noqa: TID251
+        await fga_writes.delete_tuples(wired, seed, actor=actor, origin="create")  # noqa: TID251
         raise
     if record is None:
-        await fga_writes.delete_tuples(wired, [edge], actor=actor, origin="create")  # noqa: TID251
+        await fga_writes.delete_tuples(wired, seed, actor=actor, origin="create")  # noqa: TID251
         raise NamespaceAlreadyExistsError(f"project {project_id!r} already holds a role named {body.name!r}")
     audit(AuditAction.ROLE_CREATE, AuditOutcome.SUCCESS, subject=actor, resource=obj, project=project_id, name=record.name)
     await control.send(owed)
-    return Role(**record.model_dump(), assignees=[])
+    return _with_holders(record, on_it)
 
 
 async def _claimed(
@@ -276,7 +295,8 @@ def _role_ids(objects: list[str]) -> list[uuid.UUID]:
 
 async def _undeclared_roles_in(wired: OpenFgaClient, database: Database, role: RoleRecord) -> list[str]:
     """The roles directly in `role` that git does not declare."""
-    nested = _role_ids([user.partition("#")[0] for user in await _assignees(wired, role.id) if user.startswith("role:")])
+    assignees = (await _answered(wired, role)).assignees or []
+    nested = _role_ids([held.user.partition("#")[0] for held in assignees if held.user.startswith("role:")])
     async with database.reading() as session:
         declared = {held.id for held in await roles.declared_roles(session, among=nested)}
     return sorted(roles.role_object(role_id) for role_id in nested if role_id not in declared)
@@ -292,7 +312,7 @@ async def _declared_roles_holding(wired: OpenFgaClient, database: Database, role
 
 @management_router.get("/{project_id}/roles")
 async def list_roles(*, project_id: ProjectId, context: AuthzContextDep, database: DatabaseDep) -> RoleList:
-    """List a project's roles by name, without who is in them.
+    """List a project's roles by name, without who is in them or owns them.
 
     Requires `can_list_roles` on the project. Refused with 404 when the project does not exist or the caller may not list
     its roles.
@@ -305,12 +325,12 @@ async def list_roles(*, project_id: ProjectId, context: AuthzContextDep, databas
 
 @management_router.get("/{project_id}/roles/{role_id}")
 async def get_role(*, project_id: ProjectId, role_id: uuid.UUID, context: AuthzContextDep, database: DatabaseDep) -> Role:
-    """Return one role with the people and roles directly in it.
+    """Return one role with its owners and the people and roles directly in it.
 
     Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
     """
     wired, role = await _role_gate(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_read")
-    return Role(**role.model_dump(), assignees=await _assignees(wired, role.id))
+    return await _answered(wired, role)
 
 
 @management_router.delete("/{project_id}/roles/{role_id}")
@@ -367,14 +387,15 @@ async def _assignee(*, database: Database, role: RoleRecord, raw: str) -> str:
 
 
 def _admin_grant(*, context: AuthzContext, role: RoleRecord, **recorded: str) -> project_admins.Permit:
-    """A check that the caller may make admins of the projects the role makes people admins of; refused as a missing role.
+    """A check that the caller may grant the project rungs a change to the role hands out or takes; refused as a missing role.
 
-    Without it, whoever may fill a role could make admins through it. `recorded` are more fields of its audit records.
+    Without it, whoever may fill a role could make admins, security admins or role creators through it. `recorded` are more
+    fields of its audit records.
     """
 
-    async def permit(projects: list[str]) -> None:
+    async def permit(rungs: list[project_admins.ProjectRung]) -> None:
         root = context.settings.fga_root_object
-        asked = [(_DECLARES_GRANTS, root)] if role.managed_by == GIT and projects else [("can_grant_admin", project) for project in projects]
+        asked = [(_DECLARES_GRANTS, root)] if role.managed_by == GIT and rungs else [(f"can_grant_{rung}", project) for rung, project in rungs]
         try:
             for relation, obj in asked:
                 await door_gates.require_relation(context, relation=relation, obj=obj, **recorded)
@@ -396,8 +417,11 @@ async def assign_role(
 ) -> Role:
     """Add a person, or another role of the project, to a role.
 
-    Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
-    someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+    Requires `can_manage_assignees` on the role. Where the role, or a role it is in at any depth, holds `admin`,
+    `security_admin` or `role_creator` on a project, it also requires that rung's `can_grant_*` there, which only the
+    project's admins hold (`can_declare_grants` on the estate where git declares the role). Nothing more is asked for
+    `member` or a rung on data: who gets those through the role is for whoever fills it to decide. Adding someone already
+    in the role changes nothing. Name a role as `role:<id>#assignee`.
 
     Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
     access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
@@ -421,7 +445,7 @@ async def assign_role(
         if await project_admins.confer(wired, tup, actor=actor, origin="grant_api", permit=permit):
             audit(AuditAction.ROLE_ASSIGN, AuditOutcome.SUCCESS, subject=actor, resource=obj, project=project_id, grantee=user)
             await filing.send(told)
-    return Role(**role.model_dump(), assignees=await _assignees(wired, role.id))
+    return await _answered(wired, role)
 
 
 @management_router.delete("/{project_id}/roles/{role_id}/assignees")
@@ -455,7 +479,120 @@ async def unassign_role(
         if await project_admins.withdraw(wired, [tup], actor=actor, origin="grant_api", permit=permit):
             audit(AuditAction.ROLE_UNASSIGN, AuditOutcome.SUCCESS, subject=actor, resource=obj, project=project_id, grantee=user)
             await filing.send(told)
-    return Role(**role.model_dump(), assignees=await _assignees(wired, role.id))
+    return await _answered(wired, role)
+
+
+@management_router.put("/{project_id}/roles/{role_id}/owners")
+async def add_role_owner(
+    *,
+    project_id: ProjectId,
+    role_id: uuid.UUID,
+    body: RoleOwnerRequest,
+    context: AuthzContextDep,
+    database: DatabaseDep,
+    announcer: AnnouncerDep,
+) -> Role:
+    """Make a person an owner of a role, who may then fill and empty it and nothing more.
+
+    Requires `can_manage_owners` on the role, which its project's security admins hold and an owner does not. An owner is
+    not in the role, and needs what anyone else does to fill or empty one that holds a project's `admin`, `security_admin`
+    or `role_creator`. Naming someone who already owns the role changes nothing.
+
+    Refused with 404 when the role does not exist or the caller may not say who owns it; with 403 when the caller names
+    themselves and does not own the role, or when git declares the role and the caller is not the identity that applies the
+    declaration; and with 400 when `user` is not a person.
+    """
+    grantee = grant_authority.recorded_grantee(body.user)
+    wired, role = await _changeable_role(
+        context=context, database=database, project_id=project_id, role_id=role_id, relation="can_manage_owners", grantee=grantee
+    )
+    user = fga_ids.require_a_named_issuer(fga_ids.grantee_object(body.user), context.settings.named_idp_ids)
+    kind, _, user_id = user.partition(":")
+    if kind != "user" or not is_person_subject(fga_ids.subject_of(user_id)):
+        raise InvalidInputError(f"{body.user!r} is not a person, and only a person owns a role")
+    obj = roles.role_object(role.id)
+    # Ownership outlasts the rung that lets the caller give it.
+    if context.token is not None:
+        await grant_authority.refuse_self_elevation(wired, user=context.token.subject, grantee=user, relation=roles.OWNER, obj=obj)
+    actor = caller_subject(context.token)
+    tup = fga_writes.ClientTuple(user=user, relation=roles.OWNER, object=obj)
+    told = announcing.grant_announcement(tup, action="grant_added", actor=actor_of(context.token))
+    async with announcer.announcing(door="role_owner_add", target=obj, announcements=[told]) as filing:
+        if not await fga_writes.is_stored(wired, tup):
+            await fga_writes.write_tuples(wired, [tup], actor=actor, origin="grant_api")  # noqa: TID251
+            audit(AuditAction.ROLE_OWNER_ADD, AuditOutcome.SUCCESS, subject=actor, resource=obj, project=project_id, grantee=user)
+            await filing.send(told)
+    return await _answered(wired, role)
+
+
+@management_router.delete("/{project_id}/roles/{role_id}/owners")
+async def remove_role_owner(
+    *,
+    project_id: ProjectId,
+    role_id: uuid.UUID,
+    body: RoleOwnerRequest,
+    context: AuthzContextDep,
+    database: DatabaseDep,
+    announcer: AnnouncerDep,
+) -> Role:
+    """Take a role from one of its owners, who stays in the role if they are in it.
+
+    Requires `can_manage_owners` on the role. Naming someone who does not own the role changes nothing, and a role may be
+    left without an owner. Refused with 404 when the role does not exist or the caller may not say who owns it, and with 403
+    when git declares the role and the caller is not the identity that applies the declaration.
+    """
+    grantee = grant_authority.recorded_grantee(body.user)
+    wired, role = await _changeable_role(
+        context=context, database=database, project_id=project_id, role_id=role_id, relation="can_manage_owners", grantee=grantee
+    )
+    user, obj, actor = fga_ids.grantee_object(body.user), roles.role_object(role.id), caller_subject(context.token)
+    tup = fga_writes.ClientTuple(user=user, relation=roles.OWNER, object=obj)
+    told = announcing.grant_announcement(tup, action="grant_revoked", actor=actor_of(context.token))
+    async with announcer.announcing(door="role_owner_remove", target=obj, announcements=[told]) as filing:
+        if await fga_writes.delete_tuples(wired, [tup], actor=actor, origin="grant_api"):  # noqa: TID251
+            audit(AuditAction.ROLE_OWNER_REMOVE, AuditOutcome.SUCCESS, subject=actor, resource=obj, project=project_id, grantee=user)
+            await filing.send(told)
+    return await _answered(wired, role)
+
+
+@management_router.put("/{project_id}/roles/{role_id}/description")
+async def describe_role(
+    *,
+    project_id: ProjectId,
+    role_id: uuid.UUID,
+    body: RoleDescriptionRequest,
+    context: AuthzContextDep,
+    database: DatabaseDep,
+    control: ControlEmitterDep,
+) -> Role:
+    """Change a role's description, keeping its name, its owners, who is in it and its grants.
+
+    Requires `can_update` on the role, which its project's security admins hold and an owner does not. Refused with 404 when
+    the role does not exist or the caller may not change it, with 403 when git declares the role and the caller is not the
+    identity that applies the declaration, and with 409 (code 14) when git took the role over during the call.
+    """
+    wired, role = await _changeable_role(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_update")
+    obj = roles.role_object(role.id)
+    owed = None
+    async with database.writing() as session:
+        described = await roles.describe_role(session, stood=role, description=body.description)
+        if described is None:
+            raise RoleNotFoundError(f"role not found: {role_id}")
+        before, now = described
+        if changed := before.description != now.description:
+            owed = await owe_control(
+                control,
+                session,
+                action="role_updated",
+                object_type="role",
+                object_id=obj,
+                actor=actor_of(context.token),
+                extra={"project": project_id, "name": now.name, "before": before.description, "after": now.description},
+            )
+    if changed:
+        audit(AuditAction.ROLE_UPDATE, AuditOutcome.SUCCESS, subject=caller_subject(context.token), resource=obj, project=project_id, name=now.name)
+        await control.send(owed)
+    return await _answered(wired, now)
 
 
 @management_router.post("/{project_id}/roles/{role_id}/release")
@@ -463,11 +600,11 @@ async def release_role(*, project_id: ProjectId, role_id: uuid.UUID, context: Au
     """Stop managing a role from git, keeping the people in it and its grants.
 
     Requires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does
-    not declare, a caller holding `can_manage_assignees` is answered the role unchanged. Refused with 404 when the role does
+    not declare, a caller holding `can_update` is answered the role unchanged. Refused with 404 when the role does
     not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
     them in `holds`, while the role is in roles git declares: take it out of them first.
     """
-    wired, role = await _changeable_role(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_manage_assignees")
+    wired, role = await _changeable_role(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_update")
     if role.managed_by == GIT:
         if holders := await _declared_roles_holding(wired, database, role):
             raise ContainerHoldsError(
@@ -479,4 +616,4 @@ async def release_role(*, project_id: ProjectId, role_id: uuid.UUID, context: Au
             raise RoleNotFoundError(f"role not found: {role_id}")
         log.info("role_released", extra={"role": roles.role_object(role.id), "project": project_id, "by": caller_subject(context.token)})
         role = released
-    return Role(**role.model_dump(), assignees=await _assignees(wired, role.id))
+    return await _answered(wired, role)

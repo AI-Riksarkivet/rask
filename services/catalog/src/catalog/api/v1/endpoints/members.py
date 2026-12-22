@@ -47,12 +47,12 @@ def _user_string(raw: str) -> str:
     return fga_ids.grantee_object(raw)
 
 
-async def _members(database: Database, tuples: Iterable[fga_writes.ClientTuple], obj: str) -> MemberList:
+async def _members(database: Database, tuples: Iterable[fga_reads.StoredTuple], obj: str) -> MemberList:
     """The `admin` and `member` tuples among those on the project, each marked with whether git declares it."""
     gits = await declared_grants.granted_on(database, obj)
     return MemberList(
         members=[
-            Member(user=t.user, relation=t.relation, managed_by="git" if (t.user, t.relation) in gits else "self")
+            Member(user=t.user, relation=t.relation, managed_by="git" if (t.user, t.relation) in gits else "self", since=t.since)
             for t in tuples
             if t.object == obj and t.relation in GRANTABLE
         ]

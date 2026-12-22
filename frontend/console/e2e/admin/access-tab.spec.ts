@@ -136,7 +136,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 		'GET /management/v1/projects/acme/roles': { roles: [ROLE_ROW] },
 		[`GET /management/v1/projects/acme/roles/${ROLE}`]: {
 			...ROLE_ROW,
-			assignees: ['user:dex~carol'],
+			assignees: [{ user: 'user:dex~carol', since: '2026-12-02T10:15:00Z' }],
 		},
 		[`POST /management/v1/table/${TABLE}/access/check`]: {
 			object: TABLE_OBJ,
@@ -155,7 +155,12 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 				{ id: SUB_OBJ, type: 'namespace', label: SUB_OBJ.slice(10) },
 			],
 			edges: [
-				{ source: 'user:dex~alice', target: TABLE_OBJ, relation: 'owner' },
+				{
+					source: 'user:dex~alice',
+					target: TABLE_OBJ,
+					relation: 'owner',
+					since: '2026-12-03T10:15:00Z',
+				},
 				{ source: ROLE_SUBJECT, target: TABLE_OBJ, relation: 'reader' },
 				{ source: TABLE_OBJ, target: SUB_OBJ, relation: 'parent' },
 			],
@@ -189,6 +194,17 @@ test('the Access tab lists each grant once, at the level it is held, and a refus
 	const heldBy = (who: string) => held.getByRole('row').filter({ hasText: who });
 	await expect(heldBy('dex~alice')).toContainText('owner');
 	await expect(heldBy('dex~alice')).toContainText('this table');
+	await expect(held.getByRole('columnheader')).toContainText([
+		'who',
+		'access level',
+		'held on',
+		'since',
+	]);
+	await expect(
+		heldBy('dex~alice').getByRole('cell', { name: '2026-12-03', exact: true }).locator('time'),
+	).toHaveAttribute('title', '2026-12-03 10:15:00 UTC');
+	// The catalog gave no time for this one.
+	await expect(heldBy('dex~wendy').locator('time')).toHaveCount(0);
 	await expect(heldBy('role stewards').filter({ hasText: 'this table' })).toContainText('reader');
 	// Dana's grant is on the namespace, so it must not be listed for the table as well.
 	await expect(heldBy('dex~dana')).toHaveCount(1);
@@ -286,6 +302,7 @@ test('a warehouse lists the grants on what is in it, and a grant on a dropped ta
 					user: 'user:dex~alice',
 					relation: 'reader',
 					expires_at: '2020-01-02T03:04:05Z',
+					since: '2020-01-01T00:00:00Z',
 					trashed: null,
 				},
 			],
@@ -317,6 +334,9 @@ test('a warehouse lists the grants on what is in it, and a grant on a dropped ta
 	const rowOf = (who: string) => within.getByRole('row').filter({ hasText: who });
 	await expect(rowOf('dex~alice')).toContainText('ended 2020-01-02 03:04:05 UTC');
 	await expect(rowOf('dex~alice').getByRole('link')).toHaveText('table acme-wh › gold › sub › t');
+	await expect(
+		rowOf('dex~alice').getByRole('cell', { name: '2020-01-01', exact: true }),
+	).toBeVisible();
 	await expect(rowOf('dex~alice').getByRole('button', { name: /^Revoke/ })).toHaveCount(0);
 
 	await within.getByRole('button', { name: 'Show more grants' }).click();
@@ -376,7 +396,10 @@ test('each grant held is one row whose who, access level and place line up, at a
 				const texts = [row.children[0] ?? null, row.children[1] ?? null, row.children[2] ?? null];
 				if (texts.some((t) => t === null)) return [`${row.textContent}: a cell is missing`];
 				const tops = texts.map((t) => firstLineTop(t!));
-				const cells = [...row.children].map((c) => c.getBoundingClientRect());
+				// A phone shows no `since` column, and a cell that is not shown has no box.
+				const cells = [...row.children]
+					.map((c) => c.getBoundingClientRect())
+					.filter((c) => c.width > 0);
 				const out = cells.some(
 					(c) =>
 						c.top < box.top - 1 ||

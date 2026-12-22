@@ -496,10 +496,16 @@ async def _declared_grants(context: AuthzContext, *, database: Database, obj: st
     """
     client = decisions.require_fga(context.settings, context.client, feature="declared grants")
     recorded = await declared_grants.granted_on(database, obj)
-    stored = {(t.user, t.relation) for t in await fga_reads.read_object_tuples(client, obj) if t.object == obj and t.condition is None}
+    since = {(t.user, t.relation): t.since for t in await fga_reads.read_object_tuples(client, obj) if t.object == obj and t.condition is None}
     return DeclaredGrantList(
         grants=[
-            DeclaredGrant(grantee=_grantee_key(user), relation=relation, held=(user, relation) in stored, written=recorded[user, relation])
+            DeclaredGrant(
+                grantee=_grantee_key(user),
+                relation=relation,
+                held=(user, relation) in since,
+                written=recorded[user, relation],
+                since=since.get((user, relation)),
+            )
             for user, relation in sorted(recorded)
         ]
     )
@@ -1371,9 +1377,9 @@ async def _access_graph(context: AuthzContext, *, resolver: Resolver, fga_type: 
         nodes.setdefault(t.user, _graph_node(t.user))
         # A container's tuple names the container as its user, so that edge is drawn from the object to it.
         if t.relation in ("parent", "project"):
-            edges.append(GraphEdge(source=obj, target=t.user, relation=t.relation))
+            edges.append(GraphEdge(source=obj, target=t.user, relation=t.relation, since=t.since))
         else:
-            edges.append(GraphEdge(source=t.user, target=obj, relation=t.relation, expires_at=scoped_grants.end_of(t)))
+            edges.append(GraphEdge(source=t.user, target=obj, relation=t.relation, since=t.since, expires_at=scoped_grants.end_of(t)))
     audit(AuditAction.ACCESS_GRAPH, AuditOutcome.SUCCESS, subject=subject, resource=obj)
     return AccessGraphResponse(object=obj, name=name, nodes=list(nodes.values()), edges=edges)
 

@@ -36,7 +36,7 @@ _GIT_OWNS: Final = frozendict(
     {
         "project": "its deletion protection, maintenance policy and existence",
         "warehouse": "its status, deletion protection, delete profile, managed access and existence",
-        "role": "who is in it and its existence",
+        "role": "its description, who owns it, who is in it and its existence",
     }
 )
 

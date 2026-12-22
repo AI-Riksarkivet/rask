@@ -429,7 +429,9 @@ no permission reads) without ignoring duplicates (`fga_writes.commit_unless_chan
 commits and the other reads again and judges again; a refused Write is a 400 on the memory datastore and a 409 rollback
 on a SQL one. A removal after which the project's `admin` reaches no person is refused 409 code 14. While a project's
 `admin` reaches a role, filling, emptying or ending it asks `can_grant_admin` on that project (a refusal answers the
-role's 404), so a `security_admin` makes and unmakes no admin by nesting. The raw tuple editor skips both, but keeps a role in its project and a chain within the bound.
+role's 404), so a `security_admin` makes and unmakes no admin by nesting. Filling (`confer`, never `withdraw`) asks the same way for
+`security_admin` and `role_creator` held on a project by the role or one it is nested in (`can_grant_security_admin`,
+`can_grant_role_creator`), which only an admin grants; `member` and the data rungs are the filler's to hand out. The raw tuple editor skips both, but keeps a role in its project and a chain within the bound.
 The estate admin's offboarding door ([[LH-233]]), `DELETE /management/v1/access/principals/{principal}`, revokes
 every tuple naming a principal (read type by type), refuses 409 code 14 before revoking anything while the principal is
 the last person any project's `admin` reaches, refuses 400 code 13 the caller and every principal whose grants git declares (one holding
@@ -582,9 +584,11 @@ the rule:
 - **Labels classify and authorize nothing** (ADR 0211). A project's admin defines its labels
   (`POST /management/v1/projects/{p}/labels/define`, `GET .../labels`, `POST .../labels/{name}/delete`, 409 code 3 while
   any object carries one): a name, a scope (`namespace`, `table`), a kind (`marker`, `free_text`, `enumerated` with
-  `allowed_values`) whose scope and allowed values only grow and whose kind never changes. An object's owner attaches
+  `allowed_values`) whose scope and allowed values only grow and whose kind never changes. `define` with `renamed_from`
+  changes the name of the definition's row (`object_labels.rename`), so the objects keep it; the unique constraint refuses
+  a second label of the name, 409 code 2. An object's owner attaches
   them at `can_label` (`POST /management/v1/{table|namespace}/{id}/labels/{set,remove}`; `labels/describe` at
-  `can_get_metadata`), and `GET .../labels/objects?label=` lists the project's labelled objects the caller may see.
+  `can_get_metadata`, `attachments` saying who set each and when), and `GET .../labels/objects?label=` lists the project's labelled objects the caller may see.
   Rows (revision 0018): `rask.label_definitions`, a child of its project's row, unique by (project, name), and
   `rask.labels`, a child of the object's `rask.governed_objects` row and of its definition's
   (`catalog.services.object_labels`, `catalog/api/v1/endpoints/labels.py`); a rename keeps them, and the object's end,
@@ -782,10 +786,13 @@ estate's first administrator or the operator its role. The model is `catalog.ser
   refuses 409 naming the declared roles it holds. It holds only people and declared roles (`_assignee` 400; an adopt
   of a role holding an undeclared one 409 code 2; a release of a role a declared role holds 409 `holds`). The converge's `_release`, which runs only while the declaration names no
   declaring identity, releases every declared role in the transaction that releases the projects (`roles.release_declared`). And
-  `_changeable_role` puts `assignees` (PUT, DELETE), `DELETE` and `POST .../roles/{role_id}/release` behind
+  `_changeable_role` puts `assignees` and `owners` (PUT, DELETE), `description` (PUT), `DELETE` and `POST .../roles/{role_id}/release` behind
   `declared.admit_change`. `GET` admits the identity on a marked role only. Where a project's `admin` reaches a marked
-  role the permit asks `can_declare_grants` on the root in place of the project's `can_grant_admin`; the
-  self-elevation refusal and the last-administrator rule hold for the identity as for anyone. The mark is judged on
+  role, or filling one reaches its `security_admin` or `role_creator`, the permit asks `can_declare_grants` on the root in place of the project's `can_grant_*`; the
+  self-elevation refusal and the last-administrator rule hold for the identity as for anyone. A role's `owner` is a
+  stored relation that takes people only, never a role's assignees: an owner fills the role, so ownership reached through
+  a role could be handed on by filling it. The create door writes it for the person who makes an undeclared role, the
+  `owners` doors (`can_manage_owners`) give and take it, and it opens `can_manage_assignees` and `can_read` alone. The mark is judged on
   the role as read: an assignment is a tuple, written under no row lock. The identity's `DELETE` of a marked warehouse takes no `cascade`, `purge_bucket`
   or `force` (400 code 13), and of a marked project no `force`: it ends only what is empty and unprotected, and a
   marked warehouse whose trash holds a dropped object refuses it 409 naming them. Every create is judged against the
@@ -1112,8 +1119,8 @@ governing their data. The project-scoped surface is the console's project page, 
   (`catalog.services.object_endings`). Set
   via `POST /management/v1/table/{id}/protection` / `/management/v1/namespace/{id}/protection`,
   owner-gated (`protection` maps to `can_set_protection`, the owner rung under its own audit name, in
-  `OWNER_SUFFIX_RELATION`; the `GET` at the same path asks `can_get_protection`, the owner's too, so the trail never
-  records a read as an arming: `_READ_AT_A_SET_DOOR`, [[LH-585]]). A route suffix no rung map declares is REFUSED for every caller rather
+  `OWNER_SUFFIX_RELATION`; the `GET` at the same path asks `can_get_metadata`, as the search that answers `protected`
+  does, so the trail never records a read as an arming: `_READ_AT_A_SET_DOOR`). A route suffix no rung map declares is REFUSED for every caller rather
   than defaulted to a rung — `InternalError` (code 18, 500), audited and logged at ERROR with the path,
   because only a route shipped without its rung reaches it — so a new door ships with its entry in
   `OWNER_SUFFIX_RELATION` or `WRITER_SUFFIX_RELATION` (or a trailing word in

@@ -404,10 +404,11 @@ type CreateWarehouseRequestManagedBy string
 
 // DeclaredGrant A grant the identity that applies the git declaration asked for on an object and has not withdrawn.
 type DeclaredGrant struct {
-	Grantee  string `json:"grantee"`
-	Held     bool   `json:"held"`
-	Relation string `json:"relation"`
-	Written  bool   `json:"written"`
+	Grantee  string     `json:"grantee"`
+	Held     bool       `json:"held"`
+	Relation string     `json:"relation"`
+	Since    *time.Time `json:"since"`
+	Written  bool       `json:"written"`
 }
 
 // DeclaredGrantList The declared grants on one object, ordered by grantee and relation.
@@ -542,6 +543,7 @@ type MatchQuery_Boost struct {
 type Member struct {
 	ManagedBy MemberManagedBy `json:"managed_by"`
 	Relation  Rung            `json:"relation"`
+	Since     *time.Time      `json:"since"`
 	User      string          `json:"user"`
 }
 
@@ -688,18 +690,16 @@ type ProtectionResponse struct {
 	SetBy     *string `json:"set_by"`
 }
 
-// Role A role and who is in it directly.
-//
-// An assignee is a user (`user:<principal>`) or another role (`role:<id>#assignee`), in the form a revoke takes. A listing
-// leaves the assignees out.
+// Role A role, who is in it directly and who owns it, each ordered by `user`. A listing leaves both out.
 type Role struct {
-	Assignees   *[]string          `json:"assignees"`
+	Assignees   *[]RoleHolder      `json:"assignees"`
 	CreatedAt   time.Time          `json:"created_at"`
 	CreatedBy   string             `json:"created_by"`
 	Description *string            `json:"description"`
 	Id          openapi_types.UUID `json:"id"`
 	ManagedBy   *RoleManagedBy     `json:"managed_by,omitempty"`
 	Name        string             `json:"name"`
+	Owners      *[]RoleHolder      `json:"owners"`
 	Project     string             `json:"project"`
 }
 
@@ -722,6 +722,12 @@ type RoleDeleted struct {
 	// Role A project's role. In a grant it is written `role:<id>`.
 	Role          RoleRecord `json:"role"`
 	TuplesRevoked int        `json:"tuples_revoked"`
+}
+
+// RoleHolder Someone in a role, or who owns it, and since when.
+type RoleHolder struct {
+	Since time.Time `json:"since"`
+	User  string    `json:"user"`
 }
 
 // RoleRecord A project's role. In a grant it is written `role:<id>`.
@@ -1768,7 +1774,9 @@ type ClientInterface interface {
 
 	// CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody Create Role
 	//
-	// Create a role in a project, with nobody in it.
+	// Create a role in a project, with nobody in it and the person who creates it as its owner.
+	//
+	// An owner may fill and empty the role and nothing more. A role a machine creates, or git declares, has no owner.
 	//
 	// Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
 	// when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
@@ -1788,7 +1796,9 @@ type ClientInterface interface {
 
 	// CreateRoleManagementV1ProjectsProjectIdRolesPost Create Role
 	//
-	// Create a role in a project, with nobody in it.
+	// Create a role in a project, with nobody in it and the person who creates it as its owner.
+	//
+	// An owner may fill and empty the role and nothing more. A role a machine creates, or git declares, has no owner.
 	//
 	// Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
 	// when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
@@ -1821,7 +1831,7 @@ type ClientInterface interface {
 
 	// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet Get Role
 	//
-	// Return one role with the people and roles directly in it.
+	// Return one role with its owners and the people and roles directly in it.
 	//
 	// Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
 	//
@@ -1860,8 +1870,11 @@ type ClientInterface interface {
 	//
 	// Add a person, or another role of the project, to a role.
 	//
-	// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
-	// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+	// Requires `can_manage_assignees` on the role. Where the role, or a role it is in at any depth, holds `admin`,
+	// `security_admin` or `role_creator` on a project, it also requires that rung's `can_grant_*` there, which only the
+	// project's admins hold (`can_declare_grants` on the estate where git declares the role). Nothing more is asked for
+	// `member` or a rung on data: who gets those through the role is for whoever fills it to decide. Adding someone already
+	// in the role changes nothing. Name a role as `role:<id>#assignee`.
 	//
 	// Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
 	// access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
@@ -1878,8 +1891,11 @@ type ClientInterface interface {
 	//
 	// Add a person, or another role of the project, to a role.
 	//
-	// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
-	// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+	// Requires `can_manage_assignees` on the role. Where the role, or a role it is in at any depth, holds `admin`,
+	// `security_admin` or `role_creator` on a project, it also requires that rung's `can_grant_*` there, which only the
+	// project's admins hold (`can_declare_grants` on the estate where git declares the role). Nothing more is asked for
+	// `member` or a rung on data: who gets those through the role is for whoever fills it to decide. Adding someone already
+	// in the role changes nothing. Name a role as `role:<id>#assignee`.
 	//
 	// Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
 	// access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
@@ -1897,7 +1913,7 @@ type ClientInterface interface {
 	// Stop managing a role from git, keeping the people in it and its grants.
 	//
 	// Requires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does
-	// not declare, a caller holding `can_manage_assignees` is answered the role unchanged. Refused with 404 when the role does
+	// not declare, a caller holding `can_update` is answered the role unchanged. Refused with 404 when the role does
 	// not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
 	// them in `holds`, while the role is in roles git declares: take it out of them first.
 	//
@@ -2868,7 +2884,9 @@ func (c *Client) ReleaseProjectManagementV1ProjectsProjectIdReleasePost(ctx cont
 
 // CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody Create Role
 //
-// Create a role in a project, with nobody in it.
+// Create a role in a project, with nobody in it and the person who creates it as its owner.
+//
+// An owner may fill and empty the role and nothing more. A role a machine creates, or git declares, has no owner.
 //
 // Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
 // when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
@@ -2898,7 +2916,9 @@ func (c *Client) CreateRoleManagementV1ProjectsProjectIdRolesPostWithBody(ctx co
 
 // CreateRoleManagementV1ProjectsProjectIdRolesPost Create Role
 //
-// Create a role in a project, with nobody in it.
+// Create a role in a project, with nobody in it and the person who creates it as its owner.
+//
+// An owner may fill and empty the role and nothing more. A role a machine creates, or git declares, has no owner.
 //
 // Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
 // when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
@@ -2951,7 +2971,7 @@ func (c *Client) DeleteRoleManagementV1ProjectsProjectIdRolesRoleIdDelete(ctx co
 
 // GetRoleManagementV1ProjectsProjectIdRolesRoleIdGet Get Role
 //
-// Return one role with the people and roles directly in it.
+// Return one role with its owners and the people and roles directly in it.
 //
 // Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
 //
@@ -3020,8 +3040,11 @@ func (c *Client) UnassignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesDe
 //
 // Add a person, or another role of the project, to a role.
 //
-// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
-// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+// Requires `can_manage_assignees` on the role. Where the role, or a role it is in at any depth, holds `admin`,
+// `security_admin` or `role_creator` on a project, it also requires that rung's `can_grant_*` there, which only the
+// project's admins hold (`can_declare_grants` on the estate where git declares the role). Nothing more is asked for
+// `member` or a rung on data: who gets those through the role is for whoever fills it to decide. Adding someone already
+// in the role changes nothing. Name a role as `role:<id>#assignee`.
 //
 // Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
 // access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
@@ -3048,8 +3071,11 @@ func (c *Client) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPutW
 //
 // Add a person, or another role of the project, to a role.
 //
-// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
-// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+// Requires `can_manage_assignees` on the role. Where the role, or a role it is in at any depth, holds `admin`,
+// `security_admin` or `role_creator` on a project, it also requires that rung's `can_grant_*` there, which only the
+// project's admins hold (`can_declare_grants` on the estate where git declares the role). Nothing more is asked for
+// `member` or a rung on data: who gets those through the role is for whoever fills it to decide. Adding someone already
+// in the role changes nothing. Name a role as `role:<id>#assignee`.
 //
 // Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
 // access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
@@ -3077,7 +3103,7 @@ func (c *Client) AssignRoleManagementV1ProjectsProjectIdRolesRoleIdAssigneesPut(
 // Stop managing a role from git, keeping the people in it and its grants.
 //
 // Requires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does
-// not declare, a caller holding `can_manage_assignees` is answered the role unchanged. Refused with 404 when the role does
+// not declare, a caller holding `can_update` is answered the role unchanged. Refused with 404 when the role does
 // not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
 // them in `holds`, while the role is in roles git declares: take it out of them first.
 //
@@ -6494,7 +6520,9 @@ type ClientWithResponsesInterface interface {
 
 	// CreateRoleManagementV1ProjectsProjectIdRolesPostWithBodyWithResponse Create Role
 	//
-	// Create a role in a project, with nobody in it.
+	// Create a role in a project, with nobody in it and the person who creates it as its owner.
+	//
+	// An owner may fill and empty the role and nothing more. A role a machine creates, or git declares, has no owner.
 	//
 	// Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
 	// when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
@@ -6514,7 +6542,9 @@ type ClientWithResponsesInterface interface {
 
 	// CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse Create Role
 	//
-	// Create a role in a project, with nobody in it.
+	// Create a role in a project, with nobody in it and the person who creates it as its owner.
+	//
+	// An owner may fill and empty the role and nothing more. A role a machine creates, or git declares, has no owner.
 	//
 	// Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
 	// when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
@@ -6549,7 +6579,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse Get Role
 	//
-	// Return one role with the people and roles directly in it.
+	// Return one role with its owners and the people and roles directly in it.
 	//
 	// Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
 	//
@@ -6590,8 +6620,11 @@ type ClientWithResponsesInterface interface {
 	//
 	// Add a person, or another role of the project, to a role.
 	//
-	// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
-	// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+	// Requires `can_manage_assignees` on the role. Where the role, or a role it is in at any depth, holds `admin`,
+	// `security_admin` or `role_creator` on a project, it also requires that rung's `can_grant_*` there, which only the
+	// project's admins hold (`can_declare_grants` on the estate where git declares the role). Nothing more is asked for
+	// `member` or a rung on data: who gets those through the role is for whoever fills it to decide. Adding someone already
+	// in the role changes nothing. Name a role as `role:<id>#assignee`.
 	//
 	// Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
 	// access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
@@ -6608,8 +6641,11 @@ type ClientWithResponsesInterface interface {
 	//
 	// Add a person, or another role of the project, to a role.
 	//
-	// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
-	// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+	// Requires `can_manage_assignees` on the role. Where the role, or a role it is in at any depth, holds `admin`,
+	// `security_admin` or `role_creator` on a project, it also requires that rung's `can_grant_*` there, which only the
+	// project's admins hold (`can_declare_grants` on the estate where git declares the role). Nothing more is asked for
+	// `member` or a rung on data: who gets those through the role is for whoever fills it to decide. Adding someone already
+	// in the role changes nothing. Name a role as `role:<id>#assignee`.
 	//
 	// Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
 	// access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
@@ -6627,7 +6663,7 @@ type ClientWithResponsesInterface interface {
 	// Stop managing a role from git, keeping the people in it and its grants.
 	//
 	// Requires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does
-	// not declare, a caller holding `can_manage_assignees` is answered the role unchanged. Refused with 404 when the role does
+	// not declare, a caller holding `can_update` is answered the role unchanged. Refused with 404 when the role does
 	// not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
 	// them in `holds`, while the role is in roles git declares: take it out of them first.
 	//
@@ -9948,7 +9984,9 @@ func (c *ClientWithResponses) ReleaseProjectManagementV1ProjectsProjectIdRelease
 
 // CreateRoleManagementV1ProjectsProjectIdRolesPostWithBodyWithResponse Create Role
 //
-// Create a role in a project, with nobody in it.
+// Create a role in a project, with nobody in it and the person who creates it as its owner.
+//
+// An owner may fill and empty the role and nothing more. A role a machine creates, or git declares, has no owner.
 //
 // Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
 // when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
@@ -9974,7 +10012,9 @@ func (c *ClientWithResponses) CreateRoleManagementV1ProjectsProjectIdRolesPostWi
 
 // CreateRoleManagementV1ProjectsProjectIdRolesPostWithResponse Create Role
 //
-// Create a role in a project, with nobody in it.
+// Create a role in a project, with nobody in it and the person who creates it as its owner.
+//
+// An owner may fill and empty the role and nothing more. A role a machine creates, or git declares, has no owner.
 //
 // Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
 // when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
@@ -10021,7 +10061,7 @@ func (c *ClientWithResponses) DeleteRoleManagementV1ProjectsProjectIdRolesRoleId
 
 // GetRoleManagementV1ProjectsProjectIdRolesRoleIdGetWithResponse Get Role
 //
-// Return one role with the people and roles directly in it.
+// Return one role with its owners and the people and roles directly in it.
 //
 // Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
 //
@@ -10080,8 +10120,11 @@ func (c *ClientWithResponses) UnassignRoleManagementV1ProjectsProjectIdRolesRole
 //
 // Add a person, or another role of the project, to a role.
 //
-// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
-// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+// Requires `can_manage_assignees` on the role. Where the role, or a role it is in at any depth, holds `admin`,
+// `security_admin` or `role_creator` on a project, it also requires that rung's `can_grant_*` there, which only the
+// project's admins hold (`can_declare_grants` on the estate where git declares the role). Nothing more is asked for
+// `member` or a rung on data: who gets those through the role is for whoever fills it to decide. Adding someone already
+// in the role changes nothing. Name a role as `role:<id>#assignee`.
 //
 // Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
 // access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
@@ -10104,8 +10147,11 @@ func (c *ClientWithResponses) AssignRoleManagementV1ProjectsProjectIdRolesRoleId
 //
 // Add a person, or another role of the project, to a role.
 //
-// Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
-// someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+// Requires `can_manage_assignees` on the role. Where the role, or a role it is in at any depth, holds `admin`,
+// `security_admin` or `role_creator` on a project, it also requires that rung's `can_grant_*` there, which only the
+// project's admins hold (`can_declare_grants` on the estate where git declares the role). Nothing more is asked for
+// `member` or a rung on data: who gets those through the role is for whoever fills it to decide. Adding someone already
+// in the role changes nothing. Name a role as `role:<id>#assignee`.
 //
 // Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
 // access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
@@ -10129,7 +10175,7 @@ func (c *ClientWithResponses) AssignRoleManagementV1ProjectsProjectIdRolesRoleId
 // Stop managing a role from git, keeping the people in it and its grants.
 //
 // Requires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does
-// not declare, a caller holding `can_manage_assignees` is answered the role unchanged. Refused with 404 when the role does
+// not declare, a caller holding `can_update` is answered the role unchanged. Refused with 404 when the role does
 // not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
 // them in `holds`, while the role is in roles git declares: take it out of them first.
 //

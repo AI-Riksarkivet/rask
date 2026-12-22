@@ -17,6 +17,15 @@ shape: old relations are deleted and new ones made.
 | classifying a column | no `column` type; a tag type with an `apply` rung per tag, "Independent of `modify` (separation of duties: classify without holding data/DDL rights)" |
 | governance per branch | no branch type; a version ref is not an authorization object |
 
+**A role has owners of its own.** `owner` on `role` is stored, given to the person who makes the role, and opens
+`can_manage_assignees` and `can_read` alone: describing the role, deleting it and saying who else owns it stay with the
+project's `security_admin`. It takes `[user]` and never `role#assignee`, since an owner decides who is in the role, and
+ownership reached through a role could be handed on by filling it. An owner of a role that holds `member` or a rung on
+data decides who gets that rung through it. The line is the three rungs only a project's admin grants: a role that holds
+`admin`, `security_admin` or `role_creator` on a project, itself or through a role it is in at any depth, is filled only
+by who holds `can_grant_admin`, `can_grant_security_admin` or `can_grant_role_creator` there, or whoever may fill it
+would make another. Taking somebody out asks only for `admin`, since a security admin may revoke the other two.
+
 Three devices are what the port is for:
 
 - **The `_effective` twin.** Each rung is two relations: the bare name, which grants are written to and listed from, and

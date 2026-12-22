@@ -64,9 +64,11 @@ type ControlAction = Literal[
     "principal_deleted",
     # `object_id` is `role:<uuid>`; `extra` holds its `project` and `name`.
     "role_created",
+    # Its description changed: `extra.before` and `extra.after`, each null for none.
+    "role_updated",
     "role_deleted",
-    # The first pair names the definition (`label:<uuid>`, `extra.project`, `extra.name`), the others the object it is
-    # attached to (`extra.label`, and `extra.value` where the label carries one).
+    # The first pair names the definition (`label:<uuid>`, `extra.project`, `extra.name`, and `extra.renamed_from` where it
+    # was renamed), the others the object it is attached to (`extra.label`, and `extra.value` where the label carries one).
     "label_defined",
     "label_deleted",
     "table_labelled",
@@ -171,6 +173,7 @@ def control_signer_role(action: ControlAction) -> ControlSigner:
             | "erasure_release_scheduled"
             | "principal_deleted"
             | "role_created"
+            | "role_updated"
             | "role_deleted"
             | "label_defined"
             | "label_deleted"

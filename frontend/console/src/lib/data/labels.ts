@@ -48,9 +48,17 @@ export const DefineLabelSchema = mirrors<DefineWire>()(
 		scope: v.array(v.picklist(LABEL_SCOPES)),
 		kind: v.picklist(LABEL_KINDS),
 		allowed_values: v.optional(v.nullable(v.array(v.string()))),
+		/** The present name of the label to rename to `name`; the objects that carry it keep it. */
+		renamed_from: v.optional(v.nullable(v.string())),
 	}),
 );
 export type DefineLabel = v.InferOutput<typeof DefineLabelSchema>;
+
+/** Who set a label on an object, and when. */
+const LabelAttachmentSchema = mirrors<components['schemas']['LabelAttachment']>()(
+	v.object({ set_at: v.string(), set_by: v.optional(v.nullable(v.string())) }),
+);
+export type LabelAttachment = v.InferOutput<typeof LabelAttachmentSchema>;
 
 /** An object's labels, each with its value (`null` for a marker). A describe also answers `available`, the
  *  definitions that may be attached to it. */
@@ -60,11 +68,14 @@ export const ObjectLabelsSchema = mirrors<ObjectLabelsWire>()(
 		id: v.string(),
 		uuid: v.string(),
 		labels: v.record(v.string(), v.nullable(v.string())),
+		attachments: v.record(v.string(), LabelAttachmentSchema),
 		available: v.optional(v.nullable(v.array(LabelDefinitionSchema))),
 	}),
 );
 export type ObjectLabels = v.InferOutput<typeof ObjectLabelsSchema>;
 export type Labels = ObjectLabels['labels'];
+/** By label name, as `Labels` is. */
+export type Attachments = ObjectLabels['attachments'];
 
 /** A project's labelled objects, those the caller may see. */
 export const LabelledObjectsSchema = mirrors<LabelledWire>()(

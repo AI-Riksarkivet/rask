@@ -242,7 +242,7 @@ test('label chips, muted text and primary fills clear WCAG AA contrast in light 
 	}
 });
 
-test('a project’s tables are read from its warehouses alone, to the last one past an empty page', async ({
+test('a project’s tables are read from its warehouses alone, to the last one past an empty page, and a protected one is marked', async ({
 	page,
 }) => {
 	const others = Array.from({ length: 60 }, (_, i) => `other-wh$x$o${i}`);
@@ -250,6 +250,7 @@ test('a project’s tables are read from its warehouses alone, to the last one p
 	await seed(page, {
 		'GET /management/v1/tables': {
 			tables: [...own, ...others],
+			protected: ['acme$a$second'],
 			// More than two pages of the warehouse `acme`, so that one of its pages is empty.
 			hidden: Array.from({ length: 45 }, (_, i) => `acme$m$h${i}`),
 		},
@@ -266,6 +267,8 @@ test('a project’s tables are read from its warehouses alone, to the last one p
 	for (const id of own)
 		await expect(page.getByRole('link', { name: id.split('$').at(-1), exact: true })).toBeVisible();
 	await expect(page.locator('tbody tr')).toHaveCount(own.length);
+	await expect(page.locator('tbody tr').filter({ hasText: 'Protected' })).toHaveCount(1);
+	await expect(page.locator('tbody tr').filter({ hasText: 'second' })).toContainText('Protected');
 	expect(answered.some((a) => a.tables.length === 0 && a.page_token !== null)).toBe(true);
 	expect([...new Set(asked.map((q) => q.get('warehouse')))].sort()).toEqual([
 		'(staging)',

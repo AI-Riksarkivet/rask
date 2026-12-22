@@ -38,6 +38,10 @@ tuples:
   # carol: a classifier on the gold namespace through role:stewards, and a reader on the warehouse.
   - { user: user:carol, relation: assignee, object: role:stewards }
   - { user: project:acme, relation: project, object: role:stewards }
+  # olga: owns role:stewards and is in nothing. She is no member of acme.
+  - { user: user:olga, relation: owner, object: role:stewards }
+  # role:night_shift is another role of acme, which olga does not own.
+  - { user: project:acme, relation: project, object: role:night_shift }
   # grace: acme's security admin, and nothing else there.
   - { user: user:grace, relation: security_admin, object: project:acme }
   # role:estate_auditors has no project, so it is estate-wide.
@@ -641,7 +645,7 @@ tests:
         assertions: { can_manage_assignees: false, can_delete: false, can_read: true }
       - user: user:carol # an assignee is not its manager
         object: role:stewards
-        assertions: { can_manage_assignees: false, can_delete: false, can_read: false }
+        assertions: { can_manage_assignees: false, can_delete: false, can_read: false, owner: false }
       - user: user:frank # beta's admin manages no acme role
         object: role:stewards
         assertions: { can_manage_assignees: false, can_delete: false, can_read: false }
@@ -657,6 +661,46 @@ tests:
       - user: user:frank
         object: project:acme
         assertions: { can_create_role: false, can_list_roles: false }
+  - name: a role's owner reads, fills and empties that role, and reaches nothing else
+    check:
+      - user: user:olga
+        object: role:stewards
+        assertions:
+          can_manage_assignees: true
+          can_read: true
+          can_manage_owners: false # who else owns it
+          can_update: false # its description
+          can_delete: false
+          assignee: false # what the role holds reaches its assignees alone
+      - user: user:olga # another role of the same project
+        object: role:night_shift
+        assertions: { can_manage_assignees: false, can_read: false }
+      - user: user:olga # nothing on the project: neither its roles nor who holds what in it
+        object: project:acme
+        assertions:
+          member: false
+          can_list_roles: false
+          can_create_role: false
+          can_read_assignments: false
+          can_grant_member: false
+          can_grant_admin: false
+          can_grant_security_admin: false
+          can_grant_role_creator: false
+      - user: user:carol # what role:stewards holds on the namespace, she has as its assignee
+        object: namespace:acme_gold
+        assertions: { classifier_effective: true }
+      - user: user:olga # and its owner has neither the rung nor the right to pass it on
+        object: namespace:acme_gold
+        assertions: { classifier_effective: false, can_get_metadata: false, can_grant_classifier: false, can_grant_reader: false }
+      - user: user:grace # a security admin decides who owns a role, and describes it
+        object: role:stewards
+        assertions: { can_manage_owners: true, can_update: true, owner: false }
+      - user: user:rita # a member does neither
+        object: role:stewards
+        assertions: { can_read: true, can_manage_owners: false, can_update: false }
+      - user: user:frank # nor does another project's admin
+        object: role:stewards
+        assertions: { can_manage_owners: false, can_update: false }
   - name: a role carries its tenant, and an unscoped role carries none
     # The grant doors read this edge to refuse a role of one project on another project's objects.
     check:
@@ -698,20 +742,20 @@ tests:
         object: estate:rask
         assertions: { can_observe_events: false }
   - name: arming deletion protection is its own ACTION at the drop's tier, on both types
-    # Whoever may destroy the object may arm its protection, and nobody else.
+    # Whoever may destroy the object may arm its protection, and nobody else. Whoever sees the object reads it.
     check:
       - user: user:alice
         object: table:acme_gold_catalog
-        assertions: { owner_effective: true, can_drop: true, can_set_protection: true, can_get_protection: true, can_label: true, can_set_contract: true }
+        assertions: { owner_effective: true, can_drop: true, can_set_protection: true, can_label: true, can_set_contract: true }
       - user: user:peter
         object: table:acme_gold_catalog
-        assertions: { can_write_data: true, can_drop: false, can_set_protection: false, can_get_protection: false, can_label: false, can_set_contract: false }
+        assertions: { can_write_data: true, can_get_metadata: true, can_drop: false, can_set_protection: false, can_label: false, can_set_contract: false }
       - user: user:alice
         object: namespace:acme_bronze
-        assertions: { can_delete: true, can_set_protection: true, can_get_protection: true, can_label: true }
+        assertions: { can_delete: true, can_set_protection: true, can_label: true }
       - user: user:carol
         object: namespace:acme_bronze
-        assertions: { reader_effective: true, can_delete: false, can_set_protection: false, can_get_protection: false, can_label: false }
+        assertions: { reader_effective: true, can_delete: false, can_set_protection: false, can_label: false }
   - name: classifying is INDEPENDENT of writing, in both directions
     # A writer must not be able to clear the classification that keeps the table's bytes from being vended raw.
     tuples:
@@ -2084,7 +2128,6 @@ tests:
           can_drop: false
           can_restore: false
           can_set_protection: false
-          can_get_protection: false
           can_label: false
           can_set_contract: false
           can_deregister: false
@@ -2103,7 +2146,6 @@ tests:
           can_drop: true
           can_restore: true
           can_set_protection: true
-          can_get_protection: true
           can_label: true
           can_set_contract: true
           can_deregister: true
@@ -2135,13 +2177,13 @@ tests:
         assertions: { can_get_metadata: true, can_read_data: false }
       - user: user:nsmona
         object: namespace:ladder_ns
-        assertions: { can_delete: true, can_set_protection: true, can_get_protection: true, can_label: true, can_create_table: true, manage_grants: false, can_grant_modifier: false }
+        assertions: { can_delete: true, can_set_protection: true, can_label: true, can_create_table: true, manage_grants: false, can_grant_modifier: false }
       - user: user:nsmona
         object: table:ladder_other
         assertions: { can_drop: true, can_write_data: true, can_read_assignments: false }
       - user: user:nsdora
         object: namespace:ladder_ns
-        assertions: { can_get_metadata: true, can_create_table: false, can_delete: false }
+        assertions: { can_get_metadata: true, can_create_table: false, can_delete: false, can_set_protection: false }
       # A rung on the project covers every warehouse of it; membership alone gives nothing.
       - user: user:pdora
         object: table:ladder_later_t
