@@ -15,6 +15,9 @@ output-options:
     - list_members_management_v1_projects__project_id__members_get
     - grant_member_management_v1_projects__project_id__members_put
     - revoke_member_management_v1_projects__project_id__members_delete
+    - describe_project_policy_management_v1_project__id__policy_describe_post
+    - set_project_policy_management_v1_project__id__policy_set_post
+    - delete_project_policy_management_v1_project__id__policy_delete_post
     - create_warehouse_management_v1_warehouses_post
     - get_warehouse_management_v1_warehouses__warehouse_id__get
     - delete_warehouse_management_v1_warehouses__warehouse_id__delete
@@ -22,6 +25,8 @@ output-options:
     - set_warehouse_protection_management_v1_warehouses__warehouse_id__protection_post
     - activate_warehouse_management_v1_warehouses__warehouse_id__activate_post
     - deactivate_warehouse_management_v1_warehouses__warehouse_id__deactivate_post
+    - get_warehouse_managed_access_management_v1_warehouse__id__managed_access_describe_post
+    - set_warehouse_managed_access_management_v1_warehouse__id__managed_access_set_post
     - create_role_management_v1_projects__project_id__roles_post
     - delete_role_management_v1_projects__project_id__roles__role_id__delete
     - assign_role_management_v1_projects__project_id__roles__role_id__assignees_put

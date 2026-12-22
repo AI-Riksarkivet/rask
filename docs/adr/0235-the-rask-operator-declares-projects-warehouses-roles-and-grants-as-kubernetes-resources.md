@@ -39,8 +39,18 @@ cannot declare a grant on a namespace or to a person.
    to its doors. `Delete` is an explicit choice per resource and calls the catalog's delete without `force`, so it never removes a
    protected or non-empty object.
 10. **Drift is corrected on a timer and reported first**: each resource carries `Ready` and `Drifted` conditions, the difference found,
-    and the generation it acted on.
+    and the generation it acted on. `CatalogAnswered` says whether the catalog answered when it was last asked, and `Ready` keeps
+    what it answered before, so an outage of the catalog stops nothing that waits for a resource. A failed reconcile is tried again
+    after a wait that never exceeds the timer's.
 11. **The operator is optional and ships no tenant.** Without it the lakehouse serves its API as before, and the catalog starts empty.
+12. **A warehouse declares its managed access and a project its maintenance policy**, through the catalog's own doors, which then
+    admit the declaring identity alone. A field left out means off, and no policy of the project's own. The policy is set before the
+    project is `Ready`, so no table is made ungoverned.
+13. **A resource that is not well is seen from outside the cluster's API**: the operator exports a gauge of its resources by kind and
+    readiness, the lakehouse's alert rules hold one on it, and `deploy/argocd/lakehouse-health.yaml` is the health check the platform
+    loads into Argo CD.
+14. **The operator holds no right across the cluster**, so a namespace deleted before its tenant resources takes the operator's Role
+    with it and waits for an administrator. `docs/OPERATORS.md` § 2 holds the order that avoids it and the way out.
 
 ## Consequences
 

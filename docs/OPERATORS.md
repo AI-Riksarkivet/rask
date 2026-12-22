@@ -94,6 +94,7 @@ metadata: {name: research, namespace: <a namespace the operator watches>}
 spec:
   id: research
   admins: ["<idp-id>~<user id>"]
+  maintenancePolicy: {retentionDays: 30}
 ---
 apiVersion: rask.dev/v1alpha1
 kind: LakehouseWarehouse
@@ -103,8 +104,17 @@ spec:
   id: research
   bucket: research
   active: true
+  managedAccess: true
   deleteProfile: {mode: soft, graceDays: 7}
 ```
+
+`maintenancePolicy` is the policy of every table of the project that has none of its own and none on a namespace, with the
+fields of the catalog's policy door. The operator sets it before the project reports `Ready`, and a warehouse waits for its
+project's `Ready`, so the first table already stands under it. `managedAccess: true` takes the right to grant from the
+owners of the warehouse and of what is in it; a holder of `manage_grants` and the project's admins keep it. Leaving either
+out is a statement too: the project has no policy of its own (the estate's defaults apply) and the warehouse no managed
+access, and the operator removes what was set earlier, a policy somebody set by hand before the project was declared
+included.
 
 The operator's release lists, per watched namespace, the ids its resources may declare (`watchNamespaces:
 {<namespace>: {projects: ["research", "team-a-*"], warehouses: [...]}}`, each an exact id or a prefix ending in `*`;
@@ -119,7 +129,7 @@ development estate's own files under `deploy/tenants/`.
 **`managed_by: git` and the lock.** Each declared project and warehouse carries `managed_by: git` on its record. A
 door asked to change what git declares of it answers 403 code 15 naming the declaration, audited as a denial with reason
 `managed_by_git`: for a warehouse, a re-`POST /management/v1/warehouses` of its id, `deactivate`, `activate`,
-`protection`, `DELETE` and `release`; for a project, a plain re-`POST /management/v1/projects` of its id, `protection`, `DELETE` and `release`. The lock is asked after the door's own
+`protection`, `managed-access/set`, `DELETE` and `release`; for a project, a plain re-`POST /management/v1/projects` of its id, `protection`, `policy/set`, `policy/delete`, `DELETE` and `release`. The lock is asked after the door's own
 authorization, so only a caller who could otherwise make the change learns that git owns it, and it holds on a stack
 that authenticates nobody. A project's and a warehouse's doors admit one caller past the lock: the account holding
 `operator` on the estate root (the rask operator's ServiceAccount, declared with the chart's `operator.enabled`, ADR
@@ -173,10 +183,39 @@ files>` returns then), next `helm uninstall rask-operator`, then the lakehouse (
 any resource of theirs still standing. With the operator gone first, a deleted resource and its namespace stay
 `Terminating` on a `rask.dev/...` finalizer and nothing reports why. With the lakehouse gone first they stay so too,
 while the operator asks a catalog that does not answer: a deleted resource reads `Ready=False` reason
-`CatalogUnreachable`. One that is not deleted and was `Ready` still reads so, and only the operator's log carries the
-error. Installing the missing part again lets both finish. A deleted project waits for the
+`CatalogUnreachable`. One that is not deleted keeps the `Ready` the catalog last answered, and its `CatalogAnswered`
+condition reads `False`. Installing the missing part again lets both finish, within one `recheckSeconds`. A deleted project waits for the
 warehouse, role and grant resources that name it, and a deleted warehouse or role for the grants that do: until those are deleted too it
 reads `Ready=False` reason `DependentsRemain`, naming them.
+
+**Deleting one tenant's namespace.** The operator holds its rights in a watched namespace through a Role and RoleBinding
+its chart renders there (`rask-operator`), and no right across the cluster. Deleting the namespace deletes those two with
+everything else, in no set order, so a tenant resource may be left on its `rask.dev/...` finalizer with an operator that
+may no longer read it. Take the tenant down in this order:
+
+1. Delete the resources and wait until none is left:
+   `kubectl -n <namespace> delete lakehousegrants,lakehouseroles,lakehousewarehouses,lakehouseprojects --all`. The command
+   returns once each is released; the order among them is the operator's to keep.
+2. Take the namespace out of the operator's `watchNamespaces` and upgrade its release. An operator that starts while it
+   still watches a namespace without its Role cannot read it, and never becomes ready.
+3. Delete the namespace.
+
+Where the namespace was deleted first and stays `Terminating`, the Role cannot be made again: the API server refuses every
+create in a namespace being deleted. Give the operator the same rights across the cluster until it has finished, from the
+Role of a namespace it still watches (its release's own, say), then take them back:
+
+```sh
+kubectl -n <release namespace> get role rask-operator -o json \
+  | jq '{apiVersion, kind: "ClusterRole", metadata: {name: "rask-operator-finishing"}, rules}' | kubectl apply -f -
+kubectl create clusterrolebinding rask-operator-finishing --clusterrole=rask-operator-finishing \
+  --serviceaccount=<release namespace>:rask-operator
+kubectl wait --for=delete namespace/<namespace> --timeout=15m
+kubectl delete clusterrolebinding,clusterrole rask-operator-finishing
+```
+
+The operator tries each resource again within its `recheckSeconds`, so nothing is restarted. Do not remove the finalizers
+by hand: the namespace goes, and whatever the operator had not released yet, the project at least, stays marked as git's
+with no resource left to release it, so its doors refuse everyone until a resource declares it again.
 
 **Grants the declaring identity makes.** The identity hands out a rung on a project, a warehouse or a namespace at the
 object's own grant door (`POST .../access/grant` and `.../access/revoke`, and a project's `PUT`/`DELETE .../members`),
@@ -237,7 +276,21 @@ with a few seconds' margin, maintenance's wait for the answer.
 
 **Reading whether it converged.** A tenant resource says so itself: its `Ready` condition is true once the catalog holds
 what it declares, and otherwise names the reason and the catalog's own refusal (`kubectl get lakehouseprojects,lakehousewarehouses,lakehouseroles,lakehousegrants -A`,
-then `kubectl describe` the one that is not Ready). The estate's own grants have no resource; read the catalog:
+then `kubectl describe` the one that is not Ready). Its `CatalogAnswered` condition says whether the catalog answered when
+the operator last asked: while it is `False`, `Ready` is what the catalog said before. A resource that failed is tried
+again after a wait that grows to `recheckSeconds` (300 by default) and no further. From outside:
+
+- the operator's gauge `rask.operator.resources` counts the resources by `rask.operator.kind` and `rask.operator.ready`,
+  and the alert `LakehouseResourcesNotReady` fires on a kind that has held one not Ready for 15 minutes. The replica holding
+  the lease reports it, so with no operator running there is no series and no alert;
+- Argo CD calls a resource of a kind it does not know Healthy. `deploy/argocd/lakehouse-health.yaml` teaches it the four
+  kinds, and the platform merges it into its `argocd-cm`
+  (`kubectl -n argocd patch configmap argocd-cm --type merge --patch-file deploy/argocd/lakehouse-health.yaml`, or the same
+  file as a Kustomize patch). `Healthy` is `Ready` for the current generation; `Degraded` a refusal, a conflict or an
+  operator without its role on the estate; `Progressing` everything that may still finish by itself: a resource not reported on yet, one waiting for
+  another, a catalog that does not answer.
+
+The estate's own grants have no resource; read the catalog:
 
 - the log line `declaration_converged` (logged when a tick changed something or failed), whose `grants_written`,
   `grants_revoked`, `released` and `failed` say what it did; `declaration_converge_failed` (WARNING)

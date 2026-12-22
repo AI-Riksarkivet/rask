@@ -625,7 +625,7 @@ class PolicyResponse(BaseModel):
     #: The uuid of the table or namespace; `None` for a project.
     uuid: str | None = None
     #: The buckets of the project's active warehouses when the policy was set. The policy governs every warehouse of the
-    #: project, later ones included. `None` for a table or namespace.
+    #: project, later ones included. Absent where the project had none, and for a table or namespace.
     buckets: list[str] | None = None
     retention_days: int | None = None
     retain_versions: int | None = None

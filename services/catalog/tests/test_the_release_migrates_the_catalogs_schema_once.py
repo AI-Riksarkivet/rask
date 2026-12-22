@@ -91,7 +91,7 @@ def test_two_migrations_at_once_leave_the_schema_at_head(
     with psycopg.connect(catalog_database.url) as superuser:
         floor = superuser.execute("SELECT serves_from FROM rask.schema_floor").fetchall()
     assert ([(run.returncode, out) for run, (out, _) in zip(runs, answers, strict=True)], floor) == (
-        [(0, "the catalog's database schema is at revision 0045\n"), (0, "the catalog's database schema is at revision 0045\n")],
+        [(0, "the catalog's database schema is at revision 0046\n"), (0, "the catalog's database schema is at revision 0046\n")],
         [("0032",)],
     ), [err for _, err in answers]
 
@@ -99,14 +99,14 @@ def test_two_migrations_at_once_leave_the_schema_at_head(
 @pytest.mark.parametrize(
     ("staging", "floor", "answer"),
     [
-        pytest.param(_NEWER_RELEASE + "'0045'", "0045", (0, "the catalog's database schema is at revision 9999\n", ""), id="its-floor-at-this-images-head"),
+        pytest.param(_NEWER_RELEASE + "'0046'", "0046", (0, "the catalog's database schema is at revision 9999\n", ""), id="its-floor-at-this-images-head"),
         pytest.param(
             _NEWER_RELEASE + "'9998'",
             "9998",
             (
                 1,
                 "",
-                "the catalog's database schema is at revision 9999, which this image does not know (its newest is 0045), and serves "
+                "the catalog's database schema is at revision 9999, which this image does not know (its newest is 0046), and serves "
                 "images from revision 9998 on: a newer release migrated this database past what this image is right for; run a "
                 "release at least as new as that revision\n",
             ),

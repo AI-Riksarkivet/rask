@@ -12,17 +12,22 @@ import pytest
 from announcement_filings import filed_doors
 
 from catalog.services import roles, warehouses
+from lakehouse.database import Database
+from lakehouse.records.maintenance_policies import governing_policy
 
 
 PROJECT = "acme"
 WAREHOUSE = "acme-wh"
+NAMESPACE, TABLE = f"{WAREHOUSE}$sales", f"{WAREHOUSE}$sales$orders"
+#: The doors of the project's maintenance policy, and of managed access on the warehouse.
+POLICY, MANAGED_ACCESS = f"/management/v1/project/{PROJECT}/policy", f"/management/v1/warehouse/{WAREHOUSE}/managed-access"
 #: The estate's administrator, and the account holding `operator` on the estate and nothing else.
 ROOT, OPERATOR = "alice", "reconciler"
 #: How every door refuses a change to what git declares.
 GIT_OWNS_IT = (
     403,
     15,
-    f"project:{PROJECT} is declared in git, which owns its status, deletion protection, delete profile and existence. "
+    f"project:{PROJECT} is declared in git, which owns its deletion protection, maintenance policy and existence. "
     "Change its declaration in git; a door admits only the identity that reconciles it.",
 )
 #: The problem type of a declared create that found an object git does not declare. `adopt` is the way past it.
@@ -123,19 +128,62 @@ def test_a_project_git_declares_refuses_every_caller_but_the_operator(estate: An
     protection = estate.client.post(f"/management/v1/projects/{PROJECT}/protection", json={"protected": True}, headers=estate.bearer(ROOT))
     delete = estate.client.delete(f"/management/v1/projects/{PROJECT}", headers=estate.bearer(ROOT))
     release = estate.client.post(f"/management/v1/projects/{PROJECT}/release", json={}, headers=estate.bearer(ROOT))
+    estate.ok(f"{POLICY}/set", OPERATOR, json={"retention_days": 30})
+    policy = [
+        estate.client.post(f"{POLICY}/set", json={"retention_days": 1}, headers=estate.bearer(ROOT)),
+        estate.client.post(f"{POLICY}/delete", headers=estate.bearer(ROOT)),
+    ]
+    kept = estate.ok(f"{POLICY}/describe", ROOT)
     stands = _project(estate, ROOT)
     forced = estate.client.delete(f"/management/v1/projects/{PROJECT}", params={"force": "true"}, headers=estate.bearer(OPERATOR))
     retired = estate.client.delete(f"/management/v1/projects/{PROJECT}", headers=estate.bearer(OPERATOR))
 
     assert (promoted.status_code, promoted.json()["code"]) == (403, 15), promoted.text
-    assert [_refusal(answer) for answer in (protection, delete, release)] == [GIT_OWNS_IT] * 3
+    assert [_refusal(answer) for answer in (protection, delete, release, *policy)] == [GIT_OWNS_IT] * 5
+    assert kept["retention_days"] == 30, "a refused change of the policy landed"
     assert (stands["protected"], stands["managed_by"]) == (False, "git")
     assert (forced.status_code, forced.json()["code"]) == (400, 13)
     assert (retired.status_code, retired.json()["project"]) == (200, PROJECT)
 
 
-def _warehouse_is_gits(project: str = PROJECT) -> tuple[int, int, str]:
-    return GIT_OWNS_IT[0], GIT_OWNS_IT[1], GIT_OWNS_IT[2].replace(f"project:{project}", f"warehouse:{WAREHOUSE}")
+def test_a_policy_the_operator_sets_before_a_project_has_a_warehouse_governs_the_tables_made_in_it_later(
+    estate: Any,  # noqa: ANN401
+    maintenance_database: Database,
+) -> None:
+    """Maintenance reads that policy as the table's. The operator reads it back and removes it, and does neither once the
+    project is released."""
+    estate.ok("/management/v1/projects", OPERATOR, json={"id": PROJECT, "managed_by": "git"})
+    declared = {"retention_days": 30, "retain_versions": None, "cleanup_enabled": False}
+
+    estate.ok(f"{POLICY}/set", OPERATOR, json=declared)
+    read = estate.ok(f"{POLICY}/describe", OPERATOR)
+    estate.ok("/management/v1/warehouses", OPERATOR, json={"id": WAREHOUSE, "project": PROJECT, "bucket": f"lake-{token_hex(4)}", "managed_by": "git"})
+    estate.store.write((estate.person("bob"), "owner", f"warehouse:{WAREHOUSE}"))
+    estate.ok(f"/v1/namespace/{NAMESPACE}/create", "bob", json={})
+    estate.create_table("bob", TABLE)
+    governs = estate.ok(f"/management/v1/table/{TABLE}/policy/describe", "bob")["effective"]
+    location, uuid = estate.ok(f"/v1/table/{TABLE}/describe", "bob", json={})["location"], estate.uuid("table", TABLE, "bob")
+    in_a_pass = maintenance_database.read_blocking(lambda session: governing_policy(session, table_uuid=uuid, namespace_uuids=[], location=location))
+    estate.ok(f"{POLICY}/delete", OPERATOR)
+    removed = estate.ok(f"{POLICY}/describe", OPERATOR)
+    estate.ok(f"/management/v1/projects/{PROJECT}/release", OPERATOR, json={})
+    after = [estate.client.post(f"{POLICY}/{door}", json=declared, headers=estate.bearer(OPERATOR)) for door in ("set", "describe", "delete")]
+
+    assert (read["set"], read["retention_days"], read["cleanup_enabled"]) == (True, 30, False)
+    assert (governs["kind"], governs["id"], governs["retention_days"], governs["cleanup_enabled"]) == ("project", PROJECT, 30, False)
+    assert in_a_pass is not None
+    assert (in_a_pass.kind, in_a_pass.id, in_a_pass.settings.retention_days, in_a_pass.settings.cleanup_enabled) == ("project", PROJECT, 30, False)
+    assert removed == {"kind": "project", "id": PROJECT, "set": False}
+    assert [(answer.status_code, answer.json()["code"]) for answer in after] == [(403, 15)] * 3
+
+
+def _warehouse_is_gits() -> tuple[int, int, str]:
+    return (
+        403,
+        15,
+        f"warehouse:{WAREHOUSE} is declared in git, which owns its status, deletion protection, delete profile, managed access and existence. "
+        "Change its declaration in git; a door admits only the identity that reconciles it.",
+    )
 
 
 def _warehouse(estate: Any) -> dict[str, Any]:  # noqa: ANN401 — the conftest's GovernedCatalog
@@ -193,6 +241,10 @@ def test_a_warehouse_is_marked_only_by_adopting_it_and_released_only_by_its_rele
 
     declared = estate.client.post("/management/v1/warehouses", json=tenant | {"managed_by": "git"}, headers=estate.bearer(OPERATOR))
     read = estate.client.get(f"/management/v1/warehouses/{WAREHOUSE}", headers=estate.bearer(OPERATOR))
+    managing = [
+        estate.client.post(f"{MANAGED_ACCESS}/describe", headers=estate.bearer(OPERATOR)),
+        estate.client.post(f"{MANAGED_ACCESS}/set", json={"enabled": True}, headers=estate.bearer(OPERATOR)),
+    ]
     after_create = _warehouse(estate)
     adopted = estate.ok("/management/v1/warehouses", OPERATOR, json=tenant | {"managed_by": "git", "adopt": True})
     plain = estate.client.post("/management/v1/warehouses", json=tenant, headers=estate.bearer(ROOT))
@@ -201,7 +253,8 @@ def test_a_warehouse_is_marked_only_by_adopting_it_and_released_only_by_its_rele
     offboarded = estate.client.delete("/management/v1/access/principals/dex~carol", headers=estate.bearer(ROOT))
 
     assert (declared.status_code, declared.json()["code"], declared.json()["type"]) == (409, 2, NOT_GITS)
-    assert (read.status_code, read.json()["code"]) == (403, 15), "the operator reads only what git declares"
+    reached = [(answer.status_code, answer.json()["code"]) for answer in (read, *managing)]
+    assert reached == [(403, 15)] * 3, "the operator reaches only what git declares"
     assert after_create == stood
     assert adopted == stood | {"managed_by": "git"}
     assert _refusal(plain) == _warehouse_is_gits()
@@ -222,13 +275,18 @@ def test_a_warehouse_git_declares_refuses_every_caller_but_the_operator(estate: 
         estate.client.delete(door, headers=estate.bearer(ROOT)),
         estate.client.post(f"{door}/release", json={}, headers=estate.bearer(ROOT)),
     ]
+    held = estate.ok(f"{MANAGED_ACCESS}/set", OPERATOR, json={"enabled": True})
+    refused.append(estate.client.post(f"{MANAGED_ACCESS}/set", json={"enabled": False}, headers=estate.bearer(ROOT)))
+    managed = [estate.ok(f"{MANAGED_ACCESS}/describe", reader) for reader in (OPERATOR, ROOT)]
+    lifted = estate.ok(f"{MANAGED_ACCESS}/set", OPERATOR, json={"enabled": False})
     stands = _warehouse(estate)
     destroying = [estate.client.delete(door, params={flag: "true"}, headers=estate.bearer(OPERATOR)) for flag in ("cascade", "purge_bucket", "force")]
     ended = estate.client.delete(door, headers=estate.bearer(OPERATOR))
     brought_back = estate.client.post("/management/v1/warehouses", json=tenant | {"managed_by": "git"}, headers=estate.bearer(OPERATOR))
     purged = estate.client.delete(door, params={"purge_bucket": "true"}, headers=estate.bearer(ROOT))
 
-    assert [_refusal(answer) for answer in refused] == [_warehouse_is_gits()] * 4
+    assert [_refusal(answer) for answer in refused] == [_warehouse_is_gits()] * 5
+    assert [answer["managed_access"] for answer in (held, *managed, lifted)] == [True, True, True, False]
     assert (stands["status"], stands.get("protected"), stands["managed_by"]) == ("active", None, "git")
     assert [(answer.status_code, answer.json()["code"]) for answer in destroying] == [(400, 13)] * 3
     assert (ended.status_code, ended.json()["id"]) == (200, WAREHOUSE)
@@ -514,7 +572,6 @@ def test_an_adopt_marks_only_the_role_it_judged(
     assert estate.client.get(f"{ROLES}/{role}", headers=estate.bearer(ROOT)).json()["managed_by"] == "self"
 
 
-NAMESPACE, TABLE = f"{WAREHOUSE}$sales", f"{WAREHOUSE}$sales$orders"
 #: The four doors the operator grants at.
 MEMBERS = f"/management/v1/projects/{PROJECT}/members"
 ON_PROJECT, ON_WAREHOUSE, ON_NAMESPACE = (

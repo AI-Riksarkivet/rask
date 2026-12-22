@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -30,6 +32,9 @@ type ProjectCatalog interface {
 	ReadProject(ctx context.Context, id string) (*doors.ProjectResponse, error)
 	CreateProject(ctx context.Context, id string, adopt bool) error
 	SetProtection(ctx context.Context, id string, protected bool) error
+	ReadPolicy(ctx context.Context, id string) (*doors.PolicyRequest, error)
+	SetPolicy(ctx context.Context, id string, wanted doors.PolicyRequest) error
+	DeletePolicy(ctx context.Context, id string) error
 	Members(ctx context.Context, id string, rung doors.Rung) ([]catalog.Member, error)
 	GrantMember(ctx context.Context, id, principal string, rung doors.Rung) error
 	RevokeMember(ctx context.Context, id, user string, rung doors.Rung) error
@@ -169,11 +174,16 @@ func (r *LakehouseProjectReconciler) converge(ctx context.Context, project *rask
 		admins, err = r.Catalog.Members(ctx, id, catalog.AdminRung)
 	}
 
+	var policy *doors.PolicyRequest
+	if err == nil {
+		policy, err = r.Catalog.ReadPolicy(ctx, id)
+	}
+
 	if err != nil {
 		return r.declarations().answered(ctx, project, projectObject(id), err)
 	}
 
-	differs := differences(project.Spec, record, admins)
+	differs := differences(project.Spec, record, admins, policy)
 	if differs.none() {
 		return r.declarations().answered(ctx, project, projectObject(id), nil)
 	}
@@ -203,10 +213,19 @@ func (r *LakehouseProjectReconciler) correct(ctx context.Context, id string, dif
 	}
 
 	if differs.protected != nil {
-		return r.Catalog.SetProtection(ctx, id, *differs.protected)
+		if err := r.Catalog.SetProtection(ctx, id, *differs.protected); err != nil {
+			return err
+		}
 	}
 
-	return nil
+	switch {
+	case differs.policy == nil:
+		return nil
+	case differs.policy.declared == nil:
+		return r.Catalog.DeletePolicy(ctx, id)
+	default:
+		return r.Catalog.SetPolicy(ctx, id, *differs.policy.declared)
+	}
 }
 
 func (r *LakehouseProjectReconciler) ending(project *raskv1alpha1.LakehouseProject) ending {
@@ -240,12 +259,80 @@ type difference struct {
 	undeclared []string
 	// protected is the declared protection, where the catalog holds the other.
 	protected *bool
+	// policy is set where the catalog holds another maintenance policy than the declared one.
+	policy *policyDiffers
 }
 
-// differences compares the catalog's record and admins of a project with its declaration. An undeclared admin granted at
-// a door is no difference.
-func differences(spec raskv1alpha1.LakehouseProjectSpec, record *doors.ProjectResponse, admins []catalog.Member) difference {
-	var differs difference
+// policyDiffers is a maintenance policy the catalog holds otherwise than declared; nil is no policy, on either side.
+type policyDiffers struct {
+	declared, held *doors.PolicyRequest
+}
+
+// policyDifference compares the maintenance policy the catalog holds with the declared one, or is nil where they agree.
+func policyDifference(spec *raskv1alpha1.MaintenancePolicy, held *doors.PolicyRequest) *policyDiffers {
+	var declared *doors.PolicyRequest
+	if spec != nil {
+		declared = &doors.PolicyRequest{
+			RetentionDays:          wide(spec.RetentionDays),
+			RetainVersions:         wide(spec.RetainVersions),
+			CleanupEnabled:         &spec.CleanupEnabled,
+			CompactEnabled:         &spec.CompactEnabled,
+			OptimizeIndicesEnabled: &spec.OptimizeIndicesEnabled,
+			CompactIntervalHours:   wide(spec.CompactIntervalHours),
+			TargetRowsPerFragment:  wide(spec.TargetRowsPerFragment),
+		}
+	}
+
+	if equality.Semantic.DeepEqual(declared, held) {
+		return nil
+	}
+
+	return &policyDiffers{declared: declared, held: held}
+}
+
+func wide(number *int32) *int {
+	if number == nil {
+		return nil
+	}
+
+	return new(int(*number))
+}
+
+// policyOf spells a maintenance policy for a status message.
+func policyOf(policy *doors.PolicyRequest) string {
+	if policy == nil {
+		return "none"
+	}
+
+	number := func(n *int) string {
+		if n == nil {
+			return "default"
+		}
+
+		return strconv.Itoa(*n)
+	}
+	enabled := func(b *bool) string { return strconv.FormatBool(b == nil || *b) }
+
+	return strings.Join([]string{
+		"retentionDays " + number(policy.RetentionDays),
+		"retainVersions " + number(policy.RetainVersions),
+		"cleanupEnabled " + enabled(policy.CleanupEnabled),
+		"compactEnabled " + enabled(policy.CompactEnabled),
+		"optimizeIndicesEnabled " + enabled(policy.OptimizeIndicesEnabled),
+		"compactIntervalHours " + number(policy.CompactIntervalHours),
+		"targetRowsPerFragment " + number(policy.TargetRowsPerFragment),
+	}, ", ")
+}
+
+// differences compares the catalog's record, admins and maintenance policy of a project with its declaration. An
+// undeclared admin granted at a door is no difference.
+func differences(
+	spec raskv1alpha1.LakehouseProjectSpec,
+	record *doors.ProjectResponse,
+	admins []catalog.Member,
+	policy *doors.PolicyRequest,
+) difference {
+	differs := difference{policy: policyDifference(spec.MaintenancePolicy, policy)}
 
 	held := make(map[string]bool, len(admins))
 	for _, admin := range admins {
@@ -275,7 +362,7 @@ func differences(spec raskv1alpha1.LakehouseProjectSpec, record *doors.ProjectRe
 }
 
 func (d difference) none() bool {
-	return len(d.missing) == 0 && len(d.undeclared) == 0 && d.protected == nil
+	return len(d.missing) == 0 && len(d.undeclared) == 0 && d.protected == nil && d.policy == nil
 }
 
 func (d difference) String() string {
@@ -290,6 +377,10 @@ func (d difference) String() string {
 
 	if d.protected != nil {
 		parts = append(parts, fmt.Sprintf("protected: %t declared", *d.protected))
+	}
+
+	if d.policy != nil {
+		parts = append(parts, "held with maintenance policy: "+policyOf(d.policy.held))
 	}
 
 	return strings.Join(parts, "; ")
@@ -308,6 +399,7 @@ func (r *LakehouseProjectReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&raskv1alpha1.LakehouseGrant{}, handler.EnqueueRequestsFromMapFunc(projectNamed),
 			builder.WithPredicates(gone())).
 		Named("lakehouseproject").
+		WithOptions(retrying(r.Recheck)).
 		Complete(r); err != nil {
 		return fmt.Errorf("registering the project controller: %w", err)
 	}

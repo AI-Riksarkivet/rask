@@ -98,7 +98,8 @@ class PolicyRecord(BaseModel):
     id: str = ""
     #: The table's or the namespace's uuid; `None` for a project.
     uuid: str | None = None
-    #: The buckets of a project's active warehouses when the policy was set; no dataset is matched by them.
+    #: The buckets of a project's active warehouses when the policy was set, none before its first; no dataset is matched
+    #: by them.
     buckets: list[str] = Field(default_factory=list)
     #: A table's location when the policy was set, by which a listing finds the name the table has now.
     location: str | None = None
@@ -108,8 +109,8 @@ class PolicyRecord(BaseModel):
         if self.kind in _UUID_KEYED_KINDS:
             if not self.uuid:
                 raise ValueError(f"a {self.kind} policy record names no uuid")
-        elif not self.id or not self.buckets:
-            raise ValueError("a project policy record names no id, or no bucket")
+        elif not self.id:
+            raise ValueError("a project policy record names no id")
         return self
 
     @property

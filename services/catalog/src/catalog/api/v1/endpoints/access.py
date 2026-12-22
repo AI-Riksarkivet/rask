@@ -13,7 +13,14 @@ from functools import lru_cache
 from typing import Annotated, Final, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
-from lance_namespace import InvalidInputError, NamespaceNotFoundError, ServiceUnavailableError, TableNotFoundError, UnauthenticatedError
+from lance_namespace import (
+    InvalidInputError,
+    NamespaceNotFoundError,
+    PermissionDeniedError,
+    ServiceUnavailableError,
+    TableNotFoundError,
+    UnauthenticatedError,
+)
 from openfga_sdk import OpenFgaClient
 from pydantic import BaseModel, ConfigDict, SkipValidation
 
@@ -23,6 +30,7 @@ from catalog.api.authz import decisions, door_gates, grant_authority, userset_me
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.authz.objects import listed_object
 from catalog.api.authz.rungs import DECLARED_GRANTS_SUFFIX, MOST_TABLES_IN_A_BATCH, UUID_KEYED
+from catalog.api.declared import admit_change, declares
 from catalog.api.dependencies import DatabaseDep, FgaClientDep, Resolver, ResolverDep, SettingsDep, TrashedUuidQuery
 from catalog.api.pagination import ListLimit
 from catalog.api.security import actor_of
@@ -52,15 +60,20 @@ from catalog.schemas import (
     SelfViewItem,
 )
 from catalog.services import scoped_grants, subject_tuples, trash_doors
+from catalog.services.registries import GIT
 from catalog.services.row_holds import GrantedTuple, standing_while_granted
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_model, fga_reads, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.governed.settings import FgaSettings
+from lakehouse.records import warehouse_records
 
 
 log = logging.getLogger(__name__)
+
+#: What makes a caller the declaring identity for a warehouse, asked on the estate root (ADR 0235).
+_DECLARES_WAREHOUSES: Final = "can_declare_warehouses"
 
 #: Whether the route's gate admitted the caller as the declaring identity, whose change is recorded as git's.
 DeclaringDep = Annotated[bool, Depends(grant_authority.admitted_as_declaring)]
@@ -1467,21 +1480,32 @@ async def get_namespace_managed_access(*, id: str, client: FgaClientDep, setting
     return await _read_managed_access(client, settings, resolver, fga_type="namespace", id=id)
 
 
+async def _manager_of(database: Database, warehouse_id: str) -> str | None:
+    """The `managed_by` of the warehouse, or `None` where its own doors manage it or it has no row."""
+    async with database.reading() as session:
+        record = await warehouse_records.get_warehouse(session, warehouse_id)
+    return None if record is None else record.managed_by
+
+
 @warehouse_router.post("/{id}/managed-access/describe")
 async def get_warehouse_managed_access(
     *,
     id: str,
     context: AuthzContextDep,
     resolver: ResolverDep,
+    database: DatabaseDep,
 ) -> ManagedAccessResponse:
     """Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.
 
-    Requires `can_get_metadata`. False where authorization is off. Refused with 503 when the authorization service does not
-    answer.
+    Requires `can_get_metadata`. The identity that applies git's declaration reads it too, on a warehouse git declares.
+    False where authorization is off. Refused with 503 when the authorization service does not answer.
     """
-    segments = parse_identifier(id)
-    obj = fga_ids.warehouse_object(fga_ids.canonical_object_id(segments))
-    await door_gates.require_relation(context, relation="can_get_metadata", obj=obj)
+    warehouse_id = fga_ids.canonical_object_id(parse_identifier(id))
+    try:
+        await door_gates.require_relation(context, relation="can_get_metadata", obj=fga_ids.warehouse_object(warehouse_id))
+    except PermissionDeniedError:
+        if await _manager_of(database, warehouse_id) != GIT or not await declares(context, verb=_DECLARES_WAREHOUSES):
+            raise
     return await _read_managed_access(context.client, context.settings, resolver, fga_type="warehouse", id=id)
 
 
@@ -1531,16 +1555,23 @@ async def set_namespace_managed_access(
 
 @warehouse_router.post("/{id}/managed-access/set")
 async def set_warehouse_managed_access(
-    *, id: str, context: AuthzContextDep, announcer: AnnouncerDep, resolver: ResolverDep, body: ManagedAccessRequest
+    *, id: str, context: AuthzContextDep, announcer: AnnouncerDep, resolver: ResolverDep, database: DatabaseDep, body: ManagedAccessRequest
 ) -> ManagedAccessResponse:
     """Switch managed access on or off for the warehouse and everything in it.
 
     While it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,
     nor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can
-    switch it off. Requires `can_set_managed_access`. Refused with 406 where authorization is off, and 503 when the
-    authorization service does not answer. A repeat changes nothing.
+    switch it off.
+
+    Requires `can_set_managed_access`. While git declares the warehouse, only a caller with `can_declare_warehouses` on the
+    estate may switch it, and everybody else is refused with 403. Refused with 406 where authorization is off, and 503 when
+    the authorization service does not answer. A repeat changes nothing.
     """
-    segments = parse_identifier(id)
-    obj = fga_ids.warehouse_object(fga_ids.canonical_object_id(segments))
-    await door_gates.require_relation(context, relation="can_set_managed_access", obj=obj)
+    warehouse_id = fga_ids.canonical_object_id(parse_identifier(id))
+    obj = fga_ids.warehouse_object(warehouse_id)
+
+    async def may_set() -> None:
+        await door_gates.require_relation(context, relation="can_set_managed_access", obj=obj)
+
+    await admit_change(context, manager=await _manager_of(database, warehouse_id), obj=obj, verb=_DECLARES_WAREHOUSES, at_its_door=may_set)
     return await _set_managed_access(context, announcer=announcer, resolver=resolver, fga_type="warehouse", id=id, enabled=body.enabled)

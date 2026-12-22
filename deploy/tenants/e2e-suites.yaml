@@ -9,6 +9,9 @@ spec:
   id: declared-one
   admins:
     - dex~08a8684b-db88-4b73-90a9-3cd1661f5466
+  maintenancePolicy:
+    retentionDays: 30
+    cleanupEnabled: false
   adopt: true
 ---
 apiVersion: rask.dev/v1alpha1
@@ -33,6 +36,7 @@ spec:
   id: declared-one
   bucket: declared-one
   active: true
+  managedAccess: true
   adopt: true
 ---
 apiVersion: rask.dev/v1alpha1

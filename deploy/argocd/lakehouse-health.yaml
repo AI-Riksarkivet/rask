@@ -1,0 +1,34 @@
+# How Argo CD (3.x) reads the health of the rask operator's resources, for the platform to merge into its `argocd-cm`: as
+# a Kustomize patch, or with `kubectl -n argocd patch configmap argocd-cm --type merge --patch-file <this file>`. Without
+# it Argo CD calls every one of them Healthy. docs/OPERATORS.md § 2 says what each health means.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+data:
+  resource.customizations.health.rask.dev_LakehouseProject: &health |
+    -- The reasons a Ready=False keeps until somebody changes the resource, the catalog or the operator's role.
+    local stuck = { Refused = true, Conflict = true, OperatorRoleMissing = true }
+    local ready = nil
+    if obj.status ~= nil and obj.status.conditions ~= nil then
+      for _, condition in ipairs(obj.status.conditions) do
+        -- A condition of an earlier generation says nothing about this one.
+        if condition.type == "Ready" and condition.observedGeneration == obj.metadata.generation then
+          ready = condition
+        end
+      end
+    end
+    if ready == nil then
+      return { status = "Progressing", message = "the operator has not reported on this generation" }
+    end
+    if ready.status == "True" then
+      return { status = "Healthy", message = ready.message }
+    end
+    if stuck[ready.reason] then
+      return { status = "Degraded", message = ready.reason .. ": " .. ready.message }
+    end
+    return { status = "Progressing", message = ready.reason .. ": " .. ready.message }
+  resource.customizations.health.rask.dev_LakehouseWarehouse: *health
+  resource.customizations.health.rask.dev_LakehouseRole: *health
+  resource.customizations.health.rask.dev_LakehouseGrant: *health

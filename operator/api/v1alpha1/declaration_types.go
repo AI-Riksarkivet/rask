@@ -11,8 +11,9 @@ type DeclarationStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
 	// Conditions are keyed by type: `Ready` says whether the catalog holds the object as declared, `Conflict` why the
-	// resource changes nothing, `Drifted` the last difference the operator found and corrected, and `Waiting` that
-	// something the resource names is missing or not Ready.
+	// resource changes nothing, `Drifted` the last difference the operator found and corrected, `Waiting` that something
+	// the resource names is missing or not Ready, and `CatalogAnswered` whether the catalog answered when it was last
+	// asked. While `CatalogAnswered` is False, a True `Ready` says what the catalog last answered.
 	// +optional
 	// +listType=map
 	// +listMapKey=type

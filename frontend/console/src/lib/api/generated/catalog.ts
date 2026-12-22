@@ -1285,7 +1285,11 @@ export interface paths {
         put?: never;
         /**
          * Delete Project Policy
-         * @description Remove the project's maintenance policy; a project with none answers the same. Asks `can_administer` on the project.
+         * @description Remove the project's maintenance policy; a project with none answers the same.
+         *
+         *     Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+         *     estate may remove it, and its admins are refused 403 (code 15). A project that does not exist answers 404 to a caller
+         *     who was admitted.
          */
         post: operations["delete_project_policy_management_v1_project__id__policy_delete_post"];
         delete?: never;
@@ -1307,7 +1311,8 @@ export interface paths {
          * Describe Project Policy
          * @description The project's maintenance policy, or `set: false` when it has none.
          *
-         *     Asks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404.
+         *     Asks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404. The identity
+         *     that applies git's declaration reads the policy of a project git declares.
          */
         post: operations["describe_project_policy_management_v1_project__id__policy_describe_post"];
         delete?: never;
@@ -1329,9 +1334,12 @@ export interface paths {
          * Set Project Policy
          * @description Set the project's maintenance policy, for every table that no table or namespace policy governs.
          *
-         *     It covers every warehouse of the project, those made later included. A field the body omits keeps the value it has.
-         *     Asks `can_administer` on the project. A malformed project id, and a project with no active warehouse, are refused 400
-         *     (code 13).
+         *     It covers every warehouse of the project, those made later included, so it may be set before the first one. A field the
+         *     body omits keeps the value it has.
+         *
+         *     Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+         *     estate may set it, and its admins are refused 403 (code 15). A malformed project id is refused 400 (code 13), and a
+         *     project that does not exist 404 to a caller who was admitted.
          */
         post: operations["set_project_policy_management_v1_project__id__policy_set_post"];
         delete?: never;
@@ -3108,8 +3116,8 @@ export interface paths {
          * Get Warehouse Managed Access
          * @description Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.
          *
-         *     Requires `can_get_metadata`. False where authorization is off. Refused with 503 when the authorization service does not
-         *     answer.
+         *     Requires `can_get_metadata`. The identity that applies git's declaration reads it too, on a warehouse git declares.
+         *     False where authorization is off. Refused with 503 when the authorization service does not answer.
          */
         post: operations["get_warehouse_managed_access_management_v1_warehouse__id__managed_access_describe_post"];
         delete?: never;
@@ -3133,8 +3141,11 @@ export interface paths {
          *
          *     While it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,
          *     nor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can
-         *     switch it off. Requires `can_set_managed_access`. Refused with 406 where authorization is off, and 503 when the
-         *     authorization service does not answer. A repeat changes nothing.
+         *     switch it off.
+         *
+         *     Requires `can_set_managed_access`. While git declares the warehouse, only a caller with `can_declare_warehouses` on the
+         *     estate may switch it, and everybody else is refused with 403. Refused with 406 where authorization is off, and 503 when
+         *     the authorization service does not answer. A repeat changes nothing.
          */
         post: operations["set_warehouse_managed_access_management_v1_warehouse__id__managed_access_set_post"];
         delete?: never;

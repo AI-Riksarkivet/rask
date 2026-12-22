@@ -54,6 +54,7 @@ fixture's) or a user report — not a page.
 | FGA failing across the estate | [Postgres down](#openfgas-postgres-down--fga) |
 | A principal door answers 503 code 17 with `Retry-After`; the catalog's `/readyz` 200 `degraded` with `"database": "unavailable"`; `CatalogDatabasePoolExhausted`, `DatabaseCredentialNotRenewed` or `DatabaseCredentialUndated` firing | [The catalog's database unavailable or its pool exhausted](#the-catalogs-database-unavailable-or-its-pool-exhausted) |
 | `MaintenanceArrivalLaneRetrying` or `BusConsumerUnreachable` firing: a service asking for its bus deliveries, or reading a followed subject, again without end | [A subscriber retries without end](#a-subscriber-retries-without-end) |
+| `LakehouseResourcesNotReady` firing, or Argo CD shows a tenant Degraded | [A tenant resource is not Ready](#a-tenant-resource-is-not-ready) |
 | `HttpServerMetricsMissing` firing | [No app reports HTTP metrics](#no-app-reports-http-metrics) |
 | `HttpServerErrorRatioHigh` or `HttpServerLatencyHigh` firing | [A service answers 5xx or slowly](#a-service-answers-5xx-or-slowly) |
 | Any other alert in `deploy/alerting/rules.yml` | [Alerts by name](#alerts-by-name) |
@@ -630,6 +631,30 @@ it answered (`status`, `code`). Then its readiness (`kubectl get pods`) and the 
 
 **Act.** Restore the dependency.
 
+## A tenant resource is not Ready
+
+**Symptom.** `LakehouseResourcesNotReady` (warning) names a kind: at least one resource of it has stood with `Ready` not
+true, for its current generation, for 15 minutes. Argo CD, where the platform loaded `deploy/argocd/lakehouse-health.yaml`,
+shows the resource Degraded or Progressing.
+
+**Diagnose.** `kubectl get lakehouseprojects,lakehousewarehouses,lakehouseroles,lakehousegrants -A` finds it, and
+`kubectl describe` shows its conditions. The reason on `Ready` says what to do:
+
+- `Refused`: a door refused the change; the message is the catalog's own problem type and detail.
+- `Conflict`: another resource declares the id, git does not declare the object that stands (`adopt: true` takes it over),
+  or the namespace may not declare the id. The `Conflict` condition says which.
+- `CatalogUnreachable`: the catalog did not answer. `CatalogAnswered` is false on every resource then, the Ready ones
+  among them, which keep what the catalog last answered.
+- `Waiting`: something the resource names is missing or not Ready; the `Waiting` condition names it.
+- `DependentsRemain`, `OperatorRoleMissing`: a deleted resource is kept, until the resources that name it are deleted, or
+  until the operator holds its role on the estate again (docs/OPERATORS.md § 2).
+
+**Act.** Correct the resource in git, or restore what did not answer. The operator tries a failed resource again within
+its `recheckSeconds` (300 by default), so nothing needs a restart.
+
+**What it does not say.** The count is the operator's own: with no operator running there is no series and the alert is
+quiet. `kubectl get deploy rask-operator` answers that.
+
 ## Alerts by name
 
 Each alert below is read from its rule in `deploy/alerting/rules.yml`; the rule's own description carries the detail.
@@ -676,6 +701,11 @@ is `kubectl logs deploy/rask-maintenance-worker -c worker`).
 - `LakehouseTimerStopped` (warning): a timer of the catalog has claimed no window for three of its periods
   and no read-only window holds it, so its tick runs on no replica. First check: the service's `timer_claim_unread` WARN
   lines (the catalog's database, or the service's login at it), then `timer_work_failed` for a tick that raises.
+
+**Tenants declared in git:**
+
+- `LakehouseResourcesNotReady` (warning): resources of one kind (`rask_operator_kind`) have stood not Ready for 15
+  minutes. See [A tenant resource is not Ready](#a-tenant-resource-is-not-ready).
 
 **Catalog:**
 

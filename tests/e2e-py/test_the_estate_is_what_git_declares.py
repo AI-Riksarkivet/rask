@@ -50,13 +50,20 @@ class Ref(_Read):
     name: str
 
 
+class Maintained(_Read):
+    retentionDays: int | None = None  # noqa: N815 — the resource's own field name
+    cleanupEnabled: bool  # noqa: N815 — the resource's own field name
+
+
 class ProjectSpec(_Read):
     id: str
     admins: list[str] = []
+    maintenancePolicy: Maintained | None = None  # noqa: N815 — the resource's own field name
 
 
 class WarehouseSpec(_Read):
     id: str
+    managedAccess: bool = False  # noqa: N815 — the resource's own field name
 
 
 class RoleSpec(_Read):
@@ -150,6 +157,8 @@ def test_every_declared_tenant_is_ready_and_stands_managed_by_git_with_its_grant
     wanted = tenants.tuples() | declaration.tuples(root=ESTATE_ROOT, estate_warehouse=ESTATE_WAREHOUSE)
     held = {obj: tuples_on(admin, obj) for obj in sorted({grant.object for grant in wanted})}
     missing = sorted(f"{grant.user} {grant.relation} {grant.object}" for grant in wanted if (grant.user, grant.relation) not in held[grant.object])
+    policies = {p.spec.id: ok(admin.http.post(f"{CATALOG}/management/v1/project/{p.spec.id}/policy/describe", timeout=60)) for p in tenants.projects}
+    managed = {w.spec.id: ok(admin.http.post(f"{CATALOG}/management/v1/warehouse/{w.spec.id}/managed-access/describe", timeout=60)) for w in tenants.warehouses}
 
     assert (tenants.not_ready, projects, warehouses, missing) == (
         [],
@@ -157,3 +166,8 @@ def test_every_declared_tenant_is_ready_and_stands_managed_by_git_with_its_grant
         dict.fromkeys((w.spec.id for w in tenants.warehouses), "git"),
         [],
     )
+    assert {project: (kept.get("retention_days"), kept["cleanup_enabled"]) if kept["set"] else None for project, kept in policies.items()} == {
+        p.spec.id: (p.spec.maintenancePolicy.retentionDays, p.spec.maintenancePolicy.cleanupEnabled) if p.spec.maintenancePolicy else None
+        for p in tenants.projects
+    }
+    assert {warehouse: kept["managed_access"] for warehouse, kept in managed.items()} == {w.spec.id: w.spec.managedAccess for w in tenants.warehouses}

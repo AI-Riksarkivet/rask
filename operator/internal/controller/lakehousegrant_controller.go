@@ -10,8 +10,6 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -84,7 +82,7 @@ func (r *LakehouseGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	if !waiting.none() {
-		return ctrl.Result{RequeueAfter: r.declarations().next()}, r.declarations().awaiting(ctx, &grant, waiting, "", "")
+		return ctrl.Result{RequeueAfter: r.declarations().next()}, r.declarations().awaiting(ctx, &grant, waiting)
 	}
 
 	if err := r.declarations().hold(ctx, &grant, GrantFinalizer); err != nil {
@@ -218,7 +216,9 @@ func (r *LakehouseGrantReconciler) converge(ctx context.Context, grant *raskv1al
 	if errors.Is(err, catalog.ErrNotFound) && access.Kind == catalog.KindNamespace {
 		waiting := wait{ReasonNamespaceMissing, fmt.Sprintf("the catalog holds no namespace %q; the grant is made once it does", access.ID)}
 
-		return ctrl.Result{RequeueAfter: r.declarations().next()}, r.declarations().awaiting(ctx, grant, waiting, "", "")
+		return ctrl.Result{RequeueAfter: r.declarations().next()}, r.declarations().awaiting(ctx, grant, waiting, func() {
+			setAnswered(grant.Declared(), grant.Generation)
+		})
 	}
 
 	resolved := func() {
@@ -431,13 +431,6 @@ func (r *LakehouseGrantReconciler) declaredHere(ctx context.Context, namespace s
 	return project.Spec.ID, nil
 }
 
-// setWaiting marks the resource as waiting for nothing.
-func setWaiting(status *raskv1alpha1.DeclarationStatus, generation int64, reason, message string) {
-	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-		Type: ConditionWaiting, Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: reason, Message: message,
-	})
-}
-
 // SetupWithManager registers the reconciler for LakehouseGrant.
 func (r *LakehouseGrantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	naming := handler.EnqueueRequestsFromMapFunc(r.naming)
@@ -449,6 +442,7 @@ func (r *LakehouseGrantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&raskv1alpha1.LakehouseWarehouse{}, naming, builder.WithPredicates(readinessChanged())).
 		Watches(&raskv1alpha1.LakehouseRole{}, naming, builder.WithPredicates(readinessChanged())).
 		Named("lakehousegrant").
+		WithOptions(retrying(r.Recheck)).
 		Complete(r); err != nil {
 		return fmt.Errorf("registering the lakehousegrant controller: %w", err)
 	}

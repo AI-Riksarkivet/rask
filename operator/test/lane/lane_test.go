@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +21,9 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -76,6 +80,10 @@ var (
 	pki              string
 	kubeToken        string
 	catalogTokenFile string
+	// chartRules are the generated rules the operator's chart renders its Role from.
+	chartRules []rbacv1.PolicyRule
+	// metrics reads what the lane's operator reports.
+	metrics = sdkmetric.NewManualReader()
 )
 
 func TestMain(m *testing.M) {
@@ -130,6 +138,8 @@ func start(ctx context.Context) (<-chan error, error) {
 		Host: kubeURL, BearerToken: kubeToken,
 		TLSClientConfig: rest.TLSClientConfig{CAFile: filepath.Join(pki, "ca.crt")},
 	}
+
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics)))
 
 	done := make(chan error, 1)
 	go func() {
@@ -235,22 +245,29 @@ func grantChartRole(ctx context.Context) error {
 		return err
 	}
 
-	for _, watched := range []string{namespace, neighbour} {
-		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: operatorAccount, Namespace: watched}, Rules: generated.Rules}
-		if err := admin.Create(ctx, role); err != nil {
-			return err
-		}
+	chartRules = generated.Rules
 
-		if err := admin.Create(ctx, &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: operatorAccount, Namespace: watched},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: operatorAccount},
-			Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: operatorAccount, Namespace: namespace}},
-		}); err != nil {
+	for _, watched := range []string{namespace, neighbour} {
+		if err := bindChartRole(ctx, watched); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// bindChartRole makes the Role and its binding the chart renders into a namespace the operator watches.
+func bindChartRole(ctx context.Context, watched string) error {
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: operatorAccount, Namespace: watched}, Rules: chartRules}
+	if err := admin.Create(ctx, role); err != nil {
+		return err
+	}
+
+	return admin.Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: operatorAccount, Namespace: watched},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: operatorAccount},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: operatorAccount, Namespace: namespace}},
+	})
 }
 
 // mint is a token of account for audiences (nil is the API server's own).
@@ -452,6 +469,8 @@ func TestARefusedProjectShowsTheCatalogsProblemAndCreatesNothing(t *testing.T) {
 		t.Errorf("Ready message %q is not the catalog's problem type and its detail naming %q", ready.Message, refused)
 	}
 
+	theUnreadyAreCounted(t)
+
 	for _, id := range listedProjects(t) {
 		if id == refused {
 			t.Errorf("the catalog lists the refused project %q", refused)
@@ -461,6 +480,98 @@ func TestARefusedProjectShowsTheCatalogsProblemAndCreatesNothing(t *testing.T) {
 	// An id no project can have holds nothing, so the resource goes once deleted.
 	remove[raskv1alpha1.LakehouseProject](t, key)
 	gone[raskv1alpha1.LakehouseProject](t, key)
+}
+
+// theUnreadyAreCounted waits until the operator reports as many Ready and not Ready resources of each kind as stand in
+// the namespaces it watches, one that is not Ready among them.
+func theUnreadyAreCounted(t *testing.T) {
+	t.Helper()
+
+	var reported, standing map[string]int64
+
+	for deadline := time.Now().Add(settle); time.Now().Before(deadline); time.Sleep(time.Second) {
+		reported, standing = reportedReadiness(t), standingReadiness(t)
+		if standing["LakehouseProject false"] > 0 && maps.Equal(reported, standing) {
+			return
+		}
+	}
+
+	t.Fatalf("the operator reports %v, want %v", reported, standing)
+}
+
+// reportedReadiness is the operator's gauge by kind and readiness ("LakehouseProject false").
+func reportedReadiness(t *testing.T) map[string]int64 {
+	t.Helper()
+
+	var collected metricdata.ResourceMetrics
+	if err := metrics.Collect(t.Context(), &collected); err != nil {
+		t.Fatal(err)
+	}
+
+	count := map[string]int64{}
+
+	for _, scope := range collected.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			gauge, ok := m.Data.(metricdata.Gauge[int64])
+			if !ok || m.Name != controller.ResourcesMetric {
+				continue
+			}
+
+			for _, point := range gauge.DataPoints {
+				kind, _ := point.Attributes.Value(controller.KindAttribute)
+				ready, _ := point.Attributes.Value(controller.ReadyAttribute)
+				count[fmt.Sprintf("%s %t", kind.AsString(), ready.AsBool())] = point.Value
+			}
+		}
+	}
+
+	return count
+}
+
+// standingReadiness counts the resources of the namespaces the lane's operator watches as reportedReadiness does.
+func standingReadiness(t *testing.T) map[string]int64 {
+	t.Helper()
+
+	var (
+		projects   raskv1alpha1.LakehouseProjectList
+		warehouses raskv1alpha1.LakehouseWarehouseList
+		roles      raskv1alpha1.LakehouseRoleList
+		grants     raskv1alpha1.LakehouseGrantList
+	)
+
+	count := map[string]int64{}
+
+	for kind, listed := range map[string]client.ObjectList{
+		"LakehouseProject": &projects, "LakehouseWarehouse": &warehouses, "LakehouseRole": &roles, "LakehouseGrant": &grants,
+	} {
+		count[kind+" true"], count[kind+" false"] = 0, 0
+
+		for _, watched := range []string{namespace, neighbour} {
+			if err := admin.List(t.Context(), listed, client.InNamespace(watched)); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := meta.EachListItem(listed, func(o runtime.Object) error {
+				resource, ok := o.(interface {
+					client.Object
+					Declared() *raskv1alpha1.DeclarationStatus
+				})
+				if !ok {
+					return fmt.Errorf("%T declares nothing", o)
+				}
+
+				ready := meta.FindStatusCondition(resource.Declared().Conditions, controller.ConditionReady)
+				count[fmt.Sprintf("%s %t", kind, ready != nil && ready.Status == metav1.ConditionTrue &&
+					ready.ObservedGeneration == resource.GetGeneration())]++
+
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	return count
 }
 
 func TestTheOperatorsChangeIsAuditedUnderItsOwnIdentity(t *testing.T) {

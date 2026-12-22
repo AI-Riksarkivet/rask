@@ -31,6 +31,8 @@ type WarehouseCatalog interface {
 	CreateWarehouse(ctx context.Context, wanted catalog.Warehouse) error
 	SetWarehouseActive(ctx context.Context, id string, active bool) error
 	SetWarehouseProtection(ctx context.Context, id string, protected bool) error
+	ManagedAccess(ctx context.Context, id string) (bool, error)
+	SetManagedAccess(ctx context.Context, id string, enabled bool) error
 	ReleaseWarehouse(ctx context.Context, id string) error
 	DeleteWarehouse(ctx context.Context, id string) error
 	Authorized(ctx context.Context, project string) error
@@ -146,11 +148,16 @@ func (r *LakehouseWarehouseReconciler) converge(ctx context.Context, warehouse *
 		return r.declarations().notAdopted(ctx, warehouse, object)
 	}
 
+	var managed bool
+	if err == nil {
+		managed, err = r.Catalog.ManagedAccess(ctx, wanted.ID)
+	}
+
 	if err != nil {
 		return r.declarations().answered(ctx, warehouse, object, err)
 	}
 
-	differs := warehouseDifferences(warehouse.Spec, project, record)
+	differs := warehouseDifferences(warehouse.Spec, project, record, managed)
 	if differs.none() {
 		return r.declarations().answered(ctx, warehouse, object, nil)
 	}
@@ -161,18 +168,30 @@ func (r *LakehouseWarehouseReconciler) converge(ctx context.Context, warehouse *
 		}
 	}
 
-	return r.declarations().answered(ctx, warehouse, object, r.correct(ctx, wanted, warehouse.Spec.Active, differs))
+	return r.declarations().answered(ctx, warehouse, object, r.correct(ctx, wanted, warehouse.Spec, differs))
 }
 
-func (r *LakehouseWarehouseReconciler) correct(ctx context.Context, wanted catalog.Warehouse, active bool, differs warehouseDifference) error {
+func (r *LakehouseWarehouseReconciler) correct(
+	ctx context.Context,
+	wanted catalog.Warehouse,
+	spec raskv1alpha1.LakehouseWarehouseSpec,
+	differs warehouseDifference,
+) error {
 	if differs.declared() {
 		if err := r.Catalog.CreateWarehouse(ctx, wanted); err != nil {
 			return err
 		}
 	}
 
+	// Before a warehouse is activated, so it does not serve with its owners still able to grant.
+	if differs.managedAccess != nil {
+		if err := r.Catalog.SetManagedAccess(ctx, wanted.ID, spec.ManagedAccess); err != nil {
+			return err
+		}
+	}
+
 	if differs.active != nil {
-		return r.Catalog.SetWarehouseActive(ctx, wanted.ID, active)
+		return r.Catalog.SetWarehouseActive(ctx, wanted.ID, spec.Active)
 	}
 
 	return nil
@@ -247,11 +266,18 @@ func wantedWarehouse(spec raskv1alpha1.LakehouseWarehouseSpec, project string) c
 // warehouseDifference is what the catalog holds of a warehouse otherwise than the resource declares.
 type warehouseDifference struct {
 	// Each field is what the catalog holds, set only where it is not what the resource declares.
-	project, bucket, profile string
-	protected, active        *bool
+	project, bucket, profile         string
+	protected, active, managedAccess *bool
 }
 
-func warehouseDifferences(spec raskv1alpha1.LakehouseWarehouseSpec, project string, record *doors.WarehouseResponse) warehouseDifference {
+// warehouseDifferences compares the catalog's record of a warehouse, and whether it has managed access, with its
+// declaration in project.
+func warehouseDifferences(
+	spec raskv1alpha1.LakehouseWarehouseSpec,
+	project string,
+	record *doors.WarehouseResponse,
+	managed bool,
+) warehouseDifference {
 	var differs warehouseDifference
 
 	if record.Project != project {
@@ -275,6 +301,10 @@ func warehouseDifferences(spec raskv1alpha1.LakehouseWarehouseSpec, project stri
 		differs.active = &active
 	}
 
+	if managed != spec.ManagedAccess {
+		differs.managedAccess = &managed
+	}
+
 	return differs
 }
 
@@ -292,7 +322,7 @@ func profileOf(profile *doors.DeleteProfile) string {
 }
 
 func (d warehouseDifference) none() bool {
-	return !d.declared() && d.active == nil
+	return !d.declared() && d.active == nil && d.managedAccess == nil
 }
 
 // declared says whether the difference is one the declared create converges on, or refuses with its reason.
@@ -322,12 +352,17 @@ func (d warehouseDifference) String() string {
 		parts = append(parts, fmt.Sprintf("held with active: %t", *d.active))
 	}
 
+	if d.managedAccess != nil {
+		parts = append(parts, fmt.Sprintf("held with managed access: %t", *d.managedAccess))
+	}
+
 	return strings.Join(parts, "; ")
 }
 
 // SetupWithManager registers the reconciler for LakehouseWarehouse.
 func (r *LakehouseWarehouseReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := namingAProject(mgr, &raskv1alpha1.LakehouseWarehouse{}, "lakehousewarehouse", r.sameID, r.ofProject).
+	if err := namingAProject(mgr, &raskv1alpha1.LakehouseWarehouse{}, r.sameID, r.ofProject).
+		WithOptions(retrying(r.Recheck)).
 		Watches(&raskv1alpha1.LakehouseGrant{}, handler.EnqueueRequestsFromMapFunc(warehouseGranted), builder.WithPredicates(gone())).
 		Complete(r); err != nil {
 		return fmt.Errorf("registering the lakehousewarehouse controller: %w", err)

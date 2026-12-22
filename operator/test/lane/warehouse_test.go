@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -91,14 +92,17 @@ func editWarehouse(t *testing.T, key client.ObjectKey, change func(*raskv1alpha1
 func tryEditWarehouse(t *testing.T, key client.ObjectKey, change func(*raskv1alpha1.LakehouseWarehouseSpec)) error {
 	t.Helper()
 
-	var resource raskv1alpha1.LakehouseWarehouse
-	if err := admin.Get(t.Context(), key, &resource); err != nil {
-		t.Fatal(err)
-	}
+	// The operator writes the resource's status meanwhile, which refuses an edit of the copy read before.
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		var resource raskv1alpha1.LakehouseWarehouse
+		if err := admin.Get(t.Context(), key, &resource); err != nil {
+			return err
+		}
 
-	change(&resource.Spec)
+		change(&resource.Spec)
 
-	return admin.Update(t.Context(), &resource)
+		return admin.Update(t.Context(), &resource)
+	})
 }
 
 // warehouseReady waits until the warehouse resource reports Ready for its generation.
@@ -130,6 +134,127 @@ func TestADeclaredWarehouseIsMadeWithItsSettingsAndReady(t *testing.T) {
 		t.Errorf("the catalog holds %+v, want lane-wh-made git's, in lane-wh-made-project on lane-wh-made-bucket, deactivated, "+
 			"protected and soft for 2 days", held)
 	}
+}
+
+// maintained is what the catalog's describe answers of a project's maintenance policy.
+type maintained struct {
+	Set            bool `json:"set"`
+	RetentionDays  *int `json:"retention_days"`
+	RetainVersions *int `json:"retain_versions"`
+	CleanupEnabled bool `json:"cleanup_enabled"`
+	CompactEnabled bool `json:"compact_enabled"`
+}
+
+// governedBy is the project's maintenance policy and whether the warehouse has managed access, as the estate admin
+// reads them.
+func governedBy(t *testing.T, project, warehouse string) (maintained, bool) {
+	t.Helper()
+
+	var (
+		policy maintained
+		access struct {
+			ManagedAccess bool `json:"managed_access"`
+		}
+	)
+
+	for path, into := range map[string]any{
+		"/management/v1/project/" + project + "/policy/describe":             &policy,
+		"/management/v1/warehouse/" + warehouse + "/managed-access/describe": &access,
+	} {
+		if status := ask(t, auditorToken, http.MethodPost, path, nil, into); status != http.StatusOK {
+			t.Fatalf("POST %s answered %d", path, status)
+		}
+	}
+
+	return policy, access.ManagedAccess
+}
+
+func TestManagedAccessAndAProjectsMaintenancePolicyAreGitsToSetAndToTakeAway(t *testing.T) {
+	t.Parallel()
+
+	const id = "lane-wh-governed"
+
+	home := apply(t, namespace, "governed-home", raskv1alpha1.LakehouseProjectSpec{
+		ID: id, Admins: []string{alice, bob},
+		MaintenancePolicy: &raskv1alpha1.MaintenancePolicy{RetentionDays: ptr.To[int32](30), CompactEnabled: true, OptimizeIndicesEnabled: true},
+	})
+	conditionOf[raskv1alpha1.LakehouseProject](t, home, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
+
+	// Ready means governed: the project holds its policy before a warehouse stands in it.
+	var policy maintained
+	if status := ask(t, auditorToken, http.MethodPost, "/management/v1/project/"+id+"/policy/describe", nil, &policy); status != http.StatusOK || !policy.Set {
+		t.Fatalf("the Ready project's policy reads %d %+v, want the declared one", status, policy)
+	}
+
+	spec := ofProject("governed-home", id)
+	spec.ManagedAccess = true
+	key := applyWarehouse(t, namespace, "governed", spec)
+	warehouseReady(t, key)
+
+	declared := func(policy maintained, managed bool) bool {
+		return managed && policy.Set && policy.RetentionDays != nil && *policy.RetentionDays == 30 && policy.RetainVersions == nil &&
+			!policy.CleanupEnabled && policy.CompactEnabled
+	}
+	if policy, managed := governedBy(t, id, id); !declared(policy, managed) {
+		t.Fatalf("the catalog holds policy %+v and managed access %t, want both as declared", policy, managed)
+	}
+
+	changedBehindGit(t, id)
+
+	if note := driftRecorded(t, home); !strings.Contains(note, "retainVersions 1") {
+		t.Errorf("the project's drift recorded %q, which does not name the policy found", note)
+	}
+
+	if note := driftRecorded(t, key); !strings.Contains(note, "managed access: false") {
+		t.Errorf("the warehouse's drift recorded %q, which does not name managed access", note)
+	}
+
+	governedAs(t, id, "both as declared again", declared)
+
+	edit(t, home, func(spec *raskv1alpha1.LakehouseProjectSpec) { spec.MaintenancePolicy = nil })
+	editWarehouse(t, key, func(spec *raskv1alpha1.LakehouseWarehouseSpec) { spec.ManagedAccess = false })
+	governedAs(t, id, "neither", func(policy maintained, managed bool) bool { return !policy.Set && !managed })
+}
+
+// changedBehindGit has an administrator of the project refused a change to the policy and the managed access of id, and
+// then makes it as the operator's own identity, which alone can change them behind the declaration.
+func changedBehindGit(t *testing.T, id string) {
+	t.Helper()
+
+	changes := map[string]any{
+		"/management/v1/project/" + id + "/policy/set":           map[string]any{"retain_versions": 1, "cleanup_enabled": true},
+		"/management/v1/warehouse/" + id + "/managed-access/set": map[string]any{"enabled": false},
+	}
+	for path, body := range changes {
+		var problem struct {
+			Detail string `json:"detail"`
+		}
+		if status := ask(t, memberToken, http.MethodPost, path, body, &problem); status != http.StatusForbidden || !strings.Contains(problem.Detail, "git") {
+			t.Errorf("%s's POST %s answered %d %q, want git's refusal", bob, path, status, problem.Detail)
+		}
+
+		if status := call(t, catalogToken, http.MethodPost, path, body); status != http.StatusOK {
+			t.Fatalf("POST %s as the operator answered %d", path, status)
+		}
+	}
+}
+
+// governedAs waits until the project and the warehouse id are governed as is says.
+func governedAs(t *testing.T, id, want string, is func(maintained, bool) bool) {
+	t.Helper()
+
+	var (
+		policy  maintained
+		managed bool
+	)
+
+	for deadline := time.Now().Add(settle); time.Now().Before(deadline); time.Sleep(time.Second) {
+		if policy, managed = governedBy(t, id, id); is(policy, managed) {
+			return
+		}
+	}
+
+	t.Fatalf("the catalog holds policy %+v and managed access %t, want %s", policy, managed, want)
 }
 
 func TestAWarehouseWaitsForAReadyProjectDeclaredInItsOwnNamespace(t *testing.T) {

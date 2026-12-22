@@ -67,21 +67,28 @@ async def hold_project(session: AsyncSession, project_id: str) -> ProjectRecord 
     return None if row is None else project_record(row)
 
 
-async def require_held(session: AsyncSession, project_id: str) -> ProjectRecord:
+async def require_held(session: AsyncSession, project_id: str, *, judged: ProjectRecord | None = None) -> ProjectRecord:
     """`hold_project`, for a write that adds something to the project.
 
     Call it in the transaction that writes. A project read earlier may be gone by then, and the database would refuse the
-    write for a key that names nothing.
+    write for a key that names nothing. `judged` is the record the caller was admitted on.
 
     Raises:
         ProjectNotFoundError: The project does not exist, or its delete has started.
-        ConcurrentModificationError: Another transaction held the project's row past the wait.
+        ConcurrentModificationError: Another transaction held the project's row past the wait, or the project passed
+            between git and its doors since `judged`.
     """
     async with waiting_at_most(session, what=f"project {project_id!r}"):
         held = await hold_project(session, project_id)
     if held is None:
         raise ProjectNotFoundError(f"project not found: {project_id}")
+    if judged is not None and held.managed_by != judged.managed_by:
+        raise _changed_hands(project_id)
     return held
+
+
+def _changed_hands(project_id: str) -> ConcurrentModificationError:
+    return ConcurrentModificationError(f"project {project_id!r} changed hands between git and its doors while it was changed; retry")
 
 
 async def _held(session: AsyncSession, project_id: str) -> ProjectRecord | None:
@@ -176,7 +183,7 @@ async def _updated(session: AsyncSession, project_id: str, values: dict[str, obj
         return None
     if stands.is_being_deleted:
         raise ConcurrentModificationError(f"project {project_id!r} is being deleted; nothing changes it until its delete has ended it")
-    raise ConcurrentModificationError(f"project {project_id!r} changed hands between git and its doors while it was changed; retry")
+    raise _changed_hands(project_id)
 
 
 def _written(row: Mapping[str, Any]) -> ProjectRecord:

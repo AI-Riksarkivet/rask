@@ -23,7 +23,7 @@ _OWN = {"kind": "table", "id": "lake$raw$t", "uuid": _TABLE, "retain_versions": 
 _OUTER_NAMESPACE = {"kind": "namespace", "id": "lake$raw", "uuid": _OUTER, "retain_versions": 2}
 _INNER_NAMESPACE = {"kind": "namespace", "id": "lake$raw$inner", "uuid": _INNER, "retain_versions": 3}
 _PROJECT = {"kind": "project", "id": "acme", "buckets": [_BUCKET], "retain_versions": 4}
-_PROJECT_ELSEWHERE = {"kind": "project", "id": "acme", "buckets": ["acme-archive"], "retain_versions": 4}
+_PROJECT_ELSEWHERE = {"kind": "project", "id": "acme", "buckets": [], "retain_versions": 4}
 
 
 @pytest.mark.parametrize(

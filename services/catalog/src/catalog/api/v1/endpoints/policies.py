@@ -2,24 +2,28 @@
 
 The router authorizes the table and namespace endpoints. It does not guard `/management/v1/project`, so each project
 endpoint checks `can_administer` itself, describe included: the model gives `project` no relation for readers, and
-OpenFGA refuses a check of a relation it does not know, which would answer everyone 503.
+OpenFGA refuses a check of a relation it does not know, which would answer everyone 503. On a project git declares, the
+set and delete admit the declaring identity alone, and the describe admits it beside the administrators.
 """
 
 import logging
 from collections.abc import Callable
 from datetime import timedelta
+from typing import Annotated, Final
 from uuid import UUID
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
     ConcurrentModificationError,
     InvalidInputError,
     LanceNamespace,
+    PermissionDeniedError,
 )
 
 from catalog.api.authz import door_gates, hierarchy, objects
 from catalog.api.authz.context import AuthzContextDep
+from catalog.api.declared import admit_change, declares
 from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, NamespaceDep, ResolvedTableDep, Resolver, ResolverDep, SettingsDep
 from catalog.api.security import Caller, CurrentToken, actor_of
 from catalog.core.identifiers import parse_identifier
@@ -29,15 +33,20 @@ from catalog.services import maintenance_policies as kept_policies
 from catalog.services import projects as project_registry
 from catalog.services import table_claims, warehouses
 from catalog.services.owed_control import CatalogControl
+from catalog.services.registries import GIT
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CONTROL_ID_RE
 from lakehouse.records.governed_objects import hold_standing
 from lakehouse.records.maintenance_policies import PolicyRecord, PolicySettings, governing_policy
+from lakehouse.records.project_records import ProjectRecord
 
 
 log = logging.getLogger(__name__)
+
+#: What makes a caller the declaring identity for a project, asked on the estate root (ADR 0235).
+_DECLARES: Final = "can_declare_projects"
 
 table_router = APIRouter(prefix="/management/v1/table", tags=["policy"])
 namespace_router = APIRouter(prefix="/management/v1/namespace", tags=["policy"])
@@ -78,18 +87,22 @@ async def _set(
     compose: Callable[[PolicyRecord | None], PolicyRecord],
     actor: str | None,
     announced: CatalogControlEvent,
+    judged: ProjectRecord | None = None,
 ) -> PolicyRecord:
     """Write the policy `compose` makes of the one kept, and announce and log a change of it.
 
-    The announcement is owed in the policy's own transaction. That transaction holds the table's or namespace's row, so
-    no policy is written for an object that has ended.
+    The announcement is owed in the policy's own transaction. That transaction holds the object's row, so no policy is
+    written for an object that has ended. `judged` is the project the caller was admitted on, for a project's policy.
 
     Raises:
-        ConcurrentModificationError: The table or namespace ended while its policy was set, or the policy kept changing
-            under the set (409, code 14).
+        ProjectNotFoundError: The project ended while its policy was set.
+        ConcurrentModificationError: The table or namespace ended while its policy was set, the project passed between git
+            and its doors, or the policy kept changing under the set (409, code 14).
     """
     async with database.writing() as session:
-        if kind != "project" and not await hold_standing(session, UUID(key)):
+        if judged is not None:
+            await project_registry.require_held(session, judged.id, judged=judged)
+        elif not await hold_standing(session, UUID(key)):
             raise ConcurrentModificationError(f"{kind} {announced.object_name} ended while its policy was set; nothing was set")
         record, changed = await kept_policies.keep_policy(session, kind, key=key, compose=compose, actor=actor)
         if not changed:
@@ -114,8 +127,20 @@ async def _describe(database: Database, *, kind: PolicyKind, key: str, canonical
     return _response(record.model_copy(update={"id": canonical}))
 
 
-async def _delete(database: Database, control: CatalogControl, token: Caller | None, *, kind: PolicyKind, key: str, canonical: str) -> PolicyDeleteResponse:
-    """Remove one policy, if any, with its announcement in the same transaction."""
+async def _delete(
+    database: Database,
+    control: CatalogControl,
+    token: Caller | None,
+    *,
+    kind: PolicyKind,
+    key: str,
+    canonical: str,
+    judged: ProjectRecord | None = None,
+) -> PolicyDeleteResponse:
+    """Remove one policy, if any, with its announcement in the same transaction.
+
+    `judged` is the project the caller was admitted on, for a project's policy.
+    """
     deleted = await control.named(
         CatalogControlEvent(
             action="policy_deleted",
@@ -127,6 +152,8 @@ async def _delete(database: Database, control: CatalogControl, token: Caller | N
         )
     )
     async with database.writing() as session:
+        if judged is not None:
+            await project_registry.require_held(session, judged.id, judged=judged)
         removed = await kept_policies.forget_policy(session, kind, key)
         owed = await control.owe(session, deleted) if removed else None
     if removed:
@@ -286,28 +313,57 @@ def _validated_project(id: str) -> str:
     return id
 
 
+async def _project_whose_policy_changes(id: str, context: AuthzContextDep, database: DatabaseDep) -> ProjectRecord:
+    """The project, for a caller who may change its maintenance policy.
+
+    That is a caller with `can_administer` on it or, while git declares it, only the identity that applies the
+    declaration (ADR 0235).
+
+    Raises:
+        InvalidInputError: The id is malformed.
+        PermissionDeniedError: The caller does not administer the project, or git declares it.
+        ProjectNotFoundError: The caller was admitted, and the project does not exist.
+    """
+    project = _validated_project(id)
+    async with database.reading() as session:
+        record = await project_registry.get_project(session, project)
+    obj = fga_ids.project_object(project)
+
+    async def administers() -> None:
+        await door_gates.require_relation(context, relation="can_administer", obj=obj)
+
+    await admit_change(context, manager=None if record is None else record.managed_by, obj=obj, verb=_DECLARES, at_its_door=administers)
+    if record is None:
+        raise ProjectNotFoundError(f"project not found: {project}")
+    return record
+
+
+ChangeableProjectDep = Annotated[ProjectRecord, Depends(_project_whose_policy_changes)]
+
+
 @project_router.post("/{id}/policy/set", response_model_exclude_none=True)
 async def set_project_policy(
     *,
-    id: str,
+    id: str,  # noqa: ARG001
     body: PolicyRequest,
+    record: ChangeableProjectDep,
     context: AuthzContextDep,
     database: DatabaseDep,
     control: ControlEmitterDep,
 ) -> PolicyResponse:
     """Set the project's maintenance policy, for every table that no table or namespace policy governs.
 
-    It covers every warehouse of the project, those made later included. A field the body omits keeps the value it has.
-    Asks `can_administer` on the project. A malformed project id, and a project with no active warehouse, are refused 400
-    (code 13).
+    It covers every warehouse of the project, those made later included, so it may be set before the first one. A field the
+    body omits keeps the value it has.
+
+    Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+    estate may set it, and its admins are refused 403 (code 15). A malformed project id is refused 400 (code 13), and a
+    project that does not exist 404 to a caller who was admitted.
     """
-    project = _validated_project(id)
-    await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
+    project = record.id
     async with database.reading() as session:
         held = (await warehouses.warehouses_of(session, [project])).get(project, [])
     buckets = sorted({r.bucket for r in held if not r.is_deactivated})
-    if not buckets:
-        raise InvalidInputError(f"project {project!r} has no active warehouse for a policy to govern; provision one first")
     announced = CatalogControlEvent(
         action="policy_set",
         object_type="policy",
@@ -315,7 +371,7 @@ async def set_project_policy(
         actor=actor_of(context.token),
         extra={"kind": "project", "buckets": buckets},
     )
-    record = await _set(
+    policy = await _set(
         database,
         control,
         kind="project",
@@ -323,32 +379,49 @@ async def set_project_policy(
         compose=lambda stored: _record("project", project, body, existing=stored, uuid=None, buckets=buckets),
         actor=actor_of(context.token),
         announced=announced,
+        judged=record,
     )
-    return _response(record)
+    return _response(policy)
 
 
 @project_router.post("/{id}/policy/describe", response_model_exclude_none=True)
 async def describe_project_policy(*, id: str, context: AuthzContextDep, database: DatabaseDep) -> PolicyResponse | PolicyUnset:
     """The project's maintenance policy, or `set: false` when it has none.
 
-    Asks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404.
+    Asks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404. The identity
+    that applies git's declaration reads the policy of a project git declares.
     """
     project = _validated_project(id)
-    await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
-    # Read after the check, so a caller refused there does not learn whether the project exists.
+    refused: PermissionDeniedError | None = None
+    try:
+        await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
+    except PermissionDeniedError as exc:
+        refused = exc
     async with database.reading() as session:
         registered = await project_registry.get_project(session, project)
+    if refused is not None and not (registered is not None and registered.managed_by == GIT and await declares(context, verb=_DECLARES)):
+        raise refused
     if registered is None:
         raise ProjectNotFoundError(f"project not found: {project}")
     return await _describe(database, kind="project", key=project, canonical=project, uuid=None)
 
 
 @project_router.post("/{id}/policy/delete", response_model_exclude_none=True)
-async def delete_project_policy(*, id: str, context: AuthzContextDep, database: DatabaseDep, control: ControlEmitterDep) -> PolicyDeleteResponse:
-    """Remove the project's maintenance policy; a project with none answers the same. Asks `can_administer` on the project."""
-    project = _validated_project(id)
-    await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
-    return await _delete(database, control, context.token, kind="project", key=project, canonical=project)
+async def delete_project_policy(
+    *,
+    id: str,  # noqa: ARG001
+    record: ChangeableProjectDep,
+    context: AuthzContextDep,
+    database: DatabaseDep,
+    control: ControlEmitterDep,
+) -> PolicyDeleteResponse:
+    """Remove the project's maintenance policy; a project with none answers the same.
+
+    Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+    estate may remove it, and its admins are refused 403 (code 15). A project that does not exist answers 404 to a caller
+    who was admitted.
+    """
+    return await _delete(database, control, context.token, kind="project", key=record.id, canonical=record.id, judged=record)
 
 
 def _named_now(database: Database, records: list[PolicyRecord]) -> list[PolicyRecord]:

@@ -19816,7 +19816,7 @@
     },
     "/management/v1/project/{id}/policy/delete": {
       "post": {
-        "description": "Remove the project's maintenance policy; a project with none answers the same. Asks `can_administer` on the project.",
+        "description": "Remove the project's maintenance policy; a project with none answers the same.\n\nAsks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the\nestate may remove it, and its admins are refused 403 (code 15). A project that does not exist answers 404 to a caller\nwho was admitted.",
         "operationId": "delete_project_policy_management_v1_project__id__policy_delete_post",
         "parameters": [
           {
@@ -19910,7 +19910,7 @@
     },
     "/management/v1/project/{id}/policy/describe": {
       "post": {
-        "description": "The project's maintenance policy, or `set: false` when it has none.\n\nAsks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404.",
+        "description": "The project's maintenance policy, or `set: false` when it has none.\n\nAsks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404. The identity\nthat applies git's declaration reads the policy of a project git declares.",
         "operationId": "describe_project_policy_management_v1_project__id__policy_describe_post",
         "parameters": [
           {
@@ -20012,7 +20012,7 @@
     },
     "/management/v1/project/{id}/policy/set": {
       "post": {
-        "description": "Set the project's maintenance policy, for every table that no table or namespace policy governs.\n\nIt covers every warehouse of the project, those made later included. A field the body omits keeps the value it has.\nAsks `can_administer` on the project. A malformed project id, and a project with no active warehouse, are refused 400\n(code 13).",
+        "description": "Set the project's maintenance policy, for every table that no table or namespace policy governs.\n\nIt covers every warehouse of the project, those made later included, so it may be set before the first one. A field the\nbody omits keeps the value it has.\n\nAsks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the\nestate may set it, and its admins are refused 403 (code 15). A malformed project id is refused 400 (code 13), and a\nproject that does not exist 404 to a caller who was admitted.",
         "operationId": "set_project_policy_management_v1_project__id__policy_set_post",
         "parameters": [
           {
@@ -28171,7 +28171,7 @@
     },
     "/management/v1/warehouse/{id}/managed-access/describe": {
       "post": {
-        "description": "Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.\n\nRequires `can_get_metadata`. False where authorization is off. Refused with 503 when the authorization service does not\nanswer.",
+        "description": "Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.\n\nRequires `can_get_metadata`. The identity that applies git's declaration reads it too, on a warehouse git declares.\nFalse where authorization is off. Refused with 503 when the authorization service does not answer.",
         "operationId": "get_warehouse_managed_access_management_v1_warehouse__id__managed_access_describe_post",
         "parameters": [
           {
@@ -28265,7 +28265,7 @@
     },
     "/management/v1/warehouse/{id}/managed-access/set": {
       "post": {
-        "description": "Switch managed access on or off for the warehouse and everything in it.\n\nWhile it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,\nnor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can\nswitch it off. Requires `can_set_managed_access`. Refused with 406 where authorization is off, and 503 when the\nauthorization service does not answer. A repeat changes nothing.",
+        "description": "Switch managed access on or off for the warehouse and everything in it.\n\nWhile it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,\nnor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can\nswitch it off.\n\nRequires `can_set_managed_access`. While git declares the warehouse, only a caller with `can_declare_warehouses` on the\nestate may switch it, and everybody else is refused with 403. Refused with 406 where authorization is off, and 503 when\nthe authorization service does not answer. A repeat changes nothing.",
         "operationId": "set_warehouse_managed_access_management_v1_warehouse__id__managed_access_set_post",
         "parameters": [
           {

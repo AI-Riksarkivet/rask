@@ -17,9 +17,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -42,6 +44,9 @@ const (
 	ConditionDrifted = "Drifted"
 	// ConditionWaiting says the resource changes nothing yet, because something it names is missing or not Ready.
 	ConditionWaiting = "Waiting"
+	// ConditionCatalogAnswered says whether the catalog answered when the operator last asked it about the resource. The
+	// other conditions keep what it answered before.
+	ConditionCatalogAnswered = "CatalogAnswered"
 )
 
 // The reasons the conditions carry.
@@ -52,6 +57,8 @@ const (
 	ReasonRefused = "Refused"
 	// ReasonCatalogUnreachable: the catalog gave no answer about the request (catalog.ErrUnavailable among others).
 	ReasonCatalogUnreachable = "CatalogUnreachable"
+	// ReasonAnswered: the catalog answered, whatever it answered.
+	ReasonAnswered = "Answered"
 	// ReasonNotFound: the object disappeared, or stopped being git's, during the reconcile; the next one reads it again.
 	ReasonNotFound = "NotFound"
 	// ReasonConflict: Ready is false because the Conflict condition holds.
@@ -214,6 +221,7 @@ func (d declarations) notAdopted(ctx context.Context, resource declaring, object
 
 	return ctrl.Result{RequeueAfter: d.next()}, d.writeStatus(ctx, resource, func(status *raskv1alpha1.DeclarationStatus) {
 		conflict(status, resource.GetGeneration(), ReasonNotDeclaredByGit, message)
+		setAnswered(status, resource.GetGeneration())
 	})
 }
 
@@ -228,20 +236,30 @@ func (d declarations) drifted(ctx context.Context, resource declaring, differs s
 
 // answered writes the catalog's answer about object to the resource's status and says when to read it again: on the
 // controller's backoff when the catalog gave no answer, and on the recheck otherwise. No answer leaves a true Ready
-// condition as it stands, since the resources naming this one would otherwise stop on one dropped connection.
+// condition as it stands, since the resources naming this one would otherwise stop on one dropped connection, and is
+// said by CatalogAnswered.
 //
 // also changes the status in the same write.
 func (d declarations) answered(ctx context.Context, resource declaring, object string, answer error, also ...func()) (ctrl.Result, error) {
 	generation := resource.GetGeneration()
 	ready := readyCondition(object, generation, answer)
 
-	if ready.Reason == ReasonCatalogUnreachable && wasReady(resource) {
-		return ctrl.Result{}, answer
+	unanswered := ready.Reason == ReasonCatalogUnreachable
+	if unanswered && wasReady(resource) {
+		return ctrl.Result{}, errors.Join(answer, d.writeStatus(ctx, resource, func(status *raskv1alpha1.DeclarationStatus) {
+			setUnanswered(status, generation, ready.Message)
+		}))
 	}
 
 	if err := d.writeStatus(ctx, resource, func(status *raskv1alpha1.DeclarationStatus) {
 		meta.SetStatusCondition(&status.Conditions, ready)
 		noConflict(status, generation)
+
+		if unanswered {
+			setUnanswered(status, generation, ready.Message)
+		} else {
+			setAnswered(status, generation)
+		}
 
 		switch drifted := meta.FindStatusCondition(status.Conditions, ConditionDrifted); {
 		case drifted == nil:
@@ -257,7 +275,7 @@ func (d declarations) answered(ctx context.Context, resource declaring, object s
 		return ctrl.Result{}, err
 	}
 
-	if ready.Reason == ReasonCatalogUnreachable {
+	if unanswered {
 		return ctrl.Result{}, answer
 	}
 
@@ -402,6 +420,7 @@ func (d declarations) unproven(ctx context.Context, resource declaring, object s
 			Type: ConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: resource.GetGeneration(),
 			Reason: ReasonOperatorRoleMissing, Message: message,
 		})
+		setAnswered(status, resource.GetGeneration())
 	})
 }
 
@@ -487,6 +506,20 @@ func setDrifted(status *raskv1alpha1.DeclarationStatus, generation int64, state 
 	})
 }
 
+func setAnswered(status *raskv1alpha1.DeclarationStatus, generation int64) {
+	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+		Type: ConditionCatalogAnswered, Status: metav1.ConditionTrue, ObservedGeneration: generation, Reason: ReasonAnswered,
+		Message: "the catalog answered when it was last asked",
+	})
+}
+
+func setUnanswered(status *raskv1alpha1.DeclarationStatus, generation int64, message string) {
+	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+		Type: ConditionCatalogAnswered, Status: metav1.ConditionFalse, ObservedGeneration: generation,
+		Reason: ReasonCatalogUnreachable, Message: message,
+	})
+}
+
 // readyCondition is the Ready condition for the catalog's answer about object (`project "a"`).
 func readyCondition(object string, generation int64, answer error) metav1.Condition {
 	ready := metav1.Condition{Type: ConditionReady, ObservedGeneration: generation}
@@ -569,12 +602,22 @@ func requestsOf(listed []client.Object) []reconcile.Request {
 
 // namingAProject builds the controller of kind, whose resources name a project resource. same maps a resource to the
 // others declaring its object, and naming maps a project resource to the resources that name it.
-func namingAProject(mgr ctrl.Manager, kind client.Object, name string, same, naming handler.MapFunc) *builder.Builder {
+func namingAProject(mgr ctrl.Manager, kind client.Object, same, naming handler.MapFunc) *builder.Builder {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(kind, builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, deletionStarted()))).
 		Watches(kind, handler.EnqueueRequestsFromMapFunc(same), builder.WithPredicates(arrivedOrGone())).
-		Watches(&raskv1alpha1.LakehouseProject{}, handler.EnqueueRequestsFromMapFunc(naming), builder.WithPredicates(readinessChanged())).
-		Named(name)
+		Watches(&raskv1alpha1.LakehouseProject{}, handler.EnqueueRequestsFromMapFunc(naming), builder.WithPredicates(readinessChanged()))
+}
+
+// firstRetry is the wait before a failed reconcile is tried again, which doubles with each failure in a row.
+const firstRetry = 5 * time.Millisecond
+
+// retrying bounds the wait between two failed reconciles by recheck, so an outage that ends is noticed as soon as any
+// other change of the catalog is. The library's own bound is 1000 s.
+func retrying(recheck time.Duration) controller.Options {
+	return controller.Options{
+		RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](firstRetry, recheck),
+	}
 }
 
 func objects[T any, P interface {
@@ -599,12 +642,14 @@ func (d declarations) readyProject(ctx context.Context, resource declaring, ref 
 		return nil, err
 	}
 
-	if err := d.awaiting(ctx, resource, waiting, ReasonProjectReady, fmt.Sprintf("the project resource %q is Ready", ref.Name)); err != nil {
-		return nil, err
+	if !waiting.none() {
+		return nil, d.awaiting(ctx, resource, waiting)
 	}
 
-	if !waiting.none() {
-		return nil, nil
+	if err := d.writeStatus(ctx, resource, func(status *raskv1alpha1.DeclarationStatus) {
+		setWaiting(status, resource.GetGeneration(), ReasonProjectReady, fmt.Sprintf("the project resource %q is Ready", ref.Name))
+	}); err != nil {
+		return nil, err
 	}
 
 	return &project, nil
@@ -661,25 +706,30 @@ func (d declarations) allowed(named declaring) bool {
 	}
 }
 
-// awaiting writes the Waiting condition: true, with Ready false, where waiting names something, and otherwise false with
-// reason and message.
-func (d declarations) awaiting(ctx context.Context, resource declaring, waiting wait, reason, message string) error {
+// awaiting marks the resource Waiting and not Ready for what waiting names. also changes the status in the same write.
+func (d declarations) awaiting(ctx context.Context, resource declaring, waiting wait, also ...func()) error {
 	generation := resource.GetGeneration()
 
 	return d.writeStatus(ctx, resource, func(status *raskv1alpha1.DeclarationStatus) {
-		state := metav1.ConditionFalse
-		if !waiting.none() {
-			state, reason, message = metav1.ConditionTrue, waiting.reason, waiting.message
-
-			meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-				Type: ConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: ReasonWaiting,
-				Message: "waiting: " + message,
-			})
-		}
-
 		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-			Type: ConditionWaiting, Status: state, ObservedGeneration: generation, Reason: reason, Message: message,
+			Type: ConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: ReasonWaiting,
+			Message: "waiting: " + waiting.message,
 		})
+		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+			Type: ConditionWaiting, Status: metav1.ConditionTrue, ObservedGeneration: generation, Reason: waiting.reason,
+			Message: waiting.message,
+		})
+
+		for _, change := range also {
+			change()
+		}
+	})
+}
+
+// setWaiting marks the resource as waiting for nothing.
+func setWaiting(status *raskv1alpha1.DeclarationStatus, generation int64, reason, message string) {
+	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+		Type: ConditionWaiting, Status: metav1.ConditionFalse, ObservedGeneration: generation, Reason: reason, Message: message,
 	})
 }
 

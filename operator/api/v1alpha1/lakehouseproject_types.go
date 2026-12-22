@@ -15,6 +15,49 @@ const (
 	DeletionPolicyDelete DeletionPolicy = "Delete"
 )
 
+// MaintenancePolicy is how maintenance treats the tables of a project that no table or namespace policy governs. A
+// field left out takes the estate's default.
+type MaintenancePolicy struct {
+	// RetentionDays is how many days an old table version is kept. A tagged version is kept past it.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=3650
+	RetentionDays *int32 `json:"retentionDays,omitempty"`
+
+	// RetainVersions is how many of a table's newest versions are kept.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100000
+	RetainVersions *int32 `json:"retainVersions,omitempty"`
+
+	// CleanupEnabled is whether old versions are removed at all; false keeps every version.
+	// +optional
+	// +kubebuilder:default=true
+	CleanupEnabled bool `json:"cleanupEnabled"`
+
+	// CompactEnabled is whether a table that needs a compaction is reported as due for one.
+	// +optional
+	// +kubebuilder:default=true
+	CompactEnabled bool `json:"compactEnabled"`
+
+	// OptimizeIndicesEnabled is whether a table whose indices need an update is reported as due for one.
+	// +optional
+	// +kubebuilder:default=true
+	OptimizeIndicesEnabled bool `json:"optimizeIndicesEnabled"`
+
+	// CompactIntervalHours is the least time between two maintenance passes of a table.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=8760
+	CompactIntervalHours *int32 `json:"compactIntervalHours,omitempty"`
+
+	// TargetRowsPerFragment is the fragment size a compaction aims at.
+	// +optional
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=10000000
+	TargetRowsPerFragment *int32 `json:"targetRowsPerFragment,omitempty"`
+}
+
 // LakehouseProjectSpec is the desired state of a project.
 type LakehouseProjectSpec struct {
 	// ID is the project's id in the catalog, fixed once the resource exists. Where the catalog refuses the id, the
@@ -34,6 +77,11 @@ type LakehouseProjectSpec struct {
 	// Protected is the project's deletion protection.
 	// +optional
 	Protected bool `json:"protected,omitempty"`
+
+	// MaintenancePolicy is the project's maintenance policy, set before the project is Ready, so no table is made in it
+	// ungoverned. Absent, the project has no policy of its own, and one set earlier is removed.
+	// +optional
+	MaintenancePolicy *MaintenancePolicy `json:"maintenancePolicy,omitempty"`
 
 	// Adopt takes over a project that already exists in the catalog. Without it such a project is a conflict, and
 	// nothing about it changes.

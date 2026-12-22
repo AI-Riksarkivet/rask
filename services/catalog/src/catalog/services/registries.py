@@ -31,13 +31,19 @@ class Claim(StrEnum):
     ADOPT = "adopt"
 
 
-#: What git owns of an object, by its type. A type missing here is a project or a warehouse.
-_GIT_OWNS: Final = frozendict({"role": "who is in it and its existence"})
+#: What git owns of an object, by its type.
+_GIT_OWNS: Final = frozendict(
+    {
+        "project": "its deletion protection, maintenance policy and existence",
+        "warehouse": "its status, deletion protection, delete profile, managed access and existence",
+        "role": "who is in it and its existence",
+    }
+)
 
 
 def declared_in_git(obj: str) -> PermissionDeniedError:
     """The refusal of a door's change to `obj` while git declares it."""
-    owned = _GIT_OWNS.get(obj.partition(":")[0], "its status, deletion protection, delete profile and existence")
+    owned = _GIT_OWNS[obj.partition(":")[0]]
     return PermissionDeniedError(
         f"{obj} is declared in git, which owns {owned}. Change its declaration in git; a door admits only the identity that reconciles it."
     )

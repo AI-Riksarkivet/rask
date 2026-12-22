@@ -8,12 +8,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -24,6 +28,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -65,14 +70,17 @@ func apply(t *testing.T, ns, name string, spec raskv1alpha1.LakehouseProjectSpec
 func edit(t *testing.T, key client.ObjectKey, change func(*raskv1alpha1.LakehouseProjectSpec)) {
 	t.Helper()
 
-	var resource raskv1alpha1.LakehouseProject
-	if err := admin.Get(t.Context(), key, &resource); err != nil {
-		t.Fatal(err)
-	}
+	// The operator writes the resource's status meanwhile, which refuses an edit of the copy read before.
+	if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		var resource raskv1alpha1.LakehouseProject
+		if err := admin.Get(t.Context(), key, &resource); err != nil {
+			return err
+		}
 
-	change(&resource.Spec)
+		change(&resource.Spec)
 
-	if err := admin.Update(t.Context(), &resource); err != nil {
+		return admin.Update(t.Context(), &resource)
+	}); err != nil {
 		t.Fatalf("editing %s: %v", key, err)
 	}
 }
@@ -147,6 +155,13 @@ func remove[T any, P declaring[T]](t *testing.T, key client.ObjectKey) {
 func call(t *testing.T, token, method, path string, body any) int {
 	t.Helper()
 
+	return ask(t, token, method, path, body, nil)
+}
+
+// ask is call, decoding the answer, a refusal's problem included, unless into is nil.
+func ask(t *testing.T, token, method, path string, body, into any) int {
+	t.Helper()
+
 	var payload bytes.Buffer
 	if body != nil {
 		if err := json.NewEncoder(&payload).Encode(body); err != nil {
@@ -167,6 +182,12 @@ func call(t *testing.T, token, method, path string, body any) int {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer closeBody(answer.Body)
+
+	if into != nil {
+		if err := json.NewDecoder(answer.Body).Decode(into); err != nil {
+			t.Fatalf("decoding %s %s: %v", method, path, err)
+		}
+	}
 
 	return answer.StatusCode
 }
@@ -421,60 +442,186 @@ func TestTheIdIsFixedAfterCreation(t *testing.T) {
 	}
 }
 
-// unreachable is the namespace a second operator watches, against a catalog address nothing serves.
-const unreachable = "unreachable"
+// cutOff is the namespace a second operator watches, against a catalog the test takes away and gives back.
+const cutOff = "cut-off"
 
-func TestAResourceWaitsWhileTheCatalogIsUnreachableAndKeepsItsFinalizer(t *testing.T) {
+func TestAResourceSaysWhetherTheCatalogAnswersAndIsTriedAgainWithinTheRecheck(t *testing.T) {
 	t.Parallel()
-	logged := startOperatorAgainstNoCatalog(t)
 
-	key := apply(t, unreachable, "waiting", raskv1alpha1.LakehouseProjectSpec{ID: "lane-waiting"})
-	waiting, _ := conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionReady, metav1.ConditionFalse, controller.ReasonCatalogUnreachable)
+	doors := catalogBehindASwitch(t)
 
-	if !controllerutil.ContainsFinalizer(waiting, controller.ProjectFinalizer) {
-		t.Fatalf("a waiting resource carries finalizers %v, want %s", waiting.Finalizers, controller.ProjectFinalizer)
+	layOutNamespace(t, cutOff)
+	logged := startOperator(t, cutOff, doors.url, "")
+
+	key := apply(t, cutOff, "waiting", raskv1alpha1.LakehouseProjectSpec{ID: "lane-waiting", Admins: []string{alice}})
+	conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionReady, metav1.ConditionFalse, controller.ReasonCatalogUnreachable)
+	conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionCatalogAnswered, metav1.ConditionFalse, controller.ReasonCatalogUnreachable)
+
+	doors.open.Store(true)
+	conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionReady, metav1.ConditionTrue, controller.ReasonDeclared)
+	conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionCatalogAnswered, metav1.ConditionTrue, controller.ReasonAnswered)
+
+	before, cut := logged.count(reconcilerError), time.Now()
+
+	doors.open.Store(false)
+
+	// What the catalog last answered stands, so nothing that names the project stops on an outage.
+	held, _ := conditionOf[raskv1alpha1.LakehouseProject](t, key, controller.ConditionCatalogAnswered, metav1.ConditionFalse, controller.ReasonCatalogUnreachable)
+	if !meta.IsStatusConditionTrue(held.Status.Conditions, controller.ConditionReady) {
+		t.Errorf("the outage left the conditions %+v, want Ready as it was", held.Status.Conditions)
 	}
 
 	remove[raskv1alpha1.LakehouseProject](t, key)
-	t.Cleanup(func() { letGoOf(t, key) })
+	triedWithinTheRecheck(t, logged, before, cut)
 
-	// Count retries, not seconds: the backoff grows with every failure, so how many fall in a fixed window varies.
-	deadline := time.Now().Add(settle)
-	before := logged.count(reconcilerError)
+	if err := admin.Get(t.Context(), key, held); err != nil || !controllerutil.ContainsFinalizer(held, controller.ProjectFinalizer) {
+		t.Fatalf("the deleted resource reads %v with finalizers %v, want it kept until its project is released", err, held.Finalizers)
+	}
 
-	for logged.count(reconcilerError)-before < 3 {
-		var resource raskv1alpha1.LakehouseProject
-		if err := admin.Get(t.Context(), key, &resource); err != nil {
-			t.Fatalf("a resource whose project the operator could not release was let go: %v", err)
-		}
+	doors.open.Store(true)
+	gone[raskv1alpha1.LakehouseProject](t, key)
 
-		if time.Now().After(deadline) {
-			t.Fatalf("the operator tried the release %d times, want it retried on its backoff", logged.count(reconcilerError)-before)
+	if released := projectOf(t, "lane-waiting"); released == nil || released.ManagedBy != byDoors {
+		t.Errorf("the catalog holds %+v, want lane-waiting released to its doors", released)
+	}
+}
+
+// triedWithinTheRecheck waits for the sixteenth failed try since cut. A wait that doubled without a bound would reach it
+// after nearly three minutes; bounded by the lane's recheck of 3 s, it comes within half a minute.
+func triedWithinTheRecheck(t *testing.T, logged *operatorLog, before int, cut time.Time) {
+	t.Helper()
+
+	const tries = 16
+
+	for logged.count(reconcilerError)-before < tries {
+		if time.Since(cut) > time.Minute {
+			t.Fatalf("the operator tried %d times in a minute, want %d", logged.count(reconcilerError)-before, tries)
 		}
 
 		time.Sleep(time.Second)
 	}
 }
 
-// reconcilerError is what the controller logs each time a reconcile returns an error and is put back on its backoff.
-const reconcilerError = "Reconciler error"
+// switchedCatalog is the lane's catalog at an address of its own, which answers only while open.
+type switchedCatalog struct {
+	url  string
+	open atomic.Bool
+}
 
-// letGoOf removes every finalizer from a resource the test leaves, so its namespace holds nothing terminating.
-func letGoOf(t *testing.T, key client.ObjectKey) {
+func catalogBehindASwitch(t *testing.T) *switchedCatalog {
 	t.Helper()
 
-	var resource raskv1alpha1.LakehouseProject
-	if err := admin.Get(context.Background(), key, &resource); err != nil {
-		t.Logf("reading %s to let it go: %v", key, client.IgnoreNotFound(err))
-
-		return
+	target, err := url.Parse(catalogURL)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	resource.Finalizers = nil
-	if err := client.IgnoreNotFound(admin.Update(context.Background(), &resource)); err != nil {
-		t.Logf("letting %s go: %v", key, err)
+	forward := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(target) }}
+	doors := &switchedCatalog{}
+	served := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !doors.open.Load() {
+			// Drops the connection with no answer.
+			panic(http.ErrAbortHandler)
+		}
+
+		forward.ServeHTTP(w, r)
+	}))
+	t.Cleanup(served.Close)
+
+	doors.url = served.URL
+
+	return doors
+}
+
+// leaving is a tenant's namespace that is deleted while its resources still stand.
+const leaving = "leaving"
+
+// The API server refuses to remake the Role of a namespace being deleted, so only a right held across the cluster lets
+// the operator finish. The lane runs no namespace controller: the test removes what that controller would.
+func TestANamespaceDeletedBeforeItsResourcesIsFinishedUnderATemporaryClusterRole(t *testing.T) {
+	t.Parallel()
+	layOutNamespace(t, "leaving-operator")
+	layOutNamespace(t, leaving)
+	logged := startOperator(t, "leaving-operator", catalogURL, `{"leaving": {"projects": ["lane-leaving"], "warehouses": ["lane-leaving"]}}`)
+
+	project := apply(t, leaving, "tenant", raskv1alpha1.LakehouseProjectSpec{ID: "lane-leaving", Admins: []string{alice}})
+	warehouse := applyWarehouse(t, leaving, "tenant", ofProject("tenant", "lane-leaving"))
+	warehouseReady(t, warehouse)
+
+	role := metav1.ObjectMeta{Name: operatorAccount, Namespace: leaving}
+	for _, o := range []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: leaving}},
+		&rbacv1.RoleBinding{ObjectMeta: role},
+		&rbacv1.Role{ObjectMeta: role},
+	} {
+		if err := admin.Delete(t.Context(), o); err != nil {
+			t.Fatalf("deleting %T %s: %v", o, o.GetName(), err)
+		}
+	}
+
+	before := logged.count(reconcilerError)
+
+	remove[raskv1alpha1.LakehouseWarehouse](t, warehouse)
+	remove[raskv1alpha1.LakehouseProject](t, project)
+	refusedByTheAPIServer(t, logged, before)
+
+	if held := projectOf(t, "lane-leaving"); held == nil || held.ManagedBy != byGit {
+		t.Fatalf("the catalog holds %+v, want lane-leaving still git's while its resource cannot go", held)
+	}
+
+	if err := bindChartRole(t.Context(), leaving); !apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause) {
+		t.Fatalf("remaking the Role answered %v, want the refusal of a namespace being deleted", err)
+	}
+
+	name := metav1.ObjectMeta{Name: "rask-operator-finishing"}
+	finishing := []client.Object{
+		&rbacv1.ClusterRole{ObjectMeta: name, Rules: chartRules},
+		&rbacv1.ClusterRoleBinding{
+			ObjectMeta: name,
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name.Name},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: operatorAccount, Namespace: namespace}},
+		},
+	}
+
+	for _, o := range finishing {
+		if err := admin.Create(t.Context(), o); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() {
+			if err := admin.Delete(context.Background(), o); err != nil {
+				t.Errorf("taking %T %s back: %v", o, o.GetName(), err)
+			}
+		})
+	}
+
+	gone[raskv1alpha1.LakehouseWarehouse](t, warehouse)
+	gone[raskv1alpha1.LakehouseProject](t, project)
+
+	if held := projectOf(t, "lane-leaving"); held == nil || held.ManagedBy != byDoors {
+		t.Errorf("the catalog holds %+v, want lane-leaving standing and released to its doors", held)
+	}
+
+	if held := warehouseOf(t, "lane-leaving"); held == nil || held.ManagedBy != byDoors {
+		t.Errorf("the catalog holds %+v, want warehouse lane-leaving standing and released to its doors", held)
 	}
 }
+
+// refusedByTheAPIServer waits until reconciles have failed on the operator's missing rights.
+func refusedByTheAPIServer(t *testing.T, logged *operatorLog, before int) {
+	t.Helper()
+
+	for deadline := time.Now().Add(settle); time.Now().Before(deadline); time.Sleep(time.Second) {
+		if logged.count(reconcilerError)-before >= 4 && logged.count("is forbidden") > 0 {
+			return
+		}
+	}
+
+	t.Fatal("the operator never failed on the Role its namespace had lost")
+}
+
+// reconcilerError is what the controller logs each time a reconcile returns an error and is put back on its backoff.
+const reconcilerError = "Reconciler error"
 
 // operatorLog keeps what a second operator process writes and passes it on to the lane's log.
 type operatorLog struct {
@@ -499,32 +646,29 @@ func (l *operatorLog) count(message string) int {
 	return strings.Count(l.written.String(), message)
 }
 
-// startOperatorAgainstNoCatalog runs the operator's binary in a namespace of its own, against a catalog address nothing
-// listens on, until the test ends, and returns its log.
-func startOperatorAgainstNoCatalog(t *testing.T) *operatorLog {
+// layOutNamespace makes a namespace with the chart's Role in it.
+func layOutNamespace(t *testing.T, name string) {
 	t.Helper()
 
-	if err := admin.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: unreachable}}); err != nil {
+	if err := admin.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
 		t.Fatal(err)
 	}
 
-	var rules rbacv1.Role
-	if err := admin.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: operatorAccount}, &rules); err != nil {
+	if err := bindChartRole(t.Context(), name); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: operatorAccount, Namespace: unreachable}, Rules: rules.Rules}
-	binding := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: operatorAccount, Namespace: unreachable},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: operatorAccount},
-		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: operatorAccount, Namespace: namespace}},
-	}
+// probePort is held by the one operator process that may run beside the lane's own: each serves its probes on the port the
+// chart names.
+var probePort sync.Mutex
 
-	for _, o := range []client.Object{role, binding} {
-		if err := admin.Create(t.Context(), o); err != nil {
-			t.Fatal(err)
-		}
-	}
+// startOperator runs the operator's binary as the release of namespace own against the catalog at doors, watching the
+// namespaces of watch (RASK_WATCH, or empty for its own alone) until the test ends, and returns its log.
+func startOperator(t *testing.T, own, doors, watch string) *operatorLog {
+	t.Helper()
+	probePort.Lock()
+	t.Cleanup(probePort.Unlock)
 
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "operator")
@@ -550,10 +694,10 @@ current-context: lane
 	operator := exec.CommandContext(t.Context(), binary) //nolint:gosec // G204: the binary this test just built
 	operator.Env = []string{
 		"KUBECONFIG=" + kubeconfig,
-		// Nothing listens on the discard port, so every call is refused before it reaches a catalog.
-		"RASK_CATALOG_URL=http://127.0.0.1:9",
+		"RASK_CATALOG_URL=" + doors,
 		"RASK_CATALOG_TOKEN_FILE=" + catalogTokenFile,
-		"POD_NAMESPACE=" + unreachable,
+		"POD_NAMESPACE=" + own,
+		"RASK_WATCH=" + watch,
 		"RASK_RECHECK_SECONDS=3",
 		"HOME=" + dir,
 	}
@@ -569,7 +713,7 @@ current-context: lane
 	t.Cleanup(func() {
 		// The test's end stops the process, so an error here is expected.
 		if err := operator.Wait(); err != nil {
-			t.Logf("the operator against no catalog stopped: %v", err)
+			t.Logf("the operator of %s stopped: %v", own, err)
 		}
 	})
 

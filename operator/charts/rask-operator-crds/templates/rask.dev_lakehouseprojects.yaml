@@ -87,6 +87,55 @@ spec:
                 x-kubernetes-validations:
                 - message: id is fixed after creation
                   rule: self == oldSelf
+              maintenancePolicy:
+                description: |-
+                  MaintenancePolicy is the project's maintenance policy, set before the project is Ready, so no table is made in it
+                  ungoverned. Absent, the project has no policy of its own, and one set earlier is removed.
+                properties:
+                  cleanupEnabled:
+                    default: true
+                    description: CleanupEnabled is whether old versions are removed
+                      at all; false keeps every version.
+                    type: boolean
+                  compactEnabled:
+                    default: true
+                    description: CompactEnabled is whether a table that needs a compaction
+                      is reported as due for one.
+                    type: boolean
+                  compactIntervalHours:
+                    description: CompactIntervalHours is the least time between two
+                      maintenance passes of a table.
+                    format: int32
+                    maximum: 8760
+                    minimum: 1
+                    type: integer
+                  optimizeIndicesEnabled:
+                    default: true
+                    description: OptimizeIndicesEnabled is whether a table whose indices
+                      need an update is reported as due for one.
+                    type: boolean
+                  retainVersions:
+                    description: RetainVersions is how many of a table's newest versions
+                      are kept.
+                    format: int32
+                    maximum: 100000
+                    minimum: 1
+                    type: integer
+                  retentionDays:
+                    description: RetentionDays is how many days an old table version
+                      is kept. A tagged version is kept past it.
+                    format: int32
+                    maximum: 3650
+                    minimum: 1
+                    type: integer
+                  targetRowsPerFragment:
+                    description: TargetRowsPerFragment is the fragment size a compaction
+                      aims at.
+                    format: int32
+                    maximum: 10000000
+                    minimum: 1024
+                    type: integer
+                type: object
               protected:
                 description: Protected is the project's deletion protection.
                 type: boolean
@@ -100,8 +149,9 @@ spec:
               conditions:
                 description: |-
                   Conditions are keyed by type: `Ready` says whether the catalog holds the object as declared, `Conflict` why the
-                  resource changes nothing, `Drifted` the last difference the operator found and corrected, and `Waiting` that
-                  something the resource names is missing or not Ready.
+                  resource changes nothing, `Drifted` the last difference the operator found and corrected, `Waiting` that something
+                  the resource names is missing or not Ready, and `CatalogAnswered` whether the catalog answered when it was last
+                  asked. While `CatalogAnswered` is False, a True `Ready` says what the catalog last answered.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

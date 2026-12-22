@@ -173,6 +173,13 @@ database.
     - (f) a revision that moves or rewrites rows ships a test that starts from a database populated at the revision before it. A
       column added with a constant default needs none, since every existing row takes that one value.
 
+    **The one row an older image reads wrongly.** From revision `0046` a project's maintenance policy may name no bucket: the
+    operator sets it before the project's first warehouse. The image at `0045` refuses to read such a row, so its maintenance decides
+    nothing for the project's tables and the listing of the project's policies fails. An image at revision `0040` matches a policy by
+    its buckets, so it finds none and applies the estate's defaults, cleanup included, and the project's policy doors fail. Either
+    happens only while pods of that image still serve, or after a rollback to one, and setting the policy again once the project has
+    an active warehouse gives the row its buckets.
+
     **What holds the rule.** (a) to (f) are held by the revision's author and its review, and nothing fails a data revision that ships
     without its test. The test rebuilds its database at the revision before the one it proves
     (`tests.postgres_server.PostgresServer.database_at`), writes rows there and applies exactly that revision (`migrate_to`), both

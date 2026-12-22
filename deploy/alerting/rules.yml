@@ -1040,6 +1040,25 @@ groups:
             files or versions failed. Those tables' unreferenced files are not found until a check completes. Read the
             `maintenance_orphan_check` log for the table and the error.
 
+  # The operator that holds the lease reports every kind at every export, 0 included. With no operator running there is no
+  # series, and this rule is quiet.
+  - name: lance-operator
+    rules:
+      - alert: LakehouseResourcesNotReady
+        expr: max by (rask_operator_kind) (rask_operator_resources{rask_operator_ready="false"}) > 0
+        for: 15m
+        labels:
+          severity: warning
+          service: operator
+        annotations:
+          summary: "{{ $labels.rask_operator_kind }} resources are not Ready"
+          description: >-
+            {{ $labels.rask_operator_kind }} resources have stood not Ready for 15 minutes, so the catalog does not hold
+            what they declare. List them with `kubectl get
+            lakehouseprojects,lakehousewarehouses,lakehouseroles,lakehousegrants -A`: each one's `Ready` condition names
+            the reason and the catalog's own refusal, and `CatalogAnswered` says whether the catalog answered at all.
+            Runbook: docs/runbooks/RUNBOOK-oncall.md#a-tenant-resource-is-not-ready
+
   # These series exist only with `OTEL_SEMCONV_STABILITY_OPT_IN=http`, which the chart sets (`lance.otelEnv`). Without it
   # opentelemetry-instrumentation-fastapi 0.66b2 emits `http.server.duration` in milliseconds and these rules match nothing.
   - name: lance-http

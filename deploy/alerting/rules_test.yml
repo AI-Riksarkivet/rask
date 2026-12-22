@@ -2065,3 +2065,31 @@ tests:
       - eval_time: 25m
         alertname: MaintenanceLineageEventsLost
         exp_alerts: []
+
+  # A warehouse resource not Ready fires after fifteen minutes and resolves with it. A project that was not Ready for ten
+  # minutes, and the resources that are Ready, stay quiet.
+  - interval: 1m
+    input_series:
+      - series: 'rask_operator_resources{rask_operator_kind="LakehouseWarehouse", rask_operator_ready="false"}'
+        values: "0x2 1x20 0x10"
+      - series: 'rask_operator_resources{rask_operator_kind="LakehouseWarehouse", rask_operator_ready="true"}'
+        values: "3x32"
+      - series: 'rask_operator_resources{rask_operator_kind="LakehouseProject", rask_operator_ready="false"}'
+        values: "0x2 2x10 0x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LakehouseResourcesNotReady
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LakehouseResourcesNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              service: "operator"
+              rask_operator_kind: "LakehouseWarehouse"
+            exp_annotations:
+              summary: "LakehouseWarehouse resources are not Ready"
+              description: "LakehouseWarehouse resources have stood not Ready for 15 minutes, so the catalog does not hold what they declare. List them with `kubectl get lakehouseprojects,lakehousewarehouses,lakehouseroles,lakehousegrants -A`: each one's `Ready` condition names the reason and the catalog's own refusal, and `CatalogAnswered` says whether the catalog answered at all. Runbook: docs/runbooks/RUNBOOK-oncall.md#a-tenant-resource-is-not-ready"
+      - eval_time: 30m
+        alertname: LakehouseResourcesNotReady
+        exp_alerts: []

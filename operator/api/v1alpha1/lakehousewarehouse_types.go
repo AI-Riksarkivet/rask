@@ -64,6 +64,11 @@ type LakehouseWarehouseSpec struct {
 	// +optional
 	Protected bool `json:"protected,omitempty"`
 
+	// ManagedAccess takes from the owners of the warehouse, and of what is in it, the right to grant access to it. A
+	// holder of manage_grants and the project's administrators keep it.
+	// +optional
+	ManagedAccess bool `json:"managedAccess,omitempty"`
+
 	// DeleteProfile is what dropping a table under the warehouse does. Absent, the catalog's default profile applies.
 	// +optional
 	DeleteProfile *DeleteProfile `json:"deleteProfile,omitempty"`

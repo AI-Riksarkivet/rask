@@ -87,6 +87,72 @@ func (e MemberManagedBy) Valid() bool {
 	}
 }
 
+// Defines values for PolicyDeleteResponseStatus.
+const (
+	Deleted PolicyDeleteResponseStatus = "deleted"
+)
+
+// Valid indicates whether the value is a known member of the PolicyDeleteResponseStatus enum.
+func (e PolicyDeleteResponseStatus) Valid() bool {
+	switch e {
+	case Deleted:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PolicyKind.
+const (
+	Namespace PolicyKind = "namespace"
+	Project   PolicyKind = "project"
+	Table     PolicyKind = "table"
+)
+
+// Valid indicates whether the value is a known member of the PolicyKind enum.
+func (e PolicyKind) Valid() bool {
+	switch e {
+	case Namespace:
+		return true
+	case Project:
+		return true
+	case Table:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PolicyResponseSet.
+const (
+	True PolicyResponseSet = true
+)
+
+// Valid indicates whether the value is a known member of the PolicyResponseSet enum.
+func (e PolicyResponseSet) Valid() bool {
+	switch e {
+	case True:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PolicyUnsetSet.
+const (
+	False PolicyUnsetSet = false
+)
+
+// Valid indicates whether the value is a known member of the PolicyUnsetSet enum.
+func (e PolicyUnsetSet) Valid() bool {
+	switch e {
+	case False:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProjectResponseManagedBy.
 const (
 	ProjectResponseManagedByGit  ProjectResponseManagedBy = "git"
@@ -380,6 +446,19 @@ type DeleteWarehouseResponse struct {
 	TuplesRevoked     int      `json:"tuples_revoked"`
 }
 
+// EffectivePolicy The settings maintenance applies to a table now, with the estate's default for each one its policy leaves out.
+type EffectivePolicy struct {
+	CleanupEnabled         *bool       `json:"cleanup_enabled,omitempty"`
+	CompactEnabled         *bool       `json:"compact_enabled,omitempty"`
+	CompactIntervalHours   *int        `json:"compact_interval_hours"`
+	Id                     *string     `json:"id"`
+	Kind                   *PolicyKind `json:"kind"`
+	OptimizeIndicesEnabled *bool       `json:"optimize_indices_enabled,omitempty"`
+	RetainVersions         *int        `json:"retain_versions"`
+	RetentionDays          *int        `json:"retention_days"`
+	TargetRowsPerFragment  *int        `json:"target_rows_per_fragment"`
+}
+
 // FtsQuery Full-text search query. Exactly one query type field must be provided. This structure follows the same pattern as AlterTransactionAction to minimize differences and compatibility issues across codegen in different languages.
 type FtsQuery struct {
 	Boolean    *BooleanQuery    `json:"boolean"`
@@ -415,6 +494,18 @@ type JsonArrowField struct {
 
 	// Type JSON representation of an Apache Arrow DataType
 	Type JsonArrowDataType `json:"type"`
+}
+
+// ManagedAccessRequest Turn managed access on or off for one container.
+type ManagedAccessRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+// ManagedAccessResponse The container and whether managed access is on, also when the request changed nothing.
+type ManagedAccessResponse struct {
+	ManagedAccess bool    `json:"managed_access"`
+	Name          *string `json:"name"`
+	Object        string  `json:"object"`
 }
 
 // MatchQuery MatchQuery
@@ -475,6 +566,74 @@ type PhraseQuery struct {
 	Slop   *int    `json:"slop"`
 	Terms  string  `json:"terms"`
 }
+
+// PolicyDeleteResponse defines model for PolicyDeleteResponse.
+type PolicyDeleteResponse struct {
+	Id     string                     `json:"id"`
+	Kind   PolicyKind                 `json:"kind"`
+	Status PolicyDeleteResponseStatus `json:"status"`
+}
+
+// PolicyDeleteResponseStatus defines model for PolicyDeleteResponse.Status.
+type PolicyDeleteResponseStatus string
+
+// PolicyKind defines model for PolicyKind.
+type PolicyKind string
+
+// PolicyRequest The maintenance policy of one table, namespace or project. At least one field must be given.
+//
+// One policy governs a table: its own, or else the nearest namespace's, or else its project's. That policy supplies every
+// setting, and a setting it leaves out takes the estate's default, never the value of a policy further up.
+//
+//   - `retention_days` and `retain_versions` bound which old versions are removed. A tagged version is kept, and so is one
+//     whose storage credentials have not expired.
+//   - `cleanup_enabled: false` keeps every version.
+//   - `compact_enabled: false` and `optimize_indices_enabled: false` stop a compaction or an index optimization from being
+//     reported as due.
+//   - `compact_interval_hours` is the least time between two maintenance passes of a table.
+//   - `target_rows_per_fragment` is the fragment size a compaction aims at; without it Lance decides. Smaller fragments suit
+//     a table with many concurrent updates, larger ones a table that is mostly scanned.
+type PolicyRequest struct {
+	CleanupEnabled         *bool `json:"cleanup_enabled,omitempty"`
+	CompactEnabled         *bool `json:"compact_enabled,omitempty"`
+	CompactIntervalHours   *int  `json:"compact_interval_hours"`
+	OptimizeIndicesEnabled *bool `json:"optimize_indices_enabled,omitempty"`
+	RetainVersions         *int  `json:"retain_versions"`
+	RetentionDays          *int  `json:"retention_days"`
+	TargetRowsPerFragment  *int  `json:"target_rows_per_fragment"`
+}
+
+// PolicyResponse defines model for PolicyResponse.
+type PolicyResponse struct {
+	Buckets                *[]string         `json:"buckets"`
+	CleanupEnabled         *bool             `json:"cleanup_enabled,omitempty"`
+	CompactEnabled         *bool             `json:"compact_enabled,omitempty"`
+	CompactIntervalHours   *int              `json:"compact_interval_hours"`
+	Effective              *EffectivePolicy  `json:"effective"`
+	Id                     string            `json:"id"`
+	Kind                   PolicyKind        `json:"kind"`
+	OptimizeIndicesEnabled *bool             `json:"optimize_indices_enabled,omitempty"`
+	RetainVersions         *int              `json:"retain_versions"`
+	RetentionDays          *int              `json:"retention_days"`
+	Set                    PolicyResponseSet `json:"set"`
+	TargetRowsPerFragment  *int              `json:"target_rows_per_fragment"`
+	Uuid                   *string           `json:"uuid"`
+}
+
+// PolicyResponseSet defines model for PolicyResponse.Set.
+type PolicyResponseSet bool
+
+// PolicyUnset The answer for an object that exists and has no maintenance policy of its own.
+type PolicyUnset struct {
+	Effective *EffectivePolicy `json:"effective"`
+	Id        string           `json:"id"`
+	Kind      PolicyKind       `json:"kind"`
+	Set       PolicyUnsetSet   `json:"set"`
+	Uuid      *string          `json:"uuid"`
+}
+
+// PolicyUnsetSet defines model for PolicyUnset.Set.
+type PolicyUnsetSet bool
 
 // ProblemDetails defines model for ProblemDetails.
 type ProblemDetails struct {
@@ -635,6 +794,29 @@ type RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams struct {
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
+// DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams defines parameters for DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost.
+type DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams struct {
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams defines parameters for DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost.
+type DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams struct {
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody defines the 200 response body for DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost for application/json ContentType.
+type DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody struct {
+	union json.RawMessage
+}
+
+// SetProjectPolicyManagementV1ProjectIdPolicySetPostParams defines parameters for SetProjectPolicyManagementV1ProjectIdPolicySetPost.
+type SetProjectPolicyManagementV1ProjectIdPolicySetPostParams struct {
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
 // CreateProjectManagementV1ProjectsPostParams defines parameters for CreateProjectManagementV1ProjectsPost.
 type CreateProjectManagementV1ProjectsPostParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
@@ -760,6 +942,18 @@ type RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams struct {
 	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
 }
 
+// GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams defines parameters for GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost.
+type GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams struct {
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
+// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams defines parameters for SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost.
+type SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams struct {
+	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
+	Delimiter *string `form:"delimiter,omitempty" json:"delimiter,omitempty"`
+}
+
 // CreateWarehouseManagementV1WarehousesPostParams defines parameters for CreateWarehouseManagementV1WarehousesPost.
 type CreateWarehouseManagementV1WarehousesPostParams struct {
 	// Delimiter The separator used in the identifier. Must be `$`, the default; any other is refused with 400.
@@ -815,6 +1009,9 @@ type GrantNamespaceAccessManagementV1NamespaceIdAccessGrantPostJSONRequestBody =
 // RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostJSONRequestBody defines body for RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost for application/json ContentType.
 type RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostJSONRequestBody = AccessGrantRequest
 
+// SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody defines body for SetProjectPolicyManagementV1ProjectIdPolicySetPost for application/json ContentType.
+type SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody = PolicyRequest
+
 // CreateProjectManagementV1ProjectsPostJSONRequestBody defines body for CreateProjectManagementV1ProjectsPost for application/json ContentType.
 type CreateProjectManagementV1ProjectsPostJSONRequestBody = CreateProjectRequest
 
@@ -847,6 +1044,9 @@ type GrantWarehouseAccessManagementV1WarehouseIdAccessGrantPostJSONRequestBody =
 
 // RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostJSONRequestBody defines body for RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost for application/json ContentType.
 type RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostJSONRequestBody = AccessGrantRequest
+
+// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody defines body for SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost for application/json ContentType.
+type SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody = ManagedAccessRequest
 
 // CreateWarehouseManagementV1WarehousesPostJSONRequestBody defines body for CreateWarehouseManagementV1WarehousesPost for application/json ContentType.
 type CreateWarehouseManagementV1WarehousesPostJSONRequestBody = CreateWarehouseRequest
@@ -1020,6 +1220,68 @@ func (t *MatchQuery_Boost) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsPolicyResponse returns the union data inside the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody as a PolicyResponse
+func (t DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) AsPolicyResponse() (PolicyResponse, error) {
+	var body PolicyResponse
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromPolicyResponse overwrites any union data inside the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody as the provided PolicyResponse
+func (t *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) FromPolicyResponse(v PolicyResponse) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergePolicyResponse performs a merge with any union data inside the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody, using the provided PolicyResponse
+func (t *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) MergePolicyResponse(v PolicyResponse) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsPolicyUnset returns the union data inside the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody as a PolicyUnset
+func (t DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) AsPolicyUnset() (PolicyUnset, error) {
+	var body PolicyUnset
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromPolicyUnset overwrites any union data inside the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody as the provided PolicyUnset
+func (t *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) FromPolicyUnset(v PolicyUnset) error {
+	b, err := runtime.JSONMarshal(v)
+	t.union = b
+	return err
+}
+
+// MergePolicyUnset performs a merge with any union data inside the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody, using the provided PolicyUnset
+func (t *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) MergePolicyUnset(v PolicyUnset) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
 
@@ -1184,6 +1446,59 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost` operationId).
 	RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost(ctx context.Context, id string, params *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams, body RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost Delete Project Policy
+	//
+	// Remove the project's maintenance policy; a project with none answers the same.
+	//
+	// Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+	// estate may remove it, and its admins are refused 403 (code 15). A project that does not exist answers 404 to a caller
+	// who was admitted.
+	//
+	// Corresponds with POST /management/v1/project/{id}/policy/delete (the `DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost` operationId).
+	DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost(ctx context.Context, id string, params *DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost Describe Project Policy
+	//
+	// The project's maintenance policy, or `set: false` when it has none.
+	//
+	// Asks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404. The identity
+	// that applies git's declaration reads the policy of a project git declares.
+	//
+	// Corresponds with POST /management/v1/project/{id}/policy/describe (the `DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost` operationId).
+	DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost(ctx context.Context, id string, params *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBody Set Project Policy
+	//
+	// Set the project's maintenance policy, for every table that no table or namespace policy governs.
+	//
+	// It covers every warehouse of the project, those made later included, so it may be set before the first one. A field the
+	// body omits keeps the value it has.
+	//
+	// Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+	// estate may set it, and its admins are refused 403 (code 15). A malformed project id is refused 400 (code 13), and a
+	// project that does not exist 404 to a caller who was admitted.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
+	SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBody(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetProjectPolicyManagementV1ProjectIdPolicySetPost Set Project Policy
+	//
+	// Set the project's maintenance policy, for every table that no table or namespace policy governs.
+	//
+	// It covers every warehouse of the project, those made later included, so it may be set before the first one. A field the
+	// body omits keeps the value it has.
+	//
+	// Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+	// estate may set it, and its admins are refused 403 (code 15). A malformed project id is refused 400 (code 13), and a
+	// project that does not exist 404 to a caller who was admitted.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
+	SetProjectPolicyManagementV1ProjectIdPolicySetPost(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, body SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateProjectManagementV1ProjectsPostWithBody Create Project
 	//
@@ -1667,6 +1982,50 @@ type ClientInterface interface {
 	// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost` operationId).
 	RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost(ctx context.Context, id string, params *RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams, body RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost Get Warehouse Managed Access
+	//
+	// Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.
+	//
+	// Requires `can_get_metadata`. The identity that applies git's declaration reads it too, on a warehouse git declares.
+	// False where authorization is off. Refused with 503 when the authorization service does not answer.
+	//
+	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/describe (the `GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost` operationId).
+	GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost(ctx context.Context, id string, params *GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBody Set Warehouse Managed Access
+	//
+	// Switch managed access on or off for the warehouse and everything in it.
+	//
+	// While it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,
+	// nor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can
+	// switch it off.
+	//
+	// Requires `can_set_managed_access`. While git declares the warehouse, only a caller with `can_declare_warehouses` on the
+	// estate may switch it, and everybody else is refused with 403. Refused with 406 where authorization is off, and 503 when
+	// the authorization service does not answer. A repeat changes nothing.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
+	SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBody(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost Set Warehouse Managed Access
+	//
+	// Switch managed access on or off for the warehouse and everything in it.
+	//
+	// While it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,
+	// nor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can
+	// switch it off.
+	//
+	// Requires `can_set_managed_access`. While git declares the warehouse, only a caller with `can_declare_warehouses` on the
+	// estate may switch it, and everybody else is refused with 403. Refused with 406 where authorization is off, and 503 when
+	// the authorization service does not answer. A repeat changes nothing.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
+	SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, body SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// CreateWarehouseManagementV1WarehousesPostWithBody Create Warehouse
 	//
 	// Create a warehouse and its bucket.
@@ -1968,6 +2327,99 @@ func (c *Client) RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWit
 // Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost` operationId).
 func (c *Client) RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost(ctx context.Context, id string, params *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams, body RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostRequest(c.Server, id, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost Delete Project Policy
+//
+// Remove the project's maintenance policy; a project with none answers the same.
+//
+// Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+// estate may remove it, and its admins are refused 403 (code 15). A project that does not exist answers 404 to a caller
+// who was admitted.
+//
+// Corresponds with POST /management/v1/project/{id}/policy/delete (the `DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost` operationId).
+func (c *Client) DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost(ctx context.Context, id string, params *DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost Describe Project Policy
+//
+// The project's maintenance policy, or `set: false` when it has none.
+//
+// Asks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404. The identity
+// that applies git's declaration reads the policy of a project git declares.
+//
+// Corresponds with POST /management/v1/project/{id}/policy/describe (the `DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost` operationId).
+func (c *Client) DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost(ctx context.Context, id string, params *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBody Set Project Policy
+//
+// Set the project's maintenance policy, for every table that no table or namespace policy governs.
+//
+// It covers every warehouse of the project, those made later included, so it may be set before the first one. A field the
+// body omits keeps the value it has.
+//
+// Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+// estate may set it, and its admins are refused 403 (code 15). A malformed project id is refused 400 (code 13), and a
+// project that does not exist 404 to a caller who was admitted.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
+func (c *Client) SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBody(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequestWithBody(c.Server, id, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetProjectPolicyManagementV1ProjectIdPolicySetPost Set Project Policy
+//
+// Set the project's maintenance policy, for every table that no table or namespace policy governs.
+//
+// It covers every warehouse of the project, those made later included, so it may be set before the first one. A field the
+// body omits keeps the value it has.
+//
+// Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+// estate may set it, and its admins are refused 403 (code 15). A malformed project id is refused 400 (code 13), and a
+// project that does not exist 404 to a caller who was admitted.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
+func (c *Client) SetProjectPolicyManagementV1ProjectIdPolicySetPost(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, body SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequest(c.Server, id, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2770,6 +3222,80 @@ func (c *Client) RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost(ct
 	return c.Client.Do(req)
 }
 
+// GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost Get Warehouse Managed Access
+//
+// Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.
+//
+// Requires `can_get_metadata`. The identity that applies git's declaration reads it too, on a warehouse git declares.
+// False where authorization is off. Refused with 503 when the authorization service does not answer.
+//
+// Corresponds with POST /management/v1/warehouse/{id}/managed-access/describe (the `GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost` operationId).
+func (c *Client) GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost(ctx context.Context, id string, params *GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBody Set Warehouse Managed Access
+//
+// Switch managed access on or off for the warehouse and everything in it.
+//
+// While it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,
+// nor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can
+// switch it off.
+//
+// Requires `can_set_managed_access`. While git declares the warehouse, only a caller with `can_declare_warehouses` on the
+// estate may switch it, and everybody else is refused with 403. Refused with 406 where authorization is off, and 503 when
+// the authorization service does not answer. A repeat changes nothing.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
+func (c *Client) SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBody(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequestWithBody(c.Server, id, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost Set Warehouse Managed Access
+//
+// Switch managed access on or off for the warehouse and everything in it.
+//
+// While it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,
+// nor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can
+// switch it off.
+//
+// Requires `can_set_managed_access`. While git declares the warehouse, only a caller with `can_declare_warehouses` on the
+// estate may switch it, and everybody else is refused with 403. Refused with 406 where authorization is off, and 503 when
+// the authorization service does not answer. A repeat changes nothing.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
+func (c *Client) SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, body SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequest(c.Server, id, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // CreateWarehouseManagementV1WarehousesPostWithBody Create Warehouse
 //
 // Create a warehouse and its bucket.
@@ -3221,6 +3747,202 @@ func NewRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostRequestWithB
 			}
 
 		}
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostRequest constructs an http.Request for the DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost method
+func NewDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostRequest(server string, id string, params *DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/project/" + pathParam0 + "/policy/delete"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostRequest constructs an http.Request for the DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost method
+func NewDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostRequest(server string, id string, params *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/project/" + pathParam0 + "/policy/describe"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequest calls the generic SetProjectPolicyManagementV1ProjectIdPolicySetPost builder with application/json body
+func NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequest(server string, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, body SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequestWithBody(server, id, params, "application/json", bodyReader)
+}
+
+// NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequestWithBody constructs an http.Request for the SetProjectPolicyManagementV1ProjectIdPolicySetPost method, with any body, and a specified content type
+func NewSetProjectPolicyManagementV1ProjectIdPolicySetPostRequestWithBody(server string, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/project/" + pathParam0 + "/policy/set"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
 
 		if params.Delimiter != nil {
 
@@ -4668,6 +5390,141 @@ func NewRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostRequestWithB
 	return req, nil
 }
 
+// NewGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostRequest constructs an http.Request for the GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost method
+func NewGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostRequest(server string, id string, params *GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/warehouse/" + pathParam0 + "/managed-access/describe"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequest calls the generic SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost builder with application/json body
+func NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequest(server string, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, body SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequestWithBody(server, id, params, "application/json", bodyReader)
+}
+
+// NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequestWithBody constructs an http.Request for the SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost method, with any body, and a specified content type
+func NewSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostRequestWithBody(server string, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/management/v1/warehouse/" + pathParam0 + "/managed-access/set"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Delimiter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "delimiter", *params.Delimiter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewCreateWarehouseManagementV1WarehousesPostRequest calls the generic CreateWarehouseManagementV1WarehousesPost builder with application/json body
 func NewCreateWarehouseManagementV1WarehousesPostRequest(server string, params *CreateWarehouseManagementV1WarehousesPostParams, body CreateWarehouseManagementV1WarehousesPostJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -5302,6 +6159,63 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /management/v1/namespace/{id}/access/revoke (the `RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePost` operationId).
 	RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostWithResponse(ctx context.Context, id string, params *RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostParams, body RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse, error)
 
+	// DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostWithResponse Delete Project Policy
+	//
+	// Remove the project's maintenance policy; a project with none answers the same.
+	//
+	// Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+	// estate may remove it, and its admins are refused 403 (code 15). A project that does not exist answers 404 to a caller
+	// who was admitted.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/project/{id}/policy/delete (the `DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost` operationId).
+	DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostWithResponse(ctx context.Context, id string, params *DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams, reqEditors ...RequestEditorFn) (*DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse, error)
+
+	// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostWithResponse Describe Project Policy
+	//
+	// The project's maintenance policy, or `set: false` when it has none.
+	//
+	// Asks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404. The identity
+	// that applies git's declaration reads the policy of a project git declares.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/project/{id}/policy/describe (the `DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost` operationId).
+	DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostWithResponse(ctx context.Context, id string, params *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams, reqEditors ...RequestEditorFn) (*DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse, error)
+
+	// SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBodyWithResponse Set Project Policy
+	//
+	// Set the project's maintenance policy, for every table that no table or namespace policy governs.
+	//
+	// It covers every warehouse of the project, those made later included, so it may be set before the first one. A field the
+	// body omits keeps the value it has.
+	//
+	// Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+	// estate may set it, and its admins are refused 403 (code 15). A malformed project id is refused 400 (code 13), and a
+	// project that does not exist 404 to a caller who was admitted.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
+	SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBodyWithResponse(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse, error)
+
+	// SetProjectPolicyManagementV1ProjectIdPolicySetPostWithResponse Set Project Policy
+	//
+	// Set the project's maintenance policy, for every table that no table or namespace policy governs.
+	//
+	// It covers every warehouse of the project, those made later included, so it may be set before the first one. A field the
+	// body omits keeps the value it has.
+	//
+	// Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+	// estate may set it, and its admins are refused 403 (code 15). A malformed project id is refused 400 (code 13), and a
+	// project that does not exist 404 to a caller who was admitted.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
+	SetProjectPolicyManagementV1ProjectIdPolicySetPostWithResponse(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, body SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse, error)
+
 	// CreateProjectManagementV1ProjectsPostWithBodyWithResponse Create Project
 	//
 	// Create a project and make its creator an admin of it.
@@ -5802,6 +6716,52 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /management/v1/warehouse/{id}/access/revoke (the `RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost` operationId).
 	RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostWithResponse(ctx context.Context, id string, params *RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostParams, body RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse, error)
 
+	// GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostWithResponse Get Warehouse Managed Access
+	//
+	// Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.
+	//
+	// Requires `can_get_metadata`. The identity that applies git's declaration reads it too, on a warehouse git declares.
+	// False where authorization is off. Refused with 503 when the authorization service does not answer.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/describe (the `GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost` operationId).
+	GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostWithResponse(ctx context.Context, id string, params *GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams, reqEditors ...RequestEditorFn) (*GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse, error)
+
+	// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBodyWithResponse Set Warehouse Managed Access
+	//
+	// Switch managed access on or off for the warehouse and everything in it.
+	//
+	// While it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,
+	// nor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can
+	// switch it off.
+	//
+	// Requires `can_set_managed_access`. While git declares the warehouse, only a caller with `can_declare_warehouses` on the
+	// estate may switch it, and everybody else is refused with 403. Refused with 406 where authorization is off, and 503 when
+	// the authorization service does not answer. A repeat changes nothing.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
+	SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBodyWithResponse(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse, error)
+
+	// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithResponse Set Warehouse Managed Access
+	//
+	// Switch managed access on or off for the warehouse and everything in it.
+	//
+	// While it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,
+	// nor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can
+	// switch it off.
+	//
+	// Requires `can_set_managed_access`. While git declares the warehouse, only a caller with `can_declare_warehouses` on the
+	// estate may switch it, and everybody else is refused with 403. Refused with 406 where authorization is off, and 503 when
+	// the authorization service does not answer. A repeat changes nothing.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
+	SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithResponse(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, body SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse, error)
+
 	// CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse Create Warehouse
 	//
 	// Create a warehouse and its bucket.
@@ -6183,6 +7143,213 @@ func (r RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse) St
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse503Headers the declared response headers of an HTTP 503 response for DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost
+type DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PolicyDeleteResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) GetJSON200() *PolicyDeleteResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse503Headers the declared response headers of an HTTP 503 response for DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost
+type DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) GetJSON200() *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse503Headers the declared response headers of an HTTP 503 response for SetProjectPolicyManagementV1ProjectIdPolicySetPost
+type SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PolicyResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) GetJSON200() *PolicyResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -7576,6 +8743,144 @@ func (r RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse) Co
 	return ""
 }
 
+// GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse503Headers the declared response headers of an HTTP 503 response for GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost
+type GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ManagedAccessResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) GetJSON200() *ManagedAccessResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse503Headers the declared response headers of an HTTP 503 response for SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost
+type SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse503Headers struct {
+	RetryAfter *int
+}
+
+type SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ManagedAccessResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ProblemDetails
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ProblemDetails
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *ProblemDetails
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) GetJSON200() *ManagedAccessResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) GetApplicationproblemJSON400() *ProblemDetails {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) GetApplicationproblemJSON503() *ProblemDetails {
+	return r.ApplicationproblemJSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) GetApplicationproblemJSONDefault() *ProblemDetails {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // CreateWarehouseManagementV1WarehousesPostResponse503Headers the declared response headers of an HTTP 503 response for CreateWarehouseManagementV1WarehousesPost
 type CreateWarehouseManagementV1WarehousesPostResponse503Headers struct {
 	RetryAfter *int
@@ -8180,6 +9485,87 @@ func (c *ClientWithResponses) RevokeNamespaceAccessManagementV1NamespaceIdAccess
 		return nil, err
 	}
 	return ParseRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse(rsp)
+}
+
+// DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostWithResponse Delete Project Policy
+//
+// Remove the project's maintenance policy; a project with none answers the same.
+//
+// Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+// estate may remove it, and its admins are refused 403 (code 15). A project that does not exist answers 404 to a caller
+// who was admitted.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/project/{id}/policy/delete (the `DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost` operationId).
+func (c *ClientWithResponses) DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostWithResponse(ctx context.Context, id string, params *DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostParams, reqEditors ...RequestEditorFn) (*DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse, error) {
+	rsp, err := c.DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePost(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse(rsp)
+}
+
+// DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostWithResponse Describe Project Policy
+//
+// The project's maintenance policy, or `set: false` when it has none.
+//
+// Asks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404. The identity
+// that applies git's declaration reads the policy of a project git declares.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/project/{id}/policy/describe (the `DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost` operationId).
+func (c *ClientWithResponses) DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostWithResponse(ctx context.Context, id string, params *DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostParams, reqEditors ...RequestEditorFn) (*DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse, error) {
+	rsp, err := c.DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse(rsp)
+}
+
+// SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBodyWithResponse Set Project Policy
+//
+// Set the project's maintenance policy, for every table that no table or namespace policy governs.
+//
+// It covers every warehouse of the project, those made later included, so it may be set before the first one. A field the
+// body omits keeps the value it has.
+//
+// Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+// estate may set it, and its admins are refused 403 (code 15). A malformed project id is refused 400 (code 13), and a
+// project that does not exist 404 to a caller who was admitted.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
+func (c *ClientWithResponses) SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBodyWithResponse(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse, error) {
+	rsp, err := c.SetProjectPolicyManagementV1ProjectIdPolicySetPostWithBody(ctx, id, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetProjectPolicyManagementV1ProjectIdPolicySetPostResponse(rsp)
+}
+
+// SetProjectPolicyManagementV1ProjectIdPolicySetPostWithResponse Set Project Policy
+//
+// Set the project's maintenance policy, for every table that no table or namespace policy governs.
+//
+// It covers every warehouse of the project, those made later included, so it may be set before the first one. A field the
+// body omits keeps the value it has.
+//
+// Asks `can_administer` on the project. While git declares the project, only a caller with `can_declare_projects` on the
+// estate may set it, and its admins are refused 403 (code 15). A malformed project id is refused 400 (code 13), and a
+// project that does not exist 404 to a caller who was admitted.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/project/{id}/policy/set (the `SetProjectPolicyManagementV1ProjectIdPolicySetPost` operationId).
+func (c *ClientWithResponses) SetProjectPolicyManagementV1ProjectIdPolicySetPostWithResponse(ctx context.Context, id string, params *SetProjectPolicyManagementV1ProjectIdPolicySetPostParams, body SetProjectPolicyManagementV1ProjectIdPolicySetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse, error) {
+	rsp, err := c.SetProjectPolicyManagementV1ProjectIdPolicySetPost(ctx, id, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetProjectPolicyManagementV1ProjectIdPolicySetPostResponse(rsp)
 }
 
 // CreateProjectManagementV1ProjectsPostWithBodyWithResponse Create Project
@@ -8868,6 +10254,70 @@ func (c *ClientWithResponses) RevokeWarehouseAccessManagementV1WarehouseIdAccess
 	return ParseRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse(rsp)
 }
 
+// GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostWithResponse Get Warehouse Managed Access
+//
+// Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.
+//
+// Requires `can_get_metadata`. The identity that applies git's declaration reads it too, on a warehouse git declares.
+// False where authorization is off. Refused with 503 when the authorization service does not answer.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/warehouse/{id}/managed-access/describe (the `GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost` operationId).
+func (c *ClientWithResponses) GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostWithResponse(ctx context.Context, id string, params *GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams, reqEditors ...RequestEditorFn) (*GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse, error) {
+	rsp, err := c.GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePost(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse(rsp)
+}
+
+// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBodyWithResponse Set Warehouse Managed Access
+//
+// Switch managed access on or off for the warehouse and everything in it.
+//
+// While it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,
+// nor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can
+// switch it off.
+//
+// Requires `can_set_managed_access`. While git declares the warehouse, only a caller with `can_declare_warehouses` on the
+// estate may switch it, and everybody else is refused with 403. Refused with 406 where authorization is off, and 503 when
+// the authorization service does not answer. A repeat changes nothing.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
+func (c *ClientWithResponses) SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBodyWithResponse(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse, error) {
+	rsp, err := c.SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithBody(ctx, id, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse(rsp)
+}
+
+// SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithResponse Set Warehouse Managed Access
+//
+// Switch managed access on or off for the warehouse and everything in it.
+//
+// While it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,
+// nor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can
+// switch it off.
+//
+// Requires `can_set_managed_access`. While git declares the warehouse, only a caller with `can_declare_warehouses` on the
+// estate may switch it, and everybody else is refused with 403. Refused with 406 where authorization is off, and 503 when
+// the authorization service does not answer. A repeat changes nothing.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /management/v1/warehouse/{id}/managed-access/set (the `SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost` operationId).
+func (c *ClientWithResponses) SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithResponse(ctx context.Context, id string, params *SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams, body SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostJSONRequestBody, reqEditors ...RequestEditorFn) (*SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse, error) {
+	rsp, err := c.SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPost(ctx, id, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse(rsp)
+}
+
 // CreateWarehouseManagementV1WarehousesPostWithBodyWithResponse Create Warehouse
 //
 // Create a warehouse and its bucket.
@@ -9268,6 +10718,186 @@ func ParseRevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse(r
 	switch {
 	case rsp.StatusCode == 503:
 		var headers RevokeNamespaceAccessManagementV1NamespaceIdAccessRevokePostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse parses an HTTP response from a DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostWithResponse call
+func ParseDeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse(rsp *http.Response) (*DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PolicyDeleteResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers DeleteProjectPolicyManagementV1ProjectIdPolicyDeletePostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse parses an HTTP response from a DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostWithResponse call
+func ParseDescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse(rsp *http.Response) (*DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePost200JSONResponseBody
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers DescribeProjectPolicyManagementV1ProjectIdPolicyDescribePostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseSetProjectPolicyManagementV1ProjectIdPolicySetPostResponse parses an HTTP response from a SetProjectPolicyManagementV1ProjectIdPolicySetPostWithResponse call
+func ParseSetProjectPolicyManagementV1ProjectIdPolicySetPostResponse(rsp *http.Response) (*SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PolicyResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers SetProjectPolicyManagementV1ProjectIdPolicySetPostResponse503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -10475,6 +12105,126 @@ func ParseRevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse(r
 	switch {
 	case rsp.StatusCode == 503:
 		var headers RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse parses an HTTP response from a GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostWithResponse call
+func ParseGetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse(rsp *http.Response) (*GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ManagedAccessResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse parses an HTTP response from a SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithResponse call
+func ParseSetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse(rsp *http.Response) (*SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ManagedAccessResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ProblemDetails
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 503:
+		var headers SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostResponse503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

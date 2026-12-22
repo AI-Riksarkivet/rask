@@ -103,6 +103,35 @@ func (c *Client) SetWarehouseProtection(ctx context.Context, id string, protecte
 		set.ApplicationproblemJSON503, set.ApplicationproblemJSONDefault)
 }
 
+// ManagedAccess says whether managed access is on for warehouse id.
+func (c *Client) ManagedAccess(ctx context.Context, id string) (bool, error) {
+	read, err := c.api.GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostWithResponse(ctx, id,
+		&doors.GetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessDescribePostParams{})
+	if err != nil {
+		return false, fmt.Errorf("reading the managed access of warehouse %q: %w", id, err)
+	}
+
+	if read.JSON200 != nil {
+		return read.JSON200.ManagedAccess, nil
+	}
+
+	return false, refusal(read.HTTPResponse, read.ApplicationproblemJSON400, read.ApplicationproblemJSON503,
+		read.ApplicationproblemJSONDefault)
+}
+
+// SetManagedAccess switches managed access on or off for warehouse id.
+func (c *Client) SetManagedAccess(ctx context.Context, id string, enabled bool) error {
+	set, err := c.api.SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostWithResponse(ctx, id,
+		&doors.SetWarehouseManagedAccessManagementV1WarehouseIdManagedAccessSetPostParams{},
+		doors.ManagedAccessRequest{Enabled: enabled})
+	if err != nil {
+		return fmt.Errorf("setting the managed access of warehouse %q: %w", id, err)
+	}
+
+	return outcome(set.JSON200 != nil, set.HTTPResponse, set.ApplicationproblemJSON400,
+		set.ApplicationproblemJSON503, set.ApplicationproblemJSONDefault)
+}
+
 // ReleaseWarehouse hands warehouse id back to its doors, clearing git's mark; its tables, bucket and grants stay.
 func (c *Client) ReleaseWarehouse(ctx context.Context, id string) error {
 	released, err := c.api.ReleaseWarehouseManagementV1WarehousesWarehouseIdReleasePostWithResponse(ctx, id,

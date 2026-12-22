@@ -63,7 +63,7 @@ _Avoid_: manifest, desired state
 
 **Managed by git**:
 A declared project or warehouse, marked `managed_by: git` on its record: its doors refuse a change to what git declares
-of it (its status, deletion protection, delete profile and existence), so it changes only in git. Its doors admit one
+of it (a warehouse's status, managed access and delete profile, a project's maintenance policy, and the protection and existence of both), so it changes only in git. Its doors admit one
 caller past that refusal, the **declaring identity**. A project or warehouse is marked by the declaring identity's create that declares it (an existing one only with
 `adopt`). Its mark ends at its release door, or, while the estate declaration names no declaring identity, at the
 catalog's next tick; either way its data is kept. A role of a declared project is marked the same way, by a create that declares it, and then who is in it and

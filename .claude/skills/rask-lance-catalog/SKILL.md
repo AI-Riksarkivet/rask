@@ -753,9 +753,9 @@ estate's first administrator or the operator its role. The model is `catalog.ser
   (`catalog.services.registries.GIT` in the row's `managed_by`; a warehouse's is written with its row by `warehouses.add` and `warehouses.converge`), and
   `ProjectResponse.managed_by`/`WarehouseResponse.managed_by` answer it (`git`, else `self`). `catalog.api.declared.refuse_what_git_declares`
   refuses a door's change, after that door's own authorization, 403 code 15 audited `managed_by_git`: on a warehouse its
-  plain re-`POST /management/v1/warehouses` (whoever makes it but the declaring identity, a stack with no caller included), `deactivate`, `activate`, `protection`, `DELETE` and `release`
-  (`changeable_warehouse`, `_set_warehouse_status`, `_to_delete`, each through `declared.admit_change`), on a project its `protection`, `DELETE` and `release` (`administered_project`,
-  `project_to_delete`, both through `declared.admit_change`), and its plain re-`POST`, which would re-assert an admin
+  plain re-`POST /management/v1/warehouses` (whoever makes it but the declaring identity, a stack with no caller included), `deactivate`, `activate`, `protection`, `managed-access/set`, `DELETE` and `release`
+  (`changeable_warehouse`, `_set_warehouse_status`, `_to_delete`, each through `declared.admit_change`), on a project its `protection`, `policy/set`, `policy/delete`, `DELETE` and `release` (`administered_project`,
+  `policies._project_whose_policy_changes`, `project_to_delete`, each through `declared.admit_change`), and its plain re-`POST`, which would re-assert an admin
   (refused before the create files what it announces, and again in `projects.establish`).
 - **The declaring identity** (ADR 0235, [[XC-234]]). The rask operator's account holds `operator` on the estate root
   (`[user]` alone, declared by the chart's `operator.enabled`), which computes one verb per kind it declares

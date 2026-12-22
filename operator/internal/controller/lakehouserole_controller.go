@@ -324,7 +324,8 @@ func (d memberDifference) String() string {
 
 // SetupWithManager registers the reconciler for LakehouseRole.
 func (r *LakehouseRoleReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := namingAProject(mgr, &raskv1alpha1.LakehouseRole{}, "lakehouserole", r.sameRole, r.ofProject).
+	if err := namingAProject(mgr, &raskv1alpha1.LakehouseRole{}, r.sameRole, r.ofProject).
+		WithOptions(retrying(r.Recheck)).
 		Watches(&raskv1alpha1.LakehouseGrant{}, handler.EnqueueRequestsFromMapFunc(roleGranted), builder.WithPredicates(gone())).
 		Complete(r); err != nil {
 		return fmt.Errorf("registering the lakehouserole controller: %w", err)

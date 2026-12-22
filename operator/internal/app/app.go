@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -172,6 +173,10 @@ func Run(ctx context.Context, restConfig *rest.Config, cfg Config, log *slog.Log
 	}
 
 	if err := register(mgr, doors, cfg.Recheck, scope); err != nil {
+		return err
+	}
+
+	if err := controller.ObserveReadiness(mgr, otel.Meter("rask.operator")); err != nil {
 		return err
 	}
 

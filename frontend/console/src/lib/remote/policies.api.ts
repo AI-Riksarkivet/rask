@@ -27,7 +27,7 @@ export const fetchProjectPolicies = query(
 );
 
 /** Sets the policy for every table of the project's warehouses, later ones included, that has none of its own and none
- *  on a namespace. The catalog answers 400 when the project has no active warehouse. */
+ *  on a namespace. */
 export const setProjectPolicy = command(
 	({ project }) => `Set the maintenance policy of project ${project}`,
 	v.object({ project: v.string(), policy: PolicySetSchema }),

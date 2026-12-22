@@ -2,7 +2,8 @@
 # Install rask with Argo CD onto the cluster KUBECONFIG names, which must be empty, from this tree's chart served inside
 # the cluster as a Helm repository. Phase 1 passes when Argo CD reports the release Synced and Healthy and every workload
 # is Ready. Phase 2 changes the Application's values (CHANGE) and checks that automated sync alone brings the cluster to
-# them (CHECKS).
+# them (CHECKS). The health Argo CD reads off the operator's resources (deploy/argocd/lakehouse-health.yaml) is checked on
+# resources whose status the script writes, since the lane runs no operator.
 #
 # The cluster must already be able to pull the images the render names (`<component>:dev`): `dagger call
 # gitops-from-empty` builds them into a registry its k3s mirrors.
@@ -29,7 +30,7 @@ catalog: { commitReconcile: { periodSeconds: 660 } }
 maintenance: { vendWriteCredentials: false }
 '
 # What the cluster must look like after CHANGE, one function each.
-CHECKS=(check_lineage_max_age check_catalog_restarted check_maintenance_tuple_revoked check_nats_stream_job_reran)
+CHECKS=(check_lineage_max_age check_catalog_restarted check_maintenance_tuple_revoked check_nats_stream_job_reran check_tenant_health)
 
 # shellcheck source=scripts/stack_values.sh
 . scripts/stack_values.sh
@@ -215,6 +216,41 @@ check_nats_stream_job_reran() {
   return "$ok"
 }
 
+# The four kinds, each with one resource named after its plural in the namespace TENANTS.
+TENANTS=tenants
+TENANT_KINDS=(lakehouseprojects lakehousewarehouses lakehouseroles lakehousegrants)
+# report_ready <plural> <status> <reason> [<generations behind>]: writes the Ready condition the operator would.
+report_ready() {
+  local generation
+  generation="$(kubectl -n "$TENANTS" get "$1" "$1" -o jsonpath='{.metadata.generation}')" || return 1
+  kubectl -n "$TENANTS" patch "$1" "$1" --subresource=status --type merge -p "$(jq -n --arg status "$2" --arg reason "$3" \
+    --argjson generation "$((generation - ${4:-0}))" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{status: {conditions: [{type: "Ready",
+      status: $status, reason: $reason, message: "written by the lane", observedGeneration: $generation, lastTransitionTime: $now}]}}')" >/dev/null
+}
+# tenant_health <health> <what>: waits up to a minute for the Application's health, the worst of its resources'.
+tenant_health() {
+  local held="" deadline=$(($(date +%s) + 60))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    held="$(kubectl -n argocd get application "$TENANTS" -o jsonpath='{.status.health.status}')"
+    [ "$held" = "$1" ] && { echo "$2: $held"; return 0; }
+    sleep 2
+  done
+  echo "$2: $held (want $1)"
+  return 1
+}
+check_tenant_health() {
+  local kind
+  for kind in "${TENANT_KINDS[@]}"; do report_ready "$kind" True Declared || return 1; done
+  tenant_health Healthy "every kind Ready" || return 1
+  for kind in "${TENANT_KINDS[@]}"; do
+    report_ready "$kind" False Refused && tenant_health Degraded "$kind refused" || return 1
+    report_ready "$kind" False CatalogUnreachable && tenant_health Progressing "$kind unanswered" || return 1
+    report_ready "$kind" False Conflict && tenant_health Degraded "$kind in conflict" || return 1
+    report_ready "$kind" True Declared 1 && tenant_health Progressing "$kind Ready for an earlier generation" || return 1
+    report_ready "$kind" True Declared && tenant_health Healthy "$kind Ready" || return 1
+  done
+}
+
 FAILED=()
 # run_check <fn>: retries <fn> every 10 s for CHECK_WINDOW seconds until it passes, then prints PASS or FAIL with the
 # last evidence.
@@ -241,6 +277,31 @@ install_stack_fixtures
 echo "==> the chart, served from inside the cluster as a Helm repository"
 PKG="$(mktemp -d)"
 helm package ./chart -d "$PKG" >/dev/null
+TENANT_CHART="$(mktemp -d)"
+mkdir "$TENANT_CHART/templates"
+printf 'apiVersion: v2\nname: %s\nversion: 0.0.0\n' "$TENANTS" >"$TENANT_CHART/Chart.yaml"
+cat >"$TENANT_CHART/templates/tenants.yaml" <<'EOF'
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseProject
+metadata: { name: lakehouseprojects }
+spec: { id: health }
+---
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseWarehouse
+metadata: { name: lakehousewarehouses }
+spec: { projectRef: { name: lakehouseprojects }, id: health, bucket: health }
+---
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseRole
+metadata: { name: lakehouseroles }
+spec: { projectRef: { name: lakehouseprojects }, name: readers }
+---
+apiVersion: rask.dev/v1alpha1
+kind: LakehouseGrant
+metadata: { name: lakehousegrants }
+spec: { target: { warehouseRef: { name: lakehousewarehouses } }, relation: reader, principal: "dex~somebody" }
+EOF
+helm package "$TENANT_CHART" -d "$PKG" >/dev/null
 CHART_VERSION="$(helm show chart ./chart | awk '/^version:/ {print $2}')"
 helm repo index "$PKG" --url "$REPO_URL"
 ls -l "$PKG"
@@ -289,6 +350,7 @@ grep -E '^\s+image:' "$MANIFEST" | sort -u || true
 kubectl create namespace argocd
 # Server-side, because the CRDs are too large for the annotation a client-side apply writes.
 kubectl -n argocd apply --server-side --force-conflicts -f "$MANIFEST" >/dev/null
+kubectl -n argocd patch configmap argocd-cm --type merge --patch-file deploy/argocd/lakehouse-health.yaml
 for w in $(kubectl -n argocd get deploy,statefulset -o name); do kubectl -n argocd rollout status "$w" --timeout=300s; done
 
 echo "==> rask, reconciled by Argo CD"
@@ -315,6 +377,17 @@ jq -n --argjson values "$VALUES_JSON" --arg repo "$REPO_URL" --arg version "$CHA
     source: {repoURL: $repo, chart: "rask", targetRevision: $version, helm: {releaseName: $release, valuesObject: $values}},
     syncPolicy: {automated: {prune: true, selfHeal: true}}}}' | kubectl apply -f -
 
+kubectl apply --server-side -f operator/charts/rask-operator-crds/templates
+kubectl create namespace "$TENANTS"
+jq -n --arg repo "$REPO_URL" --arg name "$TENANTS" '{
+  apiVersion: "argoproj.io/v1alpha1", kind: "Application",
+  metadata: {name: $name, namespace: "argocd"},
+  spec: {
+    project: "default",
+    destination: {server: "https://kubernetes.default.svc", namespace: $name},
+    source: {repoURL: $repo, chart: $name, targetRevision: "0.0.0"},
+    syncPolicy: {automated: {prune: true, selfHeal: true}}}}' | kubectl apply -f -
+
 PHASE1_START=$(date +%s)
 wait_for "$SYNC_TIMEOUT" "Argo CD to sync the release (phase 1)" argocd_reconciled
 workloads_ready
@@ -323,6 +396,8 @@ echo "==> phase 1 PASSED in $(($(date +%s) - PHASE1_START))s: $(kubectl get depl
 
 # Phase 2: the values changed.
 echo "==> phase 2 baseline"
+# Before any status is written: without the health file Argo CD reads these resources as Healthy.
+tenant_health Progressing "resources nothing has reported on" || FAILED+=("tenant-health-unreported")
 # The tuple must be there before the change, or the check that it was revoked shows nothing.
 run_check check_maintenance_tuple_present
 check_lineage_max_age || true

@@ -715,17 +715,11 @@ def test_project_policy_crud_round_trips(client: TestClient, catalog_database: P
     assert (unset.status_code, unset.json()) == (200, {"kind": "project", "id": "acme", "set": False})
 
 
-def test_project_policy_describe_of_a_project_with_no_record_is_not_found(client: TestClient) -> None:
-    resp = client.post("/management/v1/project/ghost/policy/describe")
+def test_the_policy_doors_of_a_project_with_no_record_answer_not_found(client: TestClient) -> None:
+    """A policy kept for it would govern a project made later under the id."""
+    answers = [client.post(f"/management/v1/project/ghost/policy/{door}", json={"retention_days": 90}) for door in ("set", "describe", "delete")]
 
-    assert (resp.status_code, resp.json()["code"]) == (404, 1)
-
-
-def test_project_policy_set_refused_without_an_active_warehouse(client: TestClient) -> None:
-    """Such a policy would govern nothing."""
-    resp = client.post("/management/v1/project/ghost/policy/set", json={"retention_days": 90})
-    assert resp.status_code == 400
-    assert "no active warehouse" in resp.json()["error"]
+    assert [(answer.status_code, answer.json()["code"]) for answer in answers] == [(404, 1)] * 3
 
 
 def test_project_policy_rejects_a_malformed_project_id(client: TestClient) -> None:

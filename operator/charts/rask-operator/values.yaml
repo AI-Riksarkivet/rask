@@ -26,7 +26,7 @@ catalog:
 # -- Namespaces the operator watches besides the release's own, each mapped to the ids its resources may declare: `<namespace>: {projects: [...], warehouses: [...]}`. An entry is an exact id or a prefix ending in `*` (`team-a-*`; `*` alone is every id). A resource naming any other id reports `Ready=False`, reason `Conflict`. A role or grant reaches only the projects and warehouses its own namespace declares. The release's own namespace may declare any id unless it is listed here. Several values files merge, and `false` drops a namespace an earlier file set.
 watchNamespaces: {}
 
-# -- Seconds before a reconciled resource is checked against the catalog again. Each check is delayed by up to a fifth more, at random.
+# -- Seconds before a reconciled resource is checked against the catalog again. Each check is delayed by up to a fifth more, at random. It is also the longest wait between two tries of a resource that failed.
 recheckSeconds: 300
 
 observability:
