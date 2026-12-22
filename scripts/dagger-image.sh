@@ -56,7 +56,10 @@ fi
 # The image's labels. They are read here because a Dagger module cannot read git.
 BUILD_DATE="${BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 VCS_REF="${VCS_REF:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
-VERSION="${VERSION:-${TAG##*:}}"
+# Without VERSION an image's version is the tag it is named or pushed under.
+named="${TAG:-${ADDRESS##*/}}"
+if [[ "$named" == *:* ]]; then VERSION="${VERSION:-${named##*:}}"; fi
+VERSION="${VERSION:-}"
 
 fn=(call image --name="$NAME" --build-date="$BUILD_DATE" --vcs-ref="$VCS_REF" --version="$VERSION")
 [[ ${#EXTRA_ARGS[@]} -gt 0 ]] && fn+=("${EXTRA_ARGS[@]}")
