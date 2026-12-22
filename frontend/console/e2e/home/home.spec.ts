@@ -277,6 +277,10 @@ test('a summary whose first page was full says it counts at least that page, nev
 	const refusedItem = attention.getByTestId('attention-refused');
 	await expect(refusedItem.getByRole('heading')).toHaveText(/\s50\+$/);
 	await expect(refusedItem).toContainText('The bus refused 50 or more events');
+	await expect(refusedItem.getByRole('link', { name: 'Refused events 50+' })).toHaveAttribute(
+		'href',
+		'/admin/events#refused',
+	);
 });
 
 test('a table whose newest change ended it is not asked for its last pass, and is named without a link', async ({

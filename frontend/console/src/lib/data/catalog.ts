@@ -18,6 +18,7 @@ import { command } from '#lib/reads.svelte.ts';
 import { parentNamespaceOrNull } from '#lib/api/identifiers.ts';
 import { namespaceTables } from '#lib/remote/warehouses.api.ts';
 import { CATALOG_API } from '#lib/upstreams.ts';
+import type { PreviewChoice } from './preview-choice.ts';
 
 const stringMap = v.optional(v.nullable(v.record(v.string(), v.string())));
 /** The fields the table page reads. The schema's fields are passed on unparsed. */
@@ -76,14 +77,22 @@ const enc = encodeURIComponent;
 
 const MAX_PREVIEW_ROWS = 500;
 
-/** The first `limit` rows (1 to {@link MAX_PREVIEW_ROWS}) as an Arrow IPC file. Needs `can_read_data`. */
-export const queryTableRows = (table: string, limit: number) =>
+/** The first `limit` rows (1 to {@link MAX_PREVIEW_ROWS}) as an Arrow IPC file. Needs `can_read_data`. The catalog
+ *  answers 406 for a branch. */
+export const queryTableRows = (
+	table: string,
+	limit: number,
+	{ version, branch, columns }: PreviewChoice = {},
+) =>
 	requestBin(CATALOG_API, `v1/table/${enc(table)}/query`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
 		body: JSON.stringify({
 			k: Math.min(Math.max(Math.floor(limit) || 1, 1), MAX_PREVIEW_ROWS),
 			vector: {},
+			version,
+			branch,
+			columns: columns && { column_names: columns },
 		}),
 	});
 

@@ -1,6 +1,6 @@
 # Comparison with Lakekeeper
 
-**Have we missed something? Yes: 107 things. 62 are fixed and 45 are open.** None of the 45 loses committed data or
+**Have we missed something? Yes: 107 things. 67 are fixed and 40 are open.** None of the 40 loses committed data or
 gives a caller data they were not granted. The one that matters most: every credential handed to a client costs a call
 to the store's token service.
 
@@ -36,10 +36,6 @@ These gaps are open today. "Do it?" is the reviewers' recommendation.
 | The order for deleting a tenant's Kubernetes namespace is not written down. The operator's rights live in that namespace. If Kubernetes removes them first, the resources can no longer be released and the deletion hangs. This was read in the source and not tried | The order and the way out in `docs/OPERATORS.md`, tried once on a test cluster | Yes, small |
 | Only a project's security admins can change who is in a role. The person who made the role cannot, and nobody can be given that right for one role | An owner of each role in the permission model, written for whoever makes the role | A product choice: yes, if teams are to run their own groups |
 | A list of grants does not say since when each one stands, so a review cannot pick out the old ones | The time, which the permission store already sends, as a field of the answer and a column in the console | Yes, small |
-| The console's preview shows the current version only, with every column | A choice of version or tag and of columns. The catalog's query door takes both already | Yes, small |
-| No page shows everything one person holds, or takes it all away | The list on the access page, and a button for the door that already removes it all | Yes |
-| The Connect tab asks for a token and nothing gives one | A button that copies the person's own token and says when it ends. The trade: the token leaves the page's memory for the clipboard and carries all that person's rights until it ends. A sign-in from a terminal would avoid that and needs a sign-in client of its own | Yes, once the owner accepts the trade |
-| Home counts the events the bus refused, and no page lists them | A list with a retry button. Both doors exist | Yes, small |
 | No page shows how to use rask from Python: how a long job stays signed in, how it names its run, and what to do when a refused write is reported as "may or may not have been applied" | One page of recipes whose code a test runs | Yes |
 | The operations in the API document have long automatic names, and none matches the Lance specification's | Set each name, and regenerate the operator's client and the console's types | Yes, before anyone else generates a client |
 | No published schema of the audit record, and no id on a record. A consumer cannot learn which fields an action carries, or tell a record stored twice from two events | A model of the fields per action, a generated JSON Schema, an id per record, and a test that fails when the file is stale | Yes, small |
@@ -48,7 +44,6 @@ These gaps are open today. "Do it?" is the reviewers' recommendation.
 | Who attached a label, and when, is stored but not shown | Two fields on the label answer | Yes, small |
 | A label definition cannot be renamed, and one in use cannot be deleted. A misspelt label has to be defined again and attached everywhere | A new name at the door that defines labels. The objects keep the label | Yes, small |
 | A listing of tables does not say which of them are protected | One more field in the search door's answer | Yes, small |
-| No answer is compressed. The console's files are 2.0 MB in all | For the console, compress the files when it is built. For the API, a setting of the platform's Gateway | Yes for the console, small |
 | No `SECURITY.md`: a stranger who finds a hole has no address to report it to | One page, with an address the owner chooses | Yes |
 
 ### When somebody needs it
@@ -63,6 +58,7 @@ These gaps are open today. "Do it?" is the reviewers' recommendation.
 | No required claims or scope per sign-in provider | A list of claims on each provider, and a scope | When a provider shared by several organisations is configured. Until then OpenFGA refuses a stranger |
 | Tokens signed with the EdDSA and PS algorithms are not accepted | More cases in the token verifier | When a provider needs them |
 | A person or machine whose token carries no name is shown by its key | A template on each provider that makes a name from other claims | When a provider sends no name. It changes what is shown and nothing else |
+| A person cannot sign in from a terminal or a notebook. The token the console copies for them ends when the sign-in service says, two hours on the development estate, and is not renewed | A sign-in client of its own, and a sign-in that ends in the terminal | When people run long scripts as themselves |
 | The console works only at the root of a host name, never under a path | A base path in its build and a value in the chart | When a platform puts several tools on one host name |
 | A caller cannot narrow one request to a single role they hold | A header the authorization layer honours | When a client asks |
 | Amazon's China and government partitions: the ARNs in a vended policy always say `arn:aws` | Take the partition from the region | When somebody deploys there. It fails closed |
@@ -113,7 +109,7 @@ What wraps every request before a door sees it.
 | Keep answers out of shared caches | `api/router.rs:66` | `L/service_app/no_store.py` | Same | |
 | Hide the cause of a server error, and name its log line | `iceberg-ext/src/catalog/rest/error.rs:475` | `L/problems/{envelope,ns_errors}.py` | Same | rask answers the trace id |
 | Published API description, checked against the routes | `api/endpoints.rs`, `api/management/v1/openapi.rs` | `docs/catalog-openapi.json`, `scripts/gen_openapi.py` | Same | CI fails when the file is stale |
-| Compress answers | `api/router.rs:289`, `lakekeeper-bin/src/ui.rs:195` | none | Missing | |
+| Compress answers | `api/router.rs:289`, `lakekeeper-bin/src/ui.rs:195` | `frontend/console/serve.ts` | Was missing, fixed | A browser is sent 0.8 MB of console files instead of 2.3 MB. The API's answers are the platform's Gateway's to compress |
 | Serve the console under a path | `lakekeeper-bin/src/ui.rs:94,123` | `chart/templates/console.yaml`, the root only | Missing | |
 | Which status a store's failure gets | `iceberg-ext/src/catalog/rest/error.rs:332` | `L/problems/ns_errors.py` | Different on purpose | Both answer 503 when the store does not answer. When it refuses, Lakekeeper mostly answers 412. rask answers 500 with the cause in its log, since the caller cannot mend it, and 507 when the bucket is full (ADR 0234) |
 | Routes added by a plug-in | `api/management/v1/extension.rs:36` | none | Not needed | rask is one program with one set of doors |
@@ -441,12 +437,12 @@ Lakekeeper's paths are relative to `src/components` of its `console-components` 
 | What it does | Lakekeeper (file) | rask (file or door) | Verdict | Why, or what came of it |
 | --- | --- | --- | --- | --- |
 | Preview a table's rows | `TablePreview.vue:76` | `W/data/TablePreview.svelte` | Was missing, fixed | A table whose rows average more than about 330 KB could not be previewed, and the page said the catalog had not answered. It now asks again for as many rows as fit in one answer, and shows any other refusal in the catalog's own words |
-| Preview an older version, or chosen columns | `TablePreview.vue:84,101`, by branch and version | none | Missing | |
-| Everything one person holds, and take it all away | `PrincipalGrantsPanel.vue:16,117` | `DELETE /management/v1/access/principals/{principal}`, no page | Missing | Lakekeeper's page answers "not available" when OpenFGA is its authorizer |
+| Preview an older version, or chosen columns | `TablePreview.vue:84,101`, by branch and version | `W/data/TablePreview.svelte` | Was missing, fixed | By version or tag, and by column. A version on a branch is refused, because the catalog's query reads the main branch alone |
+| Everything one person holds, and take it all away | `PrincipalGrantsPanel.vue:16,117` | `W/access/PersonAccess.svelte` | Was missing, fixed | An estate admin sees every grant made to one person, by object, and takes them all away after typing the name. Lakekeeper's page answers "not available" when OpenFGA is its authorizer |
 | Open a person on the access page | `UserManager.vue:118` | `W/access/Inspector.svelte` | Was missing, fixed | The page said that nothing was stored for a person who did hold a grant |
 | List the tables of a project | by namespace, `NamespaceContents.vue` | `W/data/TableRegistry.svelte` | Was missing, fixed | The page read every table its reader may see and picked out the project's in the browser. It now asks the catalog for the tables of the project's warehouses only |
-| Give a person a token for a script | `AppBar.vue:166`, `TokenDialog.vue` | `W/data/ConnectSnippets.svelte` only names it | Missing | |
-| List the events the bus refused | none | `W/home/NeedsAttention.svelte` only counts them | Missing | |
+| Give a person a token for a script | `AppBar.vue:166`, `TokenDialog.vue` | `W/data/ConnectSnippets.svelte` | Was missing, fixed | A button copies it to the clipboard, and the page never shows it. The page says that it carries all the person's rights, and until when |
+| List the events the bus refused | none | `W/admin/RefusedEvents.svelte` | Was missing, fixed | Each with its reason and its age, and a retry. Ending one is left to the door |
 | Smaller controls: test storage again, days to undo a drop, protection, move or register a table, counts over time, CSV | `WarehouseAddDialog.vue:347`, `EntitySettingsDialog.vue`, `MoveTabularDialog.vue`, `TableRegister.vue`, `HomeStatistics.vue` | the doors only | Missing | Only a table's protection has a control in rask |
 | Versions, branches, tags and going back to a version | `TableVersioningVisualization.vue:177` | `W/data/{TableHistory,TableRefs,CommitPanel}.svelte` | Same | rask also shows who made a version and in which run, and can restore a deleted branch |
 | Compare two versions | `SnapshotCompare.vue` | `W/data/table-detail/SchemaDiff.svelte` | Same | Lakekeeper compares the figures of two versions, rask their schemas |
@@ -503,7 +499,7 @@ pylance 15.0.0 and LanceDB 0.42.1 against the real catalog, on a stand-in for th
 | Write to a table | `python/examples/generic_tables_lance.py:91`, straight to the store | `C/services/managed_versions.py` | Different on purpose | rask judges and announces every commit (ADR 0157). Lakekeeper's catalog does not see the write |
 | Keep store credentials fresh during a long write | `P/lance.py:16`: the end time is dropped | the credential carries `expires_at_millis` | Not needed | Lance renews it. A write of 60 seconds used three credentials in turn, and none was refused |
 | Keep a long job signed in | `P/auth.py:67` | `docs/MAINTENANCE-JOBS.md`, `scripts/maintain_due_tables.py` | Was missing, fixed | The page and its script signed in once, so a job that outlived its token lost its commit. pylance can ask for a new token before each request |
-| Sign a person in from a terminal or notebook | `P/auth.py:290,487` | none | Missing | Open together with the console's token, in the table above |
+| Sign a person in from a terminal or notebook | `P/auth.py:290,487` | none | Missing | |
 | Name the run behind a write | none | `x-rask-run-id` and three more headers, `C/core/run_context.py` | Was missing, fixed | The API document did not declare them, so a client generated from it could not send them |
 | Name the run of a stock commit in headers | none | only inside the commit, `C/core/run_context.py` | Missing | pylance's `write_dataset` can put it there. LanceDB's `add` cannot |
 | Say what to change when a first commit is refused | none | `C/services/managed_versions.py`, `_refuse_changed_invariants` | Was missing, fixed | A table must be created with `enable_stable_row_ids=True`. The refusal described the rule and did not name the option |

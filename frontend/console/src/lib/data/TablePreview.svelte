@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
-	// The Preview tab: a table's first rows. Key it by the table, or the limit typed carries over to the next one.
+	// The Preview tab: a table's first rows, at the version and with the columns the address names. Key it by the table,
+	// or the limit typed carries over to the next one.
 	import {
 		createSvelteTable,
 		DataTable,
@@ -12,20 +12,39 @@
 	} from '@ui-kit/core/data-table';
 	import { RefreshCw, ShieldAlert } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
+	import { Checkbox } from '@ui-kit/core/checkbox';
+	import * as Popover from '@ui-kit/core/popover';
+	import { Select } from '@ui-kit/core/select';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import * as Empty from '@ui-kit/core/empty';
 	import * as Field from '@ui-kit/core/field';
 	import { Input } from '@ui-kit/core/input';
 	import { formatBytes } from '@ui-kit/core/utils';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { tableFromIPC } from 'apache-arrow';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import { rowsThatFit } from '#lib/api/client.ts';
 	import { queryTableRows } from './catalog';
+	import { choiceIn, pickedValue, versionOptions, versionPicked } from './preview-choice.ts';
+	import { fetchTableLog } from './remote/catalog.api';
+	import { fetchSchemaAt } from './remote/table-health.api';
+	import type { SchemaField } from './table-detail/type-name';
 
-	let { table }: { table: string } = $props();
+	let {
+		table,
+		tags,
+		fields: latestFields,
+	}: {
+		table: string;
+		tags: [string, { version?: number; branch?: string | null }][];
+		/** The columns of the latest version. */
+		fields: SchemaField[];
+	} = $props();
 
+	const uid = $props.id();
 	const DEFAULT_LIMIT = 50;
 	const MAX_LIMIT = 500;
 
@@ -43,21 +62,75 @@
 	let parseError = $state<string | null>(null);
 	let loading = $state(true);
 
+	const choice = $derived(choiceIn(page.url.searchParams));
+	const narrowed = $derived(choice.version !== undefined || choice.columns !== undefined);
+
+	const logRead = $derived(fetchTableLog({ table }));
+	const log = $derived(logRead.current?.ok ? logRead.current.data : null);
+	const versions = $derived(
+		versionOptions(log?.versions.map((row) => row.version) ?? [], tags, choice),
+	);
+
+	// Columns come and go between versions. The schema door is asked for main's alone.
+	const schemaRead = $derived(
+		choice.version === undefined || choice.branch !== undefined
+			? null
+			: fetchSchemaAt({ table, version: choice.version }),
+	);
+	const schemaFields = $derived(schemaRead?.current?.ok ? schemaRead.current.data : latestFields);
+	/** The version's columns, and any the address names that it does not have, so that they can be unchecked. */
+	const columnNames = $derived([
+		...new Set([...schemaFields.map((f) => f.name), ...(choice.columns ?? [])]),
+	]);
+	const shownColumns = $derived(new Set(choice.columns ?? columnNames));
+
+	function setAddress(change: (params: URLSearchParams) => void): void {
+		const url = new URL(page.url.href);
+		change(url.searchParams);
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- the current page's own URL with another choice
+		void goto(url, { replace: true, reset: false });
+	}
+	function pickVersion(value: string): void {
+		const { version, branch } = versionPicked(value);
+		setAddress((params) => {
+			if (version === undefined) params.delete('version');
+			else params.set('version', String(version));
+			if (branch === undefined) params.delete('branch');
+			else params.set('branch', branch);
+		});
+	}
+	/** Every column is the absence of a choice, so a column added later is shown too. */
+	function showColumns(names: readonly string[]): void {
+		setAddress((params) => {
+			params.delete('column');
+			if (names.length < columnNames.length)
+				for (const name of names) params.append('column', name);
+		});
+	}
+	const toggleColumn = (name: string): void =>
+		showColumns(columnNames.filter((n) => (n === name) !== shownColumns.has(n)));
+
 	const unauthorized = $derived(rows === null && !loading && lastStatus === 401);
-	const denied = $derived(rows === null && !loading && lastStatus === 403);
+	// With a choice made, a 403 can be about that choice alone, so the catalog's own reason is shown.
+	const denied = $derived(rows === null && !loading && lastStatus === 403 && !narrowed);
 	const failed = $derived(rows === null && !loading && parseError === null);
 	const offline = $derived(failed && (lastStatus === 0 || lastStatus >= 500));
 	const refused = $derived(failed && !unauthorized && !denied && !offline);
 
+	/** The newest load; an older one's answer is dropped. */
+	let newest = 0;
+
 	async function load(): Promise<void> {
 		const requested = table;
+		const asked = choice;
+		const mine = ++newest;
 		const n = Math.min(Math.max(limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
 		loading = true;
 		parseError = null;
-		let res = await queryTableRows(requested, n);
+		let res = await queryTableRows(requested, n, asked);
 		const fit = res.ok ? null : rowsThatFit(res);
-		if (fit !== null && table === requested) res = await queryTableRows(requested, fit);
-		if (table !== requested) return;
+		if (fit !== null && mine === newest) res = await queryTableRows(requested, fit, asked);
+		if (mine !== newest) return;
 		fitted = res.ok ? fit : null;
 		if (res.ok) {
 			try {
@@ -80,7 +153,11 @@
 		loading = false;
 	}
 
-	liveRead(commitTick, () => load());
+	liveRead(
+		commitTick,
+		() => load(),
+		() => JSON.stringify(choice),
+	);
 
 	/** A cell's value as text; a list or vector shows its first elements and its length. */
 	function display(value: unknown): string {
@@ -227,7 +304,49 @@
 			</Alert.Description>
 		</Alert.Root>
 	{:else}
-		<div class="mb-2.5 flex items-end gap-2">
+		<div class="mb-2.5 flex flex-wrap items-end gap-2">
+			<Select
+				bind:value={() => pickedValue(choice), pickVersion}
+				ariaLabel="Version"
+				options={versions}
+			/>
+			<Popover.Root>
+				<Popover.Trigger>
+					{#snippet child({ props }: { props: Record<string, unknown> })}
+						<Button variant="outline" size="sm" {...props}>
+							Columns: {choice.columns
+								? `${shownColumns.size} of ${columnNames.length}`
+								: `all ${columnNames.length}`}
+						</Button>
+					{/snippet}
+				</Popover.Trigger>
+				<Popover.Content align="start" class="flex w-64 flex-col gap-2 p-3">
+					<ul class="m-0 flex max-h-72 list-none flex-col gap-1 overflow-y-auto p-0">
+						{#each columnNames as name, i (name)}
+							<li class="flex items-center gap-2 text-[0.8125rem]">
+								<!-- The catalog reads an empty choice as every column, so the last one stays. -->
+								<Checkbox
+									id="{uid}-column-{i}"
+									checked={shownColumns.has(name)}
+									disabled={shownColumns.size === 1 && shownColumns.has(name)}
+									onCheckedChange={() => toggleColumn(name)}
+								/>
+								<label
+									for="{uid}-column-{i}"
+									class="min-w-0 flex-1 cursor-pointer font-mono [overflow-wrap:anywhere]"
+									>{name}</label
+								>
+							</li>
+						{/each}
+					</ul>
+					<Button
+						variant="ghost"
+						size="sm"
+						disabled={choice.columns === undefined}
+						onclick={() => showColumns(columnNames)}>All columns</Button
+					>
+				</Popover.Content>
+			</Popover.Root>
 			<Field.Root label="Preview row limit" inline>
 				{#snippet children(control)}
 					<Input
@@ -244,6 +363,12 @@
 				>{loading ? '…' : 'Load'}</Button
 			>
 		</div>
+		{#if log?.page_token}
+			<p class="text-muted-foreground mb-2 text-sm">
+				Offered: the newest {log.versions.length} versions and every tagged one. Pick an older one on
+				the Versions tab, and this tab shows it.
+			</p>
+		{/if}
 		{#if refused}
 			<Alert.Root variant="warning" size="sm">
 				<Alert.Title>{refusal}</Alert.Title>
@@ -258,7 +383,9 @@
 			<DataTable
 				table={grid}
 				{loading}
-				emptyMessage="No rows — the table is empty at its current version."
+				emptyMessage={choice.version === undefined
+					? 'No rows — the table is empty at its current version.'
+					: `No rows — the table is empty at v${choice.version}.`}
 			/>
 		{/if}
 	{/if}

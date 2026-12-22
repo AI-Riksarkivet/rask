@@ -609,3 +609,107 @@ test('a grant landing elsewhere on the estate redraws the canvas, no reload, no 
 		page.locator('[data-slot="access-node"]').filter({ hasText: 'live-wire' }),
 	).toBeVisible({ timeout: 15_000 });
 });
+
+test('one person’s grants are listed by object, and one confirmed press takes them all away', async ({
+	page,
+}) => {
+	const ADA = 'dex~ada';
+	const door = `/management/v1/access/principals/${ADA}`;
+	const ROLE = '6f0c2f3e-1b7a-4c41-9d3e-0a6f2b8c1d09';
+	const held = (relation: string, object: string, over: Body = {}) => ({
+		user: `user:${ADA}`,
+		relation,
+		object,
+		...over,
+	});
+	const tuples = [
+		held('reader', TABLE),
+		held('tagger', TABLE),
+		held('admin', 'project:acme'),
+		held('writer', 'warehouse:db1', {
+			condition: {
+				name: 'non_expired_grant',
+				context: { grant_time: '2026-07-29T09:00:00Z', grant_duration: '4h' },
+			},
+		}),
+		held('assignee', `role:${ROLE}`),
+		{ user: 'project:acme', relation: 'project', object: `role:${ROLE}` },
+	];
+	for (const tuple of tuples)
+		await page.request.post(`${MOCK_CATALOG}/__mock/access/tuple`, {
+			data: { bearer: token, tuple },
+		});
+	const type = (name: string, relations: string[]) =>
+		`type ${name}\n  relations\n${relations.map((r) => `    define ${r}: [user, role#assignee]`).join('\n')}\n`;
+	await seedFor(page, token, {
+		'GET /management/v1/access/model': {
+			dsl: [
+				'model\n  schema 1.1\n\ntype user\n',
+				type('role', ['assignee']),
+				type('project', ['admin']),
+				type('warehouse', ['writer']),
+				type('table', ['reader', 'tagger']),
+			].join('\n'),
+			authorization_model_id: '01MODEL',
+			conditions: {
+				non_expired_grant: {
+					current_time: 'timestamp',
+					grant_time: 'timestamp',
+					grant_duration: 'duration',
+				},
+			},
+		},
+		'GET /management/v1/projects/acme/roles': {
+			roles: [{ id: ROLE, project: 'acme', name: 'curators' }],
+		},
+		'POST /management/v1/principals/names': {
+			names: [{ key: ADA, display_name: 'Ada Lind', email: null }],
+			complete: true,
+		},
+		[`DELETE ${door}`]: {
+			status: 409,
+			body: { detail: `${ADA} is the last administrator acme reaches` },
+		},
+	});
+	await open(page);
+	await page.getByRole('tab', { name: 'person' }).click();
+	const person = page.getByRole('region', { name: 'What one person holds' });
+	await person.getByRole('combobox', { name: 'Person or account' }).click();
+	await page.getByLabel('Person or account: search').fill(ADA);
+	await page.getByRole('option', { name: `Use ${ADA}`, exact: true }).click();
+
+	const row = (text: string) => person.getByRole('row').filter({ hasText: text });
+	await expect(row('db1 › t')).toContainText('reader, tagger');
+	await expect(row('acme › curators')).toContainText('assignee');
+	await expect(row('warehouse')).toContainText('writer for 4h, until 2026-07-29 13:00:00 UTC');
+	await expect(row('project')).toContainText('admin');
+
+	await person.getByRole('button', { name: 'Take all access away' }).click();
+	const dialog = page.getByRole('alertdialog');
+	await expect(dialog).toContainText('5 grants on 4 objects');
+	await expect(dialog).toContainText('cannot be undone here');
+	const confirm = dialog.getByRole('button', { name: 'Take all access away' });
+	await expect(confirm).toBeDisabled();
+	await dialog.getByRole('textbox').fill('Ada Lind');
+	await confirm.click();
+	await expect(dialog.getByRole('alert')).toHaveText(
+		`${ADA} is the last administrator acme reaches`,
+	);
+
+	await seedFor(page, token, {
+		[`DELETE ${door}`]: {
+			revoked: 5,
+			record: {
+				principal: ADA,
+				kind: 'person',
+				deleted_at: '2026-07-29T10:00:00Z',
+				deleted_by: 'alice',
+			},
+		},
+		'GET /management/v1/access/tuples': { tuples: [], continuation: null },
+	});
+	await confirm.click();
+	await expect(dialog).toHaveCount(0);
+	await expect(person.getByRole('status')).toContainText('5 grants revoked');
+	await expect(person).toContainText('holds nothing directly');
+});

@@ -391,9 +391,9 @@
 	}
 </script>
 
-<!-- 10.5rem is the height of what stands above this component. With less, the canvas's controls and legend
+<!-- From `sm` up, 14.25rem is the height of what stands above this component. With less, the canvas's controls and legend
      fall below the viewport. -->
-<div class="flex h-[calc(100vh-10.5rem)] flex-col gap-3">
+<div class="flex h-[calc(100vh-10.5rem)] sm:h-[calc(100vh-14.25rem)] flex-col gap-3">
 	<QueryBar
 		bind:kind
 		bind:user

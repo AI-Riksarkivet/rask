@@ -24,7 +24,14 @@ import {
 	type SimulateResult,
 	type Tuple,
 } from '../access';
+import { storeSubject } from '../access/principal.ts';
 import { timeBoxLabel } from '../access/time-box.ts';
+import type { components } from '#lib/api/generated/catalog.ts';
+import { mirrors } from '#lib/api/mirrors.ts';
+import { fetchProjectRoles } from './people.api.ts';
+import { principalWords } from './principal-names.svelte.ts';
+
+type Wire = components['schemas'];
 
 // The reads and writes of the Users & roles page. Only an estate admin may call them.
 
@@ -106,6 +113,45 @@ export const fetchHop = query(
 );
 
 export const fetchObjectTuples = query(v.string(), async (object) => everyTuple({ object }));
+
+/** A role's project and name, which its id does not tell; `null` where either cannot be read. */
+export const fetchRoleName = query(
+	v.string(),
+	async (role): Promise<{ project: string; name: string } | null> => {
+		const stored = await everyTuple({ object: `role:${role}` });
+		const owner = stored.ok ? stored.data.tuples.find((t) => t.relation === 'project')?.user : null;
+		if (!owner?.startsWith('project:')) return null;
+		const project = owner.slice('project:'.length);
+		const roles = await fetchProjectRoles(project);
+		const name = roles.ok ? roles.data.find((r) => r.id === role)?.name : undefined;
+		return name === undefined ? null : { project, name };
+	},
+);
+
+const PrincipalDeletedSchema = mirrors<Wire['PrincipalDeleted']>()(
+	v.object({ revoked: v.number(), record: v.object({ principal: v.string() }) }),
+);
+
+/** Revokes every grant that names the principal and records the removal. The catalog refuses the last administrator of
+ *  a project, a principal git declares and the caller. A call that fails midway leaves some grants revoked. */
+export const offboardPrincipal = command(
+	(principal: string) => ({
+		text: `Take all access away from ${principalWords(principal)}`,
+		principals: [principal],
+	}),
+	v.string(),
+	async (principal): Promise<ApiResult<v.InferOutput<typeof PrincipalDeletedSchema>>> => {
+		const result = parsed(
+			await catalogJSON(`/management/v1/access/principals/${encodeURIComponent(principal)}`, {
+				method: 'DELETE',
+			}),
+			PrincipalDeletedSchema,
+		);
+		const subject = storeSubject(principal);
+		fetchHop.refreshEveryRead(({ node }) => node === subject);
+		return result;
+	},
+);
 
 export const writeTuple = command(
 	(tuple) => {

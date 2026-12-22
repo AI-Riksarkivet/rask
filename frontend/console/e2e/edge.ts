@@ -41,8 +41,8 @@ for (let tries = 0; ; tries++) {
 	await Bun.sleep(50);
 }
 
-/** `fetch` has already decoded the body, so these headers no longer describe it. */
-const DROPPED = ['content-encoding', 'content-length', 'transfer-encoding', 'connection'];
+/** What describes the connection to the upstream and not the answer. */
+const DROPPED = ['transfer-encoding', 'connection'];
 
 Bun.serve({
 	port: PORT,
@@ -63,6 +63,8 @@ Bun.serve({
 				headers,
 				body: req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer(),
 				redirect: 'manual',
+				// The browser gets the bytes as `serve.ts` compressed them.
+				decompress: false,
 			});
 		} catch (err) {
 			return Response.json({ detail: `upstream unreachable: ${String(err)}` }, { status: 502 });

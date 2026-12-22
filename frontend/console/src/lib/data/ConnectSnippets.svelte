@@ -1,7 +1,11 @@
 <script lang="ts">
 	// The Connect tab: a pylance and a LanceDB snippet that open this table or namespace.
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
 	import * as CodeBlock from '@ui-kit/core/code-block';
-	import { auth } from '#lib/auth.svelte.ts';
+	import { formatZoned } from '@ui-kit/core/utils';
+	import { KeyRound } from '@lucide/svelte';
+	import { auth, expired, renew } from '#lib/auth.svelte.ts';
 	import { CATALOG_API } from '#lib/upstreams.ts';
 	import { connectSnippets } from './connect';
 
@@ -19,6 +23,30 @@
 		{ name: 'pylance', install: 'pylance lance-namespace', code: snippets.pylance },
 		{ name: 'LanceDB', install: 'lancedb', code: snippets.lancedb },
 	]);
+
+	const ending = (expiresAt: number): string =>
+		expiresAt > 0 ? `until ${formatZoned(expiresAt * 1000)}` : 'without an end';
+
+	let copied = $state.raw<{ ok: boolean; text: string } | null>(null);
+
+	/** The token goes to the clipboard alone. It is never drawn, and copying it is no write that the activity log keeps. */
+	async function copyToken(): Promise<void> {
+		copied = null;
+		// A laptop that slept can hold a token that ended before its renewal.
+		if (auth.session && expired(auth.session)) await renew();
+		const session = auth.session;
+		if (session === null || expired(session)) {
+			copied = { ok: false, text: 'Nothing was copied: your session has ended. Sign in again.' };
+			return;
+		}
+		try {
+			await navigator.clipboard.writeText(session.accessToken);
+			// The console renews its own token, so the one copied can end before the one named below.
+			copied = { ok: true, text: `Token copied. It works ${ending(session.expiresAt)}.` };
+		} catch {
+			copied = { ok: false, text: 'The browser refused the copy, so nothing was copied.' };
+		}
+	}
 </script>
 
 <section class="flex flex-col gap-4" data-testid="connect">
@@ -26,6 +54,28 @@
 		Any engine reaches this {kind} through the catalog's Lance REST namespace, signed in as you. Set
 		<code class="font-mono">RASK_TOKEN</code> to your bearer and run one of these.
 	</p>
+	{#if auth.session}
+		<div class="flex flex-col gap-2">
+			<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+				<Button variant="outline" size="sm" onclick={copyToken}>
+					<KeyRound aria-hidden="true" /> Copy token
+				</Button>
+				<p class="text-muted-foreground max-w-[78ch] text-sm" data-testid="token-terms">
+					It carries all your rights in rask and works {ending(auth.session.expiresAt)}, for whoever
+					holds it.
+				</p>
+			</div>
+			{#if copied}
+				<Alert.Root
+					variant={copied.ok ? 'success' : 'destructive'}
+					live={copied.ok ? 'polite' : 'assertive'}
+					size="sm"
+				>
+					<Alert.Title>{copied.text}</Alert.Title>
+				</Alert.Root>
+			{/if}
+		</div>
+	{/if}
 	{#each clients as client (client.name)}
 		<CodeBlock.Root data-testid="connect-{client.name.toLowerCase()}">
 			<CodeBlock.Header>

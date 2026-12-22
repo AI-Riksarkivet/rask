@@ -400,7 +400,8 @@ Context or the `rask.*` transaction properties of its commit is the announcement
   names: the catalog's own, or maintenance's for its purge and run reports), `identity` (it holds an event under another
   id than the row's), `oversize` (past the bus's size) or `duplicate` (the stream holds another event under its id). The
   estate admin lists it at `GET /management/v1/events-owed/refused`, asks for it again at
-  `POST /management/v1/events-owed/{event_id}/retry` or ends it at `DELETE /management/v1/events-owed/{event_id}`.
+  `POST /management/v1/events-owed/{event_id}/retry` or ends it at `DELETE /management/v1/events-owed/{event_id}`. The
+  console's Events page lists refused rows with a retry for each; ending one is the door's alone.
   The event's content and the targeting fields below are the same whichever sends it.
 - Maintenance publishes nothing itself. Each of its run reports (`expire_versions`, `COMPLETE` or `FAIL`) and each
   `table_purged` / `namespace_purged` control event, of its purge or of its sweep of a drop whose warehouse is deleted and

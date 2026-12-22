@@ -50,15 +50,15 @@ modules are fine, and the data layer is `reads.svelte.ts`. `tsconfig.json` exten
 
 | path | what it is |
 |---|---|
-| `/` | Home for every reader (`+page.svelte`, ADR 0236's 2026-12-13 amendment): the wordmark, what needs the reader's attention (maintenance due or failed, trash about to expire, refused events; `#lib/home/NeedsAttention.svelte`, each count marked `N+` when its first page was full), the tables the estate's newest commits changed that the reader may see, and the projects the reader can reach, named once every listing answered (pending while they are out, a failed one with its reason and a retry, "No project yet" with the principal key to copy). It opens no project on its own: one project is reached from Home's list or the switcher |
+| `/` | Home for every reader (`+page.svelte`, ADR 0236's 2026-12-13 amendment): the wordmark, what needs the reader's attention (maintenance due or failed, trash about to expire, refused events, which link to the Events page's list; `#lib/home/NeedsAttention.svelte`, each count marked `N+` when its first page was full), the tables the estate's newest commits changed that the reader may see, and the projects the reader can reach, named once every listing answered (pending while they are out, a failed one with its reason and a retry, "No project yet" with the principal key to copy). It opens no project on its own: one project is reached from Home's list or the switcher |
 | `/projects` | the project picker (the gallery: the reachable projects, create gated on `can_create_project`, delete), opened by every reader from the switcher's "All projects"; it has no sidebar row |
 | `/projects/[project]` | the project's Overview: its search, admins, hierarchy, labels, latest commits, policies and lifecycle, and its warehouses, namespaces and tables as tabs (`?tab=warehouses\|namespaces\|tables`), each a list of the project's own with its writes |
 | `/projects/[project]/{members,roles}` | the project's members (`#lib/people/ProjectMembers.svelte`: add, change rung, remove through the members door) and roles (`ProjectRoles.svelte`: create, assignees, delete through the role doors), each write gated on the batch self-view |
 | `/projects/[project]/{access,activity}` | the project's grants (`GrantsPanel kind="project"`), and its commits with, for an estate admin, its governance changes |
 | `/projects/[project]/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | a catalog object's page under its project (`#lib/pages/WarehousePage.svelte`, `NamespacePage.svelte`, `#lib/data/TableDetail.svelte`). A table's page reads first (tabs `overview`, `preview`, `versions`, `lineage`, `connect`, `access`); every write it offers is behind its one Settings menu (`#lib/data/table-detail/TableSettings.svelte`), each item a side panel (columns, properties, rows, indexes, maintenance, and last "Rename, protect or drop", where a drop, a deregister and clearing the protection each wait for the table's name, typed) |
 | `/estate/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | the same pages for what lies in the estate's own warehouse, which no project owns; no client guard (the catalog authorizes each read: a reader granted an object there opens it, one it refuses gets "No <kind> <name> that you can see"); only the sidebar's row for the warehouse is an estate admin's |
-| `/settings/access` | Users & roles, estate-admin only (`settings/+layout.ts`; `/settings` itself is no page, and its crumb is the Estate group's plain text): the FGA explorer (`#lib/access/Explorer.svelte`: it starts from one node, the reader or a person, role or object named in `?from=`, with its first hop, `fetchHop`, the tuples stored on it and those naming it in each form the model's brackets let a tuple name it, `subjectForms`; each node clicked adds its own hop, a question's object joins the graph, and the store is never read whole) |
-| `/admin`, `/admin/events` | the estate's Events, estate-admin only (`admin/+layout.ts`) |
+| `/settings/access` | Users & roles, estate-admin only (`settings/+layout.ts`; `/settings` itself is no page, and its crumb is the Estate group's plain text), two tabs. `?tab=person&person=<key>` is what one person or account holds by a tuple of its own, by object (`#lib/access/PersonAccess.svelte`, over `fetchHop`), and one button, confirmed by typing the name, that revokes it all through `DELETE /management/v1/access/principals/{principal}` (`offboardPrincipal`). The default tab is the FGA explorer (`#lib/access/Explorer.svelte`: it starts from one node, the reader or a person, role or object named in `?from=`, with its first hop, `fetchHop`, the tuples stored on it and those naming it in each form the model's brackets let a tuple name it, `subjectForms`; each node clicked adds its own hop, a question's object joins the graph, and the store is never read whole) |
+| `/admin`, `/admin/events` | the estate's Events, estate-admin only (`admin/+layout.ts`): the events the bus refused, each with its reason, age and a Retry (`#lib/admin/RefusedEvents.svelte`; ending one is not offered), above the live governance changes |
 | `/workbench` | the dock (events, tables) |
 | `/auth/{login,callback}` | the sign-in round trip, client pages |
 
@@ -170,7 +170,9 @@ namespace's layer, where a project wants one, is a label it defines. Connect (`#
 `#lib/data/connect.ts`) gives a pylance and a LanceDB snippet that reach the object through the catalog's Lance REST
 namespace (`lance_namespace.connect("rest", {"uri": <origin>/api/catalog, "headers.Authorization": ...})`), with the
 bearer read from `RASK_TOKEN` and the storage credential the catalog vends on each open; it names the issuer and the
-audience scope from `/config.json` (`auth.issuer`, `auth.scopes`) and holds no secret. Each snippet was run as written
+audience scope from `/config.json` (`auth.issuer`, `auth.scopes`) and holds no secret. Its Copy token button
+puts the reader's own access token on the clipboard and nowhere else (never the page, storage, or the bell: it is no
+`command`), and the page says that it carries all their rights and when it ends. Each snippet was run as written
 against the dev estate (2026-11-15).
 
 **One navigation, the sidebar, on every page** (ADR 0236). At its top a project switcher
@@ -213,6 +215,11 @@ of its warehouses, one read each (`fetchTables({ warehouse })`, joined by `joinT
 The workbench's Tables panel (`TableRegistry project={null}`) lists the first 100 tables the reader may see, each with
 its project beside it (`projectOf` over `ProjectIndexRead`) and linked under it, says when there may be more, and sends
 its search text and label to the catalog. There is no project filter and no `?project=`.
+
+**The Preview tab's choice is the address's** (`#lib/data/TablePreview.svelte`, `preview-choice.ts`): `?version=` and
+`?branch=`, shared with the Versions tab, and one `?column=` per chosen column, absent for the latest version and for every
+column. A tag is offered beside the version and branch it names. The catalog's query door reads main alone and answers 406
+for a branch, and 403 for a column the reader may not see; both are shown in its words with the pickers kept.
 
 **Search finds the project's namespaces and tables by name** (`#lib/ProjectSearch.svelte`, on the Overview): once the
 typing pauses (`SettledText`, `#lib/settled-text.svelte.ts`), it searches the tables of each of the project's warehouses
@@ -290,7 +297,9 @@ or built from `auth.oidc.audience`), and `federated:id` only under that connecto
 Bits UI's inline styles). `serve.ts` lifts that policy out of the built `index.html`, removes the meta tag, and sends it
 as a HEADER, adding the configured issuer's origin to `connect-src` and `frame-ancestors 'none'`, plus
 `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Strict-Transport-Security` for its own host (read only over https)
-and `Cross-Origin-Opener-Policy: same-origin` (the workbench's popouts are same-origin and keep their opener). The meta tag must go: a meta policy and a header
+and `Cross-Origin-Opener-Policy: same-origin` (the workbench's popouts are same-origin and keep their opener). Each file goes out as the
+`.br` or `.gz` the build wrote beside it (adapter-static's `precompress`) where `Accept-Encoding` takes one, with `Vary`;
+`index.html` is compressed at start, after the meta tag is lifted out, so its on-disk copies are never sent. The meta tag must go: a meta policy and a header
 policy both apply, so a meta `connect-src 'self'` would block a cross-origin issuer whatever the header said. A library
 that compiles code at runtime is blocked by `script-src`: `patches/apache-arrow@21.2.0.patch` replaces apache-arrow's
 `new Function` null check with a closure that keeps upstream's semantics (held to upstream's compiled function by
@@ -476,7 +485,7 @@ format is **oxfmt** with tabs, single quotes, `printWidth: 100`. ESLint and Pret
 
 **The Playwright suite runs the BUILT app** (`frontend/console/playwright.config.ts`) behind `e2e/edge.ts`, a Bun-native
 stand-in for the Gateway: one origin that routes each `/api/*` prefix to a seed-driven mock upstream (`e2e/mock-*.ts`,
-`e2e/*/mock-*.ts`) and everything else to the shipped `serve.ts`, so its CSP and SPA fallback are what the specs meet.
+`e2e/*/mock-*.ts`) and everything else to the shipped `serve.ts`, so its CSP, compression and SPA fallback are what the specs meet.
 Vite preview is not used: it crashes under Bun's `node:http` proxy, and the host has no Node. Three origins of the one
 build, one per family of specs: **auth-off** (`e2e/*.spec.ts`, `e2e/catalog/`, `e2e/workbench/`, served `e2e/console-config.off.json`,
 `{"signIn": false}`), **estate** (`e2e/projects/`, `e2e/settings/`, `e2e/activity/`, `e2e/home/`) and **admin** (`e2e/admin/`).

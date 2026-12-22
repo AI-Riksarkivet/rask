@@ -212,6 +212,10 @@ Bun.serve({
 			return json({ events: [], cursor: 0, reset: false });
 		}
 
+		if (url.pathname === '/management/v1/events-owed/refused' && req.method === 'GET') {
+			return json({ events: [], next: null });
+		}
+
 		// The catalog's 404 for a name that was not dropped, or that the reader may not see.
 		const tasks = /^\/management\/v1\/table\/([^/]+)\/tasks$/.exec(url.pathname);
 		if (tasks && req.method === 'GET') {

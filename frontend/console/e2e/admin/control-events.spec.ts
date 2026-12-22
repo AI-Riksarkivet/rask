@@ -211,3 +211,44 @@ test('an event that drifted from the contract is shown as unreadable, and the fe
 	await expect(page.getByText('grant added')).toBeVisible({ timeout: 15_000 });
 	await expect(page.getByTestId('control-event-unreadable')).toHaveCount(1);
 });
+
+test('a refused event is listed with its reason and age, and a retry takes it off the list or says why not', async ({
+	page,
+}) => {
+	const refused = (id: string, hoursAgo: number) => ({
+		event_id: id,
+		topic: 'catalog.control.v1',
+		type: 'grant_added',
+		subject: 'table:db1$t',
+		refusal: `the stream refused ${id}`,
+		owed_at: '2026-07-23T08:00:00Z',
+		refused_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(),
+	});
+	const list = '/management/v1/events-owed/refused?limit=50';
+	const seed = (routes: Record<string, unknown>) => control('seed', { routes });
+	await seed({
+		[`GET ${list}`]: { events: [refused('evt-a', 3), refused('evt-b', 2)], next: 2 },
+		[`GET ${list}&after=2`]: { events: [refused('evt-c', 1)], next: null },
+		'POST /management/v1/events-owed/evt-a/retry': { event_id: 'evt-a', state: 'owed' },
+		'POST /management/v1/events-owed/evt-c/retry': {
+			status: 404,
+			body: { detail: "no refused event has the id 'evt-c'" },
+		},
+	});
+	await page.goto('/admin/events');
+	const section = page.getByRole('region', { name: 'Refused by the bus' });
+	const row = (id: string) => section.getByRole('row').filter({ hasText: `refused ${id}` });
+	await expect(row('evt-a')).toContainText('3h ago');
+	await section.getByRole('button', { name: 'Load more' }).click();
+	await expect(row('evt-c')).toContainText('1h ago');
+
+	await row('evt-c').getByRole('button', { name: 'Retry' }).click();
+	await expect(section.getByRole('alert')).toContainText("no refused event has the id 'evt-c'");
+
+	await seed({ [`GET ${list}`]: { events: [refused('evt-b', 2)], next: 2 } });
+	await row('evt-a').getByRole('button', { name: 'Retry' }).click();
+	await expect(section.getByRole('status')).toContainText('Asked for again');
+	await expect(row('evt-a')).toHaveCount(0);
+	await expect(row('evt-b')).toBeVisible();
+	await expect(row('evt-c')).toBeVisible();
+});

@@ -7,7 +7,7 @@
 		type FeedEntry,
 	} from '#lib/admin/control.ts';
 	import { principalKey } from '#lib/access/principal.ts';
-	import { Activity, ShieldAlert } from '@lucide/svelte';
+	import { ShieldAlert } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Empty from '@ui-kit/core/empty';
 	import { Input } from '@ui-kit/core/input';
@@ -44,14 +44,8 @@
 			: `HTTP ${f.status}: ${f.detail}`;
 </script>
 
-<section class="flex w-full flex-col gap-3 px-6 py-6">
-	<header class="flex items-baseline gap-2.5">
-		<Activity size={16} aria-hidden="true" />
-		<h1 class="text-xl">Events</h1>
-		<span class="text-muted-foreground text-[0.8125rem]">
-			Governance changes across the estate, live
-		</span>
-	</header>
+<section class="flex w-full flex-col gap-3" aria-labelledby="changes-heading">
+	<h2 id="changes-heading" class="text-base">Governance changes, live</h2>
 
 	{#if feed.current?.failure}
 		<Alert.Root variant="destructive" data-testid="control-feed-failure">

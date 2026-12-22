@@ -49,6 +49,38 @@ test('a malformed percent-escape in the path is a 400, not a server error', asyn
 	]);
 });
 
+test('the built files are sent compressed as the browser accepts, under the same policy', async ({
+	page,
+	request,
+}) => {
+	const answer = await page.goto('/');
+	const policy = answer?.headers()['content-security-policy'];
+	expect(answer?.headers()['content-encoding']).toBe('br');
+	expect(await answer?.text()).not.toContain('http-equiv="content-security-policy"');
+	const script = await page
+		.locator('link[rel="modulepreload"]')
+		.first()
+		.evaluate((link: HTMLLinkElement) => link.href);
+	const sent = async (url: string, accept: string) => {
+		const res = await request.get(url, { headers: { 'accept-encoding': accept } });
+		const { 'content-encoding': encoding = null, vary, ...headers } = res.headers();
+		return {
+			encoding,
+			vary,
+			type: headers['content-type'],
+			samePolicy: headers['content-security-policy'] === policy,
+			body: await res.text(),
+		};
+	};
+	for (const url of ['/', script]) {
+		const plain = await sent(url, 'identity');
+		expect(plain).toMatchObject({ encoding: null, vary: 'accept-encoding', samePolicy: true });
+		expect(await sent(url, 'gzip, deflate, br')).toEqual({ ...plain, encoding: 'br' });
+		expect(await sent(url, 'gzip, br;q=0')).toEqual({ ...plain, encoding: 'gzip' });
+	}
+	expect((await sent(script, 'br')).type).toContain('javascript');
+});
+
 test('the server answers /readyz as ready, and told to stop it exits cleanly', async () => {
 	const probe = createServer().listen(0, '127.0.0.1');
 	await once(probe, 'listening');

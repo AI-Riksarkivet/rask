@@ -180,3 +180,72 @@ test('a non-Arrow body surfaces the parse-drift error instead of lying', async (
 		page.getByRole('status').filter({ hasText: /preview response is not readable Arrow IPC/ }),
 	).toBeVisible();
 });
+
+test('a version or tag and a choice of columns are asked of the catalog and kept in the address', async ({
+	page,
+}) => {
+	const field = (name: string, type: string) => ({ name, type: { type }, nullable: true });
+	await seed(page, {
+		[`POST /v1/table/${TABLE}/describe`]: {
+			version: 3,
+			schema: { fields: [field('id', 'int32'), field('name', 'utf8'), field('payload', 'binary')] },
+		},
+		[`POST /v1/table/${TABLE}/tags/list`]: {
+			tags: { vetted: { version: 2 }, trial: { version: 5, branch: 'exp' } },
+		},
+		[`GET /management/v1/table/${TABLE}/history`]: {
+			table: 'db1$t',
+			versions: [3, 2, 1].map((version) => ({ version, operation: 'Append' })),
+		},
+	});
+	// The door reads main alone, and here it also refuses one column.
+	await page.route('**/api/catalog/v1/table/*/query', async (route) => {
+		const asked = route.request().postDataJSON() as {
+			branch?: string;
+			columns?: { column_names: string[] };
+		};
+		queryBody = asked;
+		if (asked.branch) return json(route, { detail: 'query_table reads main only' }, 406);
+		if (asked.columns?.column_names.includes('name'))
+			return json(route, { detail: 'dex~e2e may not read column name' }, 403);
+		return route.fallback();
+	});
+	await page.goto('/projects/acme/tables/db1%24t?tab=preview');
+	const section = page.getByRole('region', { name: 'Preview' });
+	await expect(section.getByRole('cell', { name: 'alpha' })).toBeVisible();
+	const pick = async (option: string) => {
+		await section.getByLabel('Version', { exact: true }).click();
+		await page.getByRole('option', { name: option, exact: true }).click();
+	};
+
+	await pick('v2 · vetted');
+	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {}, version: 2 });
+	await section.getByRole('button', { name: 'Columns: all 3' }).click();
+	await page.getByRole('checkbox', { name: 'name' }).click();
+	const chosen = { k: 50, vector: {}, version: 2, columns: { column_names: ['id', 'payload'] } };
+	await expect.poll(() => queryBody).toEqual(chosen);
+	await expect(page).toHaveURL(/tab=preview&version=2&column=id&column=payload$/);
+
+	// The address alone brings the same rows back.
+	queryBody = null;
+	await page.reload();
+	await expect.poll(() => queryBody).toEqual(chosen);
+	await expect(section.getByRole('cell', { name: 'alpha' })).toBeVisible();
+
+	// A refused column is answered in the catalog's words, with the choice still there to change.
+	await section.getByRole('button', { name: 'Columns: 2 of 3' }).click();
+	await page.getByRole('checkbox', { name: 'name' }).click();
+	await page.getByRole('checkbox', { name: 'id' }).click();
+	await expect(section.getByText('dex~e2e may not read column name')).toBeVisible();
+	await page.getByRole('button', { name: 'All columns' }).click();
+	await page.keyboard.press('Escape');
+	await expect(section.getByRole('cell', { name: 'alpha' })).toBeVisible();
+
+	// A tag on a branch is asked for on that branch.
+	await pick('v5 @ exp · trial');
+	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {}, version: 5, branch: 'exp' });
+	await expect(section.getByText('query_table reads main only')).toBeVisible();
+	await pick('Latest');
+	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {} });
+	await expect(page).toHaveURL(/\?tab=preview$/);
+});

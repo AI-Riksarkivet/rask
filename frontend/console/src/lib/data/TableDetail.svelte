@@ -222,7 +222,7 @@
 			<DetailTabs tabs={TABS} active={tab} onselect={selectTab} />
 			{#if tab === 'preview'}
 				{#key table}
-					<TablePreview {table} />
+					<TablePreview {table} {tags} fields={schemaFields} />
 				{/key}
 			{:else if tab === 'versions'}
 				{#key table}

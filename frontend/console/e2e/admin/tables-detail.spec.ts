@@ -1587,3 +1587,31 @@ test('a table with no trash record offers no recovery it cannot deliver', async 
 	await expect(page.getByText('The catalog registers no table by this name')).toBeVisible();
 	await expect(page.getByText('Could not read this table')).toHaveCount(0);
 });
+
+test('Connect copies the reader’s own token, says what it carries and when it ends, and shows it nowhere', async ({
+	context,
+	page,
+}) => {
+	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+	await page.goto('/projects/acme/tables/db1%24t?tab=connect');
+	const connect = page.getByTestId('connect');
+	await expect(connect.getByTestId('token-terms')).toHaveText(
+		/It carries all your rights in rask and works until \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/,
+	);
+	await connect.getByRole('button', { name: 'Copy token' }).click();
+	await expect(connect.getByRole('status')).toContainText('Token copied.');
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(token);
+	const kept = await page.evaluate(() =>
+		[
+			document.documentElement.outerHTML,
+			...[localStorage, sessionStorage].map((s) => JSON.stringify(s)),
+		].join(),
+	);
+	expect(kept).not.toContain(token);
+
+	await page.evaluate(() => {
+		navigator.clipboard.writeText = () => Promise.reject(new Error('refused'));
+	});
+	await connect.getByRole('button', { name: 'Copy token' }).click();
+	await expect(connect.getByRole('alert')).toContainText('The browser refused the copy');
+});

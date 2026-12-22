@@ -9,10 +9,13 @@
  *    issuer's origin in `connect-src` and `frame-ancestors 'none'`, which a meta tag cannot carry. The
  *    meta tag is removed, because a browser enforces both policies and the meta one would still block a
  *    cross-origin issuer.
+ *  - A file is sent as the `.br` or `.gz` the build wrote beside it, where the request accepts one.
+ *    `index.html` is compressed here at start, because the one the build compressed still holds the meta tag.
  *  - On SIGTERM it stops accepting, answers the requests in flight (`server.stop()` with no argument
  *    waits for them) and exits 0.
  */
 import { join, normalize } from 'node:path';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
 
 const ROOT = join(import.meta.dir, 'build');
 const PORT = Number(process.env.PORT ?? 3000);
@@ -23,6 +26,7 @@ const META_CSP = /<meta http-equiv="content-security-policy" content="([^"]*)">/
 const rawIndex = await Bun.file(join(ROOT, 'index.html')).text();
 const builtPolicy = META_CSP.exec(rawIndex)?.[1] ?? "default-src 'self'";
 const index = rawIndex.replace(META_CSP, '');
+const indexBodies = { br: brotliCompressSync(index), gzip: gzipSync(index) };
 const config = CONFIG_FILE ? await Bun.file(CONFIG_FILE).text() : null;
 
 /** The issuer's origin, when the config names one. */
@@ -57,10 +61,24 @@ const SECURITY_HEADERS = {
 	'cross-origin-opener-policy': 'same-origin',
 };
 
-function page(body: string, contentType: string, cache: string): Response {
-	return new Response(body, {
-		headers: { ...SECURITY_HEADERS, 'content-type': contentType, 'cache-control': cache },
-	});
+type Encoding = 'br' | 'gzip';
+const SUFFIX = { br: '.br', gzip: '.gz' } as const satisfies Record<Encoding, string>;
+
+/** The smallest encoding the request names and does not refuse with `q=0`; `null` sends the file as it is. */
+function acceptedEncoding(request: Request): Encoding | null {
+	const accepted = new Map(
+		(request.headers.get('accept-encoding') ?? '').split(',').map((entry) => {
+			const [name = '', ...parameters] = entry.split(';').map((part) => part.trim().toLowerCase());
+			const weight = parameters.find((parameter) => parameter.startsWith('q='))?.slice(2);
+			return [name, weight === undefined || Number(weight) > 0];
+		}),
+	);
+	if (accepted.get('br')) return 'br';
+	return accepted.get('gzip') ? 'gzip' : null;
+}
+
+function encodingHeaders(encoding: Encoding | null): Record<string, string> {
+	return { vary: 'accept-encoding', ...(encoding ? { 'content-encoding': encoding } : {}) };
 }
 
 const server = Bun.serve({
@@ -85,7 +103,13 @@ const server = Bun.serve({
 		}
 		if (pathname === '/config.json') {
 			if (!config) return new Response('no config', { status: 404, headers: SECURITY_HEADERS });
-			return page(config, 'application/json', 'no-store');
+			return new Response(config, {
+				headers: {
+					...SECURITY_HEADERS,
+					'content-type': 'application/json',
+					'cache-control': 'no-store',
+				},
+			});
 		}
 		let decoded: string;
 		try {
@@ -101,15 +125,29 @@ const server = Bun.serve({
 			const file = Bun.file(path);
 			if (await file.exists()) {
 				const immutable = pathname.startsWith('/_app/immutable/');
-				return new Response(file, {
+				const accepted = acceptedEncoding(request);
+				// A font or an image has no compressed copy.
+				const encoding =
+					accepted && (await Bun.file(path + SUFFIX[accepted]).exists()) ? accepted : null;
+				return new Response(encoding ? Bun.file(path + SUFFIX[encoding]) : file, {
 					headers: {
 						...SECURITY_HEADERS,
+						...encodingHeaders(encoding),
+						'content-type': file.type,
 						'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
 					},
 				});
 			}
 		}
-		return page(index, 'text/html; charset=utf-8', 'no-cache');
+		const encoding = acceptedEncoding(request);
+		return new Response(encoding ? indexBodies[encoding] : index, {
+			headers: {
+				...SECURITY_HEADERS,
+				...encodingHeaders(encoding),
+				'content-type': 'text/html; charset=utf-8',
+				'cache-control': 'no-cache',
+			},
+		});
 	},
 });
 

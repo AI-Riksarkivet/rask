@@ -2,6 +2,7 @@
 	// What needs the reader's attention: maintenance that is due or failed, trash about to expire, and refused events.
 	// What could not be read is said, so that it does not look like nothing to do. Failed maintenance covers only the
 	// recently changed tables, and trash only the first `TRASH_WAREHOUSES` warehouses.
+	import { resolve } from '$app/paths';
 	import { CircleCheck, TriangleAlert } from '@lucide/svelte';
 	import { Badge } from '@ui-kit/core/badge';
 	import { Spinner } from '@ui-kit/core/spinner';
@@ -10,12 +11,9 @@
 	import { failedInWords } from '#lib/projects.ts';
 	import { fetchRecentCommits } from '#lib/data/remote/commits.api.ts';
 	import { fetchWarehouses, fetchWarehouseTrash } from '#lib/data/remote/warehouses.api.ts';
-	import {
-		DUE_PAGE,
-		REFUSED_PAGE,
-		fetchMaintenanceDue,
-		fetchRefusedEvents,
-	} from './attention.api.ts';
+	import { REFUSED_PAGE, fetchRefusedEvents } from '#lib/admin/refused-events.api.ts';
+	import Link from '#lib/Link.svelte';
+	import { DUE_PAGE, fetchMaintenanceDue } from './attention.api.ts';
 	import { fetchLastPass } from '#lib/data/remote/table-health.api.ts';
 	import { recentTables } from './recent.ts';
 
@@ -36,7 +34,7 @@
 
 	// Calling a read sends it again, so a derived that uses an answer must not make the call itself.
 	const dueRead = fetchMaintenanceDue();
-	const refusedRead = fetchRefusedEvents();
+	const refusedRead = fetchRefusedEvents({});
 	const commitsRead = fetchRecentCommits(RECENT_WINDOW);
 	const warehousesRead = fetchWarehouses();
 
@@ -162,7 +160,12 @@
 		{ key: 'due', title: 'Maintenance due', answer: due },
 		{ key: 'failed', title: 'Maintenance failed', answer: failedPasses },
 		{ key: 'trash', title: 'Trash about to expire', answer: trash },
-		{ key: 'refused', title: 'Refused events', answer: refused },
+		{
+			key: 'refused',
+			title: 'Refused events',
+			answer: refused,
+			href: resolve('/admin/events#refused'),
+		},
 	]);
 </script>
 
@@ -170,6 +173,10 @@
 	<h2 id="attention-heading" class="mb-2 text-base">Needs attention</h2>
 	<ul class="m-0 flex list-none flex-col p-0">
 		{#each items as item (item.key)}
+			{#snippet counted()}
+				{item.title}
+				{#if item.answer.kind === 'needs'}<Badge variant="warning">{item.answer.badge}</Badge>{/if}
+			{/snippet}
 			<li
 				class="border-border flex items-start gap-3 border-b py-2.5 last:border-b-0"
 				data-testid={`attention-${item.key}`}
@@ -185,9 +192,15 @@
 				</span>
 				<div class="flex min-w-0 flex-col gap-0.5">
 					<h3 class="flex items-center gap-2 text-sm">
-						{item.title}
-						{#if item.answer.kind === 'needs'}<Badge variant="warning">{item.answer.badge}</Badge
-							>{/if}
+						{#if item.answer.kind !== 'needs'}
+							{item.title}
+						{:else if item.href}
+							<Link href={item.href} class="flex items-center gap-2 underline"
+								>{@render counted()}</Link
+							>
+						{:else}
+							{@render counted()}
+						{/if}
 					</h3>
 					{#if item.answer.kind === 'reading'}
 						<Spinner label={`Reading ${item.title.toLowerCase()}…`} showLabel />

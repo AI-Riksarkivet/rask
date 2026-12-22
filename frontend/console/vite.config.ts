@@ -86,7 +86,8 @@ export default defineConfig({
 			preprocess: vitePreprocess(),
 			compilerOptions: { experimental: { async: true } },
 			// `serve.ts` answers `index.html` for an unknown path, and the browser routes it.
-			adapter: adapter({ fallback: 'index.html' }),
+			// `precompress` writes the `.br` and `.gz` that `serve.ts` sends to a browser that accepts them.
+			adapter: adapter({ fallback: 'index.html', precompress: true }),
 			// `hash` admits SvelteKit's inline bootstrap script by its SHA-256. The build writes the policy
 			// into a meta tag, and `serve.ts` sends it as a header.
 			csp: {

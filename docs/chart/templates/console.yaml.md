@@ -27,7 +27,8 @@ that a grant to the namespace's `default` does not reach it.
 
 ## `- { name: PORT, value: {{ .Values.console.port | quote }} }`
 
-`serve.ts` listens on `PORT`, which the image sets to 3000. The Service and the probes use `console.port`, so the server
+`serve.ts` sends each file as the brotli or gzip copy the build wrote beside it, where the request accepts one, so the
+Gateway need not compress the console. It listens on `PORT`, which the image sets to 3000. The Service and the probes use `console.port`, so the server
 is told it too.
 
 ## `command: ["bun", "-e", "await Bun.sleep(...)"]`
