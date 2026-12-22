@@ -8,6 +8,10 @@ image:
 catalog:
   url: http://rask-catalog.default.svc:2333
 
+# The observability fixture's Collector (deploy/fixtures/observability).
+observability:
+  endpoint: http://otel-collector.observability:4318
+
 watchNamespaces:
   rask-load:
     projects: ["load-*"]

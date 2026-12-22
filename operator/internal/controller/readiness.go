@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -18,7 +19,9 @@ const ResourcesMetric = "rask.operator.resources"
 
 // The attributes of ResourcesMetric.
 const (
-	KindAttribute  = "rask.operator.kind"
+	KindAttribute = "rask.operator.kind"
+	// ReadyAttribute is "true" or "false" as text: GreptimeDB 1.1.1 drops a boolean attribute, and the two counts of a
+	// kind then overwrite each other.
 	ReadyAttribute = "rask.operator.ready"
 )
 
@@ -75,7 +78,8 @@ func observeReadiness(ctx context.Context, reader client.Reader, observer metric
 		}
 
 		for _, ready := range []bool{true, false} {
-			attributes := metric.WithAttributes(attribute.String(KindAttribute, kind), attribute.Bool(ReadyAttribute, ready))
+			attributes := metric.WithAttributes(attribute.String(KindAttribute, kind),
+				attribute.String(ReadyAttribute, strconv.FormatBool(ready)))
 			observer.Observe(count[ready], attributes)
 		}
 	}

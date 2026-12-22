@@ -520,7 +520,7 @@ func reportedReadiness(t *testing.T) map[string]int64 {
 			for _, point := range gauge.DataPoints {
 				kind, _ := point.Attributes.Value(controller.KindAttribute)
 				ready, _ := point.Attributes.Value(controller.ReadyAttribute)
-				count[fmt.Sprintf("%s %t", kind.AsString(), ready.AsBool())] = point.Value
+				count[kind.AsString()+" "+ready.AsString()] = point.Value
 			}
 		}
 	}

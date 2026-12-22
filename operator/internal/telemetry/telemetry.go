@@ -12,6 +12,7 @@ import (
 
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/contrib/bridges/prometheus"
+	"go.opentelemetry.io/contrib/processors/minsev"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
@@ -84,7 +85,12 @@ func Start(ctx context.Context, cfg Config) (*slog.Logger, Shutdown, error) {
 			meter.Shutdown(ctx))
 	}
 
-	logs := sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewBatchProcessor(records)), sdklog.WithResource(res))
+	// Without a lowest level the gateway also gets the debug records of client-go, which hold the body of each request to
+	// the Kubernetes API.
+	logs := sdklog.NewLoggerProvider(
+		sdklog.WithProcessor(minsev.NewLogProcessor(sdklog.NewBatchProcessor(records), minsev.SeverityInfo)),
+		sdklog.WithResource(res),
+	)
 
 	otel.SetTracerProvider(tracer)
 	otel.SetMeterProvider(meter)

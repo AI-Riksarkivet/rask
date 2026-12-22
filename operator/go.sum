@@ -191,6 +191,8 @@ go.opentelemetry.io/contrib/bridges/prometheus v0.73.0 h1:6Lf0eW/d3X3Fw0t3GxAtAe
 go.opentelemetry.io/contrib/bridges/prometheus v0.73.0/go.mod h1:Jgn/ApMyi9v+meWAMyoB4dYNKjvkrJPBv6bwwIB9Y8w=
 go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0 h1:WE8m2HQ/GJ4YrD6Czhz2SD8mk+pw3MDW6auqxuWZKb0=
 go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0/go.mod h1:2YNorYTbKlfeMUPprpE1dtb9A2xcxD52UebsYJRVY1w=
+go.opentelemetry.io/contrib/processors/minsev v0.17.1 h1:MMuyGCf6NW0odkFlvNzpYOKPMFwsegvXEAx+nILrpp0=
+go.opentelemetry.io/contrib/processors/minsev v0.17.1/go.mod h1:aLShqE2t0JsazZ1g02d5u24oWcctjku37sGZgjvGoqg=
 go.opentelemetry.io/otel v1.48.0 h1:+B+p9J2Mt8jNFzbQddQzBt5dcwIzjYZVeRE1pPaTI6Y=
 go.opentelemetry.io/otel v1.48.0/go.mod h1:eZOWPvdtyhR+5xJ4z53+JXD94Kb6ulSVbRYF5s3Ez9s=
 go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.24.0 h1:nU6KeHUhxNGvgMS51MRmfJRQibbE/BL60NG7TxKLeZU=

@@ -60,8 +60,8 @@ rask's pods export their logs over OTLP already, with the trace each belongs to,
 The pod's label alone cannot tell the two copies apart, because `k8sattributes` stamps `lance.dev/logs=otlp` on both. A
 filter on the label drops the original with its copy: every application log is lost while each pipeline reports healthy.
 `log.file.path` tells them apart, since filelog sets it and an OTLP record never carries it. The third condition drops only
-lines that open with a date, the services' own format, so uvicorn's lines and a crash's output, which have no OTLP copy,
-are kept.
+lines that open with a date, the services' own format, or with `{"time":`, the operator's, so uvicorn's lines and a
+crash's output, which have no OTLP copy, are kept.
 
 ## `filter/audit_only:`
 

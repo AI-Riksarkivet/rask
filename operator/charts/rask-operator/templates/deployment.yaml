@@ -11,7 +11,11 @@ spec:
     matchLabels: { app.kubernetes.io/name: rask-operator, app.kubernetes.io/instance: {{ .Release.Name }} }
   template:
     metadata:
-      labels: {{- include "rask-operator.labels" . | nindent 8 }}
+      labels:
+        {{- include "rask-operator.labels" . | nindent 8 }}
+        {{- if .Values.observability.endpoint }}
+        lance.dev/logs: otlp # the logs already leave over OTLP, so a collector that tails files can skip this pod
+        {{- end }}
     spec:
       serviceAccountName: {{ .Values.serviceAccount.name }}
       securityContext:
