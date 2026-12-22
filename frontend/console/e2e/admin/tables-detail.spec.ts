@@ -713,6 +713,10 @@ test('a table visited again seeds its properties editor from the answer read on 
 		.getByRole('navigation', { name: 'Breadcrumb' })
 		.getByRole('link', { name: 'acme', exact: true })
 		.click();
+	await page
+		.getByRole('navigation', { name: 'Pages' })
+		.getByRole('link', { name: 'Warehouses', exact: true })
+		.click();
 	await page.getByRole('tab', { name: 'tables' }).click();
 	await page.getByRole('link', { name: 't2', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'db1 › t2' })).toBeVisible();
@@ -735,6 +739,10 @@ test('a table visited again seeds its properties editor from the answer read on 
 	await page
 		.getByRole('navigation', { name: 'Breadcrumb' })
 		.getByRole('link', { name: 'acme', exact: true })
+		.click();
+	await page
+		.getByRole('navigation', { name: 'Pages' })
+		.getByRole('link', { name: 'Warehouses', exact: true })
 		.click();
 	await page.getByRole('tab', { name: 'tables' }).click();
 	await page.getByRole('link', { name: 't', exact: true }).click();
@@ -1141,12 +1149,12 @@ test('a drop waits for the table’s name, typed, closes, and the registry row i
 	await expect.poll(() => callTo(page, `/v1/table/${TABLE}/drop`)).toBeDefined();
 	// A dialog left open could send the drop a second time.
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
-	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
 	await expect(page.getByRole('link', { name: 'other', exact: true })).toBeVisible();
 	await expect(page.getByRole('link', { name: 't', exact: true })).toHaveCount(0);
 });
 
-test('a table dropped from its danger zone leaves the sidebar’s tree, which listed it', async ({
+test('a table dropped from its danger zone leaves the warehouse tree, which listed it', async ({
 	page,
 }) => {
 	const NESTED = 'db1%24ns%24t';
@@ -1166,7 +1174,7 @@ test('a table dropped from its danger zone leaves the sidebar’s tree, which li
 		await route.continue();
 	});
 	await page.goto(`/projects/acme/tables/${NESTED}`);
-	const tree = page.getByTestId('project-tree');
+	const tree = page.getByRole('tree', { name: 'Warehouses of acme' });
 	const row = (name: string) => tree.getByRole('treeitem', { name, exact: true });
 	await expect(row('t')).toHaveAttribute('aria-current', 'page');
 	await expect(row('t')).toHaveAttribute('aria-selected', 'true');
@@ -1184,7 +1192,7 @@ test('a table dropped from its danger zone leaves the sidebar’s tree, which li
 		.click();
 	await page.getByRole('alertdialog').getByLabel('Type t to confirm').fill('t');
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Drop table' }).click();
-	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
 	await expect(row('u')).toBeVisible();
 	await expect(row('t')).toHaveCount(0);
 });
@@ -1202,7 +1210,7 @@ test('deregister confirms in its own words, once the table’s name is typed', a
 	await dialog.getByRole('button', { name: 'Deregister', exact: true }).click();
 	await expect.poll(() => callTo(page, `/v1/table/${TABLE}/deregister`)).toBeDefined();
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
-	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
 });
 
 test('cancelling a drop drops nothing', async ({ page }) => {

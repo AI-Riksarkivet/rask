@@ -16,7 +16,6 @@
 		type SortingState,
 		sortableHeader,
 	} from '@ui-kit/core/data-table';
-	import { Warehouse as WarehouseIcon } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import { resolve } from '$app/paths';
@@ -210,13 +209,9 @@
 {/snippet}
 
 <div class="min-w-0">
-	<header class="mb-4 flex flex-wrap items-baseline gap-2.5">
-		<WarehouseIcon size={16} class="self-center" />
-		<h2 class="text-xl">Warehouses</h2>
-		<span class="text-muted-foreground text-sm"
-			>The warehouses you may see in this project, one bucket each. A project admin provisions them.</span
-		>
-	</header>
+	<p class="text-muted-foreground mb-4 text-sm">
+		The warehouses you may see in this project, one bucket each. A project admin provisions them.
+	</p>
 
 	{#if banner}
 		<Alert.Root

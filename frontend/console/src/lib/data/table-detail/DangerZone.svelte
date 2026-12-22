@@ -124,9 +124,7 @@
 			const res = action === 'drop' ? await dropTable({ table }) : await deregisterTable({ table });
 			if (res.ok) {
 				const back =
-					scope === null
-						? warehouseHref(null, warehouseOf(table))
-						: `${projectHref(scope)}?tab=tables`;
+					scope === null ? warehouseHref(null, warehouseOf(table)) : projectHref(scope, 'tables');
 				// eslint-disable-next-line svelte/no-navigation-without-resolve -- an href #lib/scope.ts resolved
 				await goto(back);
 			} else {

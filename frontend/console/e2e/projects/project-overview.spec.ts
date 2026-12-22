@@ -35,7 +35,7 @@ test('the summary lists its effective admins and no warehouse table of its own',
 	await expect(page.getByRole('heading', { name: 'acme', exact: true })).toBeVisible();
 	await expect(page.getByRole('heading', { name: 'Admins', exact: true })).toBeVisible();
 
-	// The warehouses have a tab of their own.
+	// The warehouses have a page of their own.
 	await expect(page.getByRole('heading', { name: 'Warehouses', exact: true })).toHaveCount(0);
 
 	// An admin can be a person or everyone who has a role (`role:<id>#assignee`).
@@ -180,6 +180,11 @@ test('a project the reader cannot see reads as missing or not theirs, never as a
 	).toBeVisible();
 	// The page must not look like a project without admins.
 	await expect(page.getByRole('heading', { name: 'Admins' })).toHaveCount(0);
+	// Its lists answer the same, still under their own names.
+	await page.goto('/projects/secret/tables');
+	await expect(page.getByTestId('project-not-visible')).toBeVisible();
+	await expect(page).toHaveTitle('Tables · secret · rask');
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Tables');
 });
 
 test('a visit to a project reads the project once', async ({ page }) => {
@@ -188,12 +193,10 @@ test('a visit to a project reads the project once', async ({ page }) => {
 	page.on('request', (req) => {
 		if (new URL(req.url()).pathname.endsWith('/management/v1/projects/acme')) reads.push(req.url());
 	});
-	await page.goto('/projects/acme');
-	// The latest commits are the page's last read.
-	await expect(page.getByTestId('project-commits')).toBeVisible();
-	await expect(
-		page.getByTestId('project-tree').getByRole('treeitem', { name: 'acme-wh' }),
-	).toBeVisible();
+	// The list and the tree beside it both read the project.
+	await page.goto('/projects/acme/tables');
+	await expect(page.getByRole('treeitem', { name: 'acme-wh' })).toBeVisible();
+	await page.waitForLoadState('networkidle');
 	expect(reads).toHaveLength(1);
 });
 

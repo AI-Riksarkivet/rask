@@ -50,9 +50,10 @@ modules are fine, and the data layer is `reads.svelte.ts`. `tsconfig.json` exten
 
 | path | what it is |
 |---|---|
-| `/` | Home for every reader (`+page.svelte`, ADR 0236's 2026-12-13 amendment): the wordmark, what needs the reader's attention (maintenance due or failed, trash about to expire, refused events, which link to the Events page's list; `#lib/home/NeedsAttention.svelte`, each count marked `N+` when its first page was full), the tables the estate's newest commits changed that the reader may see, and the projects the reader can reach, named once every listing answered (pending while they are out, a failed one with its reason and a retry, "No project yet" with the principal key to copy). It opens no project on its own: one project is reached from Home's list or the switcher |
+| `/` | Home for every reader (`+page.svelte`, ADR 0236): the wordmark, what needs the reader's attention (maintenance due or failed, trash about to expire, refused events, which link to the Events page's list; `#lib/home/NeedsAttention.svelte`, each count marked `N+` when its first page was full), the tables the estate's newest commits changed that the reader may see, and the projects the reader can reach, named once every listing answered (pending while they are out, a failed one with its reason and a retry, "No project yet" with the principal key to copy). It opens no project on its own: one project is reached from Home's list or the switcher |
 | `/projects` | the project picker (the gallery: the reachable projects, create gated on `can_create_project`, delete), opened by every reader from the switcher's "All projects"; it has no sidebar row |
-| `/projects/[project]` | the project's Overview: its search, admins, hierarchy, labels, latest commits, policies and lifecycle, and its warehouses, namespaces and tables as tabs (`?tab=warehouses\|namespaces\|tables`), each a list of the project's own with its writes |
+| `/projects/[project]` | the project's Overview: its search, admins, hierarchy, labels, latest commits, policies and lifecycle |
+| `/projects/[project]/{warehouses,namespaces,tables}` | the project's own lists, each with its writes (`WarehouseAdmin`, `NamespaceRegistry`, `TableRegistry`). The route group `(lists)` holds what the three share, so it stays in place from one to the next: the heading, the title and the tab strip. A route id carries the group (`/projects/[project]/(lists)/tables`), an address does not |
 | `/projects/[project]/{members,roles}` | the project's members (`#lib/people/ProjectMembers.svelte`: add, change rung, remove through the members door) and roles (`ProjectRoles.svelte`: create, describe and delete; `RolePeople.svelte`: who owns a role and who is in it, each since when), each write gated on the batch self-view, which answers nothing about a role: a security admin of the project (`can_read_assignments`) has every control, and whoever the role's own read names as an owner fills it and nothing else |
 | `/projects/[project]/{access,activity}` | the project's grants (`GrantsPanel kind="project"`), and its commits with, for an estate admin, its governance changes |
 | `/projects/[project]/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | a catalog object's page under its project (`#lib/pages/WarehousePage.svelte`, `NamespacePage.svelte`, `#lib/data/TableDetail.svelte`). A table's page reads first (tabs `overview`, `preview`, `versions`, `lineage`, `connect`, `access`); every write it offers is behind its one Settings menu (`#lib/data/table-detail/TableSettings.svelte`), each item a side panel (columns, properties, rows, indexes, maintenance, and last "Rename, protect or drop", where a drop, a deregister and clearing the protection each wait for the table's name, typed) |
@@ -98,7 +99,7 @@ no second one. A 403 on one object's read is the catalog keeping existence to it
 <name> that you can see: it does not exist, or you hold no grant on it", never that the reader lacks access, and
 describes nothing of it (no count, no tabs); a 404 reads the same, so the wording never tells a missing object from a
 hidden one. The workbench names itself with a visually hidden `h1` (the dock is what it draws), and a list drawn in a
-project's tab or a workbench panel heads itself with an `h2`. A page says things in plain words, never in the terms only
+workbench panel heads itself with an `h2`. A page says things in plain words, never in the terms only
 the catalog's own code uses ("rung", "door", "registry record", "links to follow").
 
 **A catalog object's page is under the project that holds it** (ADR 0236). The project is the one the object's
@@ -183,17 +184,9 @@ listing's one declaration), which `/`, the picker (`galleryOf`) and the switcher
 `pending`, and one that failed is in `failed` with its reason in words (`failedInWords`) and said where the list is
 shown, with a retry, never read as empty. Which project is open is the URL alone (`page.params.project`): nothing is kept in a
 cookie or storage. `consoleSidebar(me, project, …)` in `#lib/nav.ts` builds the rows: with a project open, its Overview,
-Warehouses (a tree the app draws through a row's `render` snippet, `#lib/sidebar/ProjectTree.svelte` on the design
-system's `FileTree`: the project's warehouses from its record, each opening into its namespaces and a namespace into its
-own namespaces and tables, one listing read per expand and none before, each row a link to its object's page (an ARIA
-treeitem: arrows move and open, the chevron opens without following), the page on screen the selected row and every
-level above it opened by itself; a row's id is its kind and catalog id, `#lib/sidebar/tree.ts`), Members, Roles, Access and Activity;
+Warehouses, Members, Roles, Access and Activity;
 then an Estate group (Users & roles, Events, and a row for each warehouse the root listing names
-and the registry does not, the estate's own, `/estate/warehouses/<id>`); and Workbench pinned at the foot. The tree is
-one row of the shell's list (`Sidebar.MenuItem` holds the `Collapsible` and the tree inside it), so every child of a
-`ul` is an `li`. A write that changes what a level lists re-reads it in its own flight: `tablesChanged`, `namespacesChanged` and
-`warehousesChanged` in the commands' modules call `read.refreshIfRead(args)` (`#lib/reads.svelte.ts`), which re-reads
-the instance those arguments name only if something read it, so a level nobody opened costs nothing. The console's shell
+and the registry does not, the estate's own, `/estate/warehouses/<id>`); and Workbench pinned at the foot. The console's shell
 (`#lib/shell`) renders it (`app-sidebar`, `page-nav`) inside one `<nav aria-label="Pages">`, the switcher above it. The
 top bar holds only the sidebar's toggle, the breadcrumb (the route's own path, `pathCrumbs`, named and linked by
 `AppShell`'s `pages`; a group such as Estate is plain text), Jump to a table (`#lib/search/TablePalette.svelte`, the
@@ -208,7 +201,32 @@ their choice, and marks its heading while it holds the current page. Below the s
 with a title row and a close button; picking a page (a tree leaf included) closes it, and its rows carry no tooltip, so
 Escape reaches it.
 
-**A project's lists are its own.** The Overview's Warehouses, Namespaces and Tables tabs (`WarehouseAdmin`,
+**The warehouse tree stands in a column between the menu and the page** (ADR 0236), on every page `inCatalog(routeId)`
+(`#lib/catalog-trail.ts`) names: the three lists and each warehouse's, namespace's and table's page, the estate's own included.
+The tree is `#lib/sidebar/WarehouseTree.svelte` on the design system's `FileTree`: the project's warehouses from its record (on an
+`/estate` page, the one warehouse the page lies in), each opening into its namespaces and a namespace into its own namespaces and
+tables. A level is read when it opens, and not again because another row or the open project changed. Each row is a link to its
+object's page (an ARIA treeitem: arrows move and open, the chevron opens without following). The row of the page on screen is
+selected and brought into view; the levels above it open by themselves, and so does a lone warehouse. A row's id is its kind and
+catalog id (`#lib/sidebar/tree.ts`). What the reader opened or closed is kept in the root layout, so it survives a page without
+the tree; arriving at an object's page forgets what was closed above its row (`afterNavigate`), so that row is always in sight. A
+write that changes what a level lists re-reads it in its own flight: `tablesChanged`, `namespacesChanged` and `warehousesChanged`
+in the commands' modules call `read.refreshIfRead(args)` (`#lib/reads.svelte.ts`), which re-reads the instance those arguments
+name only if something read it, so a level nobody opened costs nothing.
+
+The column is the shell's (`AppShell`'s `pane`, `#lib/shell/side-pane.svelte`), its width and whether it is open are kept in
+`localStorage` (`side-pane-state.svelte.ts`), and the page beside it is never mounted again when either changes. That is why it is
+not the design system's `ResizableSplit`, which has no hidden state and keeps a share of the room, so the column would change
+width with the window. A window too small for the width the reader set draws the column narrower and keeps the width. Below 1440
+px the menu shows icons while the column is open, until the reader opens the menu themselves. Where the menu is a sheet there is
+no column: a project's tree stands beneath its Warehouses row (the row's `below` snippet), inside its `li`, and the estate's own
+pages have none.
+
+**A project's page draws what it holds through `#lib/pages/ProjectGate.svelte`**, which reads the project and hands it to its
+children. A later read that gets no answer changes nothing on the page, since it may hold what the reader has typed; only a 403 or
+a 404 takes the children away.
+
+**A project's lists are its own.** The Warehouses, Namespaces and Tables pages (`WarehouseAdmin`,
 `NamespaceRegistry`, `TableRegistry`, each given `project`, the last two its `warehouses` from the project's record) show
 this project's rows. Every namespace and table id begins with its warehouse (ADR 0206), so a project's tables are those
 of its warehouses, one read each (`fetchTables({ warehouse })`, joined by `joinTables`, `#lib/data/warehouse-lists.ts`).
@@ -226,7 +244,7 @@ typing pauses (`SettledText`, `#lib/settled-text.svelte.ts`), it searches the ta
 and reads those warehouses' namespaces, and offers every namespace on a found table's path too. An empty namespace
 nested below the first level is found by no listing.
 
-**The Namespaces tab reads and writes through the catalog's own doors** (`NamespaceRegistry.svelte`,
+**The Namespaces page reads and writes through the catalog's own doors** (`NamespaceRegistry.svelte`,
 `warehouse-lists.ts`). It lists each of the project's warehouses (`GET /v1/namespace/<warehouse>/list`), one request per
 warehouse, and takes the counts and the nested namespaces from the warehouses' tables; a
 warehouse whose listing failed (a deactivated one answers 403) is named with why, never folded into "no namespaces".
@@ -235,7 +253,7 @@ Its create makes a namespace directly under a warehouse with the spec's CreateNa
 
 **A project or warehouse git declares shows "Declared in git"** (`#lib/data/DeclaredInGit.svelte`, `declaredInGit`
 reading `managed_by === 'git'` on the read, [[XC-213]]): the catalog refuses its lifecycle doors (deactivate, activate,
-protection, delete) with 403, so the Warehouses tab keeps a declared warehouse's activate/deactivate and delete, and
+protection, delete) with 403, so the Warehouses page keeps a declared warehouse's activate/deactivate and delete, and
 the project page a declared project's delete, on screen but disabled, with `DECLARED_IN_GIT_REASON` as their
 description, rather than offer what will be refused.
 
@@ -425,7 +443,7 @@ moves and splits; the resizer is a focusable `separator`, the window-splitter pa
 active tab with `aria-activedescendant` and owns its tabs by `aria-owns`, so the tabs are not the list's DOM descendants
 (`e2e/workbench/dock.spec.ts` reads the owned ids), and after a keyboard move or split the focus goes to the tab list
 of the group the tab landed in. Two panels: `EventsPanel` (the catalog's commit feed through the workbench's
-one `EventFeed`, `#lib/dock/bench.svelte.ts`) and `TablesPanel` (the very registry a project's Tables tab renders, the first tables of every project). A panel
+one `EventFeed`, `#lib/dock/bench.svelte.ts`) and `TablesPanel` (the very registry a project's Tables page renders, the first tables of every project). A panel
 RENDERS THE PAGE'S COMPONENT: it is not a smaller re-implementation. `Dock.svelte` adds what the library leaves to its
 host, from `@ui-kit/core` components: a close button on each tab (`tabControls`), and per group (`tabgroupControls`) the panel
 picker for closed panels, maximize (with a Restore bar above the dock while one is maximized) and pop out. There are no
@@ -520,7 +538,7 @@ connects) until it reports clean.
 
 ## Staying on-stack
 
-Animation → **GSAP** via `{@attach}`. Charts → **LayerChart**. Graph editors → **Svelte Flow** via `#lib/flow`.
+Animation → **GSAP** via `{@attach}`. Charts → **LayerChart** (no page draws one yet, so it is not installed). Graph editors → **Svelte Flow** via `#lib/flow`.
 Components → `@ui-kit/core`. Validation → **valibot**. Sign-in → **oidc-client-ts**. A dependency that duplicates the stack is
 a no; extend the stack instead.
 

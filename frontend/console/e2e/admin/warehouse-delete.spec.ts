@@ -101,7 +101,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 });
 
 async function openDialog(page: Page) {
-	await page.goto('/projects/acme?tab=warehouses');
+	await page.goto('/projects/acme/warehouses');
 	await page.getByRole('button', { name: 'Delete warehouse acme-wh', exact: true }).click();
 	const dialog = page.getByRole('dialog');
 	await expect(dialog.getByText('Delete warehouse acme-wh')).toBeVisible();
@@ -456,7 +456,7 @@ test('a warehouse git declares says so, and offers no lifecycle control its door
 		'GET /management/v1/warehouses': { warehouses: [{ ...WAREHOUSE, managed_by: 'git' }] },
 		'GET /v1/namespace/%24/list': { namespaces: ['acme-wh', 'lance_catalog'] },
 	});
-	await page.goto('/projects/acme?tab=warehouses');
+	await page.goto('/projects/acme/warehouses');
 
 	const marker = page.locator('#git-acme-wh');
 	await expect(marker).toContainText('Declared in git');

@@ -285,7 +285,6 @@
 
 <div class="min-w-0">
 	<header class="mb-4 flex flex-wrap items-baseline gap-3">
-		<h2 class="text-xl">Namespaces</h2>
 		<span class="text-muted-foreground text-sm"
 			>The namespaces you may see in this project, each named warehouse$namespace.</span
 		>

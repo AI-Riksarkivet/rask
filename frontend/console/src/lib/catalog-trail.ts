@@ -4,17 +4,28 @@
  */
 import type { ShellCrumb } from '#lib/shell/index.ts';
 import { DELIMITER, childId } from '#lib/api/identifiers.ts';
-import { namespaceHref, projectHref, tableHref, warehouseHref, type Scope } from '#lib/scope.ts';
+import {
+	namespaceHref,
+	PROJECT_LISTS,
+	PROJECT_ROUTES,
+	projectHref,
+	tableHref,
+	warehouseHref,
+	type ProjectPage,
+	type Scope,
+} from '#lib/scope.ts';
 
 /** The names of a project's own pages, for the sidebar, the crumb, the h1 and the title. */
 export const PROJECT_PAGE_NAMES = {
 	overview: 'Overview',
 	warehouses: 'Warehouses',
+	namespaces: 'Namespaces',
+	tables: 'Tables',
 	members: 'Members',
 	roles: 'Roles',
 	access: 'Access',
 	activity: 'Activity',
-} as const;
+} as const satisfies Record<ProjectPage, string>;
 
 const PATH_SEPARATOR = ' › ';
 
@@ -38,12 +49,13 @@ const OBJECT_PAGES: Readonly<Record<string, { param: string; table: boolean }>> 
 	'/estate/tables/[table]': { param: 'table', table: true },
 };
 
-const PROJECT_PAGES: Readonly<Record<string, string>> = {
-	'/projects/[project]/members': PROJECT_PAGE_NAMES.members,
-	'/projects/[project]/roles': PROJECT_PAGE_NAMES.roles,
-	'/projects/[project]/access': PROJECT_PAGE_NAMES.access,
-	'/projects/[project]/activity': PROJECT_PAGE_NAMES.activity,
-};
+const PROJECT_PAGES = Object.keys(PROJECT_ROUTES) as ProjectPage[];
+
+/** Whether a route is about warehouses, namespaces or tables: a project's list of them, or the page of one. */
+export function inCatalog(routeId: string | null): boolean {
+	if (routeId === null) return false;
+	return routeId in OBJECT_PAGES || PROJECT_LISTS.some((list) => PROJECT_ROUTES[list] === routeId);
+}
 
 /** One crumb per level of `id`, the last the object itself. */
 function levels(scope: Scope, id: string, isTable: boolean): ShellCrumb[] {
@@ -79,11 +91,11 @@ export function catalogTrail(
 	}
 	const home = projectHref(project);
 	const root: ShellCrumb = { id: home, label: project, href: home, page: true };
-	if (routeId === '/projects/[project]') return [root];
-	const own = PROJECT_PAGES[routeId];
+	const own = PROJECT_PAGES.find((name) => PROJECT_ROUTES[name] === routeId);
+	if (own === 'overview') return [root];
 	if (own !== undefined) {
-		const href = `${home}/${routeId.split('/').at(-1) ?? ''}`;
-		return [root, { id: href, label: own, href, page: true }];
+		const href = projectHref(project, own);
+		return [root, { id: href, label: PROJECT_PAGE_NAMES[own], href, page: true }];
 	}
 	if (object === undefined || !id) return [root];
 	return [root, ...levels(project, id, object.table)];

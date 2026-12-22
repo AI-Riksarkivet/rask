@@ -210,9 +210,10 @@ for (const mode of ['light', 'dark'] as const)
 	}) => {
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await seedHome(page);
-		for (const [path, ready] of [
-			['/', page.getByText('Ada Lind').first()],
-			['/projects/acme?tab=tables', page.getByRole('link', { name: 'pages', exact: true })],
+		for (const [path, ready, least] of [
+			['/', page.getByText('Ada Lind').first(), 1000],
+			// The warehouse tree stands beside this one.
+			['/projects/acme/tables', page.getByRole('link', { name: 'pages', exact: true }), 850],
 		] as const) {
 			await page.goto(path);
 			await expect(ready).toBeVisible();
@@ -222,8 +223,8 @@ for (const mode of ['light', 'dark'] as const)
 				mode === 'dark',
 			);
 			const content = await page.locator('#main-content > *').first().boundingBox();
-			// The content uses the width that the sidebar leaves.
-			expect(content?.width ?? 0, `content width on ${path}`).toBeGreaterThan(1000);
+			// The content uses the width that the frame leaves.
+			expect(content?.width ?? 0, `content width on ${path}`).toBeGreaterThan(least);
 			const body = await bodyText(page, '#main-content');
 			expect(body.length, `body text found on ${path}`).toBeGreaterThan(3);
 			for (const { text, size } of body)
@@ -326,7 +327,7 @@ test('Home and the Tables list are walked by keyboard alone', async ({ page }) =
 	await page.keyboard.press('Enter');
 	await expect(page).toHaveURL(/\/projects\/acme$/);
 
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	const pagesLink = page.getByRole('link', { name: 'pages', exact: true });
 	await expect(pagesLink).toBeVisible();
 	// Enter on the table head reverses the order.

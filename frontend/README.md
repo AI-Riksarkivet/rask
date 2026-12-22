@@ -18,8 +18,8 @@ frontend/
   console/          # the app
     vite.config.ts  #   the SvelteKit config (`sveltekit({...})`: adapter-static, the CSP), the dev server
     package.json    #   `imports` declares `#lib/*` → `src/lib/*`, imported with the file's extension
-    src/routes/     #   /  /projects  /projects/[project]  /catalog/...  /admin/...  /settings/...
-                    #   /workbench  /auth/{login,callback,logout}
+    src/routes/     #   /  /projects  /projects/[project]/...  /estate/...  /admin/...  /settings/...
+                    #   /workbench  /auth/{login,callback}
     src/lib/auth.svelte.ts    # sign-in (oidc-client-ts), /config.json, the bearer provider
     src/lib/reads.svelte.ts   # query / query.live / command — the reads and writes, in the browser;
                               #   `command(label, …)` records each write's outcome in the activity log

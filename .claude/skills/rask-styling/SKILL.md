@@ -100,7 +100,7 @@ Two behaviours the console relies on:
 ## The console's shell
 
 The shell every page renders in is the console's own code, `frontend/console/src/lib/shell` (imported as
-`#lib/shell/index.ts`): `AppShell`, `AppError`, the sidebar (`app-sidebar`, `page-nav`), the account menu
+`#lib/shell/index.ts`): `AppShell`, `AppError`, the sidebar (`app-sidebar`, `page-nav`), the column beside the page (`side-pane`), the account menu
 (`navbar-user`), the bell (`activity-center`) and the breadcrumb (`breadcrumb.ts`, tested beside it). It is built from
 the library's `sidebar` (with `useSidebar`, `IsMobile` and `SHELL_COLLAPSE_BREAKPOINT`), `dropdown-menu`, `popover`,
 `avatar`, `collapsible` and `separator`. At phone width the sidebar is a sheet titled "Pages" (`mobileTitle`,

@@ -57,7 +57,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 });
 
 test('the drawer Preview action lands on the detail preview tab with rows', async ({ page }) => {
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	// The cell with the labels holds no link.
 	await (
 		await cellUnder(page, page.getByRole('link', { name: 'events', exact: true }), 'labels')

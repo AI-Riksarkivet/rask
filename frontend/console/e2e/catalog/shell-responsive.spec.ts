@@ -69,10 +69,10 @@ test.beforeEach(async ({ page }) => {
 });
 
 /** Opens a page and waits for the account button and, on the tables list, for the rows. */
-async function openShell(page: Page, path = '/projects/acme?tab=tables'): Promise<void> {
+async function openShell(page: Page, path = '/projects/acme/tables'): Promise<void> {
 	await page.goto(path);
 	await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
-	if (path === '/projects/acme?tab=tables')
+	if (path === '/projects/acme/tables')
 		await expect(page.getByRole('link', { name: leaf(TABLES[2]), exact: true })).toBeVisible();
 }
 
@@ -109,12 +109,12 @@ for (const width of WIDTHS) {
 	});
 }
 
-/** The sidebar's rows with their links, without the warehouse tree, which opens at the page on screen and so differs. */
+/** The sidebar's rows with their links. */
 async function sidebarRows(page: Page): Promise<string[]> {
 	const nav = page.getByRole('navigation', { name: 'Pages' });
 	await expect(nav.getByRole('link', { name: 'Workbench', exact: true })).toBeVisible();
 	return nav
-		.locator(':is(a, [aria-disabled="true"]):not([data-testid="project-tree"] *)')
+		.locator(':is(a, [aria-disabled="true"])')
 		.evaluateAll((els) =>
 			els.map((el) => `${el.textContent?.trim() ?? ''} ${el.getAttribute('href') ?? '(disabled)'}`),
 		);
@@ -128,6 +128,7 @@ test('every page of a project carries the same sidebar, and a page outside one t
 	const inProject = await sidebarRows(page);
 	for (const row of [
 		'Overview /projects/acme',
+		'Warehouses /projects/acme/warehouses',
 		'Access /projects/acme/access',
 		'Activity /projects/acme/activity',
 		'Users & roles /settings/access',
@@ -137,7 +138,7 @@ test('every page of a project carries the same sidebar, and a page outside one t
 		expect(inProject).toContain(row);
 	}
 	for (const path of [
-		'/projects/acme?tab=tables',
+		'/projects/acme/tables',
 		'/projects/acme/access',
 		`/projects/acme/tables/${encodeURIComponent(TABLES[2])}`,
 	]) {
@@ -205,17 +206,53 @@ test('the breadcrumb is the path alone, and writes identifiers as they are', asy
 	await expect(crumbs).toHaveText(['Projects'], seen);
 });
 
-test(`the sidebar is off-canvas below ${COLLAPSE_AT}px and on-canvas above it (#105)`, async ({
+test(`the menu stands in full at 1440px, as icons beside the tree below that, and below ${COLLAPSE_AT}px as a sheet that holds the tree`, async ({
 	page,
 }) => {
+	const menu = page.locator('[data-slot="sidebar"][data-state]');
+	const tree = page.getByRole('tree', { name: 'Warehouses of acme' });
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await openShell(page);
-	await expect(page.locator('[data-slot="sidebar"][data-state="expanded"]')).toBeVisible();
+	await expect(menu).toHaveAttribute('data-state', 'expanded');
+	await expect(tree).toBeVisible();
+
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await expect(menu).toHaveAttribute('data-state', 'collapsed');
+	// With the tree hidden there is room for the menu again.
+	const column = page
+		.getByRole('navigation', { name: 'Warehouses' })
+		.getByRole('button', { name: 'Warehouses', exact: true });
+	await column.click();
+	await expect(menu).toHaveAttribute('data-state', 'expanded');
+	await column.click();
+	await expect(menu).toHaveAttribute('data-state', 'collapsed');
+	// What the reader chooses wins over the width.
+	const toggle = page.locator('header').getByRole('button', { name: 'Toggle Sidebar' });
+	await toggle.click();
+	await expect(menu).toHaveAttribute('data-state', 'expanded');
+	await expect(tree).toBeVisible();
 
 	await page.setViewportSize({ width: 600, height: 900 });
-	await expect(page.locator('[data-slot="sidebar"][data-state]')).toHaveCount(0);
-	await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
-	await expect(page.locator('[data-sidebar="sidebar"][data-mobile="true"]')).toBeVisible();
+	await expect(menu).toHaveCount(0);
+	await expect(tree).toHaveCount(0);
+	await toggle.click();
+	const sheet = page.locator('[data-sidebar="sidebar"][data-mobile="true"]');
+	await expect(sheet.getByRole('link', { name: 'Warehouses', exact: true })).toBeVisible();
+	await expect(sheet.getByRole('tree', { name: 'Warehouses of acme' })).toBeVisible();
+
+	// The row of the current page is in view when the sheet opens, and again when the tree is folded and unfolded.
+	await page.route('**/v1/namespace/acme-bronze/list*', (route) =>
+		json(route, { namespaces: Array.from({ length: 60 }, (_, i) => `ns_${i}`) }),
+	);
+	await page.goto(`/projects/acme/namespaces/${encodeURIComponent('acme-bronze$ns_59')}`);
+	await toggle.click();
+	const current = sheet.getByRole('treeitem', { name: 'ns_59', exact: true });
+	await expect(current).toBeInViewport();
+	const fold = sheet.getByRole('button', { name: 'Warehouses', exact: true });
+	await fold.press('Enter');
+	await expect(current).toHaveCount(0);
+	await fold.press('Enter');
+	await expect(current).toBeInViewport();
 });
 
 /** Opens the sidebar's sheet at phone width, with the keyboard. */

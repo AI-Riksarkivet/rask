@@ -1,6 +1,6 @@
 <script lang="ts">
 	import '../app.css';
-	import { onNavigate } from '$app/navigation';
+	import { afterNavigate, onNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { appearance } from '@ui-kit/core/appearance';
 	import { APPEARANCE } from '#lib/appearance-options.ts';
@@ -12,14 +12,15 @@
 	import { auth, expired, login, logout, renew } from '#lib/auth.svelte.ts';
 	import { activity } from '#lib/activity.svelte.ts';
 	import { areaOf, consoleSidebar, GROUP_NAMES, PAGE_NAMES } from '#lib/nav.ts';
-	import { catalogTrail } from '#lib/catalog-trail.ts';
+	import { catalogTrail, inCatalog, PROJECT_PAGE_NAMES } from '#lib/catalog-trail.ts';
 	import { ancestorReads } from '#lib/pages/ancestors.ts';
 	import { missingObject } from '#lib/pages/missing-object.svelte.ts';
 	import { isEstateAdmin } from '#lib/estate-admin.ts';
 	import { fetchServedWarehouses, fetchWarehouses } from '#lib/data/remote/warehouses.api.ts';
 	import { estateWarehouseIds } from '#lib/data/project-of.ts';
 	import ProjectSwitcher from '#lib/sidebar/ProjectSwitcher.svelte';
-	import ProjectTree from '#lib/sidebar/ProjectTree.svelte';
+	import { ancestorNodes, rowOf } from '#lib/sidebar/tree.ts';
+	import WarehouseTree from '#lib/sidebar/WarehouseTree.svelte';
 	import TablePalette from '#lib/search/TablePalette.svelte';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import type { LayoutData } from './$types';
@@ -41,7 +42,24 @@
 	);
 
 	const pageNav = $derived(
-		consoleSidebar(data.me, project, { warehouses: warehouseTree, estateWarehouses }),
+		consoleSidebar(data.me, project, { tree: warehouseTree, estateWarehouses }),
+	);
+
+	// Kept here, so that the tree is as the reader left it when they come back from a page without it.
+	let treeChosen = $state<Record<string, boolean>>({});
+	// Opening a page opens the levels above its row. One that the reader closes on the page stays closed there.
+	afterNavigate(({ from, to }) => {
+		const row = rowOf(to?.params);
+		if (row === rowOf(from?.params)) return;
+		const above = ancestorNodes(row);
+		treeChosen = Object.fromEntries(
+			Object.entries(treeChosen).filter(([node, open]) => open || !above.includes(node)),
+		);
+	});
+	const pane = $derived(
+		inCatalog(page.route.id)
+			? { title: PROJECT_PAGE_NAMES.warehouses, content: warehouseTree }
+			: null,
 	);
 
 	// Takes over from the boot script in `app.html`, which uses the same options.
@@ -114,14 +132,7 @@
 <Toaster />
 
 {#snippet warehouseTree()}
-	{#if project !== null}
-		<ProjectTree
-			{project}
-			active={/^\/projects\/\[project\]\/(warehouses|namespaces|tables)\//.test(
-				page.route.id ?? '',
-			)}
-		/>
-	{/if}
+	<WarehouseTree scope={project} bind:chosen={treeChosen} />
 {/snippet}
 
 {#snippet activityPrincipal(key: string)}
@@ -142,6 +153,7 @@
 	user={data.user}
 	authEnabled={data.authEnabled}
 	{pageNav}
+	{pane}
 	pages={PAGE_NAMES}
 	groups={GROUP_NAMES}
 	{trail}

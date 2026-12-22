@@ -40,7 +40,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 });
 
 test('a warehouse row opens the full record with its project link', async ({ page }) => {
-	await page.goto('/projects/acme?tab=warehouses');
+	await page.goto('/projects/acme/warehouses');
 	// The cell with the bucket holds no link or button.
 	await page.locator('tbody tr').getByText('acme-gold-bucket', { exact: true }).click();
 	const drawer = page.getByRole('dialog');
@@ -54,7 +54,7 @@ test('a warehouse row opens the full record with its project link', async ({ pag
 test('Enter on a row action opens only that action, and the skip link reaches the content', async ({
 	page,
 }) => {
-	await page.goto('/projects/acme?tab=warehouses');
+	await page.goto('/projects/acme/warehouses');
 	await expect(page.getByRole('link', { name: 'acme-gold' })).toBeVisible();
 	// The first Tab reaches the link that skips the sidebar.
 	await page.keyboard.press('Tab');
@@ -87,7 +87,7 @@ test('a person who is not an estate admin never reads the estate-only events fee
 		if (path.endsWith('/management/v1/events')) polled.push(path);
 	});
 	await page.clock.install();
-	await page.goto('/projects/acme?tab=warehouses');
+	await page.goto('/projects/acme/warehouses');
 	await expect(page.getByRole('link', { name: 'acme-gold' })).toBeVisible();
 	// Longer than one poll interval of the events.
 	await page.clock.runFor(6_000);

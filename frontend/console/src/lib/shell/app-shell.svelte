@@ -1,28 +1,32 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { MediaQuery } from 'svelte/reactivity';
 	import * as Sidebar from '@ui-kit/core/sidebar';
 	import { Separator } from '@ui-kit/core/separator';
 	import AppSidebar from './app-sidebar.svelte';
 	import NavbarUser from './navbar-user.svelte';
 	import ActivityCenter from './activity-center.svelte';
+	import SidePane from './side-pane.svelte';
+	import { SidePaneState } from './side-pane-state.svelte.ts';
 	import * as DropdownMenu from '@ui-kit/core/dropdown-menu';
 	import { IsMobile, SHELL_COLLAPSE_BREAKPOINT } from '@ui-kit/core/sidebar';
 	import * as Breadcrumb from '@ui-kit/core/breadcrumb';
 	import { enter } from '@ui-kit/core/motion';
-	import type { ActivityFeed, NavUser, PageNav } from './nav-config.ts';
+	import type { ActivityFeed, NavUser, PageNav, PagePane } from './nav-config.ts';
 	import { pathCrumbs, type ShellCrumb } from './breadcrumb.ts';
 
 	// The content fades in when a document loads. `keepVisible` fades the opacity only; with `visibility: hidden` screen
 	// readers would miss the content until the animation ends.
 	const contentEnter = enter({ y: 8, duration: 0.32, keepVisible: true });
 
-	// The frame of every page: the sidebar, the top bar and the content.
+	// The frame of every page: the sidebar, the top bar, an optional column beside the page, and the page.
 	let {
 		pathname = '',
 		routeId = null,
 		user = null,
 		authEnabled = false,
 		pageNav = null,
+		pane = null,
 		activity = null,
 		pages = null,
 		groups = null,
@@ -40,6 +44,8 @@
 		authEnabled?: boolean;
 		onsignout?: (() => void) | undefined;
 		pageNav?: PageNav | null;
+		/** Not drawn where the sidebar is a sheet. */
+		pane?: PagePane | null;
 		/** `null` shows no bell. */
 		activity?: ActivityFeed | null;
 		/** The name of each path that has a page. A crumb without one is plain text; `null` links every crumb. */
@@ -76,7 +82,23 @@
 	const lastCrumbId = $derived(folded.tail.at(-1)?.id);
 	const firstCrumbId = $derived(crumbs[0]?.id);
 
-	let sidebarOpen = $state(true);
+	const column = new SidePaneState();
+	/** The width in pixels that the column and the page share. */
+	let room = $state(0);
+
+	// Below this width a page has too little room beside both the full menu and the column.
+	const roomy = new MediaQuery('min-width: 1440px');
+	/** Whether the reader opened or closed the menu; `null` until they do either. */
+	let menuChosen = $state<boolean | null>(null);
+	const menuOpen = $derived(menuChosen ?? (roomy.current || pane === null || !column.open));
+	// The menu slides only when the reader moves it. Sliding by itself, as the column comes or goes, it would drag the
+	// page along.
+	const STILL = [
+		'**:data-[slot=sidebar-gap]:transition-none',
+		'**:data-[slot=sidebar-container]:transition-none',
+		'**:data-[sidebar=group-label]:transition-none',
+		'**:data-[sidebar=menu-button]:transition-[background-color]',
+	];
 </script>
 
 {#snippet ancestor(crumb: ShellCrumb)}
@@ -95,7 +117,10 @@
 		document.getElementById('main-content')?.focus();
 	}}>Skip to content</a
 >
-<Sidebar.Provider bind:open={sidebarOpen} class="h-svh overflow-hidden">
+<Sidebar.Provider
+	bind:open={() => menuOpen, (next) => (menuChosen = next)}
+	class={['h-svh overflow-hidden', menuChosen === null && STILL]}
+>
 	<AppSidebar {pathname} {pageNav} header={sidebarHeader} />
 	<Sidebar.Inset class="flex min-w-0 flex-col overflow-hidden">
 		<!-- Leave the header unpositioned: what it opens would otherwise be placed relative to it. -->
@@ -164,13 +189,18 @@
 				<NavbarUser {user} {authEnabled} {pathname} {onsignout} />
 			</div>
 		</header>
-		<div
-			id="main-content"
-			tabindex="-1"
-			class="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden outline-none"
-			{@attach contentEnter}
-		>
-			{@render children()}
+		<div class="flex min-h-0 min-w-0 flex-1" bind:clientWidth={room}>
+			{#if pane && !narrow.current}
+				<SidePane title={pane.title} {column} {room}>{@render pane.content()}</SidePane>
+			{/if}
+			<div
+				id="main-content"
+				tabindex="-1"
+				class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden outline-none"
+				{@attach contentEnter}
+			>
+				{@render children()}
+			</div>
 		</div>
 	</Sidebar.Inset>
 </Sidebar.Provider>

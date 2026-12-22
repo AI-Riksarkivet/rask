@@ -6,7 +6,7 @@ import { MOCK_CATALOG } from './ports';
 import { cellUnder } from '../table-cell';
 import { tableStats } from '../table-stats';
 
-// A project's Tables tab: the list with its labels, filters, sizes and sorting, and the form that declares a table or
+// A project's Tables page: the list with its labels, filters, sizes and sorting, and the form that declares a table or
 // creates it with rows.
 
 type Body = Record<string, unknown>;
@@ -74,7 +74,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 });
 
 test('a person declares a table, and the list shows it', async ({ page }) => {
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
 	// Set before the click, because the page reads the list again as part of the write.
 	await seed(page, {
@@ -98,7 +98,7 @@ test('a person declares a table, and the list shows it', async ({ page }) => {
 });
 
 test('a person declares a table at a location of their choice', async ({ page }) => {
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	// A click before Svelte has attached the listeners does nothing, so wait for a row first.
 	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
 	await seed(page, { 'POST /v1/table/db1%24pinned/declare': { location: 's3://elsewhere' } });
@@ -123,7 +123,7 @@ test('a person who may not declare a table is told so, and the list stays as it 
 	await seed(page, {
 		'POST /v1/table/db1%24fresh/declare': { status: 403, body: { detail: 'forbidden' } },
 	});
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Declare table' }).click();
 	await page.getByLabel('Namespace').fill('db1');
@@ -139,7 +139,7 @@ test('a person who may not declare a table is told so, and the list stays as it 
 // endpoint.
 
 test('a person creates a table with its first rows', async ({ page }) => {
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	await expect(page.getByRole('link', { name: 'existing', exact: true })).toBeVisible();
 	await seed(page, {
 		'GET /management/v1/tables': { tables: ['db1$existing', 'db1$fresh'] },
@@ -175,7 +175,7 @@ test('a namespace named like a route group links to its own page, not the list',
 }) => {
 	// `(staging)` is a valid name in the catalog, but SvelteKit's `resolve()` drops a path segment in parentheses.
 	await seed(page, { 'GET /management/v1/tables': { tables: ['(staging)$pages'] } });
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	await expect(page.getByRole('link', { name: 'pages', exact: true })).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/(staging)%24pages',
@@ -195,7 +195,7 @@ test('label chips, muted text and primary fills clear WCAG AA contrast in light 
 		{ id: 'acme$raw$a', labels: { pii: null } },
 		{ id: 'acme$curated$c', labels: { owner: 'data-eng' } },
 	]);
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	await expect(page.getByText('owner=data-eng')).toBeVisible();
 	// Otherwise a colour could be read in the middle of its transition.
 	await page.addStyleTag({ content: '* { transition: none !important; }' });
@@ -263,7 +263,7 @@ test('a project’s tables are read from its warehouses alone, to the last one p
 		asked.push(url.searchParams);
 		answered.push(await res.json());
 	});
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	for (const id of own)
 		await expect(page.getByRole('link', { name: id.split('$').at(-1), exact: true })).toBeVisible();
 	await expect(page.locator('tbody tr')).toHaveCount(own.length);
@@ -293,7 +293,7 @@ test('the label filter narrows the tables to those carrying it, in the URL, and 
 		{ id: 'acme$raw$a', labels: { pii: null, owner: 'data-eng' } },
 		{ id: 'acme$curated$c', labels: { owner: 'research' } },
 	]);
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	const row = (name: string) => page.getByRole('link', { name, exact: true });
 	// The table column shows the table's own name, the namespace column its path inside the warehouse. All rows share the
 	// warehouse, so it stands once above them.
@@ -311,12 +311,12 @@ test('the label filter narrows the tables to those carrying it, in the URL, and 
 	await expect(page.getByRole('link', { name: 'b', exact: true })).toHaveCount(0);
 	await expect(page.getByRole('link', { name: 'c', exact: true })).toHaveCount(0);
 
-	await page.goto('/projects/acme?tab=tables&label=owner');
+	await page.goto('/projects/acme/tables?label=owner');
 	await expect(page.getByRole('link', { name: 'c', exact: true })).toBeVisible();
 	await expect(page.getByRole('link', { name: 'a', exact: true })).toBeVisible();
 	await expect(page.getByRole('link', { name: 'b', exact: true })).toHaveCount(0);
 
-	await page.goto('/projects/acme?tab=tables&label=gdpr');
+	await page.goto('/projects/acme/tables?label=gdpr');
 	await expect(page.getByText('No table you can see carries the label gdpr.')).toBeVisible();
 	await page.getByLabel('Label filter').click();
 	await page.getByRole('option', { name: 'any label' }).click();
@@ -327,7 +327,7 @@ test('the label filter narrows the tables to those carrying it, in the URL, and 
 test('the declare form is a dialog with labelled fields: it takes the focus, flags rows it cannot read, and Escape closes it back to its toggle', async ({
 	page,
 }) => {
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	const toggle = page.getByRole('button', { name: 'Declare table' });
 	await toggle.click();
 	const dialog = page.getByRole('dialog', { name: 'Declare table' });
@@ -364,7 +364,7 @@ test('the list shows each table’s rows, size and last change, 25 a page, read 
 }) => {
 	const ids = Array.from({ length: 30 }, (_, i) => `db1$t${String(i + 1).padStart(2, '0')}`);
 	await seed(page, { 'GET /management/v1/tables': { tables: ids }, ...figureRoutes(30) });
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	const first = page.getByRole('link', { name: 't01', exact: true });
 	await expect(await cellUnder(page, first, 'rows')).toHaveText('10');
 	await expect(await cellUnder(page, first, 'size')).toHaveText('1 KiB');
@@ -408,7 +408,7 @@ test('a figure sort over more tables than it reads says so, and the tables it di
 		if (n > 150) await held;
 		await route.continue();
 	});
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	await page.getByRole('button', { name: 'size', exact: true }).click();
 	await expect(page.getByTestId('figure-sort-bound')).toContainText(
 		'Sorted by the figures of the first 200 of 230 tables, in name order',
@@ -430,7 +430,7 @@ test('a figure sort over more tables than it reads says so, and the tables it di
 test('a search from a later page shows what it found, on its first page', async ({ page }) => {
 	const ids = Array.from({ length: 30 }, (_, i) => `db1$t${String(i + 1).padStart(2, '0')}`);
 	await seed(page, { 'GET /management/v1/tables': { tables: ids }, ...figureRoutes(30) });
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	await page.getByRole('button', { name: 'Next page' }).click();
 	await expect(page.getByText('Page 2 of 2')).toBeVisible();
 	await page.getByPlaceholder('Search tables…').fill('t01');

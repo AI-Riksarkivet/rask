@@ -229,8 +229,8 @@
 	}
 
 	const FIGURE_COLUMNS = new Set(['rows', 'size', 'modified']);
-	const FIGURE_HEAD = 'w-32 text-right';
-	const FIGURE_CELL = 'text-right tabular-nums';
+	const FIGURE_HEAD = 'px-2 w-32 text-right';
+	const FIGURE_CELL = 'px-2 text-right tabular-nums';
 
 	const allColumns: ColumnDef<Row>[] = [
 		{
@@ -279,7 +279,7 @@
 			header: sortableHeader('last modified'),
 			cell: ({ row }) =>
 				renderSnippet(figureCell, { row: row.original, figure: 'modified' as const }),
-			meta: { headerClass: 'w-56 text-right', cellClass: FIGURE_CELL },
+			meta: { headerClass: 'w-56 px-2 text-right', cellClass: FIGURE_CELL },
 		},
 		{
 			id: 'labels',
@@ -403,7 +403,7 @@
 
 <div class={['min-w-0', { 'p-3': frame === 'panel' }]}>
 	<header class="mb-4 flex flex-wrap items-baseline gap-3">
-		<h2 class={frame === 'panel' ? 'text-base' : 'text-xl'}>Tables</h2>
+		{#if frame === 'panel'}<h2 class="text-base">Tables</h2>{/if}
 		<span class="text-muted-foreground text-sm"
 			>{scope !== null
 				? 'The tables you may see in this project.'

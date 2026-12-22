@@ -37,7 +37,7 @@ test('signed-in: the console API calls carry the issued token as their bearer', 
 }) => {
 	await signIn(context, { token: 'e2e-token:admin:bearer-check' });
 	const me = page.waitForRequest('**/api/catalog/management/v1/me');
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	expect((await me).headers()['authorization']).toBe('Bearer e2e-token:admin:bearer-check');
 });
 
@@ -134,7 +134,7 @@ test('a token about to expire is renewed without leaving the page, and what was 
 		if (new URL(request.url()).pathname === '/oidc/auth') authorizations.push(request.url());
 	});
 	const renewal = page.waitForResponse((response) => isRefresh(response.request()));
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	await page.getByRole('button', { name: 'Declare table' }).click();
 	const typed = page.getByLabel('Table name');
 	await typed.fill('half-typed');
@@ -183,7 +183,7 @@ test('a door that refuses the renewed token too costs the issuer one exchange, n
 		if (isRefresh(request)) renewals.push(request.url());
 	});
 
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	await page.waitForLoadState('networkidle');
 	// Another read is refused, now with the renewed token.
 	await page.route('**/api/catalog/v1/namespace/**', (route) =>
@@ -211,7 +211,7 @@ test('an ended session asks the issuer nothing more, whatever the page reads nex
 		if (isRefresh(request)) renewals.push(request.url());
 	});
 
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	await expect(page.getByRole('alert').filter({ hasText: 'Your sign-in has ended' })).toBeVisible();
 	// Another read is refused.
 	await page.route('**/api/catalog/v1/namespace/**', (route) =>
@@ -235,7 +235,7 @@ test('a session that cannot be renewed says so and keeps the page until the pers
 	await signIn(context);
 	await issuerBehaviour(context, { expiresIn: 3, refuseRefresh: true });
 	await mockMe(page);
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	await page.getByRole('button', { name: 'Declare table' }).click();
 	const typed = page.getByLabel('Table name');
 	await typed.fill('half-typed');
@@ -246,7 +246,7 @@ test('a session that cannot be renewed says so and keeps the page until the pers
 	await expect(page.getByRole('dialog').getByTestId('session-ended')).toBeVisible();
 	await expect(ended).toHaveCount(1);
 	await expect(typed).toHaveValue('half-typed');
-	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
 
 	await context.clearCookies({ name: 'mock_oidc_expires_in' });
 	await context.clearCookies({ name: 'mock_oidc_refuse_refresh' });
@@ -261,7 +261,7 @@ test('a session that cannot be renewed says so and keeps the page until the pers
 		await page.keyboard.press('Tab');
 	await expect(signInAgain).toBeFocused();
 	await page.keyboard.press('Enter');
-	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/tables$/);
 	await expect(page.getByRole('heading', { name: 'Tables', exact: true })).toBeVisible();
 	await expect(ended).toHaveCount(0);
 });
@@ -273,7 +273,7 @@ test('a popover open when the session ends gets no copy of the notice: only a mo
 	await signIn(context);
 	await issuerBehaviour(context, { expiresIn: 3, refuseRefresh: true });
 	await mockMe(page);
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	await page.getByRole('button', { name: 'Activity' }).click();
 	const bell = page.getByRole('dialog', { name: 'Activity' });
 	await expect(bell).toBeVisible();
@@ -292,7 +292,7 @@ test('a sign-in the issuer refuses says why and offers to try again, and exchang
 		if (request.url().endsWith('/oidc/token')) exchanges.push(request.url());
 	});
 
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 
 	await expect(
 		page.getByText('Sign-in did not complete: the issuer answered access_denied'),

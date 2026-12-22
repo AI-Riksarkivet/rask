@@ -19,17 +19,29 @@ export function scopeOf(params: Partial<Record<string, string>>): Scope {
 	return params['project'] ?? null;
 }
 
-/** A project's page; its Overview when `page` is empty. */
-export function projectHref(
-	project: string,
-	page: '' | 'members' | 'roles' | 'access' | 'activity' = '',
-): string {
-	const p = { project: enc(project) };
-	if (page === 'members') return resolve('/projects/[project]/members', p);
-	if (page === 'roles') return resolve('/projects/[project]/roles', p);
-	if (page === 'access') return resolve('/projects/[project]/access', p);
-	if (page === 'activity') return resolve('/projects/[project]/activity', p);
-	return resolve('/projects/[project]', p);
+/** The route of each page of a project's own. */
+export const PROJECT_ROUTES = {
+	overview: '/projects/[project]',
+	warehouses: '/projects/[project]/(lists)/warehouses',
+	namespaces: '/projects/[project]/(lists)/namespaces',
+	tables: '/projects/[project]/(lists)/tables',
+	members: '/projects/[project]/members',
+	roles: '/projects/[project]/roles',
+	access: '/projects/[project]/access',
+	activity: '/projects/[project]/activity',
+} as const;
+
+export type ProjectPage = keyof typeof PROJECT_ROUTES;
+
+/** The lists of what a project holds, under one tab strip. */
+export const PROJECT_LISTS = [
+	'warehouses',
+	'namespaces',
+	'tables',
+] as const satisfies readonly ProjectPage[];
+
+export function projectHref(project: string, page: ProjectPage = 'overview'): string {
+	return resolve(PROJECT_ROUTES[page], { project: enc(project) });
 }
 
 export function warehouseHref(scope: Scope, id: string): string {

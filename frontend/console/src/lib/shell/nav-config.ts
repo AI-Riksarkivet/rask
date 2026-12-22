@@ -40,9 +40,12 @@ export type PageNavLeaf = {
 	/** Why the reader cannot open the page, in one sentence. The row is then disabled and shows this. It does not protect
 	 *  the page. */
 	unavailable?: string;
-	/** Drawn in place of the row; it must be a `Sidebar.MenuItem`. */
-	render?: Snippet;
+	/** Drawn beneath the row where the sidebar is a sheet, which has no room for a column beside the page. */
+	below?: Snippet;
 };
+
+/** A column between the menu and the page. */
+export type PagePane = { title: string; content: Snippet };
 
 export type PageNavGroup = {
 	/** Without it the rows have no heading and cannot be collapsed. */

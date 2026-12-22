@@ -24,6 +24,8 @@ test('the object field offers the first tables and their parent namespaces, and 
 	page,
 }) => {
 	await page.goto('/settings/access');
+	// The sign-in redirects first, and a read of the options that a redirect interrupts would fail the test.
+	await expect(page.getByText(/^Only the first 100 tables are offered/)).toBeVisible();
 
 	const options = page.locator('#access-objects option');
 	const values = () => options.evaluateAll((els) => els.map((e) => (e as HTMLOptionElement).value));
@@ -32,7 +34,6 @@ test('the object field offers the first tables and their parent namespaces, and 
 	expect(offered).toContain('namespace:acme$bronze');
 	expect(offered).not.toContain('namespace:acme');
 	expect(offered).not.toContain(`table:${FLAT}`);
-	await expect(page.getByText(/^Only the first 100 tables are offered/)).toBeVisible();
 
 	await page.getByLabel('Object', { exact: true }).fill('table:db1');
 	await expect.poll(values).toEqual([`table:${FLAT}`, 'namespace:db1']);

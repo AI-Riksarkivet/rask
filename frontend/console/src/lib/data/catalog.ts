@@ -152,7 +152,7 @@ export const createTableWithRows = command(
 	'unchecked',
 	async ({ table, arrow, key }: RowsWrite) => {
 		const result = await requestBytes(`v1/table/${enc(table)}/create`, arrow as BodyInit, key);
-		// The sidebar's tree reads the namespace's table listing.
+		// The warehouse tree reads the namespace's table listing.
 		const namespace = parentNamespaceOrNull(table);
 		if (result.ok && namespace !== null) namespaceTables.refreshIfRead(namespace);
 		return result;

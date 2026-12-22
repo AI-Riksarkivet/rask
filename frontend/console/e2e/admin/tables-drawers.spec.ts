@@ -44,7 +44,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 test('a table row opens the record drawer with its labels, namespace and the two jump links', async ({
 	page,
 }) => {
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	// The cell with the labels holds no link.
 	await (
 		await cellUnder(page, page.getByRole('link', { name: 'events', exact: true }), 'labels')
@@ -67,7 +67,7 @@ test('a table row opens the record drawer with its labels, namespace and the two
 test('an in-cell table link navigates in the app, with no page load and no drawer', async ({
 	page,
 }) => {
-	await page.goto('/projects/acme?tab=tables');
+	await page.goto('/projects/acme/tables');
 	// Signing in loads pages too, so the count starts when the list is shown.
 	const link = page.getByRole('link', { name: 't', exact: true });
 	await expect(link).toBeVisible();
@@ -84,7 +84,7 @@ test('an in-cell table link navigates in the app, with no page load and no drawe
 });
 
 test('a namespace row opens the record drawer with the member count', async ({ page }) => {
-	await page.goto('/projects/acme?tab=namespaces');
+	await page.goto('/projects/acme/namespaces');
 	// The number of tables; the cell with the name is a link.
 	await page.locator('tbody tr', { hasText: 'db1' }).getByText('1', { exact: true }).click();
 	const drawer = page.getByRole('dialog');

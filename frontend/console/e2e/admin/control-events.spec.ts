@@ -170,8 +170,8 @@ test('the events page and the pages before it share ONE poll of the control feed
 	// The list of warehouses follows the same feed, so a visit there starts the polling. The Events page must not start a
 	// second one.
 	await page.clock.install();
-	await page.goto('/projects/acme?tab=warehouses');
-	await expect(page.getByRole('heading', { name: 'Warehouses', level: 2 })).toBeVisible();
+	await page.goto('/projects/acme/warehouses');
+	await expect(page.getByRole('heading', { name: 'Warehouses', level: 1 })).toBeVisible();
 	await page
 		.getByRole('navigation', { name: 'Pages' })
 		.getByRole('link', { name: 'Events', exact: true })
@@ -265,7 +265,11 @@ test('a refused event is listed with its reason and age, and a retry takes it of
 	await row('evt-c').getByRole('button', { name: 'Retry' }).click();
 	await expect(section.getByRole('alert')).toContainText("no refused event has the id 'evt-c'");
 
-	await seed({ [`GET ${list}`]: { events: [refused('evt-b', 2)], next: 2 } });
+	// Sets what the list answers after the retry, while the retry is under way.
+	await page.route('**/management/v1/events-owed/evt-a/retry', async (route) => {
+		await seed({ [`GET ${list}`]: { events: [refused('evt-b', 2)], next: 2 } });
+		await route.continue();
+	});
 	await row('evt-a').getByRole('button', { name: 'Retry' }).click();
 	await expect(section.getByRole('status')).toContainText('Asked for again');
 	await expect(row('evt-a')).toHaveCount(0);

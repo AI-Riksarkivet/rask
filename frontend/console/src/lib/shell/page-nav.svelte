@@ -4,6 +4,7 @@
 	import * as Sidebar from '@ui-kit/core/sidebar';
 	import { useSidebar } from '@ui-kit/core/sidebar';
 	import { mergeProps } from 'bits-ui';
+	import type { Snippet } from 'svelte';
 	import type { PageNav, PageNavGroup, PageNavLeaf } from './nav-config.ts';
 
 	// The sidebar's rows, in groups.
@@ -70,44 +71,66 @@
 	{/if}
 {/snippet}
 
+{#snippet beneath(title: string, content: Snippet)}
+	<Collapsible.Root open class="group/below">
+		<Collapsible.Trigger>
+			{#snippet child({ props })}
+				<Sidebar.MenuAction {...props} aria-label={title}>
+					<ChevronRight
+						class="transition-transform duration-(--duration-fast) ease-(--ease-ui-out) group-data-[state=open]/below:rotate-90"
+						aria-hidden="true"
+					/>
+				</Sidebar.MenuAction>
+			{/snippet}
+		</Collapsible.Trigger>
+		<!-- Folded, the content is taken out and not only hidden, so that it starts anew when it is unfolded. -->
+		<Collapsible.Content forceMount>
+			{#snippet child({ props, open })}
+				{#if open}
+					<div {...props} class="py-0.5 ps-2 pe-1">{@render content()}</div>
+				{/if}
+			{/snippet}
+		</Collapsible.Content>
+	</Collapsible.Root>
+{/snippet}
+
 {#snippet rows(items: PageNavLeaf[], groupIndex: number)}
 	{@const notes = refusals(items)}
 	<Sidebar.Menu>
 		{#each items as leaf (leaf.title)}
-			{#if leaf.render}
-				{@render leaf.render()}
-			{:else}
-				{@const describedBy = leaf.unavailable
-					? noteId(groupIndex, notes.indexOf(leaf.unavailable))
-					: undefined}
-				<Sidebar.MenuItem>
-					<Sidebar.MenuButton
-						tooltipContent={leaf.unavailable ? `${leaf.title}: ${leaf.unavailable}` : leaf.title}
-						isActive={isActive(leaf, pathname)}
-					>
-						{#snippet child({ props })}
-							{@render leafLink(leaf, props, describedBy)}
-						{/snippet}
-					</Sidebar.MenuButton>
-					{#if leaf.children?.length && !leaf.unavailable}
-						<Collapsible.Root open={isActive(leaf, pathname)}>
-							<Collapsible.Content>
-								<Sidebar.MenuSub>
-									{#each leaf.children as sub (sub.title)}
-										<Sidebar.MenuSubItem>
-											<Sidebar.MenuSubButton isActive={sub.match(pathname)}>
-												{#snippet child({ props })}
-													{@render leafLink(sub, props, undefined)}
-												{/snippet}
-											</Sidebar.MenuSubButton>
-										</Sidebar.MenuSubItem>
-									{/each}
-								</Sidebar.MenuSub>
-							</Collapsible.Content>
-						</Collapsible.Root>
-					{/if}
-				</Sidebar.MenuItem>
-			{/if}
+			{@const describedBy = leaf.unavailable
+				? noteId(groupIndex, notes.indexOf(leaf.unavailable))
+				: undefined}
+			<Sidebar.MenuItem>
+				<Sidebar.MenuButton
+					tooltipContent={leaf.unavailable ? `${leaf.title}: ${leaf.unavailable}` : leaf.title}
+					isActive={isActive(leaf, pathname)}
+				>
+					{#snippet child({ props })}
+						{@render leafLink(leaf, props, describedBy)}
+					{/snippet}
+				</Sidebar.MenuButton>
+				{#if leaf.below && sidebar.isMobile}
+					{@render beneath(leaf.title, leaf.below)}
+				{/if}
+				{#if leaf.children?.length && !leaf.unavailable}
+					<Collapsible.Root open={isActive(leaf, pathname)}>
+						<Collapsible.Content>
+							<Sidebar.MenuSub>
+								{#each leaf.children as sub (sub.title)}
+									<Sidebar.MenuSubItem>
+										<Sidebar.MenuSubButton isActive={sub.match(pathname)}>
+											{#snippet child({ props })}
+												{@render leafLink(sub, props, undefined)}
+											{/snippet}
+										</Sidebar.MenuSubButton>
+									</Sidebar.MenuSubItem>
+								{/each}
+							</Sidebar.MenuSub>
+						</Collapsible.Content>
+					</Collapsible.Root>
+				{/if}
+			</Sidebar.MenuItem>
 		{/each}
 	</Sidebar.Menu>
 	{#each notes as note, index (note)}
@@ -157,7 +180,7 @@
 									<span class="sr-only">, holds the current page</span>
 								{/if}
 								<ChevronRight
-									class="ms-auto transition-transform group-data-[state=open]/collapsible:rotate-90"
+									class="ms-auto transition-transform duration-(--duration-fast) ease-(--ease-ui-out) group-data-[state=open]/collapsible:rotate-90"
 								/>
 							</Collapsible.Trigger>
 						{/snippet}

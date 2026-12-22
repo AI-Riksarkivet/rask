@@ -21,8 +21,14 @@ Owner: "should the layout really be home and project? Are you not inside a proje
 - **One answer for the projects a reader can reach**: those the projects door lists, the memberships `me` names, and the project of
   every warehouse the reader is listed, which is how a grant inside a project reaches a reader who is no member. A listing that failed
   is said, never read as empty. A reader who reaches none is shown their principal id to send to an administrator.
-- **The sidebar is the open project's**: a project switcher, then its Overview, its warehouses as a tree, Access and Activity. An
+- **The sidebar is the open project's**: a project switcher, then its Overview, Warehouses, Members, Roles, Access and Activity. An
   estate admin has a separate Estate group, which anyone else sees disabled with the reason.
+- **The warehouses stand as a tree in a column of their own, between the menu and the page**, on every page about warehouses, namespaces
+  and tables, the estate's own included (owner, 2026-12-22). Drawn inside the menu, a tree with 20 rows open pushed Members, Roles,
+  Access, Activity and the Estate group out of sight at 1280x720. The reader makes the column wider or narrower and hides it, and the
+  browser remembers both. Below 1440 px the menu shows icons while the tree is open. Where the menu is a sheet, a project's tree is in
+  it, and the estate's own pages have none.
+- **Warehouses, Namespaces and Tables are pages of the project**, one tab strip across the three, opened from the menu's Warehouses.
 - **Breadcrumbs start at the project.**
 - **Access is a tab on every object, open by default**, listing each grant at the level it is held. Under it, for a person or role the
   reader picks, whether they hold an action and why: the path through roles and parents that grants it. A person or role is chosen or

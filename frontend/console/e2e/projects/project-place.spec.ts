@@ -3,7 +3,7 @@ import { ME_ADMIN, ME_MEMBER, signIn, TOKEN } from '../session';
 import { seed as seedFor } from '../mock-client';
 import { tableStats } from '../table-stats';
 
-// Finding one's way in a project: Home, the project switcher, the tree of warehouses in the sidebar, the search on the
+// Finding one's way in a project: Home, the project switcher, the tree of warehouses beside the page, the search on the
 // Overview, and the move to the right address when an object is opened under another project.
 
 const WAREHOUSE = {
@@ -134,7 +134,7 @@ test('a listing that fails is said, with a retry, and never read as no project',
 	await expect(page.getByText('No project you can reach')).toHaveCount(0);
 });
 
-test('provisioning a warehouse shows it in the sidebar’s tree and the Overview’s summary', async ({
+test('provisioning a warehouse shows it in the tree beside the page and in the Overview’s summary', async ({
 	page,
 }) => {
 	const added = { ...WAREHOUSE, id: 'acme-new', bucket: 'acme-new' };
@@ -160,21 +160,24 @@ test('provisioning a warehouse shows it in the sidebar’s tree and the Overview
 		}
 		await route.continue();
 	});
-	await page.goto('/projects/acme?tab=warehouses');
-	const tree = page.getByTestId('project-tree');
+	await page.goto('/projects/acme/warehouses');
+	const tree = page.getByRole('tree', { name: 'Warehouses of acme' });
 	await expect(tree.getByRole('treeitem', { name: 'acme-wh', exact: true })).toBeVisible();
 	await page.getByLabel('Warehouse id').fill('acme-new');
 	await page.getByRole('button', { name: 'Provision' }).click();
 	await expect(tree.getByRole('treeitem', { name: 'acme-new', exact: true })).toBeVisible();
-	await page.getByRole('tab', { name: 'overview' }).click();
+	const menu = page.getByRole('navigation', { name: 'Pages' });
+	await menu.getByRole('link', { name: 'Overview', exact: true }).click();
 	await expect(
 		page.locator('[data-slot="hierarchy-node"]', { hasText: 'acme-new' }),
 	).toHaveAttribute('href', '/projects/acme/warehouses/acme-new');
 });
 
-test('the sidebar is the open project’s: its switcher, and its warehouses read one level per expand', async ({
+test('the tree stands beside the page, is read one level per expand, and moves no row of the menu', async ({
 	page,
 }) => {
+	// Enough tables that the last one lies below the window.
+	const tables = [...Array.from({ length: 60 }, (_, i) => `filler_${i}`), 'orders'];
 	await seed(page, {
 		'GET /management/v1/me': { ...ME_ADMIN, projects: [{ project: 'acme', role: 'admin' }] },
 		'GET /management/v1/projects': {
@@ -184,52 +187,184 @@ test('the sidebar is the open project’s: its switcher, and its warehouses read
 			],
 		},
 		'GET /management/v1/warehouses': { warehouses: [WAREHOUSE] },
-		'GET /management/v1/projects/acme': PROJECT,
+		// A lone warehouse would open by itself.
+		'GET /management/v1/projects/acme': {
+			...PROJECT,
+			warehouses: [...PROJECT.warehouses, { id: 'cold-wh', bucket: 'cold', status: 'active' }],
+		},
+		'GET /management/v1/projects/beta': {
+			project: 'beta',
+			warehouses: [{ id: 'beta-wh', bucket: 'beta', status: 'active' }],
+			admins: [],
+		},
 		'GET /v1/namespace/acme-wh/list': { namespaces: ['bronze'] },
 		'GET /v1/namespace/acme-wh%24bronze/list': { namespaces: [] },
-		'GET /v1/namespace/acme-wh%24bronze/table/list': { tables: ['orders'] },
+		'GET /v1/namespace/acme-wh%24bronze/table/list': { tables },
 	});
 	const listed: string[] = [];
 	page.on('request', (req) => {
 		const path = new URL(req.url()).pathname;
 		if (path.endsWith('/list')) listed.push(decodeURIComponent(path));
 	});
-	// The Access page reads no namespaces or tables itself, so every such read is the tree's.
-	await page.goto('/projects/acme/access');
+	const readsUnder = (warehouse: string) =>
+		listed.filter((p) => p.includes(`/v1/namespace/${warehouse}`));
+	await page.clock.install();
+	// The list of warehouses reads no namespaces or tables itself, so every such read is the tree's.
+	await page.goto('/projects/acme/warehouses');
 	const switcher = page.getByTestId('project-switcher');
 	await expect(switcher).toContainText('acme');
+	const menu = page.getByRole('navigation', { name: 'Pages' });
+	await expect(menu.getByRole('tree')).toHaveCount(0);
+	const members = menu.getByRole('link', { name: 'Members', exact: true });
+	const place = await members.boundingBox();
 
-	const tree = page.getByTestId('project-tree');
-	await expect(tree.getByRole('tree', { name: 'Warehouses of acme' })).toBeVisible();
+	const tree = page
+		.getByRole('navigation', { name: 'Warehouses' })
+		.getByRole('tree', { name: 'Warehouses of acme' });
 	const warehouse = tree.getByRole('treeitem', { name: 'acme-wh', exact: true });
-	await expect(warehouse).toBeVisible();
-	// A `ul` may hold only list items.
-	await expect(page.locator('nav[aria-label=Pages] ul > div')).toHaveCount(0);
 	await expect(warehouse).toHaveAttribute('href', '/projects/acme/warehouses/acme-wh');
 	await expect(warehouse).toHaveAttribute('aria-expanded', 'false');
 	// Nothing below a warehouse is read until it is opened.
 	await page.waitForLoadState('networkidle');
-	expect(listed.filter((p) => p.includes('/v1/namespace/acme-wh'))).toEqual([]);
+	expect(readsUnder('acme-wh')).toEqual([]);
 	await warehouse.press('ArrowRight');
 	await expect(warehouse).toHaveAttribute('aria-expanded', 'true');
 	const namespace = tree.getByRole('treeitem', { name: 'bronze', exact: true });
 	await expect(namespace).toHaveAttribute('href', '/projects/acme/namespaces/acme-wh%24bronze');
-	await expect(page).toHaveURL(/\/projects\/acme\/access$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/warehouses$/);
 	expect(listed.some((p) => p.endsWith('/v1/namespace/acme-wh/list'))).toBe(true);
 	expect(listed.filter((p) => p.includes('acme-wh$bronze'))).toEqual([]);
 	// The arrow opens the row without following its link.
 	await namespace.locator('[data-slot="file-tree-toggle"]').click();
 	await expect(namespace).toHaveAttribute('aria-expanded', 'true');
-	await expect(page).toHaveURL(/\/projects\/acme\/access$/);
+	await expect(page).toHaveURL(/\/projects\/acme\/warehouses$/);
 	const orders = tree.getByRole('treeitem', { name: 'orders', exact: true });
 	await expect(orders).toHaveAttribute('href', '/projects/acme/tables/acme-wh%24bronze%24orders');
+	expect(await members.boundingBox()).toEqual(place);
+	// Opening one row reads no other row again, however long ago that one was read.
+	const readSoFar = readsUnder('acme-wh');
+	const cold = tree.getByRole('treeitem', { name: 'cold-wh', exact: true });
+	await page.clock.fastForward('00:10');
+	await cold.press('ArrowRight');
+	await expect.poll(() => readsUnder('cold-wh')).toHaveLength(1);
+	expect(readsUnder('acme-wh')).toEqual(readSoFar);
 	await orders.click();
 	await expect(page).toHaveURL(/\/projects\/acme\/tables\/acme-wh%24bronze%24orders$/);
 	await expect(orders).toHaveAttribute('aria-current', 'page');
+	// A page opened by its address has its row in view, however far down it lies.
+	await page.reload();
+	await expect(orders).toBeInViewport();
+	// A level that the reader closes stays closed on that page. Coming back to the page opens it again.
+	await warehouse.press('ArrowLeft');
+	await expect(warehouse).toHaveAttribute('aria-expanded', 'false');
+	await members.click();
+	await expect(page.getByRole('heading', { name: 'Members', level: 1 })).toBeVisible();
+	await page.goBack();
+	await expect(orders).toBeInViewport();
 
+	// What the reader opened in one project is not read in another.
+	await cold.press('ArrowRight');
+	await expect.poll(() => readsUnder('cold-wh')).toHaveLength(2);
+	const readInAcme = readsUnder('acme-wh');
 	await switcher.click();
 	await page.getByRole('menuitem', { name: 'beta' }).click();
 	await expect(page).toHaveURL(/\/projects\/beta$/);
+	await page.clock.fastForward('00:10');
+	await menu.getByRole('link', { name: 'Warehouses', exact: true }).click();
+	const other = page.getByRole('tree', { name: 'Warehouses of beta' });
+	await expect(other.getByRole('treeitem', { name: 'beta-wh', exact: true })).toBeVisible();
+	await page.waitForLoadState('networkidle');
+	expect(readsUnder('acme-wh')).toEqual(readInAcme);
+	expect(readsUnder('cold-wh')).toHaveLength(2);
+});
+
+test('the tree is resized and hidden without loading the page beside it again, and stays as it was left', async ({
+	page,
+}) => {
+	await seed(page, {
+		'GET /management/v1/me': { ...ME_ADMIN, projects: [{ project: 'acme', role: 'admin' }] },
+		'GET /management/v1/warehouses': { warehouses: [WAREHOUSE] },
+		'GET /management/v1/projects/acme': PROJECT,
+	});
+	await page.clock.install();
+	await page.goto('/projects/acme/warehouses');
+	const column = page.getByRole('navigation', { name: 'Warehouses' });
+	const divider = page.getByRole('separator', { name: 'Width of warehouses' });
+	const width = async () => Math.round((await column.boundingBox())?.width ?? 0);
+	// A half-written form shows that the page is still the same one.
+	const draft = page.getByLabel('Warehouse id');
+	await draft.fill('half-written');
+
+	const start = await width();
+	const handle = await divider.boundingBox();
+	const at = { x: handle!.width / 2, y: 200 };
+	await divider.hover({ position: at });
+	await page.mouse.down();
+	await page.mouse.move(handle!.x + at.x + 100, handle!.y + at.y, { steps: 4 });
+	await page.mouse.up();
+	expect(await width()).toBe(start + 100);
+	await divider.press('ArrowLeft');
+	expect(await width()).toBe(start + 84);
+
+	const toggle = column.getByRole('button', { name: 'Warehouses', exact: true });
+	await toggle.press('Enter');
+	await expect(page.getByRole('tree')).toHaveCount(0);
+	await expect(toggle).toBeFocused();
+	await expect(draft).toHaveValue('half-written');
+	// Showing the tree reads the project again. When that read fails, the page keeps what it holds.
+	await seed(page, {
+		'GET /management/v1/projects/acme': { status: 503, body: { detail: 'down' } },
+	});
+	await page.clock.fastForward('00:10');
+	await toggle.press('Enter');
+	await expect(column).toContainText('The warehouses could not be listed: HTTP 503.');
+	await expect(draft).toHaveValue('half-written');
+	await toggle.press('Enter');
+
+	await seed(page, { 'GET /management/v1/projects/acme': PROJECT });
+	await page.reload();
+	await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+	await toggle.press('Enter');
+	await expect(page.getByRole('tree')).toBeVisible();
+	expect(await width()).toBe(start + 84);
+	await divider.dblclick();
+	expect(await width()).toBe(start);
+	// A window too small for the width draws the column narrower, and forgets nothing.
+	await divider.press('End');
+	const widest = await width();
+	await page.setViewportSize({ width: 1024, height: 720 });
+	await expect.poll(width).toBeLessThan(widest);
+	await divider.press('ArrowRight');
+	await page.setViewportSize({ width: 1280, height: 720 });
+	await expect.poll(width).toBe(widest);
+});
+
+test('Warehouses, Namespaces and Tables are pages of their own, each under its one name', async ({
+	page,
+}) => {
+	await seed(page, {
+		'GET /management/v1/me': { ...ME_ADMIN, projects: [{ project: 'acme', role: 'admin' }] },
+		'GET /management/v1/warehouses': { warehouses: [WAREHOUSE] },
+		'GET /management/v1/projects/acme': PROJECT,
+	});
+	await page.goto('/projects/acme');
+	await expect(page.getByRole('heading', { name: 'acme', level: 1 })).toBeVisible();
+	await expect(page.getByRole('tablist')).toHaveCount(0);
+	const row = page
+		.getByRole('navigation', { name: 'Pages' })
+		.getByRole('link', { name: 'Warehouses', exact: true });
+	await row.click();
+	await page.getByRole('tab', { name: 'warehouses' }).focus();
+	for (const name of ['Warehouses', 'Namespaces', 'Tables']) {
+		await expect(page).toHaveURL(new RegExp(`/projects/acme/${name.toLowerCase()}$`));
+		await expect(page).toHaveTitle(`${name} · acme · rask`);
+		await expect(page.getByRole('heading', { level: 1 })).toHaveText(name);
+		await expect(page.locator('[data-slot="breadcrumb-page"]')).toHaveText(name);
+		await expect(row).toHaveAttribute('data-active', 'true');
+		// The strip keeps the keyboard while the page under it changes.
+		await expect(page.getByRole('tab', { name: name.toLowerCase() })).toBeFocused();
+		await page.keyboard.press('ArrowRight');
+	}
 });
 
 test('a tree level whose listing fails says so on its own line, and the rest of the tree still answers', async ({
@@ -244,10 +379,10 @@ test('a tree level whose listing fails says so on its own line, and the rest of 
 		'GET /v1/namespace/acme-wh%24silver/list': { namespaces: [] },
 		'GET /v1/namespace/acme-wh%24silver/table/list': { tables: ['orders'] },
 	});
-	await page.goto('/projects/acme/access');
-	const tree = page.getByTestId('project-tree');
+	await page.goto('/projects/acme/warehouses');
+	const tree = page.getByRole('tree', { name: 'Warehouses of acme' });
 	const row = (name: string) => tree.getByRole('treeitem', { name, exact: true });
-	await row('acme-wh').press('ArrowRight');
+	// The project's one warehouse is open from the start.
 	await row('bronze').press('ArrowRight');
 	const bronzeGroup = page.locator(`[id="${await row('bronze').getAttribute('aria-owns')}"]`);
 	await expect(bronzeGroup).toContainText('Its tables could not be listed: HTTP 503.');
@@ -302,6 +437,9 @@ test('a reader granted a table in the estate’s own warehouse opens its page th
 		'GET /management/v1/warehouses': { warehouses: [] },
 		'GET /management/v1/warehouses/lance_catalog': { status: 404, body: { detail: 'not found' } },
 		'GET /v1/namespace/%24/list': { namespaces: ['lance_catalog'] },
+		'GET /v1/namespace/lance_catalog/list': { namespaces: ['ns'] },
+		'GET /v1/namespace/lance_catalog%24ns/list': { namespaces: [] },
+		'GET /v1/namespace/lance_catalog%24ns/table/list': { tables: ['t'] },
 		[`POST /v1/table/${TABLE}/describe`]: {
 			version: 1,
 			location: 's3://lance-catalog/ns/t',
@@ -313,6 +451,11 @@ test('a reader granted a table in the estate’s own warehouse opens its page th
 	await page.goto(`/estate/tables/${TABLE}`);
 	await expect(page).toHaveURL(new RegExp(`/estate/tables/${TABLE}$`));
 	await expect(page.getByRole('heading', { name: 'Stats' })).toBeVisible();
+	const tree = page.getByRole('tree', { name: 'Warehouses of the estate' });
+	await expect(tree.getByRole('treeitem', { name: 't', exact: true })).toHaveAttribute(
+		'aria-current',
+		'page',
+	);
 });
 
 test('the Overview finds the project’s namespaces and tables by name', async ({ page }) => {
