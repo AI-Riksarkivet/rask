@@ -49,6 +49,13 @@ const seededOf = (bearer: string): Map<string, unknown> => {
 	}
 	return m;
 };
+/** As the catalog answers a table's describe: these are left out unless the detailed metadata is asked for. */
+const DETAILED = ['version', 'schema', 'stats', 'metadata', 'is_only_declared'];
+const answered = (url: URL, body: unknown): unknown =>
+	/^\/v1\/table\/[^/]+\/describe$/.test(url.pathname) &&
+	url.searchParams.get('load_detailed_metadata') !== 'true'
+		? Object.fromEntries(Object.entries(body as Body).filter(([key]) => !DETAILED.includes(key)))
+		: body;
 const callsOf = (bearer: string): Body[] => {
 	let list = callsByBearer.get(bearer);
 	if (!list) {
@@ -121,7 +128,7 @@ Bun.serve({
 				// Only a number is an HTTP status: some of the catalog's bodies have a `status` text of their own.
 				return h && typeof h === 'object' && typeof h.status === 'number'
 					? json(h.body ?? {}, h.status)
-					: json(hit);
+					: json(answered(url, hit));
 			}
 		}
 

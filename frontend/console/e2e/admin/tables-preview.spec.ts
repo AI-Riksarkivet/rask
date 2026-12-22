@@ -198,7 +198,7 @@ test('a version or tag and a choice of columns are asked of the catalog and kept
 			versions: [3, 2, 1].map((version) => ({ version, operation: 'Append' })),
 		},
 	});
-	await page.route('**/api/catalog/v1/table/*/describe', (route) => {
+	await page.route(/\/api\/catalog\/v1\/table\/[^/]+\/describe/, (route) => {
 		const asked = route.request().postDataJSON() as { version?: number } | null;
 		return asked?.version === 1
 			? json(route, { detail: 'the store is slow' }, 503)

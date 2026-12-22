@@ -144,13 +144,16 @@ export const fetchSchemaAt = query(
 	v.object({ table: v.string(), version: v.number() }),
 	async ({ table, version }): Promise<ApiResult<SchemaField[]>> =>
 		parsed(
-			await catalogJSON(`/v1/table/${enc(table)}/describe`, {
+			// Without the flag the catalog answers no schema.
+			await catalogJSON(`/v1/table/${enc(table)}/describe?load_detailed_metadata=true`, {
 				method: 'POST',
 				body: JSON.stringify({ version }),
 			}),
 			v.pipe(
 				TableDescribeSchema,
-				v.transform((described) => (described.schema?.fields ?? []) as SchemaField[]),
+				v.transform((described) => described.schema?.fields),
+				v.array(v.unknown(), 'the answer holds no schema'),
+				v.transform((fields) => fields as SchemaField[]),
 			),
 		),
 );
