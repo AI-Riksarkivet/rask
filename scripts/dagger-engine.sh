@@ -8,19 +8,21 @@
 #   http: server gave HTTP response to HTTPS client
 #
 # The only lever is the engine's own BuildKit config, and the stock engine Dagger auto-provisions has no
-# way to receive one. So we run our OWN engine container with an engine.toml mounted, and point the CLI
-# at it via _EXPERIMENTAL_DAGGER_RUNNER_HOST.
+# way to receive one. So we run our OWN engine container with an engine.toml mounted, and `scripts/dagger.sh`
+# points the CLI at it by name.
 #
 # ADDRESS THE REGISTRY AS 172.17.0.1:5000, NOT localhost:5000. The engine is a container: `localhost`
 # inside it is the engine itself, so a push to localhost:5000 fails with connection refused while looking
 # exactly like a registry problem. 172.17.0.1 is the docker bridge gateway — the host, from a container.
 #
-# Idempotent. Re-run after a Dagger CLI upgrade: the engine image is pinned to the CLI's version below
-# and a mismatch makes the CLI provision its own (config-less) engine instead, silently reverting to the
-# HTTPS failure above.
+# ITS NAME STAYS OUTSIDE `dagger-engine-*`, the prefix any Dagger CLI on the host clears when it starts an engine of its
+# own (scripts/dagger.sh), and its cache volume follows its name, so an engine under another name never shares a cache.
+#
+# Idempotent. Its version is dagger.json's, the one scripts/dagger.sh runs the CLI at: re-run it after an upgrade.
 set -euo pipefail
 
-NAME="${DAGGER_ENGINE_NAME:-dagger-engine-rask}"
+NAME="${DAGGER_ENGINE_NAME:-rask-dagger-engine}"
+STATE="${DAGGER_ENGINE_STATE:-$NAME-state}"
 REGISTRY_HOST="${DAGGER_REGISTRY_HOST:-172.17.0.1:5000}"
 
 # Cache ceiling. See the engine.toml comment below for why an explicit one is needed.
@@ -28,10 +30,9 @@ MAX_USED_SPACE="${DAGGER_MAX_USED_SPACE:-60GB}"
 MIN_FREE_SPACE="${DAGGER_MIN_FREE_SPACE:-100GB}"
 RESERVED_SPACE="${DAGGER_RESERVED_SPACE:-10GB}"
 
-# Pin the engine to the CLI's own version — Dagger refuses a mismatched pair.
-VERSION="$(dagger version 2>/dev/null | awk '{print $2}')"
+VERSION="$(sed -n 's/.*"engineVersion": *"\(v[^"]*\)".*/\1/p' "$(dirname "${BASH_SOURCE[0]}")/../dagger.json")"
 if [[ -z "$VERSION" ]]; then
-  echo "!! dagger CLI not found on PATH — https://docs.dagger.io/install" >&2
+  echo "!! no engineVersion read from dagger.json" >&2
   exit 1
 fi
 
@@ -44,7 +45,7 @@ cat > "$CONF_DIR/engine.toml" <<EOF
 
 # BOUND THE CACHE. Dagger's default GC policy is proportional to the disk, so on a large volume it is
 # enormous — measured on a 7.4 TB disk: maxUsedSpace 5.67 TB, minFreeSpace 1.51 TB. The engine therefore
-# never collected, and dagger-engine-rask-state grew to 1.126 TB of BuildKit cache before anyone noticed
+# never collected, and its state volume grew to 1.126 TB of BuildKit cache before anyone noticed
 # (\`docker system df -v\`). Nothing was wrong with Dagger; the default is simply sized for the disk and
 # not for what this repo needs.
 #
@@ -66,17 +67,15 @@ if [[ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || echo fals
   if [[ "$running_image" == *"$VERSION" ]] \
      && docker exec "$NAME" cat /etc/dagger/engine.toml 2>/dev/null | diff -q - "$CONF_DIR/engine.toml" >/dev/null 2>&1; then
     echo ">> $NAME already running on $VERSION with the current config"
-    echo ">> export _EXPERIMENTAL_DAGGER_RUNNER_HOST=docker-container://$NAME"
     exit 0
   fi
-  echo ">> $NAME runs $running_image but the CLI is $VERSION — recreating"
+  echo ">> $NAME runs $running_image, not $VERSION with the current config — recreating"
 fi
 
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --restart=unless-stopped --privileged --name "$NAME" \
-  -v "dagger-engine-rask-state:/var/lib/dagger" \
+  -v "$STATE:/var/lib/dagger" \
   -v "$CONF_DIR/engine.toml:/etc/dagger/engine.toml:ro" \
   "registry.dagger.io/engine:$VERSION" --config /etc/dagger/engine.toml >/dev/null
 
-echo ">> $NAME started ($VERSION), ${REGISTRY_HOST} marked insecure"
-echo ">> export _EXPERIMENTAL_DAGGER_RUNNER_HOST=docker-container://$NAME"
+echo ">> $NAME started ($VERSION), ${REGISTRY_HOST} marked insecure; scripts/dagger.sh runs on it"

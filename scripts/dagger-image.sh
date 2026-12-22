@@ -16,20 +16,20 @@
 # `make dagger-engine` writes. --out touches no registry and needs none of that — what it needs is to
 # not split the BuildKit CACHE, because an engine owns its own: letting --out auto-provision a second
 # engine means a build warms one and the next reads the other cold, buying nothing. Measured
-# 2026-09-20 on this host — two engines up at once, `dagger-engine-rask` holding 5.2 GB against an
-# auto-provisioned `dagger-engine-v0.21.7` on its own anonymous volume, invisible because a cold build
-# looks exactly like a slow one.
+# 2026-09-20 on this host — two engines up at once, the repo's holding 5.2 GB against an auto-provisioned
+# one on its own anonymous volume, invisible because a cold build looks exactly like a slow one.
 #
 # THOSE ARE TWO DIFFERENT REQUIREMENTS AND ONLY ONE IS UNIVERSAL. A cache can only be split where a
 # cache persists. CI is a fresh runner with no engine, no state volume and no `make dagger-engine`
 # step, so demanding the repo's engine there would refuse a build to protect a cache that does not exist
-# (`e2e-stack` died on `!! dagger-engine-rask is not running` the first time it reached a script that demanded it).
+# (`e2e-stack` died on "the engine is not running" the first time it reached a script that demanded it).
 # So the requirement is stated by its reason: --push always needs the engine's config; --out needs it only when the
 # NAMED state volume is there to be split, i.e. on a host where `make dagger-engine` has run and the engine is merely
 # stopped. `make dagger-engine` is idempotent and once per host; it reuses that volume, so running it costs
 # nothing and never discards the cache.
 set -euo pipefail
 
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAME="" TAG="" MODE="" ADDRESS="" OUT="" FROM=""
 EXTRA_ARGS=()
 
@@ -52,14 +52,12 @@ if [[ -z "$MODE" ]]; then
   echo "!! need --out <file> or --push <address>" >&2; exit 2
 fi
 
-command -v dagger >/dev/null 2>&1 || { echo "!! dagger CLI not on PATH — https://docs.dagger.io/install" >&2; exit 1; }
-
 # Respect an operator's choice; otherwise prefer the repo's configured engine when it is up, and never split its cache.
-if [[ -z "${_EXPERIMENTAL_DAGGER_RUNNER_HOST:-}" ]]; then
-  engine="${DAGGER_ENGINE_NAME:-dagger-engine-rask}"
-  state="${DAGGER_ENGINE_STATE:-dagger-engine-rask-state}"
+if [[ -z "${DAGGER_ENGINE:-}" ]]; then
+  engine="${DAGGER_ENGINE_NAME:-rask-dagger-engine}"
+  state="${DAGGER_ENGINE_STATE:-$engine-state}"
   if [[ "$(docker inspect -f '{{.State.Running}}' "$engine" 2>/dev/null || echo false)" == "true" ]]; then
-    export _EXPERIMENTAL_DAGGER_RUNNER_HOST="docker-container://$engine"
+    export DAGGER_ENGINE="container+docker://$engine"
   elif [[ "$MODE" == "push" ]]; then
     echo "!! --push needs $engine's insecure-registry config and it is not running: run 'make dagger-engine'" >&2
     exit 1
@@ -69,6 +67,7 @@ if [[ -z "${_EXPERIMENTAL_DAGGER_RUNNER_HOST:-}" ]]; then
     exit 1
   else
     echo ">> no $engine and no $state volume — nothing to split, letting dagger provision its own engine" >&2
+    export DAGGER_ENGINE="image://"
   fi
 fi
 
@@ -87,14 +86,14 @@ if [[ -n "$FROM" ]]; then fn=(core container from --address="$FROM"); fi
 
 if [[ "$MODE" == "push" ]]; then
   echo ">> dagger: $NAME -> $ADDRESS"
-  exec dagger "${fn[@]}" publish --address="$ADDRESS"
+  exec bash "$here/dagger.sh" "${fn[@]}" publish --address="$ADDRESS"
 fi
 
 # --out: the OCI tarball at the caller's path and nothing else ([[XC-152]]). `make k3s-import` loads it into k3s's
 # containerd under the name the chart expects.
 mkdir -p "$(dirname "$OUT")"
 echo ">> dagger: $NAME -> $OUT"
-dagger "${fn[@]}" export --path="$OUT"
+bash "$here/dagger.sh" "${fn[@]}" export --path="$OUT"
 # NAMED WHEN A TAG IS GIVEN. Dagger's export carries no image name, and containerd names an image it imports from an
 # OCI layout by the `io.containerd.image.name` annotation on the index's manifest entry, a full reference; the layout's
 # `manifest.json` is not read at all (containerd v1.7 `images/archive/importer.go`, `import.go::imageName`). So the

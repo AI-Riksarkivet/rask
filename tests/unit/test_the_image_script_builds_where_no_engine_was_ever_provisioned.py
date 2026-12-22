@@ -1,18 +1,17 @@
-"""`scripts/dagger-image.sh` must build on a host that has never run `make dagger-engine`.
+"""`scripts/dagger-image.sh` builds on a host that has never run `make dagger-engine`, and names the engine it builds on.
 
-The two delivery modes need different things of the repo's named engine. --push needs that engine's CONFIG (Dagger
-speaks HTTPS and `publish` has no --insecure flag, so the plain-HTTP dev registry is unreachable without it). --out needs
-no config at all; what it needs is to not split the BuildKit CACHE across two engines. A cache can only be split where a
-cache persists, and CI is a fresh runner with no engine, no state volume and no `make dagger-engine` step, so a guard
-that demanded the engine there would refuse every CI build to protect something that is not there (measured: `e2e-stack`
-died on `!! dagger-engine-rask is not running` the first time it reached a script that demanded it).
+The two delivery modes need different things of the repository's engine. --push needs its CONFIG: Dagger speaks HTTPS and
+`publish` has no --insecure flag, so the plain-HTTP dev registry is unreachable without it. --out needs no config, only
+that a build does not split the BuildKit CACHE across two engines. A cache can be split only where one persists, and a CI
+runner has no engine and no state volume, so there the build goes to the engine the CLI provisions itself (`image://`).
 
-THE SCRIPT ITSELF IS UNDER TEST, not a copy of its logic. `docker` and `dagger` are stubbed onto the
-front of PATH — the real PATH, kept intact, because a scrubbed one is its own source of wrong answers
-— and the stubs are what a runner would answer: no such container, no such volume, a build that
-exports a tarball. The three cases are the three the guard now distinguishes.
+The real `dagger-image.sh` and the real `dagger.sh` it calls run in a temporary checkout, whose `dagger.json` names a
+release that exists nowhere, so the CLI they reach is the stub kept in its `.localbin`. The container listing is stubbed
+first on PATH and answers as a host with no engine running. A `dagger` on PATH fails the call, since the CLI is the
+checkout's.
 """
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -20,89 +19,93 @@ from pathlib import Path
 import pytest
 
 
-_ROOT = Path(__file__).resolve().parents[2]
-_SCRIPT = _ROOT / "scripts" / "dagger-image.sh"
+_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
-_DAGGER_STUB = """#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "$STUB_LOG"
-for a in "$@"; do case "$a" in --path=*) : > "${a#--path=}";; esac; done
-exit 0
+#: Records the engine it was given and its arguments, one call a line.
+_CLI_STUB = """#!/usr/bin/env bash
+printf '%s %s\\n' "$DAGGER_ENGINE" "$*" >> "$STUB_LOG"
 """
 
-#: `volume inspect` is the only answer that varies — it is what tells the guard whether a warm cache
-#: exists to be split. Everything else models a runner: no engine container.
-_DOCKER_STUB = """#!/usr/bin/env bash
-case "$1 $2" in
-  "inspect -f")   exit 1 ;;
-  "volume inspect") exit ${STUB_VOLUME_EXISTS:-1} ;;
-esac
+_HOST_DAGGER_STUB = """#!/usr/bin/env bash
+echo "the dagger on PATH was run" >&2
+exit 97
+"""
+
+_CONTAINERS_STUB = """#!/usr/bin/env bash
+if [[ "$1 $2" == "volume inspect" ]]; then exit "$STUB_VOLUME_ABSENT"; fi
 exit 1
 """
 
 
-def _run(tmp_path: Path, *args: str, volume_exists: bool = False) -> subprocess.CompletedProcess[str]:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for name, body in (("dagger", _DAGGER_STUB), ("docker", _DOCKER_STUB)):
-        path = bin_dir / name
-        path.write_text(body)
-        path.chmod(0o755)
-    env = {
-        **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "STUB_LOG": str(tmp_path / "calls.log"),
-        "STUB_VOLUME_EXISTS": "0" if volume_exists else "1",
+def _executable(path: Path, body: str) -> None:
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(body)
+    path.chmod(0o755)
+
+
+def _build(tmp_path: Path, *delivery: str, cache_volume: bool = False, engine: str | None = None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run the script for `rest-catalog`, and return how it ended with each call the CLI got."""
+    checkout = tmp_path / "checkout"
+    (checkout / "scripts").mkdir(parents=True)
+    for script in ("dagger-image.sh", "dagger.sh"):
+        (checkout / "scripts" / script).symlink_to(_SCRIPTS / script)
+    (checkout / "dagger.json").write_text(json.dumps({"engineVersion": "v0.0.0-test"}, indent=2))
+    _executable(checkout / ".localbin" / "dagger-0.0.0-test", _CLI_STUB)
+    _executable(tmp_path / "bin" / "dagger", _HOST_DAGGER_STUB)
+    _executable(tmp_path / "bin" / "docker", _CONTAINERS_STUB)
+
+    log = tmp_path / "calls.log"
+    env = {name: value for name, value in os.environ.items() if name != "DAGGER_ENGINE"} | {
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "STUB_LOG": str(log),
+        "STUB_VOLUME_ABSENT": "0" if cache_volume else "1",
         "DAGGER_ENGINE_NAME": "absent-engine",
         "DAGGER_ENGINE_STATE": "absent-state",
     }
-    env.pop("_EXPERIMENTAL_DAGGER_RUNNER_HOST", None)
-    return subprocess.run(["bash", str(_SCRIPT), *args], cwd=_ROOT, env=env, capture_output=True, text=True, check=False)
+    if engine is not None:
+        env["DAGGER_ENGINE"] = engine
+    command = ["bash", str(checkout / "scripts" / "dagger-image.sh"), "--name", "rest-catalog", *delivery]
+    done = subprocess.run(command, cwd=checkout, env=env, capture_output=True, text=True, check=False)
+    return done, log.read_text().splitlines() if log.exists() else []
 
 
-def test_an_out_build_succeeds_with_no_engine_and_no_cache_volume(tmp_path: Path) -> None:
-    """The CI shape. Nothing to split, so nothing to refuse."""
-    done = _run(tmp_path, "--name", "gateway", "--out", str(tmp_path / "gateway.tar"))
+def test_an_out_build_with_no_engine_and_no_cache_volume_goes_to_the_clis_own_engine(tmp_path: Path) -> None:
+    out = tmp_path / "image.tar"
+    done, calls = _build(tmp_path, "--out", str(out))
 
-    assert done.returncode == 0, f"an --out build was refused on a host with no engine and no cache:\n{done.stderr}"
-    calls = (tmp_path / "calls.log").read_text()
-    assert "image --name=gateway" in calls, f"the build never reached dagger: {calls!r}"
-
-
-def test_an_out_build_is_refused_when_the_cache_volume_is_right_there(tmp_path: Path) -> None:
-    """The dev-host shape: `make dagger-engine` has run and the engine is merely stopped. Building
-    now would provision a second engine and read cold past a warm cache, which is the whole reason
-    the guard exists."""
-    done = _run(tmp_path, "--name", "gateway", "--out", str(tmp_path / "gateway.tar"), volume_exists=True)
-
-    assert done.returncode != 0, "a stopped engine with its cache volume present was allowed to be bypassed"
-    assert "absent-state" in done.stderr, f"the refusal does not name the volume it is protecting:\n{done.stderr}"
+    assert [call.split()[:4] for call in calls] == [["image://", "call", "image", "--name=rest-catalog"]], done.stderr
+    assert calls[0].endswith(f" export --path={out}")
+    assert done.returncode == 0, done.stderr
 
 
-def test_a_push_is_refused_without_the_engine_whatever_the_cache_says(tmp_path: Path) -> None:
-    """--push needs the CONFIG, not the cache, so no volume state can make it safe."""
-    done = _run(tmp_path, "--name", "gateway", "--push", "127.0.0.1:5000/gateway:test")
+def test_an_out_build_is_refused_when_the_stopped_engines_cache_volume_is_there(tmp_path: Path) -> None:
+    """The host `make dagger-engine` has run on: a second engine would build cold past a warm cache."""
+    done, calls = _build(tmp_path, "--out", str(tmp_path / "image.tar"), cache_volume=True)
 
-    assert done.returncode != 0, "a --push to the plain-HTTP registry was allowed without the engine's insecure config"
-    assert "insecure-registry" in done.stderr, f"the refusal does not give its reason:\n{done.stderr}"
+    assert calls == []
+    assert done.returncode == 1
+    assert "absent-state" in done.stderr
 
 
-@pytest.mark.parametrize("mode", ["out", "push"])
-def test_an_operator_supplied_runner_host_still_wins(tmp_path: Path, mode: str) -> None:
-    """The escape hatch the guard has always had: an explicitly exported engine is respected in both
-    modes, and neither branch above may quietly take it away."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for name, body in (("dagger", _DAGGER_STUB), ("docker", _DOCKER_STUB)):
-        path = bin_dir / name
-        path.write_text(body)
-        path.chmod(0o755)
-    args = ["--name", "gateway", "--out", str(tmp_path / "gateway.tar")] if mode == "out" else ["--name", "gateway", "--push", "reg/gateway:t"]
-    env = {
-        **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "STUB_LOG": str(tmp_path / "calls.log"),
-        "_EXPERIMENTAL_DAGGER_RUNNER_HOST": "docker-container://chosen-by-the-operator",
-    }
-    done = subprocess.run(["bash", str(_SCRIPT), *args], cwd=_ROOT, env=env, capture_output=True, text=True, check=False)
+def test_a_push_is_refused_without_the_engine_that_holds_the_registry_config(tmp_path: Path) -> None:
+    done, calls = _build(tmp_path, "--push", "127.0.0.1:5000/lance-rest-catalog:test")
 
-    assert done.returncode == 0, f"an exported runner host was overridden by the guard ({mode}):\n{done.stderr}"
+    assert calls == []
+    assert done.returncode == 1
+    assert "insecure-registry" in done.stderr
+
+
+@pytest.mark.parametrize(
+    ("delivery", "handed_over"),
+    [
+        pytest.param(("--out", "image.tar"), "export --path=image.tar", id="out"),
+        pytest.param(("--push", "registry.test/lance-rest-catalog:test"), "publish --address=registry.test/lance-rest-catalog:test", id="push"),
+    ],
+)
+def test_the_engine_an_operator_names_is_the_one_the_build_runs_on(tmp_path: Path, delivery: tuple[str, str], handed_over: str) -> None:
+    """The cache volume is there and its engine is not, so without the operator's choice both modes are refused."""
+    done, calls = _build(tmp_path, *delivery, cache_volume=True, engine="tcp://chosen-by-the-operator:1234")
+
+    assert [call.split()[:4] for call in calls] == [["tcp://chosen-by-the-operator:1234", "call", "image", "--name=rest-catalog"]], done.stderr
+    assert calls[0].endswith(f" {handed_over}")
+    assert done.returncode == 0, done.stderr

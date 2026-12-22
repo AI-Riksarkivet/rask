@@ -192,11 +192,10 @@ finish() {
 TOTAL_STAGES=8
 have() { command -v "$1" >/dev/null 2>&1; }
 # The toolchain's pins. This runs from the handover kit before the repository is cloned, so it carries its own copies:
-# the Dagger CLI's version is dagger.json's engineVersion and its archive digests are .github/actions/dagger's, bun's
-# version is frontend/package.json's packageManager and its digests that release's SHASUMS256.txt, and uv's installer
-# digest is read off https://astral.sh/uv/<version>/install.sh (2026-11-25). prek's version is the one the hooks were last
-# measured with (prek 0.5.3, 2026-11-26).
-DAGGER_VERSION="0.21.8"
+# bun's version is frontend/package.json's packageManager and its digests that release's SHASUMS256.txt, and uv's
+# installer digest is read off https://astral.sh/uv/<version>/install.sh (2026-11-25). prek's version is the one the hooks
+# were last measured with (prek 0.5.3, 2026-11-26). The Dagger CLI has no pin here: the repository's own scripts/dagger.sh
+# fetches the one dagger.json names, the first time a target needs it.
 BUN_VERSION="1.4.4"
 UV_VERSION="0.13.10"
 PREK_VERSION="0.5.3"
@@ -216,18 +215,15 @@ fi
 pause
 
 stage "Command-line tools"
-say "uv (Python), bun (frontend), prek (git hooks), the Dagger CLI pinned at v$DAGGER_VERSION, gh and Claude Code."
+say "uv (Python), bun (frontend), prek (git hooks), gh and Claude Code."
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
 # Every download below is pinned by version and held to its sha256 before it runs or is unpacked: a script piped from a
 # moved URL runs whatever that URL serves that day.
-# pinned_digest TOOL: this machine's archive name and digest for TOOL (bun or dagger), or nothing on an architecture no
-# digest is pinned for.
-pinned_digest() {
-  case "$1:$(uname -m)" in
-    bun:x86_64) echo "bun-linux-x64 bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c" ;;
-    bun:aarch64) echo "bun-linux-aarch64 baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e" ;;
-    dagger:x86_64) echo "amd64 53e226c7da8fb75171e58c35759d736d961ce8b3a12db0baa7b7107954fccc5a" ;;
-    dagger:aarch64) echo "arm64 cd0df4885f2050082932b4abc5a6aad9a733f6aa4e7d8474740558517ffec4af" ;;
+# bun_archive: bun's archive name and digest for this machine, or nothing on an architecture no digest is pinned for.
+bun_archive() {
+  case "$(uname -m)" in
+    x86_64) echo "bun-linux-x64 bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c" ;;
+    aarch64) echo "bun-linux-aarch64 baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e" ;;
   esac
 }
 # fetch_pinned URL SHA256 FILE: URL saved as FILE once its digest is SHA256; otherwise FILE is removed, the mismatch is
@@ -248,7 +244,7 @@ if ! have uv; then
 fi
 if ! have bun; then
   step "installing bun $BUN_VERSION into ~/.bun/bin"
-  read -r asset sum <<<"$(pinned_digest bun)"
+  read -r asset sum <<<"$(bun_archive)"
   archive="$(mktemp)"
   if [[ -n "${sum:-}" ]] && fetch_pinned "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/$asset.zip" "$sum" "$archive"; then
     mkdir -p "$HOME/.bun/bin" && unzip -oqj "$archive" "$asset/bun" -d "$HOME/.bun/bin" && chmod 0755 "$HOME/.bun/bin/bun"
@@ -258,17 +254,6 @@ if ! have bun; then
   fi
 fi
 have prek || { step "installing prek $PREK_VERSION"; uv tool install "prek==$PREK_VERSION"; }
-if ! have dagger || ! dagger version 2>/dev/null | grep -q "v$DAGGER_VERSION"; then
-  step "installing the Dagger CLI v$DAGGER_VERSION into ~/.local/bin"
-  read -r arch sum <<<"$(pinned_digest dagger)"
-  archive="$(mktemp)"
-  if [[ -n "${sum:-}" ]] && fetch_pinned "https://dl.dagger.io/dagger/releases/$DAGGER_VERSION/dagger_v${DAGGER_VERSION}_linux_${arch}.tar.gz" "$sum" "$archive"; then
-    mkdir -p "$HOME/.local/bin" && tar -xzf "$archive" -C "$HOME/.local/bin" dagger
-    rm -f "$archive"
-  else
-    rm -f "$archive"; skip_install dagger
-  fi
-fi
 if ! have gh; then
   open_url "https://github.com/cli/cli#installation"
   pause "Install gh from that page, then press Enter"
@@ -277,7 +262,7 @@ if ! have claude; then
   open_url "https://docs.claude.com/en/docs/claude-code/setup"
   pause "Install Claude Code from that page, then press Enter"
 fi
-for tool in uv bun prek dagger gh claude; do
+for tool in uv bun prek gh claude; do
   if have "$tool"; then step "$tool: $(command -v "$tool")"; else warn "$tool still missing"; SKIPPED+=("install $tool"); fi
 done
 note "Add ~/.local/bin and ~/.bun/bin to PATH in your shell profile if they are not there."
@@ -342,7 +327,7 @@ stage "Build the images and install rask from empty"
 say "Every image the pins file names is built by Dagger from this checkout and pushed under that tag,"
 say "so the pins stay valid; then make k3s-up installs the fixtures and rask from the values git declares."
 if confirm "Build every pinned image and install? (a long run, once)"; then
-  export _EXPERIMENTAL_DAGGER_RUNNER_HOST=docker-container://dagger-engine-rask KUBECONFIG="$HOME/.kube/k3s.yaml"
+  export KUBECONFIG="$HOME/.kube/k3s.yaml"
   push() { bash scripts/dagger-image.sh "$@" || { warn "build failed: $*"; SKIPPED+=("build $*"); }; }
   pins() { sed -n 's/^ *\([a-z0-9-]*\): *"\([^"]*\)".*/\1 \2/p' "$1"; }
   # make k3s-up reads the release's image tags from the pins file alone, so a stem it does not name is pinned to this

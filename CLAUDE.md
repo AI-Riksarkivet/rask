@@ -125,6 +125,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   anything in `.docker/` (`--name=frontend` is the console). **`docker build`
   and `docker buildx build` must not appear** in the `Makefile`, `scripts/` or `.github/workflows/`;
   `scripts/dagger-image.sh` is the single seam every build goes through.
+  **`dagger` in this file and in `docs/` means `scripts/dagger.sh`**: the CLI `dagger.json` names, on rask's own engine
+  (`rask-dagger-engine`, `make dagger-engine`). A host's own `dagger` is another repository's version, and one that names
+  no engine removes every `dagger-engine-*` container on the host.
   The dockerfile stays the single source of truth — Dagger changes the *driver*, not the definition, so
   a build cannot behave one way locally and another in CI.
   **Do not add a docker fallback switch.** An escape hatch was added once and rejected outright; it is
@@ -207,8 +210,7 @@ Two things bite when pushing to the local registry, and neither announces itself
 - **Dagger always speaks HTTPS and `publish` has no `--insecure` flag**, so against the TLS-less dev
   registry it dies with `http: server gave HTTP response to HTTPS client`. The only lever is the
   engine's own BuildKit config, which the auto-provisioned engine cannot receive — hence
-  `make dagger-engine`. Re-run it after a Dagger CLI upgrade: a version mismatch makes the CLI
-  quietly provision its own config-less engine and the HTTPS failure returns.
+  `make dagger-engine`. Re-run it when `dagger.json`'s `engineVersion` moves.
 
 **`make k3s-build` rebuilds EVERY image** (the lakehouse's and the console's) when usually one changed;
 `scripts/dagger-image.sh --name <stem> --push <address>` (or `--out <tar>`) builds one.
@@ -218,7 +220,7 @@ Two things bite when pushing to the local registry, and neither announces itself
 
 - **The Dagger engine cache.** Its default GC ceiling is proportional to the disk — measured on a
   7.4 TB volume: `maxUsedSpace` **5.67 TB**, `minFreeSpace` 1.51 TB — so it effectively never
-  collects. `dagger-engine-rask-state` reached **1.126 TB**. `make dagger-engine` now writes an
+  collects. The engine's state volume reached **1.126 TB**. `make dagger-engine` now writes an
   explicit 60 GB cap (`DAGGER_MAX_USED_SPACE` to change it), and the script recreates the engine when
   the CONFIG changes, not only when the version does.
 - **The dev registry.** Every rebuild pushes a uniquely tagged image and nothing removes the old

@@ -51,12 +51,10 @@ build:
 PYTEST_WORKERS ?= 16
 PYTEST_PARALLEL = $(if $(filter 0,$(PYTEST_WORKERS)),,-n $(PYTEST_WORKERS))
 
-# Every dagger call in this file names the engine it runs on. An unscoped CLI that provisions an engine of its own
-# removes the other `dagger-engine-*` containers, the estate's `dagger-engine-rask` among them (measured on dagger
-# 0.21.8 and 1.0), so a call goes to the engine `make dagger-engine` creates or fails. CI calls dagger directly, on the
-# engine its runner provisions, never through these targets.
-DAGGER_ENGINE_NAME ?= dagger-engine-rask
-DAGGER = _EXPERIMENTAL_DAGGER_RUNNER_HOST=docker-container://$(DAGGER_ENGINE_NAME) dagger
+# Every dagger call in this file runs the CLI dagger.json names, on the engine `make dagger-engine` creates
+# (scripts/dagger.sh), or fails. CI calls the same CLI directly, on the engine its runner provisions, never through
+# these targets.
+DAGGER = bash scripts/dagger.sh
 
 # The OpenFGA server the offline suite asserts authorization outcomes against (root `conftest.py::openfga`, [[LH-235]]):
 # the static binary out of the very image `.dagger/governed.go` pins and `dagger call test` copies onto PATH, so a
@@ -1009,7 +1007,7 @@ e2e-soak:           ## Phase 1's soak (XC-090): five minutes after an acceptance
 
 # ---- the local image path (registry + Dagger engine) ------------------------
 # `make dev-registry` once per host (a local registry on :5000, and k3s pointed at it), and
-# `make dagger-engine` once (an engine that may push to a plain-HTTP registry). Every
+# `make dagger-engine` once per host and after an upgrade (an engine that may push to a plain-HTTP registry). Every
 # `dagger call image ... publish` goes through both. Iterate the console with `make dev` (local Vite HMR); backend
 # changes rebuild and `make k3s-up`.
 dagger-engine: ## One-time: a Dagger engine that can push to the plain-HTTP dev registry
