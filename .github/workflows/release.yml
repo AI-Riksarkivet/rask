@@ -17,9 +17,23 @@ permissions:
   packages: write
 
 jobs:
+  # Every job below publishes, and each waits for this one.
+  passed-ci:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Refuse a commit whose CI has not passed on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/commit_passed_ci.sh "$GITHUB_SHA"
+
   # Each architecture needs a runner of its own: under emulation the catalog image's import gate dies with SIGILL in a
   # native wheel.
   image:
+    needs: passed-ci
     strategy:
       matrix:
         runner: [ubuntu-latest, ubuntu-24.04-arm]

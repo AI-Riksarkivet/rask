@@ -459,9 +459,10 @@ and every one reaches a pod from the secret store. See
 ## Releases
 
 A client repository pins the lakehouse by one version, `X.Y.Z`, the tag `lakehouse-vX.Y.Z` without its prefix
-([[XC-187]]). Pushing the tag is the only way a release is made, and it publishes to public GHCR with the job's own
-token, under `ghcr.io/<owner>`, the repository's owner as the workflow reads it (`<registry>` below), signed as that
-repository's release workflow (`<owner>/<name>`):
+([[XC-187]]). Pushing the tag is the only way a release is made. The workflow first checks that CI passed on the tagged
+commit's push to `main`, and publishes nothing if it did not; if CI was still running, run the workflow again once it is
+green. It publishes to public GHCR with the job's own token, under `ghcr.io/<owner>`, the repository's owner as the
+workflow reads it (`<registry>` below), signed as that repository's release workflow (`<owner>/<name>`):
 
 | What | A client pins it as |
 | --- | --- |

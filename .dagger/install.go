@@ -34,13 +34,15 @@ fi
 exec "$@"
 `
 
-// k3sRegistries sends pulls from Docker Hub and ECR Public through the session's registry first; an image it lacks comes
-// from its own registry. rask's images render as a bare `<component>:<tag>` (image.localImages), which containerd reads
-// as docker.io/library/<component>, so the lanes push them under library/.
+// k3sRegistries sends pulls from Docker Hub and ECR Public through the session's registry first. A Docker Hub image it
+// lacks comes from Google's public cache, because Docker Hub refuses anonymous pulls past a limit per address (429) and a
+// CI runner shares its address; any other comes from its own registry. rask's images render as a bare `<component>:<tag>`
+// (image.localImages), which containerd reads as docker.io/library/<component>, so the lanes push them under library/.
 const k3sRegistries = `mirrors:
   docker.io:
     endpoint:
       - "http://rask-registry:5000"
+      - "https://mirror.gcr.io"
   public.ecr.aws:
     endpoint:
       - "http://rask-registry:5000"

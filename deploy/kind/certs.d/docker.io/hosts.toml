@@ -1,0 +1,6 @@
+# Docker Hub refuses anonymous pulls past a limit per address (429), and a CI runner shares its address with others.
+# Google's public cache of Docker Hub does not, so it is asked first. An image it lacks comes from Docker Hub.
+server = "https://registry-1.docker.io"
+
+[host."https://mirror.gcr.io"]
+  capabilities = ["pull", "resolve"]

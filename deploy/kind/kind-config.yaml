@@ -4,6 +4,15 @@ apiVersion: kind.x-k8s.io/v1alpha4
 name: rask
 nodes:
   - role: control-plane
+    # Where containerd looks for a registry's mirrors. kind resolves the path from the directory it runs in.
+    extraMounts:
+      - hostPath: deploy/kind/certs.d
+        containerPath: /etc/containerd/certs.d
+        readOnly: true
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry]
+      config_path = "/etc/containerd/certs.d"
 # Image builds beside the cluster can hold etcd's fsync past its request timeout, which fails an install with "etcdserver:
 # request timed out". Nothing in this cluster outlives the run, so etcd does not wait for the disk.
 kubeadmConfigPatches:

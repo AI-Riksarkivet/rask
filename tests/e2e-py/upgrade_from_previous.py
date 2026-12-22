@@ -12,6 +12,7 @@ import ast
 import sys
 import time
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any, Final
 from urllib.parse import quote
@@ -26,6 +27,7 @@ from pydantic import BaseModel, ConfigDict
 
 from catalog.services.declaration import Declaration
 from lakehouse.arrow_ipc import encode_arrow_stream
+from lakehouse.governed import fga_model
 from lakehouse.naming import CATALOG_DELIMITER, uuid_of
 
 
@@ -203,7 +205,7 @@ class Estate(_Record):
     listed: dict[str, list[str]]
     tables: dict[str, TableState]
     asked: list[Asked]
-    #: For each object, one `<action> <user>` line per holder.
+    #: The users who may take each action the pod's release defines, by `<kind> <name> <action>`. Empty where nobody may.
     grants: dict[str, list[str]]
     assignees: list[str]
     labels: dict[str, Any]
@@ -270,10 +272,10 @@ def table_state(stock: lance_namespace.LanceNamespace, table: str) -> TableState
     )
 
 
-def grants_on(admin: Caller, kind: str, name: str) -> list[str]:
-    """One sorted `<action> <user>` line for each holder of each action on an object."""
+def grants_on(admin: Caller, kind: str, name: str) -> dict[str, list[str]]:
+    """The users who may take each action on an object, by `<kind> <name> <action>`."""
     listed = admin.call("POST", f"/management/v1/{kind}/{path(name)}/access/list", json={})
-    return sorted(f"{held['relation']} {user}" for held in listed["grants"] for user in held["users"])
+    return {f"{kind} {name} {held['relation']}": sorted(held["users"]) for held in listed["grants"]}
 
 
 def read_estate(pod: Pod, *, people: dict[str, str], role: str) -> Estate:
@@ -288,9 +290,7 @@ def read_estate(pod: Pod, *, people: dict[str, str], role: str) -> Estate:
         )
         for table, part in ASKED
     ]
-    grants = {f"namespace {name}": grants_on(admin, "namespace", name) for name in NAMESPACES} | {
-        f"table {name}": grants_on(admin, "table", name) for name in TABLES
-    }
+    grants = {**grants_on(admin, kind, name) for kind, names in (("namespace", NAMESPACES), ("table", TABLES)) for name in names}
     tables = {table: table_state(stock, table) for table in TABLES}
     return Estate(
         listed=listed,
@@ -320,6 +320,25 @@ def differences(expected: Estate, read: Estate, where: str) -> list[str]:
         elif value != got[field]:
             found.append(f"{where}: {field}: expected {value!r}, read {got[field]!r}")
     return found
+
+
+def shared_actions(estate: Estate, *, previous: Estate) -> Estate:
+    """`estate` with the grants on only the actions both releases define, so that pods of both can be compared.
+
+    `previous` is any reading by the previous release, which lists every action it defines. This tree's model says what the
+    new release defines, so an action its pod leaves out of a listing still counts as a difference.
+    """
+    kept = {}
+    for key, users in estate.grants.items():
+        kind, _, action = key.split(" ")
+        if key in previous.grants and fga_model.defines(kind, action):
+            kept[key] = users
+    return estate.model_copy(update={"grants": kept})
+
+
+def unshared_actions(previous: Estate, new: Estate) -> list[str]:
+    """`<action> on a <kind>` for each action that only one of the two releases lists."""
+    return sorted({f"{action} on a {kind}" for kind, _, action in (key.split(" ") for key in previous.grants.keys() ^ new.grants.keys())})
 
 
 def require(found: Sequence[str]) -> None:
@@ -607,14 +626,14 @@ def after_writes(record: Seeded, written: Written, read: Estate) -> Estate:
     )
 
 
-def holders(lines: Sequence[str]) -> set[tuple[str, str]]:
-    """The `(action, user)` pair of each of an object's grant lines."""
-    return {(action, user) for action, user in (line.split(" ", 1) for line in lines)}
+def holders(estate: Estate) -> set[tuple[str, str]]:
+    """Each `<kind> <name> <action>` with each user who may take it."""
+    return {(key, user) for key, users in estate.grants.items() for user in users}
 
 
 def actions_of(estate: Estate, obj: str, user: str) -> list[str]:
-    """The actions `user` holds on `obj`, sorted."""
-    return sorted(action for action, holder in holders(estate.grants.get(obj, [])) if holder == user)
+    """The actions `user` may take on `obj`, a `<kind> <name>`, sorted."""
+    return sorted(key.removeprefix(f"{obj} ") for key, holder in holders(estate) if holder == user and key.startswith(f"{obj} "))
 
 
 def reader_rung(estate: Estate, people: dict[str, str]) -> set[str]:
@@ -623,35 +642,41 @@ def reader_rung(estate: Estate, people: dict[str, str]) -> set[str]:
 
 
 def added_grants(seeded: Estate, read: Estate, *, written: Sequence[PodWrite], people: dict[str, str], where: str) -> list[str]:
-    """Each object whose holders changed since the seed by more or less than the grants in `written` account for.
+    """Who gained or lost an action since the seed, other than by the grants in `written`.
 
     A `reader` grant on a table gives its actions there and `PARENT_ACTION` on the namespace above.
     """
     grantee, rung = people["grantee"], reader_rung(seeded, people)
-    granted = {write.granted for write in written}
-    expected: dict[str, set[tuple[str, str]]] = {f"table {table}": {(action, grantee) for action in rung} for table in granted} | {
-        f"namespace {table.rsplit(CATALOG_DELIMITER, 1)[0]}": {(PARENT_ACTION, grantee)} for table in granted
+    given = {(f"table {write.granted} {action}", grantee) for write in written for action in rung} | {
+        (f"namespace {write.granted.rsplit(CATALOG_DELIMITER, 1)[0]} {PARENT_ACTION}", grantee) for write in written
     }
-    found: list[str] = []
-    for obj in sorted(set(read.grants) | set(seeded.grants)):
-        before, now = holders(seeded.grants.get(obj, [])), holders(read.grants.get(obj, []))
-        if lost := before - now:
-            found.append(f"{where}: holders on {obj} lost {sorted(lost)}")
-        if (added := now - before) != (wanted := expected.get(obj, set())):
-            found.append(f"{where}: the rollout's grants added {sorted(added)} on {obj}, not {sorted(wanted)}")
-    return found
+    before, now = holders(seeded), holders(read)
+    added = now - before
+    return [
+        *(f"{where}: {user} lost {key}" for key, user in sorted(before - now)),
+        *(f"{where}: {user} gained {key}, which no grant of the rollout gives" for key, user in sorted(added - given)),
+        *(f"{where}: {user} did not gain {key}, which a grant of the rollout gives" for key, user in sorted(given - added)),
+    ]
 
 
 def both(dex: str, *, old: str, new: str, record: Seeded) -> Written:
     """Write through a pod of each release while both serve the new schema, and read each write through the other.
 
-    Only the new pod undrops and drops a table. At the end both must answer alike about everything.
+    Only the new pod undrops and drops a table. At the end both must answer alike about everything, except who may take an
+    action that only one release defines.
     """
     bearers = signed_in(dex)
     pods = {"old": Pod(old, bearers), "new": Pod(new, bearers)}
     people = record.people
     events_uuid = record.estate.tables[EVENTS].uuid
-    require([found for label, pod in pods.items() for found in differences(record.estate, read_estate(pod, people=people, role=record.role), f"{label} pod")])
+    shared = partial(shared_actions, previous=record.estate)
+    seeded = {"old": record.estate, "new": shared(record.estate)}
+
+    def answers() -> dict[str, Estate]:
+        return {label: read_estate(pod, people=people, role=record.role) for label, pod in pods.items()}
+
+    first = answers()
+    require([*differences(seeded["old"], first["old"], "old pod"), *differences(seeded["new"], shared(first["new"]), "new pod")])
 
     by_old = write_through(pods["old"], label="old", first=100, people=people, granted=DAILY)
     require(read_the_write(pods["new"], by_old, label="new", people=people))
@@ -666,12 +691,12 @@ def both(dex: str, *, old: str, new: str, record: Seeded) -> Written:
     move_the_trash(pods["new"])
     require(read_the_moves(pods["old"], record, label="old"))
 
-    read = {label: read_estate(pod, people=people, role=record.role) for label, pod in pods.items()}
-    written = Written(old=by_old, new=by_new, old_run=old_run, new_run=new_run, estate=read["new"])
-    found = differences(read["old"], read["new"], "the new pod against the old pod, after both wrote")
-    for label, estate in read.items():
+    last = answers()
+    written = Written(old=by_old, new=by_new, old_run=old_run, new_run=new_run, estate=last["new"])
+    found = differences(shared(last["old"]), shared(last["new"]), "the new pod against the old pod, after both wrote")
+    for label, estate in {"old": last["old"], "new": shared(last["new"])}.items():
         found += differences(after_writes(record, written, estate), estate, f"{label} pod, after both wrote")
-        found += added_grants(record.estate, estate, written=(by_old, by_new), people=people, where=f"{label} pod")
+        found += added_grants(seeded[label], estate, written=(by_old, by_new), people=people, where=f"{label} pod")
         found += [line for run in (old_run, new_run) for line in read_the_provenance(pods[label], run, label=label, events_uuid=events_uuid)]
         found += read_the_link(pods[label], new_run, label=label)
     require(found)
@@ -842,6 +867,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"the old pod's run-naming commit ({DAILY} v{written.old_run.version}) and the new pod's (v{written.new_run.version}) answer their run and input on the other pod",
                     f"the new pod's undrop of {RESTORED} and drop of {DOOMED} read back on the old pod",
                     "both pods read the seeded estate, each other's grant, and the whole estate alike after both wrote",
+                    f"actions only one release defines, not compared: {', '.join(unshared_actions(record.estate, written.estate)) or 'none'}",
                 ]
             case "verify":
                 record = Seeded.model_validate_json(args.record.read_text(encoding="utf-8"))

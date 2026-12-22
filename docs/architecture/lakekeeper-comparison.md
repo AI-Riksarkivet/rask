@@ -1,8 +1,8 @@
 # Comparison with Lakekeeper
 
 **Have we missed something? Yes: 107 things. 62 are fixed and 45 are open.** None of the 45 loses committed data or
-gives a caller data they were not granted. The two that matter most: every credential handed to a client costs a call
-to the store's token service, and a release can be published from a commit whose tests failed.
+gives a caller data they were not granted. The one that matters most: every credential handed to a client costs a call
+to the store's token service.
 
 Lakekeeper is a REST catalog for Iceberg tables, written in Rust. rask governs Lance tables, so much of Lakekeeper
 answers questions rask does not have. This page takes Lakekeeper crate by crate, then its charts, operator, console,
@@ -26,7 +26,7 @@ These gaps are open today. "Do it?" is the reviewers' recommendation.
 
 | Gap | What it would take | Do it? |
 | --- | --- | --- |
-| A release does not check that its commit passed CI, and publishes images no lane has run | A first job in `release.yml` that refuses a commit without a green `ci.yml`. Then a run of each architecture's image before it is published | Yes, the first job now |
+| A release publishes images no lane has run. It is refused unless its commit passed CI, but the images are built again for it | A run of each architecture's image before it is published | Later, with the next release |
 | No cache for vended credentials: each vending describe is one call to the store's token service, and a burst on one table is one call each. When the call fails, a describe that did not ask for a credential answers 200 without one, and one that asked answers 503 | A short per-replica cache that joins identical requests, keyed by the caller as well as the table so the store's log still names who holds the credential | Measure on the production token service first. The only reason against it is written in a skill (`rask-rustfs`), and no decision record settles it |
 | A namespace or table that lost its link to its container in the permission store is not repaired. The hourly report names a table only when it holds no grant at all, and a namespace never. People whose right comes from the container are then refused. It takes a restore of the permission store to another moment than the database's, or a link deleted by hand | A finding of its own in the hourly report. Then a repair that writes the link back from what the catalog knows | Yes, the finding first |
 | A declared warehouse cannot say who may hand out access in it. The switch for that, managed access, is set by hand, and git does not notice when somebody flips it | A field on the operator's warehouse resource, and a refusal of a change made by hand | Yes |
@@ -389,7 +389,7 @@ gap above. `test-macros` gives each test a database, as `tests/postgres_fixtures
 | Memory allocator settings | `alloc/src/lib.rs:63` | `lance.allocatorEnv` in the chart | Not needed | Huge pages cost little here: 438 MB with them and 418 MB without, after 72 Lance appends and reads. rask limits the number of glibc's arenas instead |
 | Integration tests | `lakekeeper-integration-tests`, `tests/` | `services/catalog/tests`, `tests/integration`, `tests/e2e-py` | Different on purpose | Lakekeeper tests Spark, Trino and other Iceberg engines on several stores and Postgres versions. rask proves Lance clients on RustFS and Postgres 19, and no other store |
 | Upgrade from the last release, with data | `tests/migrations` | `.dagger/upgrade_from_previous.go` | Was missing, fixed | rask also tests the last image on the new schema, and a restore from backup |
-| Tested images before a release | `.github/workflows/release.yml:290` | `.github/workflows/release.yml` | Missing | |
+| Tested images before a release | `.github/workflows/release.yml:290` | `.github/workflows/release.yml` | Missing | rask refuses to release a commit whose CI has not passed, and runs none of the images it publishes |
 | How to report a vulnerability | `SECURITY.md` | none | Missing | |
 
 ## The Helm charts
