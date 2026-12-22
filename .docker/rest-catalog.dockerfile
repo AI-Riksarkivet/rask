@@ -24,12 +24,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-workspace --no-editable \
         --package catalog --package maintenance
 
-# --no-editable puts the workspace members inside the venv, which is all the final stage copies.
+# --no-editable puts the workspace members inside the venv, which is all the final stage copies. --no-cache keeps them out of
+# the cache other builds share: uv knows a source directory again by its path and the time of its pyproject.toml, so of two
+# trees built at once, one can be given the other's package (measured with uv 0.13: 2 of 300 pairs).
 COPY pyproject.toml uv.lock ./
 COPY packages packages
 COPY services services
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-editable \
+RUN uv sync --locked --no-dev --no-editable --no-cache \
         --package catalog --package maintenance
 
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + 2>/dev/null || true
