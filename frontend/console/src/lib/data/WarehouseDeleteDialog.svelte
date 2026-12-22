@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { holdOf, refusedAsProtected, type Hold } from '#lib/api/client.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
+	import { plural } from '#lib/plural.ts';
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Field from '@ui-kit/core/field';
 	// Confirms a warehouse's delete. Mount it afresh for each opening, or a choice made for one warehouse carries over
@@ -77,14 +78,14 @@
 				const r = res.data;
 				const parts = [
 					r.namespaces_dropped.length
-						? `dropped ${count(r.namespaces_dropped.length, 'namespace')} (${r.namespaces_dropped.join(', ')})`
+						? `dropped ${plural(r.namespaces_dropped.length, 'namespace')} (${r.namespaces_dropped.join(', ')})`
 						: 'no namespaces dropped',
 					r.tables_removed.length
-						? `removed ${count(r.tables_removed.length, 'table')}`
+						? `removed ${plural(r.tables_removed.length, 'table')}`
 						: 'no tables removed',
-					`revoked ${count(r.tuples_revoked, 'grant')}`,
+					`revoked ${plural(r.tuples_revoked, 'grant')}`,
 					r.bucket_purged
-						? `purged bucket ${r.bucket} and the ${count(r.objects_purged, 'object version')} in it`
+						? `purged bucket ${r.bucket} and the ${plural(r.objects_purged, 'object version')} in it`
 						: `bucket ${r.bucket} kept`,
 				];
 				toast.success(`Deleted warehouse ${r.id}: ${parts.join('; ')}.`);
@@ -110,16 +111,14 @@
 		}
 	}
 
-	const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
-
 	function heldInWords({ kind, names }: Hold): string {
 		if (kind === 'children')
-			return `Not deleted: this warehouse still holds ${count(names.length, 'namespace')}.`;
+			return `Not deleted: this warehouse still holds ${plural(names.length, 'namespace')}.`;
 		if (kind === 'trash') {
 			// The catalog names two dropped objects of one name once, so no number is said.
 			return 'Not deleted: this warehouse’s trash holds dropped objects that can still be restored.';
 		}
-		return `Not deleted: the files of ${count(names.length, 'destroyed table')} are still in the bucket, waiting for maintenance to delete them.`;
+		return `Not deleted: the files of ${plural(names.length, 'destroyed table')} are still in the bucket, waiting for maintenance to delete them.`;
 	}
 
 	const OPTION = 'border-border flex flex-col gap-1.5 rounded-sm border px-2.5 py-2';

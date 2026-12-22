@@ -38,6 +38,8 @@ export const TableDescribeSchema = mirrors<
 export type TableDescribe = v.InferOutput<typeof TableDescribeSchema>;
 export type TableStats = components['schemas']['GetTableStatsResponse'];
 export type TableTags = components['schemas']['ListTableTagsResponse'];
+/** A tag's name, and the version, on a branch or on main, that it names. */
+export type TableTag = [name: string, target: { version?: number; branch?: string | null }];
 export type TableBranches = components['schemas']['ListTableBranchesResponse'];
 export type TableIndexes = components['schemas']['ListTableIndicesResponse'];
 export type Warehouse = components['schemas']['WarehouseResponse'];

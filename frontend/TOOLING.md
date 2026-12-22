@@ -66,7 +66,7 @@ is not to a route says why in an
 `eslint-disable-next-line svelte/no-navigation-without-resolve -- <reason>` comment, which oxlint
 honours in `<script>` and in markup: a query on the current page (`Explorer.svelte`, four), the current
 page's own URL with a new tab parameter (`TableDetail.svelte`, the project Overview), a selection on the
-current page (`TableHistory.svelte`), the return path read from the OIDC state
+current page (`TableHistory.svelte`, `TablePreview.svelte`, `PersonAccess.svelte`), the return path read from the OIDC state
 (`auth/callback/+page.svelte`), a `blob:` URL (`BlobPreviewSection.svelte`), and an href `#lib/scope.ts`
 already resolved: a catalog object's or a project's page, built there with `resolve()` in the route-id
 form, which `ScopeCheck.svelte` and `DangerZone.svelte` go to and `#lib/Link.svelte` renders as an

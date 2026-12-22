@@ -44,7 +44,8 @@
 		tableMeta: Record<string, string>;
 		/** False while `tableMeta` may be an earlier visit's answer, which the properties editor must not start from. */
 		propertiesReady: boolean;
-		indexes: { index_name?: string; columns?: string[]; index_type?: string | null }[];
+		/** `null` where they could not be read. */
+		indexes: { index_name?: string; columns?: string[]; index_type?: string | null }[] | null;
 		policy: Policy | null;
 		effectivePolicy: EffectivePolicy | null;
 		policyUnavailable: boolean;

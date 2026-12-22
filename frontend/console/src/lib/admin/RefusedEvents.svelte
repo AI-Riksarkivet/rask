@@ -124,13 +124,13 @@
 							>{event.refusal}</Table.Cell
 						>
 						<Table.Cell class="text-right align-top">
+							{@const act = retrying.has(event.event_id) ? 'Asking…' : 'Retry'}
 							<Button
 								variant="outline"
 								size="sm"
-								aria-label="Retry {nameOf(event)}"
+								aria-label="{act} {nameOf(event)}"
 								disabled={retrying.has(event.event_id)}
-								onclick={() => retry(event)}
-								>{retrying.has(event.event_id) ? 'Asking…' : 'Retry'}</Button
+								onclick={() => retry(event)}>{act}</Button
 							>
 						</Table.Cell>
 					</Table.Row>

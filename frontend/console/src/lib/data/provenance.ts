@@ -38,6 +38,16 @@ export function noRecordedCommit(failure: { status: number; type?: string }): bo
 	return failure.status === 404 && failure.type === NO_RECORDED_COMMIT;
 }
 
+/** The commit a table's address names, `null` where it names none; `branch` is absent for main. */
+export function commitIn(
+	params: Pick<URLSearchParams, 'get'>,
+): { version: number; branch?: string } | null {
+	const version = params.get('version');
+	const branch = params.get('branch');
+	if (version === null || !/^\d+$/.test(version)) return null;
+	return { version: Number(version), ...(branch ? { branch } : {}) };
+}
+
 /** The query, without its `?`, that opens a table's page with `version` selected; leave `branch` out for main. */
 export function versionSearch(version: number, branch?: string | null): string {
 	const params = new URLSearchParams({ tab: 'versions', version: String(version) });

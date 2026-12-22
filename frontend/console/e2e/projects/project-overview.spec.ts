@@ -256,7 +256,12 @@ test('a project admin defines a label on the project page, evolves it and rename
 test('a label still attached is not deleted, and the catalog’s reason is said', async ({
 	page,
 }) => {
-	await seed(page, { 'GET /management/v1/projects/acme': DETAIL });
+	await seed(page, {
+		'GET /management/v1/projects/acme': DETAIL,
+		'POST /management/v1/access/my-permissions': {
+			results: [{ kind: 'project', id: 'acme', permissions: { can_administer: true } }],
+		},
+	});
 	await page.request.post(`${MOCK_CATALOG}/__mock/labels`, {
 		data: {
 			bearer: token,
@@ -269,11 +274,31 @@ test('a label still attached is not deleted, and the catalog’s reason is said'
 	await labels.getByRole('button', { name: 'Delete label pii' }).click();
 	await expect(labels.getByRole('alert')).toHaveText("label 'pii' is still attached to 1 object");
 	await expect(labels.getByRole('row').filter({ hasText: 'pii' })).toBeVisible();
+
+	// Whoever may not define a label is offered no write, and an unanswered question says so.
+	const PERMISSIONS = 'POST /management/v1/access/my-permissions';
+	const offered = labels.getByRole('button').or(labels.getByRole('form'));
+	const note = labels.getByTestId('permissions-unanswered');
+	const refused = { kind: 'project', id: 'acme', permissions: { can_administer: false } };
+	await seed(page, { [PERMISSIONS]: { results: [refused] } });
+	const answered = page.waitForResponse('**/access/my-permissions');
+	await page.reload();
+	await answered;
+	await expect(labels.getByRole('row').filter({ hasText: 'pii' })).toBeVisible();
+	await expect(offered).toHaveCount(0);
+	await expect(note).toHaveCount(0);
+	await seed(page, { [PERMISSIONS]: { status: 503, body: { detail: 'openfga down' } } });
+	await page.reload();
+	await expect(note).toContainText('openfga down');
+	await expect(offered).toHaveCount(0);
 });
 
 test('a define the catalog refuses for want of project-admin access says so', async ({ page }) => {
 	await seed(page, {
 		'GET /management/v1/projects/acme': DETAIL,
+		'POST /management/v1/access/my-permissions': {
+			results: [{ kind: 'project', id: 'acme', permissions: { can_administer: true } }],
+		},
 		'POST /management/v1/projects/acme/labels/define': {
 			status: 403,
 			body: { detail: 'user:alice lacks can_administer on project:acme' },

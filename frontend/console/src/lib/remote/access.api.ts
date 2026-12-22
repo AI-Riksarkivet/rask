@@ -24,6 +24,7 @@ import {
 	type SimulateResult,
 	type Tuple,
 } from '../access';
+import { refusalReason } from '../access/levels.ts';
 import { storeSubject } from '../access/principal.ts';
 import { timeBoxLabel } from '../access/time-box.ts';
 import type { components } from '#lib/api/generated/catalog.ts';
@@ -114,19 +115,23 @@ export const fetchHop = query(
 
 export const fetchObjectTuples = query(v.string(), async (object) => everyTuple({ object }));
 
-/** A role's project and name, which its id does not tell; `null` where either cannot be read. */
-export const fetchRoleName = query(
-	v.string(),
-	async (role): Promise<{ project: string; name: string } | null> => {
-		const stored = await everyTuple({ object: `role:${role}` });
-		const owner = stored.ok ? stored.data.tuples.find((t) => t.relation === 'project')?.user : null;
-		if (!owner?.startsWith('project:')) return null;
-		const project = owner.slice('project:'.length);
-		const roles = await fetchProjectRoles(project);
-		const name = roles.ok ? roles.data.find((r) => r.id === role)?.name : undefined;
-		return name === undefined ? null : { project, name };
-	},
-);
+type RoleName = { ok: true; project: string; name: string } | { ok: false; reason: string };
+
+/** A role's project and name, which its id does not tell, or why either cannot be read. */
+export const fetchRoleName = query(v.string(), async (role): Promise<RoleName> => {
+	const stored = await everyTuple({ object: `role:${role}` });
+	if (!stored.ok) return { ok: false, reason: refusalReason(stored.status, stored.detail) };
+	const owner = stored.data.tuples.find((t) => t.relation === 'project')?.user;
+	if (!owner?.startsWith('project:'))
+		return { ok: false, reason: 'no project is recorded for it, so it may be deleted' };
+	const project = owner.slice('project:'.length);
+	const roles = await fetchProjectRoles(project);
+	if (!roles.ok) return { ok: false, reason: refusalReason(roles.status, roles.detail) };
+	const name = roles.data.find((r) => r.id === role)?.name;
+	return name === undefined
+		? { ok: false, reason: `project ${project} lists no such role` }
+		: { ok: true, project, name };
+});
 
 const PrincipalDeletedSchema = mirrors<Wire['PrincipalDeleted']>()(
 	v.object({ revoked: v.number(), record: v.object({ principal: v.string() }) }),

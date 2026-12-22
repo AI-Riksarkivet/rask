@@ -8,7 +8,7 @@
 	import * as Empty from '@ui-kit/core/empty';
 	import { formatBytes, formatZoned } from '@ui-kit/core/utils';
 	import { GitBranchPlus, Tag, Trash2, Undo2, MoveRight } from '@lucide/svelte';
-	import type { CatalogResult } from './catalog';
+	import type { CatalogResult, TableTag } from './catalog';
 	import RefDialog, { type RefDialogMode } from './RefDialog.svelte';
 	import {
 		deleteTableBranch,
@@ -25,8 +25,9 @@
 		onchange,
 	}: {
 		table: string;
-		tags: [string, { version?: number; branch?: string | null }][];
-		branches: [string, { createAt?: number; manifestSize?: number | null }][];
+		/** `null` where they could not be read, and so for `branches`. */
+		tags: TableTag[] | null;
+		branches: [string, { createAt?: number; manifestSize?: number | null }][] | null;
 		versionOptions: { value: string; label: string }[];
 		/** After a write; the caller must read the table again, for its branches and tags. */
 		onchange: () => void;
@@ -116,7 +117,7 @@
 		</div>
 		<ul class="flex flex-wrap items-center gap-2" aria-label="Branches">
 			<li><Badge variant="secondary" class="font-mono normal-case">main</Badge></li>
-			{#each branches as [name, b] (name)}
+			{#each branches ?? [] as [name, b] (name)}
 				<li class="bg-muted inline-flex items-center gap-1.5 py-0.5 pr-0.5 pl-2 text-[0.8125rem]">
 					<span class="font-mono">{name}</span>
 					<span class="text-muted-foreground">{formatBytes(b.manifestSize)}</span>
@@ -130,6 +131,9 @@
 				</li>
 			{/each}
 		</ul>
+		{#if !branches}
+			<p class="text-muted-foreground text-sm">Any other branch could not be read right now.</p>
+		{/if}
 		{#if deleted.length > 0}
 			<ul class="flex flex-col gap-1 text-[0.8125rem]" aria-label="Deleted branches">
 				{#each deleted as kept (kept.name)}
@@ -167,7 +171,9 @@
 				onclick={() => openDialog({ kind: 'tag' })}><Tag aria-hidden="true" /> Create tag</Button
 			>
 		</div>
-		{#if tags.length === 0}
+		{#if !tags}
+			<p class="text-muted-foreground text-sm">The tags could not be read right now.</p>
+		{:else if tags.length === 0}
 			<Empty.Root size="sm" align="start">
 				<Empty.Description
 					>No tags: a tag names one version of the table, so it can be read by that name.</Empty.Description

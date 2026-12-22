@@ -83,7 +83,9 @@
 	}
 </script>
 
-<aside class="flex w-96 shrink-0 flex-col gap-4 overflow-y-auto border-l border-border pl-4">
+<aside
+	class="flex shrink-0 flex-col gap-4 sm:w-96 sm:overflow-y-auto sm:border-l sm:border-border sm:pl-4"
+>
 	<Verdict {verdict} {chain} {supportingTuples} />
 
 	<section class="flex flex-col gap-2">

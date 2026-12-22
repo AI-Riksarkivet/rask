@@ -13,6 +13,7 @@
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import Link from '#lib/Link.svelte';
 	import PrincipalField from '#lib/people/PrincipalField.svelte';
+	import { plural } from '#lib/plural.ts';
 	import { failedInWords } from '#lib/projects.ts';
 	import { namespaceHref, projectHref, tableHref, warehouseHref } from '#lib/scope.ts';
 	import {
@@ -47,8 +48,10 @@
 
 	/** From the widest object to the narrowest; any other type comes after these. */
 	const KINDS = ['estate', 'project', 'role', 'warehouse', 'namespace', 'table'];
-	const rankOf = (kind: string): number =>
-		(KINDS.indexOf(kind) + KINDS.length + 1) % (KINDS.length + 1);
+	function rankOf(kind: string): number {
+		const at = KINDS.indexOf(kind);
+		return at < 0 ? KINDS.length : at;
+	}
 
 	type Held = { object: string; kind: string; id: string; name: string | null; tuples: Tuple[] };
 	const objects = $derived.by((): Held[] => {
@@ -72,18 +75,27 @@
 		new Map(objects.filter((o) => o.kind === 'role').map((o) => [o.id, fetchRoleName(o.id)])),
 	);
 
-	/** The object's path, and its page where it has one. */
-	function placeOf({ kind, id, name }: Held): { path: string; href: string | null } {
+	type Place = { path: string; href: string | null; unnamed?: string };
+	/** The object's path, its page where it has one, and why it is shown by its id where it is. */
+	function placeOf({ kind, id, name }: Held): Place {
 		if (kind === 'role') {
 			const role = roleReads.get(id)?.current;
-			return role
+			if (role === undefined) return { path: id, href: null };
+			return role.ok
 				? { path: `${role.project} › ${role.name}`, href: projectHref(role.project, 'roles') }
-				: { path: id, href: null };
+				: { path: id, href: null, unnamed: `Its name could not be read: ${role.reason}.` };
 		}
 		if (kind === 'project') return { path: id, href: projectHref(id, 'access') };
 		// An object's page moves itself under the project that holds it.
 		if (kind === 'warehouse') return { path: catalogPath(id), href: warehouseHref(null, id) };
-		if (name === null) return { path: id, href: null };
+		if (name === null)
+			return {
+				path: id,
+				href: null,
+				...(kind === 'table' || kind === 'namespace'
+					? { unnamed: 'The catalog gave no name for it: it may be dropped.' }
+					: {}),
+			};
 		if (kind === 'table') return { path: catalogPath(name), href: tableHref(null, name) };
 		if (kind === 'namespace') return { path: catalogPath(name), href: namespaceHref(null, name) };
 		return { path: catalogPath(name), href: null };
@@ -94,7 +106,6 @@
 		return box ? `${tuple.relation} ${box}` : tuple.relation;
 	};
 
-	const count = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
 	const grants = $derived(objects.reduce((n, o) => n + o.tuples.length, 0));
 	const partial = $derived(held?.ok === true && held.data.truncated);
 
@@ -141,7 +152,7 @@
 
 	{#if done?.person === person}
 		<Alert.Root variant="success" size="sm">
-			<Alert.Title>{count(done.revoked, 'grant')} revoked. The removal is on record.</Alert.Title>
+			<Alert.Title>{plural(done.revoked, 'grant')} revoked. The removal is on record.</Alert.Title>
 		</Alert.Root>
 	{/if}
 
@@ -166,7 +177,7 @@
 	{:else}
 		<div class="flex flex-wrap items-center gap-x-4 gap-y-2">
 			<p class="text-sm" data-testid="person-summary">
-				<Subject value={person} /> holds {count(grants, 'grant')} on {count(
+				<Subject value={person} /> holds {plural(grants, 'grant')} on {plural(
 					objects.length,
 					'object',
 				)}{partial ? ', and more than this page reads' : ''}. A role also brings whatever the role
@@ -208,10 +219,8 @@
 								>
 									{#if place.href}<Link href={place.href}>{place.path}</Link
 										>{:else}{place.path}{/if}
-									{#if row.name === null && (row.kind === 'table' || row.kind === 'namespace')}
-										<span class="text-muted-foreground block font-sans"
-											>The catalog gave no name for it: it may be dropped.</span
-										>
+									{#if place.unnamed}
+										<span class="text-muted-foreground block font-sans">{place.unnamed}</span>
 									{/if}
 								</Table.Cell>
 							{/if}
@@ -238,9 +247,9 @@
 	error={refusal}
 	onconfirm={takeAway}
 >
-	This revokes {partial ? 'every grant' : count(grants, 'grant')} on {partial
+	This revokes {partial ? 'every grant' : plural(grants, 'grant')} on {partial
 		? 'every object'
-		: count(objects.length, 'object')} made to <span class="font-mono">{person}</span>, roles
+		: plural(objects.length, 'object')} made to <span class="font-mono">{person}</span>, roles
 	included, and records the removal. It cannot be undone here: to give any of it back, someone must
 	grant it again.
 </ConfirmByName>

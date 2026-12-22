@@ -108,7 +108,7 @@
 <!-- The hover is cleared here too, since a fast exit over SVG loses the element's own leave event. -->
 <div
 	role="presentation"
-	class="relative min-w-0 flex-1 overflow-hidden rounded-md border border-border"
+	class="relative min-w-0 flex-1 overflow-hidden max-sm:h-96 max-sm:flex-none rounded-md border border-border"
 	onpointerleave={() => {
 		hovered = null;
 		hoveredEdge = null;
@@ -144,7 +144,7 @@
 	<!-- Bottom right, because Svelte Flow's controls stand bottom left. -->
 	{#if total > 0}
 		<div
-			class="pointer-events-none absolute bottom-2 right-2 rounded bg-background/80 px-2 py-0.5 text-[0.6875rem] text-muted-foreground"
+			class="pointer-events-none absolute right-2 bottom-2 rounded max-sm:left-14 bg-background/80 px-2 py-0.5 text-[0.6875rem] text-muted-foreground"
 			data-slot="canvas-legend"
 		>
 			<span class="text-primary">━</span> derivation path ·

@@ -391,9 +391,9 @@
 	}
 </script>
 
-<!-- From `sm` up, 14.25rem is the height of what stands above this component. With less, the canvas's controls and legend
-     fall below the viewport. -->
-<div class="flex h-[calc(100vh-10.5rem)] sm:h-[calc(100vh-14.25rem)] flex-col gap-3">
+<!-- 14.25rem is the height of what stands above this component. With less, the canvas's controls and legend fall
+     below the viewport. On a phone the query above fills the screen, so the canvas has a height of its own. -->
+<div class="flex flex-col gap-3 sm:h-[calc(100vh-14.25rem)]">
 	<QueryBar
 		bind:kind
 		bind:user
@@ -627,7 +627,7 @@
 			{/if}
 		</div>
 
-		<div class="flex min-h-0 flex-1 gap-4">
+		<div class="flex gap-4 max-sm:flex-col sm:min-h-0 sm:flex-1">
 			<AccessCanvas
 				graph={filtered}
 				total={composed.nodes.length}

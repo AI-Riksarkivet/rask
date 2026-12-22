@@ -26,8 +26,9 @@
 	import { page } from '$app/state';
 	import { tableFromIPC } from 'apache-arrow';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
+	import { refusalReason } from '#lib/access/levels.ts';
 	import { rowsThatFit } from '#lib/api/client.ts';
-	import { queryTableRows } from './catalog';
+	import { queryTableRows, type TableTag } from './catalog';
 	import { choiceIn, pickedValue, versionOptions, versionPicked } from './preview-choice.ts';
 	import { fetchTableLog } from './remote/catalog.api';
 	import { fetchSchemaAt } from './remote/table-health.api';
@@ -39,7 +40,8 @@
 		fields: latestFields,
 	}: {
 		table: string;
-		tags: [string, { version?: number; branch?: string | null }][];
+		/** `null` where they could not be read. */
+		tags: TableTag[] | null;
 		/** The columns of the latest version. */
 		fields: SchemaField[];
 	} = $props();
@@ -66,9 +68,10 @@
 	const narrowed = $derived(choice.version !== undefined || choice.columns !== undefined);
 
 	const logRead = $derived(fetchTableLog({ table }));
-	const log = $derived(logRead.current?.ok ? logRead.current.data : null);
+	const logAnswer = $derived(logRead.current);
+	const log = $derived(logAnswer?.ok ? logAnswer.data : null);
 	const versions = $derived(
-		versionOptions(log?.versions.map((row) => row.version) ?? [], tags, choice),
+		versionOptions(log?.versions.map((row) => row.version) ?? [], tags ?? [], choice),
 	);
 
 	// Columns come and go between versions. The schema door is asked for main's alone.
@@ -77,11 +80,24 @@
 			? null
 			: fetchSchemaAt({ table, version: choice.version }),
 	);
-	const schemaFields = $derived(schemaRead?.current?.ok ? schemaRead.current.data : latestFields);
-	/** The version's columns, and any the address names that it does not have, so that they can be unchecked. */
+	const schema = $derived(schemaRead?.current);
+	/** The columns of the version shown; `null` while they are read, where that failed, and on a branch. */
+	const known = $derived(
+		choice.version === undefined ? latestFields : schema?.ok ? schema.data : null,
+	);
+	/** With any the address names that the version does not have, so that they can be unchecked. */
 	const columnNames = $derived([
-		...new Set([...schemaFields.map((f) => f.name), ...(choice.columns ?? [])]),
+		...new Set([...(known ?? []).map((f) => f.name), ...(choice.columns ?? [])]),
 	]);
+	const columnsShown = $derived(
+		choice.columns
+			? known
+				? `${choice.columns.length} of ${columnNames.length}`
+				: `${choice.columns.length} chosen`
+			: known
+				? `all ${known.length}`
+				: 'all',
+	);
 	const shownColumns = $derived(new Set(choice.columns ?? columnNames));
 
 	function setAddress(change: (params: URLSearchParams) => void): void {
@@ -313,14 +329,17 @@
 			<Popover.Root>
 				<Popover.Trigger>
 					{#snippet child({ props }: { props: Record<string, unknown> })}
-						<Button variant="outline" size="sm" {...props}>
-							Columns: {choice.columns
-								? `${shownColumns.size} of ${columnNames.length}`
-								: `all ${columnNames.length}`}
+						<Button variant="outline" size="sm" disabled={columnNames.length === 0} {...props}>
+							Columns: {columnsShown}
 						</Button>
 					{/snippet}
 				</Popover.Trigger>
-				<Popover.Content align="start" class="flex w-64 flex-col gap-2 p-3">
+				<Popover.Content
+					role="dialog"
+					aria-label="Columns"
+					align="start"
+					class="flex w-64 flex-col gap-2 p-3"
+				>
 					<ul class="m-0 flex max-h-72 list-none flex-col gap-1 overflow-y-auto p-0">
 						{#each columnNames as name, i (name)}
 							<li class="flex items-center gap-2 text-[0.8125rem]">
@@ -363,6 +382,27 @@
 				>{loading ? '…' : 'Load'}</Button
 			>
 		</div>
+		{#if !tags}
+			<p class="text-muted-foreground mb-2 text-sm">
+				The tags could not be read right now, so no version is offered by its tag.
+			</p>
+		{/if}
+		{#if logAnswer?.ok === false}
+			<p class="text-muted-foreground mb-2 text-sm">
+				The versions could not be listed, so only tagged ones are offered: {refusalReason(
+					logAnswer.status,
+					logAnswer.detail,
+				)}.
+			</p>
+		{/if}
+		{#if schema?.ok === false}
+			<p class="text-muted-foreground mb-2 text-sm">
+				The columns of v{choice.version} could not be read, so they cannot be chosen: {refusalReason(
+					schema.status,
+					schema.detail,
+				)}.
+			</p>
+		{/if}
 		{#if log?.page_token}
 			<p class="text-muted-foreground mb-2 text-sm">
 				Offered: the newest {log.versions.length} versions and every tagged one. Pick an older one on

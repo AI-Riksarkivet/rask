@@ -1,4 +1,5 @@
 // How a row of a table's commit log reads as "what changed".
+import { plural } from '#lib/plural.ts';
 import type { HistoryRow } from './catalog';
 
 /** The colour of an operation's chip. */
@@ -38,8 +39,6 @@ const ROW_KEYS = new Set([
 
 /** One piece of the "what changed" cell, in monospace where it is a value such as a predicate. */
 export type ChangeBit = { text: string; mono?: boolean };
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** A detail's count: the catalog sends a list's length; a list is counted here. */
 function count(value: unknown): number | null {

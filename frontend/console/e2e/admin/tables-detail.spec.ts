@@ -488,22 +488,35 @@ test('a table without a policy of its own shows whose policy governs it, and wha
 	await expect(section).not.toContainText('Maintenance off');
 });
 
-test('a policy read that answers not found says the policy is unavailable, never that none is set', async ({
+test('a part of the table that could not be read is said to be, never that the table has none', async ({
 	page,
 }) => {
-	// The catalog answers `set: false` for a table without a policy. A 404 means that the table has gone since the page
-	// was read.
+	const unread = { status: 503, body: { detail: 'the store is slow' } };
 	await seed(page, {
+		// The catalog answers `set: false` for a table without a policy. A 404 means that the table has gone since the
+		// page was read.
 		[`POST /management/v1/table/${TABLE}/policy/describe`]: {
 			status: 404,
 			body: { detail: 'Table not found' },
 		},
+		[`POST /v1/table/${TABLE}/tags/list`]: unread,
+		[`POST /v1/table/${TABLE}/branches/list`]: unread,
+		[`POST /v1/table/${TABLE}/index/list`]: unread,
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
 	await expect(page.getByTestId('health-policy')).toContainText('could not be read right now');
-	const section = await openSetting(page, 'Maintenance policy');
-	await expect(section.getByRole('status')).toContainText('The policy could not be read right now');
-	await expect(section).not.toContainText('No policy');
+	const policy = await openSetting(page, 'Maintenance policy');
+	await expect(policy.getByRole('status')).toContainText('The policy could not be read right now');
+	await expect(policy).not.toContainText('No policy');
+	await page.keyboard.press('Escape');
+	const indexes = await openSetting(page, 'Indexes');
+	await expect(indexes).toContainText('The indexes could not be read right now');
+	await expect(indexes).not.toContainText('No indexes');
+
+	await page.goto('/projects/acme/tables/db1%24t?tab=versions');
+	await expect(page.getByText('The tags could not be read right now.')).toBeVisible();
+	await expect(page.getByText('Any other branch could not be read right now.')).toBeVisible();
+	await expect(page.getByText(/^No tags|^0 tags|^0 branches/)).toHaveCount(0);
 });
 
 test('the schema is a plain read table; column edits live behind the Settings menu', async ({

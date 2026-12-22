@@ -6,6 +6,7 @@
 	 */
 	import { Trash2 } from '@lucide/svelte';
 	import OneFieldDialog from '#lib/OneFieldDialog.svelte';
+	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
 	import { Button } from '@ui-kit/core/button';
 	import { Checkbox } from '@ui-kit/core/checkbox';
@@ -32,12 +33,13 @@
 		definitions?.ok ? [...definitions.data].sort((a, b) => a.name.localeCompare(b.name)) : [],
 	);
 
-	/** What defining a label asks of the project. */
+	/** What defining, changing and deleting a label ask of the project. */
 	const DEFINE = 'can_administer';
 	$effect(() => {
 		judge([{ kind: 'project', id: project, relations: [DEFINE] }]);
 	});
-	const mayRename = $derived(gateOf('project', project, [DEFINE]).state === 'allowed');
+	const defineGate = $derived(gateOf('project', project, [DEFINE]));
+	const mayDefine = $derived(defineGate.state === 'allowed');
 
 	let name = $state('');
 	let description = $state('');
@@ -205,7 +207,7 @@
 					<Table.Head>applies to</Table.Head>
 					<Table.Head>allowed values</Table.Head>
 					<Table.Head>description</Table.Head>
-					<Table.Head><span class="sr-only">actions</span></Table.Head>
+					{#if mayDefine}<Table.Head><span class="sr-only">actions</span></Table.Head>{/if}
 				</Table.Row>
 			</Table.Header>
 			<Table.Body>
@@ -216,38 +218,36 @@
 						<Table.Cell>{d.scope.map((s) => `${s}s`).join(', ')}</Table.Cell>
 						<Table.Cell class="font-mono">{(d.allowed_values ?? []).join(', ') || '—'}</Table.Cell>
 						<Table.Cell class="whitespace-normal">{d.description ?? ''}</Table.Cell>
-						<Table.Cell class="text-right">
-							<Button
-								variant="ghost"
-								size="sm"
-								aria-label="Evolve label {d.name}"
-								onclick={() => evolve(d)}>Evolve</Button
-							>
-							{#if mayRename}
+						{#if mayDefine}<Table.Cell class="text-right">
+								<Button
+									variant="ghost"
+									size="sm"
+									aria-label="Evolve label {d.name}"
+									onclick={() => evolve(d)}>Evolve</Button
+								>
 								<Button
 									variant="ghost"
 									size="sm"
 									aria-label="Rename label {d.name}"
 									onclick={() => (renaming = d)}>Rename</Button
 								>
-							{/if}
-							<Button
-								variant="ghost"
-								size="sm"
-								aria-label="Delete label {d.name}"
-								disabled={busy}
-								onclick={() => void remove(d)}
-							>
-								<Trash2 size={12} />
-							</Button>
-						</Table.Cell>
+								<Button
+									variant="ghost"
+									size="sm"
+									aria-label="Delete label {d.name}"
+									disabled={busy}
+									onclick={() => void remove(d)}
+								>
+									<Trash2 size={12} />
+								</Button>
+							</Table.Cell>{/if}
 					</Table.Row>
 				{/each}
 			</Table.Body>
 		</Table.Root>
 	{/if}
 
-	{#if definitions?.ok}
+	{#if definitions?.ok && mayDefine}
 		<form
 			class="border-border mt-3 flex flex-wrap items-end gap-3 rounded-md border p-3 text-[0.8125rem]"
 			aria-label={evolving ? `Evolve label ${evolving.name}` : 'Define a label'}
@@ -331,6 +331,7 @@
 			{/if}
 		</form>
 	{/if}
+	<WriteGateNote gates={[defineGate]} />
 	{#if message}
 		<Alert.Root
 			live={message.ok ? 'polite' : 'assertive'}

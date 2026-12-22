@@ -5,6 +5,7 @@
 	import { Badge } from '@ui-kit/core/badge';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { formatZoned } from '@ui-kit/core/utils';
+	import { plural } from '#lib/plural.ts';
 	import { governedBy, type EffectivePolicy } from '#lib/policies.ts';
 	import {
 		DUE_PAGE_LIMIT,
@@ -46,10 +47,6 @@
 		'committed files': 'checking the committed files',
 		pass: 'the pass itself',
 	};
-
-	function plural(n: number, word: string): string {
-		return `${n} ${n === 1 ? word : word.endsWith('s') ? `${word}es` : `${word}s`}`;
-	}
 </script>
 
 <section aria-labelledby="health-heading" class="flex flex-col gap-2" data-testid="table-health">
@@ -86,7 +83,7 @@
 							.error_class
 							? ` (${pass.data.error_class})`
 							: ''}{pass.data.consecutive_failures > 1
-							? `, ${plural(pass.data.consecutive_failures, 'pass')} in a row`
+							? `, ${plural(pass.data.consecutive_failures, 'pass', 'passes')} in a row`
 							: ''}.
 					</p>
 				{/if}

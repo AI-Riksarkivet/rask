@@ -14,7 +14,7 @@
 	import { formatBytes } from '@ui-kit/core/utils';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { partErrored, type TableStats, type TableDetail } from './catalog';
+	import { partErrored, type TableStats, type TableDetail, type TableTag } from './catalog';
 	import { fetchTableDetail } from './remote/catalog.api';
 	import CatalogName from './CatalogName.svelte';
 	import ConnectSnippets from './ConnectSnippets.svelte';
@@ -94,8 +94,8 @@
 		await fetchTableDetail({ table }).refresh();
 	}
 
-	// Each part of the aggregate can fail alone. A policy that could not be read must not look like no policy, which
-	// would invite someone to overwrite it.
+	// Each part of the aggregate can fail alone. Its value is `null` then, or it would look like none, which invites
+	// someone to write over what is there.
 	const stats = $derived(
 		partErrored(detail?.stats) ? null : ((detail?.stats ?? null) as TableStats | null),
 	);
@@ -115,18 +115,13 @@
 	const tableDescription = $derived((tableMeta.description ?? '').trim());
 	const tags = $derived(
 		partErrored(detail?.tags)
-			? []
-			: Object.entries(
-					(detail?.tags?.tags ?? {}) as Record<
-						string,
-						{ version?: number; branch?: string | null }
-					>,
-				),
+			? null
+			: Object.entries((detail?.tags?.tags ?? {}) as Record<string, TableTag[1]>),
 	);
 	// `createAt` is in seconds, `manifestSize` in bytes.
 	const branches = $derived(
 		partErrored(detail?.branches)
-			? []
+			? null
 			: Object.entries(
 					(detail?.branches?.branches ?? {}) as Record<
 						string,
@@ -136,7 +131,7 @@
 	);
 	const indexes = $derived(
 		partErrored(detail?.indexes)
-			? []
+			? null
 			: ((detail?.indexes?.indexes ?? []) as {
 					index_name?: string;
 					columns?: string[];

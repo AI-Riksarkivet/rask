@@ -1,7 +1,7 @@
-/** Why a write of `what` did not happen, in the catalog's words, or that it may have when nothing answered. */
+/** Why the write `what`, a phrase with a capital (`Adding ada`), did not happen, in the catalog's words, or that it may have when nothing answered. */
 export function refusedInWords(status: number, detail: string, what: string): string {
 	return status === 0
-		? `Not confirmed: the catalog did not answer, so ${what} may have happened.`
+		? `Not confirmed: the catalog did not answer. ${what} may have happened.`
 		: `${what} was refused: ${detail || `HTTP ${status}`}`;
 }
 

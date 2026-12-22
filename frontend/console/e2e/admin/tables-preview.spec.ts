@@ -198,6 +198,12 @@ test('a version or tag and a choice of columns are asked of the catalog and kept
 			versions: [3, 2, 1].map((version) => ({ version, operation: 'Append' })),
 		},
 	});
+	await page.route('**/api/catalog/v1/table/*/describe', (route) => {
+		const asked = route.request().postDataJSON() as { version?: number } | null;
+		return asked?.version === 1
+			? json(route, { detail: 'the store is slow' }, 503)
+			: route.fallback();
+	});
 	// The door reads main alone, and here it also refuses one column.
 	await page.route('**/api/catalog/v1/table/*/query', async (route) => {
 		const asked = route.request().postDataJSON() as {
@@ -248,4 +254,19 @@ test('a version or tag and a choice of columns are asked of the catalog and kept
 	await pick('Latest');
 	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {} });
 	await expect(page).toHaveURL(/\?tab=preview$/);
+
+	// Columns that could not be read are said, and the latest version's are not shown for them.
+	await pick('v1');
+	await expect(
+		section.getByText(/columns of v1 could not be read.*the store is slow/),
+	).toBeVisible();
+	await expect(section.getByRole('button', { name: 'Columns: all', exact: true })).toBeDisabled();
+
+	await seed(page, {
+		[`GET /management/v1/table/${TABLE}/history`]: { status: 403, body: { detail: 'refused' } },
+	});
+	await page.reload();
+	await expect(section.getByText(/versions could not be listed.*not visible to you/)).toBeVisible();
+	await pick('v2 · vetted');
+	await expect(section.getByRole('button', { name: 'Columns: all 3' })).toBeVisible();
 });

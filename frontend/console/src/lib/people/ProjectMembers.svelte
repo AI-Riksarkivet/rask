@@ -26,6 +26,7 @@
 		type Rung,
 	} from '#lib/remote/people.api.ts';
 	import PrincipalField from './PrincipalField.svelte';
+	import { refusedInWords } from './refused.ts';
 	import WriteGateNote from './WriteGateNote.svelte';
 
 	let { project }: { project: string } = $props();
@@ -71,13 +72,7 @@
 	let addRung = $state<string>('member');
 
 	function failed(status: number, detail: string, what: string): void {
-		message = {
-			ok: false,
-			text:
-				status === 0
-					? `Not confirmed: the catalog did not answer, so ${what} may have happened.`
-					: `${what[0]?.toUpperCase()}${what.slice(1)} was refused: ${refusalReason(status, detail)}.`,
-		};
+		message = { ok: false, text: refusedInWords(status, detail, what) };
 	}
 
 	async function add(): Promise<void> {
@@ -91,7 +86,7 @@
 			if (res.ok) {
 				message = { ok: true, text: `Added ${user} as ${rung}.` };
 				adding = '';
-			} else failed(res.status, res.detail, `adding ${user}`);
+			} else failed(res.status, res.detail, `Adding ${user}`);
 		} finally {
 			busy = false;
 		}
@@ -104,10 +99,10 @@
 		message = null;
 		try {
 			const granted = await grantMember({ project, user: m.user, relation: to });
-			if (!granted.ok) return failed(granted.status, granted.detail, `making it ${to}`);
+			if (!granted.ok) return failed(granted.status, granted.detail, `Making it ${to}`);
 			const revoked = await revokeMember({ project, user: m.user, relation: m.relation });
 			if (!revoked.ok)
-				return failed(revoked.status, revoked.detail, `removing the ${m.relation} access`);
+				return failed(revoked.status, revoked.detail, `Removing the ${m.relation} access`);
 			message = { ok: true, text: `Changed to ${to}.` };
 		} finally {
 			busy = false;
@@ -121,7 +116,7 @@
 		try {
 			const res = await revokeMember({ project, user: m.user, relation: m.relation });
 			if (res.ok) message = { ok: true, text: `Removed the ${m.relation} access.` };
-			else failed(res.status, res.detail, `removing the ${m.relation} access`);
+			else failed(res.status, res.detail, `Removing the ${m.relation} access`);
 		} finally {
 			busy = false;
 		}

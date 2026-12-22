@@ -9,9 +9,12 @@
 	import { RefreshCw, X } from '@lucide/svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import type { TableTag } from './catalog';
 	import CommitLogTable from './CommitLogTable.svelte';
 	import CommitPanel from './CommitPanel.svelte';
 	import { committedAt, summarizeChange, type LogRow } from './history';
+	import { plural } from '#lib/plural.ts';
+	import { commitIn } from './provenance.ts';
 	import { fetchTableLog, LOG_PAGE_SIZE } from './remote/catalog.api';
 	import SchemaDiff from './table-detail/SchemaDiff.svelte';
 	import TableRefs from './TableRefs.svelte';
@@ -25,8 +28,9 @@
 		onchange,
 	}: {
 		table: string;
-		tags: [string, { version?: number; branch?: string | null }][];
-		branches: [string, { createAt?: number; manifestSize?: number | null }][];
+		/** `null` where they could not be read, and so for `branches`. */
+		tags: TableTag[] | null;
+		branches: [string, { createAt?: number; manifestSize?: number | null }][] | null;
 		/** The newest version the page has read. */
 		currentVersion: number | null;
 		/** After a restore, or a write to a tag or a branch; the caller must read the table again. */
@@ -79,7 +83,7 @@
 	}
 
 	const tagsByVersion = $derived(
-		tags.reduce<Record<number, string[]>>((acc, [name, tag]) => {
+		(tags ?? []).reduce<Record<number, string[]>>((acc, [name, tag]) => {
 			if (tag.version != null) (acc[tag.version] ??= []).push(name);
 			return acc;
 		}, {}),
@@ -137,12 +141,9 @@
 		}),
 	);
 
-	const selectedVersion = $derived.by((): number | null => {
-		const wanted = page.url.searchParams.get('version');
-		if (wanted === null || !/^\d+$/.test(wanted)) return null;
-		return Number(wanted);
-	});
-	const selectedBranch = $derived(page.url.searchParams.get('branch') ?? undefined);
+	const selectedCommit = $derived(commitIn(page.url.searchParams));
+	const selectedVersion = $derived(selectedCommit?.version ?? null);
+	const selectedBranch = $derived(selectedCommit?.branch);
 	const selected = $derived(
 		selectedBranch === undefined
 			? (filtered.find((r) => r.version === selectedVersion) ?? null)
@@ -197,8 +198,8 @@
 	<p class="flex flex-wrap gap-x-4 gap-y-1 text-[0.8125rem]" data-testid="versions-summary">
 		{#if currentVersion !== null}<span>Latest <span class="font-mono">v{currentVersion}</span></span
 			>{/if}
-		<span>{tags.length} tag{tags.length === 1 ? '' : 's'}</span>
-		<span>{branches.length} branch{branches.length === 1 ? '' : 'es'}</span>
+		{#if tags}<span>{plural(tags.length, 'tag')}</span>{/if}
+		{#if branches}<span>{plural(branches.length, 'branch', 'branches')}</span>{/if}
 	</p>
 	{#if historyDrift}
 		<Alert.Root variant="destructive" size="sm"

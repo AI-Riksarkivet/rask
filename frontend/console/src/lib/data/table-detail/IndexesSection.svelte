@@ -18,7 +18,12 @@
 		table,
 		indexes,
 		onchanged,
-	}: { table: string; indexes: IndexRow[]; onchanged: () => Promise<void> } = $props();
+	}: {
+		table: string;
+		/** `null` where they could not be read. */
+		indexes: IndexRow[] | null;
+		onchanged: () => Promise<void>;
+	} = $props();
 
 	let ixBusy = $state(false);
 	let ixError = $state<string | null>(null);
@@ -57,7 +62,9 @@
 </script>
 
 <section class="mb-5">
-	{#if indexes.length === 0}
+	{#if !indexes}
+		<p class="text-muted-foreground text-sm">The indexes could not be read right now.</p>
+	{:else if indexes.length === 0}
 		<Empty.Root size="sm" align="start" class="py-0">
 			<Empty.Description class="group-data-[size=sm]/empty:text-sm"
 				>No indexes on this table.</Empty.Description
