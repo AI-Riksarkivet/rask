@@ -3,7 +3,8 @@
 The repair revokes the grants of a namespace that no index records, and it reads the indexes without a lock. A drop
 followed by an undrop around that read would make a live namespace look gone. So the repair first claims the namespace's
 row, by owing the step `judge` on it, and reads only once that has committed. Drops to the trash and undrops act only on a
-row that owes no other step, so they are refused with a 409 meanwhile.
+row that owes no other step, so they are refused with a 409 meanwhile. The repair of a lost link claims the row too, so that
+there is one to lock (`catalog.api.authz.link_repair`).
 
 A claim is trusted by its row and not by a clock: ending a namespace deletes its row only while the claim still stands
 (`end_claimed`), and nothing else may be ended when that deletes nothing. The catalog's timer withdraws the claims of a

@@ -8002,6 +8002,40 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "named_by": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Named By"
+          },
+          "parents": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parents"
+          },
           "tenanted_warehouses": {
             "anyOf": [
               {
@@ -9026,6 +9060,50 @@
           "committed_at"
         ],
         "title": "LinkCommit",
+        "type": "object"
+      },
+      "LinkRebuildRequest": {
+        "additionalProperties": false,
+        "description": "Tables and namespaces that lack the link to their container, each as `table:<uuid>` or `namespace:<uuid>`.",
+        "properties": {
+          "objects": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Objects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "objects"
+        ],
+        "title": "LinkRebuildRequest",
+        "type": "object"
+      },
+      "LinkRebuildResponse": {
+        "description": "The tuples written for each object, each `<user> <relation> <object>`, and the objects left alone, with why.",
+        "properties": {
+          "refused": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Refused",
+            "type": "object"
+          },
+          "written": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Written",
+            "type": "object"
+          }
+        },
+        "title": "LinkRebuildResponse",
         "type": "object"
       },
       "ListDeletedTableBranchesResponse": {
@@ -17017,7 +17095,7 @@
     },
     "/management/v1/grants/census": {
       "get": {
-        "description": "How many grants each object holds, by object type, the deployment's own root objects left out.\n\nThe count is whole: grants that cannot all be read within the request deadline (300 s by default) are answered 503\n(code 17). `enabled` is false when the catalog runs with authorization off, and nothing was counted. Asks\n`can_reconcile_grants` on the estate root.",
+        "description": "How many grants each object holds, by object type, the deployment's own root objects left out.\n\n`parents` and `named_by` are the two halves of the link between each table or namespace and its container.\n\nThe count is whole: grants that cannot all be read within the request deadline (300 s by default) are answered 503\n(code 17). `enabled` is false when the catalog runs with authorization off, and nothing was counted. Asks\n`can_reconcile_grants` on the estate root.",
         "operationId": "grant_census_management_v1_grants_census_get",
         "parameters": [
           {
@@ -17190,6 +17268,101 @@
           }
         ],
         "summary": "Revoke Ghost Grants",
+        "tags": [
+          "grant-reconcile"
+        ]
+      }
+    },
+    "/management/v1/grants/links/rebuild": {
+      "post": {
+        "description": "Write back the link between each named table or namespace and its container, and never a grant.\n\nThe link is `<container> parent <object>` and `<object> child <container>`. The container is the namespace or warehouse\nthat the object's own name says. Only the missing tuples are written, and `written` names them.\n\nThe catalog judges each object again as it writes. One that is gone, in the trash or being changed is answered in\n`refused` with the reason, and so is one whose link stands or whose `parent` tuple names another container. While the\nrequest runs, a recoverable drop of a namespace it names, and a change of that namespace's labels, answer 409 (code\n14); if the request is cut short, that lasts about 15 minutes more. Asks `can_reconcile_grants` on the estate root.",
+        "operationId": "rebuild_links_management_v1_grants_links_rebuild_post",
+        "parameters": [
+          {
+            "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The separator used in the identifier. Must be `$`, the default; any other is refused with 400.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkRebuildRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkRebuildResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rebuild Links",
         "tags": [
           "grant-reconcile"
         ]

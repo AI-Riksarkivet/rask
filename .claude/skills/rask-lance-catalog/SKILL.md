@@ -489,7 +489,7 @@ arbiter, since a ghost namespace's ending deletes its row only where the request
 judges no namespace gone. A `table:`/`namespace:` id that is not a uuid's canonical spelling is kept, never ended
 (`grant_reconcile.minted_uuid`, `UNMINTED`): every row is keyed by the canonical spelling, so another reads as no row.
 Tables keep their own judge: a table's grants are kept while its row stands. Maintenance's report only finds candidates
-(`reconcile._standing_namespaces`: one read of the rows, one of the indexes); the door decides. The door reads the trees of the
+(`reconcile._read_standing_namespaces`: one read of the rows, one of the indexes); the door decides. The door reads the trees of the
 namespaces asked for, at most `limit` namespaces of them (`object_grants.read_ghost_trees`; one past the bound waits,
 with every namespace above it), and judges every object in them once (`GhostEnding`): a ghost is
 ended as the door that removed it would have ended it, what the catalog keeps under its uuid first
@@ -1273,10 +1273,11 @@ governing their data. The project-scoped surface is the console's project page, 
   every table row's uuid (trashed and mid-create included), as the catalog's revoke judges (`grant_reconcile.row_refusal`);
   `ghost_namespaces` subtracts from every uuid the indexes of the roots read after the census record and from every
   namespace row that keeps its grants (in the trash, or owing a step), the rows read once and then the indexes, a
-  candidate list the catalog's door judges again under its claim (`reconcile._standing_namespaces`;
+  candidate list the catalog's door judges again under its claim (`reconcile._read_standing_namespaces`;
   an unreadable root or a namespace carrying no uuid makes it unavailable, which does not gate the purge,
   `purge.UNREAD_BY_THE_PURGE`), and a namespace whose create is still being settled is kept by the catalog, which reads its filing;
-  `unreferenced_projects` counts only projects standing both before the census and after. A bucket younger than the
+  `unreferenced_projects` counts only projects standing both before the census and after, and `unlinked_objects` only the
+  tables and namespaces that stood under one name on both sides of it with no step owed after it. A bucket younger than the
   deadline and claimed by no row is left to the next sweep as an `incomplete` note, since a warehouse create provisions
   its bucket before its row's transaction begins. Every warehouse create is a request to that door, the rask operator's
   included, so a row commits within the deadline or not at all.
@@ -1521,21 +1522,24 @@ governing their data. The project-scoped surface is the console's project page, 
   (`trash_reclaim.place_holder`); a refusal is 409 code 19 and
   counted on the row (`trashing.note_refusal`: `refusals`, `refused_at`, `refusal`).
   **Maintenance holds no OpenFGA credential** (ADR 0197): its drift reconciler reads the grant census and asks for its
-  repairs at `/management/v1/grants` (`GET /census`, `POST /ghosts/revoke`, `POST /tenancy/rebuild`;
-  `api/v1/endpoints/grant_reconcile.py`, judgement `services/grant_reconcile.py`), each asking `can_reconcile_grants`,
+  repairs at `/management/v1/grants` (`GET /census`, `POST /ghosts/revoke`, `POST /tenancy/rebuild`, `POST /links/rebuild`;
+  `api/v1/endpoints/grant_reconcile.py`, judgement `services/grant_reconcile.py` and, for a lost link,
+  `api/authz/link_repair.py`, whose docstring argues each door that could race it), each asking `can_reconcile_grants`,
   which only the `reconciler` estate role opens. The census leaves out the deployment's own objects, and the catalog
-  judges each candidate again on its own reads. It reads the whole store page by page, keeping one count per object,
-  bounded by time, not pages: the catalog's request deadline (300 s; 5.5 ms a page of 100 tuples on the dev store,
-  measured 2026-12-11, so about 54,000 pages). It ends as a 503 (code 17) on a page OpenFGA does not answer, on a
-  continuation token it hands out twice, or when that deadline passes before the last page (`fga_reads.census`, log
-  `openfga_census_deadline_passed`, [[LH-635]]); maintenance then logs `reconcile_source_unavailable` (source
-  `fga:tuples`), its `reconcile_report` lists the seven categories built on the census as unavailable
-  (`ghost_projects`, `ghost_warehouses`, `unreferenced_projects`, `untenanted_warehouses`, `ghost_tables`, `ghost_namespaces`,
-  `ungoverned_tables`; their `maintenance_drift_items` series absent, not 0), and the expired-trash purge waits, since it runs only on a report
-  with no category unavailable. No alert names it. `READ_MAX_PAGES` bounds one object's or one subject's read alone.
-  Maintenance waits for the census and for a ghost's revoke up to the same deadline (`catalog_request_deadline_s`) and a
-  small margin past it (`_PAST_THE_CATALOGS_DEADLINE_S`), so the catalog's own deadline answer arrives first; every
-  other door ten seconds.
+  judges each candidate again on its own reads. A lost link is asked for from `unlinked_objects` and from
+  `ungoverned_tables` (a table with no tuple at all; its own grants stay lost), and an object linked to another container
+  never is (`repair.plan_links`). The census reads the whole store page by page, keeping one count per object and the link
+  tuples of each table and namespace, bounded by time, not pages: the catalog's request deadline (300 s; 5.5 ms a page of
+  100 tuples on the dev store, measured 2026-12-11, so about 54,000 pages). It ends as a 503 (code 17) on a page OpenFGA
+  does not answer, on a continuation token it hands out twice, or when that deadline passes before the last page
+  (`fga_reads.census`, log `openfga_census_deadline_passed`, [[LH-635]]); maintenance then logs
+  `reconcile_source_unavailable` (source `fga:tuples`), its `reconcile_report` lists the eight categories built on the
+  census as unavailable (`ghost_projects`, `ghost_warehouses`, `unreferenced_projects`, `untenanted_warehouses`,
+  `ghost_tables`, `ghost_namespaces`, `ungoverned_tables`, `unlinked_objects`; their `maintenance_drift_items` series
+  absent, not 0), and the expired-trash purge waits, since it runs only on a report with no category unavailable. No alert
+  names it. `READ_MAX_PAGES` bounds one object's or one subject's read alone. Maintenance waits for the census and for a
+  ghost's revoke up to the same deadline (`catalog_request_deadline_s`) and a small margin past it
+  (`_PAST_THE_CATALOGS_DEADLINE_S`), so the catalog's own deadline answer arrives first; every other door ten seconds.
   **The catalog is the one creator of the authorization store**, and every replica boots as it: the listing of the
   stores named `lance-catalog` and the create run under the advisory lock of that name on the catalog's database
   (`row_locks.store_work`, carried by `auth_lifespan.Publisher`, which cannot be built without an order), since

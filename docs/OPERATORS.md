@@ -267,12 +267,25 @@ store's grants through the catalog (`GET /management/v1/grants/census`), which p
 catalog's request deadline (`LANCE_REQUEST_DEADLINE_SECONDS`, 300 s by default); a page of 100 tuples took 5.5 ms on the
 development store (measured 2026-12-11), so the bound is about 54,000 pages. A store the catalog cannot read to its last
 page in that time is answered 503 (code 17) and logged `openfga_census_deadline_passed` (ERROR) by the catalog;
-maintenance logs `reconcile_source_unavailable` with source `fga:tuples`, its `reconcile_report` lists the seven
-categories built on the census as unavailable (`ghost_projects`, `ghost_warehouses`, `unreferenced_projects`, `untenanted_warehouses`,
-`ghost_tables`, `ghost_namespaces`, `ungoverned_tables`; their `maintenance_drift_items` series are absent, not 0), and
-the expired-trash purge waits, as it does on any report with a category unavailable. No alert fires on it: read those
-log lines. The bound moves with the chart's `catalog.requestDeadlineSeconds`, which sets the catalog's deadline and,
-with a few seconds' margin, maintenance's wait for the answer.
+maintenance logs `reconcile_source_unavailable` with source `fga:tuples`, its `reconcile_report` lists the eight
+categories built on the census as unavailable (`ghost_projects`, `ghost_warehouses`, `unreferenced_projects`,
+`untenanted_warehouses`, `ghost_tables`, `ghost_namespaces`, `ungoverned_tables`, `unlinked_objects`; their
+`maintenance_drift_items` series are absent, not 0), and the expired-trash purge waits, as it does on any report with a
+category unavailable. No alert fires on it: read those log lines. The bound moves with the chart's
+`catalog.requestDeadlineSeconds`, which sets the catalog's deadline and, with a few seconds' margin, maintenance's wait
+for the answer.
+
+**A table or namespace that lost its link to its container** is named under `unlinked_objects`: OpenFGA lacks its
+`parent` tuple, or the container's `child` tuple that names it, so the container's readers cannot read it. With
+`maintenance.driftRepair` on and `maintenance.driftRepairDryRun` off, the audit has the catalog write the missing tuples
+back (`POST /management/v1/grants/links/rebuild`), and `drift_repair_result` lists them under `linked`. The catalog
+judges each object again as it writes, and says why it left one (`kept_by_the_catalog`). An object whose `parent` tuple
+names another container than its name does (`linked_elsewhere`), alone or beside the right one, lets that container's
+readers in. It is reported and never asked for: find out from the audit trail which is right, then correct the tuple.
+
+A table that holds no tuple at all is under `ungoverned_tables` instead, and the same repair writes its link back, so its
+container's readers read it again. A grant made on the table itself, its owner's included, is not restored: make it
+again. A table without a uuid is only reported. Neither finding holds up the trash purge.
 
 **Reading whether it converged.** A tenant resource says so itself: its `Ready` condition is true once the catalog holds
 what it declares, and otherwise names the reason and the catalog's own refusal (`kubectl get lakehouseprojects,lakehousewarehouses,lakehouseroles,lakehousegrants -A`,

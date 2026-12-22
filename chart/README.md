@@ -126,8 +126,8 @@ revision is one Kubernetes Secret capped at 1 MiB. Template rationale is kept ou
 | maintenance.arrivalEnabled | bool | `true` | Queue a table's pass on each announced commit. Off, a pass comes only from the table's schedule and the audit. |
 | maintenance.controlEmit | bool | `false` | Announce each reclamation on the catalog's control topic (`catalog.control.v1`). |
 | maintenance.discoveryMaxDepth | int | `3` | How deep the bucket walk looks for a dataset's `_versions/`. A subtree it stops inside counts as an incomplete scan, which blocks the trash purge. |
-| maintenance.driftRepair | bool | `false` | Revoke the OpenFGA tuples of projects, warehouses, namespaces and tables that no longer exist, and delete the records the catalog keeps under a gone table's or namespace's uuid. Never touches a table's bytes. |
-| maintenance.driftRepairDryRun | bool | `true` | Report the drift repair without revoking. |
+| maintenance.driftRepair | bool | `false` | Revoke the OpenFGA tuples of projects, warehouses, namespaces and tables that no longer exist, and delete the records the catalog keeps under a gone table's or namespace's uuid. Also write back the link between a table or namespace and its container, where OpenFGA lost it. Never writes a grant or touches a table's bytes. |
+| maintenance.driftRepairDryRun | bool | `true` | Report the drift repair without revoking or writing. |
 | maintenance.driftRepairMaxPerTick | int | `50` | Most objects one audit repairs; the rest are reported as capped and wait for the next. |
 | maintenance.enabled | bool | `true` | Deploy the maintenance worker. |
 | maintenance.lanceCache.indexMb | int | `256` | MiB of index pages one worker keeps in memory across passes (MAINTENANCE_LANCE_INDEX_CACHE_MB). |

@@ -232,6 +232,7 @@ _DOORS: list[_Door] = [
     _Refusing(method="GET", route="/management/v1/grants/census"),
     _Refusing(method="POST", route="/management/v1/grants/ghosts/revoke", body={"objects": [f"project:{PROJECT}"]}),
     _Refusing(method="POST", route="/management/v1/grants/tenancy/rebuild", body={"warehouses": [WAREHOUSE]}),
+    _Refusing(method="POST", route="/management/v1/grants/links/rebuild", body={"objects": [f"table:{ROLE}"]}),
     _Refusing(method="POST", route="/management/v1/warehouse/{id}/access/my-permissions", params={"id": WAREHOUSE}),
     _Refusing(method="POST", route="/management/v1/warehouse/{id}/access/list", params={"id": WAREHOUSE}, body={}),
     _Refusing(method="GET", route="/management/v1/warehouse/{id}/access/declared", params={"id": WAREHOUSE}),

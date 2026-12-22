@@ -25,6 +25,8 @@ from lakehouse.maintenance_doors import (
     GhostRevokeRequest,
     GhostRevokeResponse,
     GrantCensusResponse,
+    LinkRebuildRequest,
+    LinkRebuildResponse,
     TenancyRebuildRequest,
     TenancyRebuildResponse,
     TrashEndRequest,
@@ -450,7 +452,7 @@ def grant_census(settings: MaintenanceCatalogDoor) -> fga_reads.GrantCensus | No
     if not answer.enabled:
         return None
     tenanted = None if answer.tenanted_warehouses is None else set(answer.tenanted_warehouses)
-    return fga_reads.GrantCensus(counts_by_type=answer.counts_by_type, tenanted_warehouses=tenanted)
+    return fga_reads.GrantCensus(counts_by_type=answer.counts_by_type, tenanted_warehouses=tenanted, parents=answer.parents, named_by=answer.named_by)
 
 
 def revoke_ghosts(settings: MaintenanceCatalogDoor, objects: list[str], *, limit: int) -> GhostRevokeResponse:
@@ -489,6 +491,24 @@ def rebuild_tenancy(settings: MaintenanceCatalogDoor, warehouses: list[str]) -> 
         raise _not_a_request(exc, answer=answer, asked_for=_ESTATE_GRANTS) from exc
     door = _grants_door(settings, act="/tenancy/rebuild", answer=answer, body=body)
     return _parsed(_answered(settings, door), TenancyRebuildResponse, asked_for=door.asked_for)
+
+
+def rebuild_links(settings: MaintenanceCatalogDoor, objects: list[str]) -> LinkRebuildResponse:
+    """Have the catalog write the missing link between each of `objects` and its container. It judges each again.
+
+    Raises:
+        VendingNotDirect: No catalog door is configured.
+        MaintenanceDenied: This identity may not reconcile grants (403).
+        UnsendableRequest: `objects` is empty or longer than one request takes; nothing is sent.
+        VendUndecided: The door could not be asked or decided nothing.
+    """
+    answer = "a link rebuild"
+    try:
+        body = LinkRebuildRequest(objects=objects)
+    except ValidationError as exc:
+        raise _not_a_request(exc, answer=answer, asked_for=_ESTATE_GRANTS) from exc
+    door = _grants_door(settings, act="/links/rebuild", answer=answer, body=body, wait_s=_past_the_catalogs_deadline(settings))
+    return _parsed(_answered(settings, door), LinkRebuildResponse, asked_for=door.asked_for)
 
 
 #: What a grant door is asked about, as a refusal names it.
@@ -564,7 +584,7 @@ def _grants_door(
     act: str,
     answer: str,
     method: Literal["GET", "POST"] = "POST",
-    body: GhostRevokeRequest | TenancyRebuildRequest | None = None,
+    body: GhostRevokeRequest | LinkRebuildRequest | TenancyRebuildRequest | None = None,
     wait_s: float = _TIMEOUT_SECONDS,
 ) -> Door:
     return Door(

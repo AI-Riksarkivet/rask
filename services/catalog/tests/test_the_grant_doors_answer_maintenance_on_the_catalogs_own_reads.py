@@ -21,6 +21,8 @@ def test_the_census_counts_each_objects_grants_and_leaves_out_the_deployments_ow
         (catalog.person("alice"), "owner", "warehouse:lance_catalog"),
         ("project:acme", "project", "warehouse:wh-a"),
         (catalog.person("alice"), "owner", "warehouse:wh-edgeless"),
+        ("warehouse:lance_catalog", "parent", "namespace:linked"),
+        ("namespace:linked", "child", "warehouse:lance_catalog"),
     )
 
     census = catalog.client.get("/management/v1/grants/census", headers=catalog.bearer("mx"))
@@ -35,6 +37,9 @@ def test_the_census_counts_each_objects_grants_and_leaves_out_the_deployments_ow
         False,
     ), counts
     assert (counts["warehouse"], census.json()["tenanted_warehouses"]) == ({"wh-a": 1, "wh-edgeless": 1}, ["wh-a"])
+    # A link to the default warehouse is reported though the warehouse itself is left out, or its namespaces would look lost.
+    link = {"namespace:linked": ["warehouse:lance_catalog"]}
+    assert (census.json()["parents"], census.json()["named_by"]) == (link, link)
 
 
 def test_the_tenancy_rebuild_writes_the_edge_a_warehouses_record_names_and_none_for_a_warehouse_no_record_names(

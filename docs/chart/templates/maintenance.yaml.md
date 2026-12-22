@@ -59,6 +59,9 @@ Asks the catalog to revoke the grants of an object that no record names. The cat
 record names it, so the report only finds candidates. The dry run is on by default, because a wrong revoke takes a person's
 access away.
 
+The same switch has the catalog write back the link between a table or namespace and its container, where OpenFGA lost it.
+The link follows from the object's name and grants nobody anything beyond what the container's own grants say.
+
 A dry run can differ from the real run in both directions: the catalog may keep an object it lists, and ending a namespace
 also ends the ones beneath it, which it does not list. Every object ended and every namespace read counts against
 `maintenance.driftRepairMaxPerTick`, and the next audit takes the rest.

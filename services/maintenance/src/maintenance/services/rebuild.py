@@ -2,7 +2,7 @@
 
 It deletes no tuple and grants nobody anything. A project that holds no tuples needs an admin, and its record cannot say
 who: `created_by` stays the same after that person is removed as admin. So the project is reported for a person to grant.
-Grants, owners, roles and the edges of namespaces and tables are not rebuilt.
+Grants, owners and roles are not rebuilt, and the links of namespaces and tables are `repair`'s.
 """
 
 import logging

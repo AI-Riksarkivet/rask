@@ -627,6 +627,8 @@ export interface paths {
          * Grant Census
          * @description How many grants each object holds, by object type, the deployment's own root objects left out.
          *
+         *     `parents` and `named_by` are the two halves of the link between each table or namespace and its container.
+         *
          *     The count is whole: grants that cannot all be read within the request deadline (300 s by default) are answered 503
          *     (code 17). `enabled` is false when the catalog runs with authorization off, and nothing was counted. Asks
          *     `can_reconcile_grants` on the estate root.
@@ -664,6 +666,34 @@ export interface paths {
          *     more. Asks `can_reconcile_grants` on the estate root.
          */
         post: operations["revoke_ghost_grants_management_v1_grants_ghosts_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/grants/links/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rebuild Links
+         * @description Write back the link between each named table or namespace and its container, and never a grant.
+         *
+         *     The link is `<container> parent <object>` and `<object> child <container>`. The container is the namespace or warehouse
+         *     that the object's own name says. Only the missing tuples are written, and `written` names them.
+         *
+         *     The catalog judges each object again as it writes. One that is gone, in the trash or being changed is answered in
+         *     `refused` with the reason, and so is one whose link stands or whose `parent` tuple names another container. While the
+         *     request runs, a recoverable drop of a namespace it names, and a change of that namespace's labels, answer 409 (code
+         *     14); if the request is cut short, that lasts about 15 minutes more. Asks `can_reconcile_grants` on the estate root.
+         */
+        post: operations["rebuild_links_management_v1_grants_links_rebuild_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8343,6 +8373,14 @@ export interface components {
             };
             /** Enabled */
             enabled: boolean;
+            /** Named By */
+            named_by?: {
+                [key: string]: string[];
+            } | null;
+            /** Parents */
+            parents?: {
+                [key: string]: string[];
+            } | null;
             /** Tenanted Warehouses */
             tenanted_warehouses?: string[] | null;
         };
@@ -8742,6 +8780,28 @@ export interface components {
             run_id?: string | null;
             /** Version */
             version: number;
+        };
+        /**
+         * LinkRebuildRequest
+         * @description Tables and namespaces that lack the link to their container, each as `table:<uuid>` or `namespace:<uuid>`.
+         */
+        LinkRebuildRequest: {
+            /** Objects */
+            objects: string[];
+        };
+        /**
+         * LinkRebuildResponse
+         * @description The tuples written for each object, each `<user> <relation> <object>`, and the objects left alone, with why.
+         */
+        LinkRebuildResponse: {
+            /** Refused */
+            refused?: {
+                [key: string]: string;
+            };
+            /** Written */
+            written?: {
+                [key: string]: string[];
+            };
         };
         /**
          * ListDeletedTableBranchesResponse
@@ -12638,6 +12698,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GhostRevokeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    rebuild_links_management_v1_grants_links_rebuild_post: {
+        parameters: {
+            query?: {
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkRebuildRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkRebuildResponse"];
                 };
             };
             /** @description Validation Error */

@@ -158,6 +158,7 @@ max-nested-blocks = 3
 "lakehouse.governed.fga_writes.grant_before_arrival".msg = "Tuple grants happen only at the registered granting sites."
 "lakehouse.governed.fga_writes.name_child".msg = "A child is named only where a rename's table or a create's namespace has arrived."
 "lakehouse.governed.fga_writes.unname_child".msg = "A hierarchy edge moves only where a rename moves its table."
+"lakehouse.governed.fga_writes.restore_link".msg = "A lost link is written back only by catalog.api.authz.link_repair, which holds the object's row."
 "lakehouse.governed.fga_model.hierarchy_edge_tuples".msg = "Hierarchy edges are seeded only by lakehouse.governed.fga_writes."
 "torch".msg = "No model framework in the lakehouse: a model runs in a client's own environment."
 "pyannote".msg = "No model framework in the lakehouse: a model runs in a client's own environment."

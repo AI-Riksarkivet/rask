@@ -1,6 +1,6 @@
 # Comparison with Lakekeeper
 
-**Have we missed something? Yes: 107 things. 72 are fixed and 35 are open.** None of the 35 loses committed data or
+**Have we missed something? Yes: 107 things. 73 are fixed and 34 are open.** None of the 34 loses committed data or
 gives a caller data they were not granted. The one that matters most: every credential handed to a client costs a call
 to the store's token service.
 
@@ -28,7 +28,6 @@ These gaps are open today. "Do it?" is the reviewers' recommendation.
 | --- | --- | --- |
 | A release publishes images no lane has run. It is refused unless its commit passed CI, but the images are built again for it | A run of each architecture's image before it is published | Later, with the next release |
 | No cache for vended credentials: each vending describe is one call to the store's token service, and a burst on one table is one call each. When the call fails, a describe that did not ask for a credential answers 200 without one, and one that asked answers 503 | A short per-replica cache that joins identical requests, keyed by the caller as well as the table so the store's log still names who holds the credential | Measure on the production token service first. The only reason against it is written in a skill (`rask-rustfs`), and no decision record settles it |
-| A namespace or table that lost its link to its container in the permission store is not repaired. The hourly report names a table only when it holds no grant at all, and a namespace never. People whose right comes from the container are then refused. It takes a restore of the permission store to another moment than the database's, or a link deleted by hand | A finding of its own in the hourly report. Then a repair that writes the link back from what the catalog knows | Yes, the finding first |
 | Only a project's security admins can change who is in a role. The person who made the role cannot, and nobody can be given that right for one role | An owner of each role in the permission model, written for whoever makes the role | A product choice: yes, if teams are to run their own groups |
 | A list of grants does not say since when each one stands, so a review cannot pick out the old ones | The time, which the permission store already sends, as a field of the answer and a column in the console | Yes, small |
 | No page shows how to use rask from Python: how a long job stays signed in, how it names its run, and what to do when a refused write is reported as "may or may not have been applied" | One page of recipes whose code a test runs | Yes |
@@ -304,7 +303,7 @@ The authorizer that keeps grants in OpenFGA.
 | A right over the whole server is not given to a project's role | `lakekeeper/src/api/management/v1/grant.rs:981` | `C/api/authz/grant_authority.py` | Was missing, fixed | rask refused it at the grant doors and not at the estate administrator's tuple door. Lakekeeper refuses it where its database holds the grants, and still allows it under OpenFGA |
 | Managed access: owners inside a container lose the right to grant | `api.rs:1061,1106` | `C/api/v1/endpoints/access.py` | Same | |
 | Chains of roles inside roles | `lakekeeper-storage-postgres/src/role_assignment.rs:1244`, only without OpenFGA | `C/services/project_admins.py` | Was missing, fixed | OpenFGA stops resolving a long chain and the member's request failed. rask refuses a chain above ten and a ring. Lakekeeper refuses both (ten by default) only while its own database keeps the members; with OpenFGA it checks neither |
-| Repair of missing or stray tuples | `reconcile.rs:174,216` | `C/services/grant_reconcile.py`, `M/services/{reconcile,rebuild}.py` | Missing | In part. Lakekeeper's is a command somebody runs, and it rebuilds every link between an object and its container. rask's maintenance reports drift every hour. It can repair leftover grants and the link of a warehouse to its project, and both repairs are off until the chart turns them on. The link of a namespace or table is not repaired, and its loss is reported only for a table that holds no grant at all |
+| Repair of missing or stray tuples | `reconcile.rs:174,216` | `C/services/grant_reconcile.py`, `C/api/authz/link_repair.py`, `M/services/{reconcile,repair}.py` | Was missing, fixed | Lakekeeper's is a command somebody runs, and it rebuilds every link between an object and its container. rask's maintenance reports drift every hour, a table or namespace that lost that link included. Once the chart turns the repair on, the catalog writes the link back from the object's own name, and never writes a grant. An object linked to another container than its name says is left for a person |
 
 ## `lakekeeper-storage-postgres`
 

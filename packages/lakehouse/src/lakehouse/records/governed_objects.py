@@ -40,7 +40,7 @@ type ObjectKind = Literal["table", "namespace"]
 
 
 #: A step that has begun on an object and is not finished. `release` revokes the grants of a dropped object, and `judge`
-#: is the drift repair deciding whether a namespace still exists.
+#: is the drift repair deciding whether a namespace still exists, or writing its lost link.
 type OwedStep = Literal["create", "register", "rename", "deregister", "drop", "undrop", "release", "judge"]
 
 

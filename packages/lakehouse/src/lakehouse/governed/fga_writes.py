@@ -45,6 +45,8 @@ TupleOrigin = Literal[
     "registry_rebuild",
     # The delete of a tuple on an object that no longer exists.
     "drift_repair",
+    # A lost link between a table or namespace and its container, written again. Nobody granted it.
+    "link_repair",
     # The parent of a table that was renamed into another namespace.
     "rename",
     # Git declares the grant, or has stopped declaring it.
@@ -370,6 +372,20 @@ async def name_child(client: OpenFgaClient, *, obj: str, parent: str, actor: str
         await write_tuples(client, inverse, actor=actor, origin=origin)
 
 
+async def restore_link(client: OpenFgaClient, *, obj: str, parent: str, actor: str, origin: TupleOrigin) -> list[ClientTuple]:
+    """Write whichever of the two tuples that link `obj` to `parent` is missing, and return those written.
+
+    It does not look at other parents. A caller must make sure that `obj` has none, or it would have two.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer, after retries.
+    """
+    missing = [edge for edge in hierarchy_edge_tuples(child_object=obj, parent_object=parent) if not await is_stored(client, edge)]
+    if missing:
+        await write_tuples(client, missing, actor=actor, origin=origin)
+    return missing
+
+
 async def unname_child(client: OpenFgaClient, *, obj: str, parent: str, actor: str, origin: TupleOrigin) -> None:
     """Delete the `child` edge, if there is one. It can be repeated.
 
@@ -468,6 +484,7 @@ __all__ = [
     "leave_parent",
     "move_parent",
     "name_child",
+    "restore_link",
     "revoke_object_tuples",
     "revoke_undeclared",
     "unname_child",

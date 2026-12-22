@@ -145,7 +145,7 @@ def due_records(database: Database, *, limit: int) -> tuple[list[TrashRecord], i
 
 #: Categories that may be unavailable without blocking the purge: they judge only grants, which change neither the bytes
 #: the purge deletes nor the live tables it checks them against.
-UNREAD_BY_THE_PURGE: Final = frozenset({"ghost_namespaces", "untenanted_warehouses"})
+UNREAD_BY_THE_PURGE: Final = frozenset({"ghost_namespaces", "unlinked_objects", "untenanted_warehouses"})
 
 
 def report_is_clean(report: ReconcileReport) -> str | None:

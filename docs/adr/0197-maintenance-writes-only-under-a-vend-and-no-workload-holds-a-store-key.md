@@ -29,8 +29,8 @@ client allowed to write one tuple may write any, and could lift a hold through t
 
    The catalog judges each on its own reads. A session able to write the record the catalog judges its next vend by could point it
    at another table and be vended that table's bytes.
-5. **Maintenance holds no OpenFGA credential.** It reads the grant census and asks for its two repairs (a ghost's grants, a
-   tenancy edge) at `/management/v1/grants`, and the catalog judges every candidate again on its own reads.
+5. **Maintenance holds no OpenFGA credential.** It reads the grant census and asks for its three repairs (a ghost's grants, a
+   tenancy edge, the link of a table or namespace to its container) at `/management/v1/grants`, and the catalog judges every candidate again on its own reads.
 6. **Objects are written and deleted by key**, through the object client. A filesystem layer that creates a key's parents as
    markers writes outside what a session scoped to the keys may write.
 

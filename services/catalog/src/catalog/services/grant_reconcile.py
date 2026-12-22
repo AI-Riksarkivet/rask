@@ -130,14 +130,14 @@ async def judging(database: Database, settings: Settings, objects: Sequence[str]
         yield Judgement(refusals=refusals, by=by, until=until)
     finally:
         if claimed:
-            await _withdrawn(database, by=by)
+            await withdraw_claims(database, by=by)
 
 
 #: Holds each withdrawal that is running, because the event loop keeps only a weak reference to a task.
 _WITHDRAWING: set[asyncio.Task[set[str]]] = set()
 
 
-async def _withdrawn(database: Database, *, by: str) -> None:
+async def withdraw_claims(database: Database, *, by: str) -> None:
     """Withdraw the claims of the request `by`, trying twice, and finish even when the request is cancelled.
 
     While a claim stands, drops and labels of its namespace are refused with a 409.

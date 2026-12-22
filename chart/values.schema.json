@@ -607,11 +607,11 @@
                     "type": "integer"
                 },
                 "driftRepair": {
-                    "description": "Revoke the OpenFGA tuples of projects, warehouses, namespaces and tables that no longer exist, and delete the records the catalog keeps under a gone table's or namespace's uuid. Never touches a table's bytes.",
+                    "description": "Revoke the OpenFGA tuples of projects, warehouses, namespaces and tables that no longer exist, and delete the records the catalog keeps under a gone table's or namespace's uuid. Also write back the link between a table or namespace and its container, where OpenFGA lost it. Never writes a grant or touches a table's bytes.",
                     "type": "boolean"
                 },
                 "driftRepairDryRun": {
-                    "description": "Report the drift repair without revoking.",
+                    "description": "Report the drift repair without revoking or writing.",
                     "type": "boolean"
                 },
                 "driftRepairMaxPerTick": {

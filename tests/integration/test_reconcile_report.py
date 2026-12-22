@@ -53,6 +53,7 @@ _FGA_DERIVED_CATEGORIES = {
     "unreferenced_projects",
     "untenanted_warehouses",
     "ungoverned_tables",
+    "unlinked_objects",
 }
 
 
@@ -71,7 +72,15 @@ class _FakeGrants:
         if self.error is not None:
             raise self.error
         tenanted = {name.partition(":")[2] for name, pairs in self.tuples.items() if name.startswith("warehouse:") and "project" in dict(pairs).values()}
-        counted = fga_reads.GrantCensus(tenanted_warehouses=tenanted)
+        parents: dict[str, list[str]] = {}
+        named_by: dict[str, list[str]] = {}
+        for name, pairs in self.tuples.items():
+            for user, relation in pairs:
+                if relation == "parent":
+                    parents.setdefault(name, []).append(user)
+                if relation == "child":
+                    named_by.setdefault(user, []).append(name)
+        counted = fga_reads.GrantCensus(tenanted_warehouses=tenanted, parents=parents, named_by=named_by)
         for name, pairs in sorted(self.tuples.items()):
             kind, _, key = name.partition(":")
             for _user, relation in pairs:
@@ -145,11 +154,13 @@ class _Estate:
         wh_svc.ensure_catalog_row(self.catalog(str(self.data)), ESTATE)
         warehouse = self.catalog(self.warehouse_root)
         wh_svc.ensure_catalog_row(warehouse, "wh-a")
-        warehouse.create_namespace(CreateNamespaceRequest(id=["wh-a", "team_ns"], properties={UUID_PROPERTY: str(uuid4())}))
+        team = str(uuid4())
+        warehouse.create_namespace(CreateNamespaceRequest(id=["wh-a", "team_ns"], properties={UUID_PROPERTY: team}))
         self.fga = _FakeGrants(
             {
                 "project:acme": [("user:alice", "admin")],
-                "warehouse:wh-a": [("user:alice", "owner"), ("project:acme", "project")],
+                "warehouse:wh-a": [("user:alice", "owner"), ("project:acme", "project"), (f"namespace:{team}", "child")],
+                f"namespace:{team}": [("warehouse:wh-a", "parent")],
             }
         )
         self.s3 = _FakeS3([_PRIMARY_BUCKET, self.bucket])
@@ -198,7 +209,8 @@ def test_a_fully_consistent_estate_reports_no_drift(stores: _Stores, tmp_path: P
     This run reads no files in the store, so the two categories that need them are skipped.
     """
     report = _Estate(tmp_path, stores).run()
-    assert report.total == 0
+    # `total` leaves out the categories that do not hold up the purge.
+    assert {category: count for category, count in report.counts.items() if count} == {}
     accounted = set(report.counts) | {u.category for u in report.unavailable} | {s.category for s in report.skipped}
     assert accounted == set(mod.CATEGORIES), f"unaccounted categories: {set(mod.CATEGORIES) - accounted}"
     assert report.unavailable == []
@@ -242,7 +254,7 @@ def test_a_warehouse_that_lost_only_its_edge_to_its_project_is_named_and_stops_n
     One whose delete is under way and one made after the census hold no edge in it either, and neither lost it.
     """
     estate = _Estate(tmp_path, stores)
-    estate.fga.tuples["warehouse:wh-a"] = [("user:alice", "owner")]
+    estate.fga.tuples["warehouse:wh-a"].remove(("project:acme", "project"))
     estate.fga.tuples["warehouse:wh-ending"] = [("user:alice", "owner")]
     estate.warehouse("wh-ending", deleting_by="alice")
 
@@ -335,7 +347,7 @@ def test_unreadable_table_rows_degrade_only_the_categories_that_read_them(stores
 
     report = estate.run()
 
-    assert {u.category for u in report.unavailable} == {"ghost_namespaces", "ghost_tables", "orphaned_trash", "ungoverned_tables"}
+    assert {u.category for u in report.unavailable} == {"ghost_namespaces", "ghost_tables", "orphaned_trash", "ungoverned_tables", "unlinked_objects"}
     assert all("governed_objects" in u.reason for u in report.unavailable)
     assert (report.ghost_tables, "ghost_tables" in report.counts) == ([], False)
 
@@ -489,7 +501,7 @@ def test_one_unreadable_warehouse_root_does_not_blind_the_whole_scan(stores: _St
 
 
 def _a_namespace_with_no_uuid(estate: _Estate) -> None:
-    # Such a namespace makes `ghost_namespaces` unavailable.
+    # Such a namespace makes `ghost_namespaces` and `unlinked_objects` unavailable.
     estate.catalog(str(estate.data)).create_namespace(CreateNamespaceRequest(id=["legacy_ns", "unnamed"]))
 
 
@@ -505,7 +517,7 @@ def _grants_and_trash_that_disagree(estate: _Estate) -> None:
 @pytest.mark.parametrize(
     ("stage", "found", "unavailable"),
     [
-        pytest.param(_a_namespace_with_no_uuid, set(), ["ghost_namespaces"], id="a-namespace-grants-cannot-be-judged-for"),
+        pytest.param(_a_namespace_with_no_uuid, set(), ["ghost_namespaces", "unlinked_objects"], id="a-namespace-grants-cannot-be-judged-for"),
         pytest.param(
             _grants_and_trash_that_disagree,
             {"ghost_tables", "ghost_namespaces", "ungoverned_tables", "orphaned_trash"},
@@ -712,6 +724,7 @@ _NOTHING: dict[str, list[str]] = {
                     "orphan_buckets",
                     "orphaned_trash",
                     "ungoverned_tables",
+                    "unlinked_objects",
                     "unreferenced_projects",
                     "untenanted_warehouses",
                 ],

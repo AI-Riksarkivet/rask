@@ -812,14 +812,19 @@ class GrantCensus(BaseModel):
     counts_by_type: dict[str, dict[str, int]] = Field(default_factory=dict)
     #: The ids of the warehouses with a tuple naming their project; `None` when unknown.
     tenanted_warehouses: set[str] | None = None
+    #: The containers that the `parent` tuples of each table and namespace name, by object; `None` when unknown.
+    parents: dict[str, list[str]] | None = None
+    #: The containers whose `child` tuples name each table and namespace, by object; `None` when unknown.
+    named_by: dict[str, list[str]] | None = None
 
 
 async def census(client: OpenFgaClient, *, deadline_seconds: float, exclude: Collection[str] = ()) -> GrantCensus:
     """Read the whole store and count each object's tuples, without the objects in `exclude`.
 
     The count is whole or an error, since an object it missed would be taken for one with no grants. It keeps the counts
-    and not the tuples. A page of 100 tuples took 5.5 ms (measured), so 300 seconds read about 5 million. A request's own
-    deadline does not stop this read, so it needs `deadline_seconds`.
+    and the links of tables and namespaces, those to a container in `exclude` included, and no other tuple. A page of 100
+    tuples took 5.5 ms (measured), so 300 seconds read about 5 million. A request's own deadline does not stop this read, so
+    it needs `deadline_seconds`.
 
     Raises:
         ServiceUnavailableError: OpenFGA did not answer a page, repeated a continuation token, or had more pages when
@@ -844,6 +849,10 @@ class _CensusRead(BaseModel):
 
     counted: GrantCensus = Field(default_factory=GrantCensus)
     tenanted: set[str] = Field(default_factory=set)
+    parents: dict[str, list[str]] = Field(default_factory=dict)
+    named_by: dict[str, list[str]] = Field(default_factory=dict)
+    #: One string for each container, however many links name it.
+    containers: dict[str, str] = Field(default_factory=dict)
     #: The continuation tokens OpenFGA has given so far.
     handed: set[str] = Field(default_factory=set)
     tuples: int = 0
@@ -860,6 +869,7 @@ class _CensusRead(BaseModel):
             page, token = await read_tuples(client, page_size=READ_PAGE_SIZE, continuation_token=token)
             self.tuples += len(page)
             for item in page:
+                self._keep_link(item)
                 obj_type, _, obj_id = str(item.object).partition(":")
                 if not obj_id or item.relation in BOOKKEEPING_RELATIONS or str(item.object) in exclude:
                     continue
@@ -869,13 +879,25 @@ class _CensusRead(BaseModel):
                     self.tenanted.add(obj_id)
             if not token:
                 log.info("openfga_census_read", extra={"pages": self.pages, "tuples": self.tuples})
-                return self.counted.model_copy(update={"tenanted_warehouses": self.tenanted})
+                return self.counted.model_copy(update={"tenanted_warehouses": self.tenanted, "parents": self.parents, "named_by": self.named_by})
             if token in self.handed:
                 log.error("openfga_census_cursor_repeated", extra={"pages": self.pages, "tuples": self.tuples})
                 raise ServiceUnavailableError(
                     f"the store's census was handed a continuation token twice after {self.tuples} tuples — refusing to answer with a partial set"
                 )
             self.handed.add(token)
+
+    def _keep_link(self, item: ClientTuple) -> None:
+        """Keep the tuple when it is half of a link between a table or namespace and its container."""
+        match item.relation:
+            case "parent":
+                linked, container, links = str(item.object), str(item.user), self.parents
+            case "child":
+                linked, container, links = str(item.user), str(item.object), self.named_by
+            case _:
+                return
+        if linked.startswith(("table:", "namespace:")):
+            links.setdefault(linked, []).append(self.containers.setdefault(container, container))
 
 
 __all__ = [

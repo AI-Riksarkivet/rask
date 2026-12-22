@@ -128,12 +128,13 @@ async def _report_and_repair(
     # After the rebuild: in the other order one run could revoke a grant that the next run writes back.
     repaired = await repair_drift(settings, report=report)
     payload["drift_repair"] = repaired.model_dump(mode="json")
-    if repaired.revoked or repaired.kept_by_the_catalog or repaired.error:
+    if repaired.revoked or repaired.linked or repaired.kept_by_the_catalog or repaired.error:
         log.warning(
             "drift_repair_result",
             extra={
                 "dry_run": repaired.dry_run,
                 "revoked": [f"{r.fga_object} ({r.tuples} tuples) <- {r.justified_by}" for r in repaired.revoked],
+                "linked": [tuple_written for linked in repaired.linked for tuple_written in linked.written],
                 "refused": repaired.refused,
                 "kept_by_the_catalog": [k.model_dump(exclude_none=True) for k in repaired.kept_by_the_catalog],
                 "capped": repaired.capped,

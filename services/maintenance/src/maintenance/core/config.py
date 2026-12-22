@@ -291,8 +291,9 @@ class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCa
     #: later audits. The same holds for `drift_repair_max_per_tick`.
     tuple_rebuild_max_per_tick: int = Field(default=50, ge=1, le=MAX_OBJECTS_PER_REQUEST, alias="MAINTENANCE_TUPLE_REBUILD_MAX_PER_TICK")
 
-    #: Whether the audit has the catalog revoke the grants of objects that no longer exist (`maintenance.services.repair`).
-    #: With the dry run on, it only reports what it would revoke.
+    #: Whether the audit has the catalog revoke the grants of objects that no longer exist and write back the lost link of a
+    #: table or namespace to its container (`maintenance.services.repair`). With the dry run on, it only reports what it would
+    #: do. The cap counts both.
     drift_repair_enabled: bool = Field(default=False, alias="MAINTENANCE_DRIFT_REPAIR_ENABLED")
     drift_repair_dry_run: bool = Field(default=True, alias="MAINTENANCE_DRIFT_REPAIR_DRY_RUN")
     drift_repair_max_per_tick: int = Field(default=50, ge=1, le=MAX_OBJECTS_PER_REQUEST, alias="MAINTENANCE_DRIFT_REPAIR_MAX_PER_TICK")

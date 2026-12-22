@@ -413,9 +413,9 @@ maintenance:
   tupleRebuildMaxPerTick: 50 # @schema type: integer; minimum: 1; maximum: 500
   # It skips a kind of object whose listing could not be read whole: an absence from half a listing proves nothing, and
   # acting on it would revoke every grant in a warehouse.
-  # -- Revoke the OpenFGA tuples of projects, warehouses, namespaces and tables that no longer exist, and delete the records the catalog keeps under a gone table's or namespace's uuid. Never touches a table's bytes.
+  # -- Revoke the OpenFGA tuples of projects, warehouses, namespaces and tables that no longer exist, and delete the records the catalog keeps under a gone table's or namespace's uuid. Also write back the link between a table or namespace and its container, where OpenFGA lost it. Never writes a grant or touches a table's bytes.
   driftRepair: false
-  # -- Report the drift repair without revoking.
+  # -- Report the drift repair without revoking or writing.
   driftRepairDryRun: true
   # -- Most objects one audit repairs; the rest are reported as capped and wait for the next.
   driftRepairMaxPerTick: 50 # @schema type: integer; minimum: 1; maximum: 500

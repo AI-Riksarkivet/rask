@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from time import monotonic
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Final, Literal, Protocol
 
 import pyarrow.fs as pafs
 from fastapi.concurrency import run_in_threadpool
@@ -62,6 +62,7 @@ CATEGORIES: tuple[str, ...] = (
     "ghost_tables",
     "ghost_namespaces",
     "ungoverned_tables",
+    "unlinked_objects",
     "unregistered_datasets",
     "absent_datasets",
 )
@@ -76,6 +77,7 @@ NON_GATING_CATEGORIES: frozenset[str] = frozenset(
         "orphaned_trash",
         "ghost_tables",
         "ghost_namespaces",
+        "unlinked_objects",
         "unregistered_datasets",
         "absent_datasets",
     }
@@ -139,11 +141,42 @@ class UnregisteredDataset(BaseModel):
 
 
 class UngovernedTable(BaseModel):
-    """A table that holds no grant at all in OpenFGA, so every request on it is refused, its creator's included."""
+    """A table that holds no tuple at all in OpenFGA, so every request on it is refused, its creator's included.
+
+    The repair writes its link back, and its container's readers read it again. A grant made on the table itself is not
+    restored: somebody has to make it again.
+    """
 
     table: str
     #: The root whose index records it.
     root: str
+    #: `None` when the table has no uuid. No tuple can then name it, and it is only reported.
+    fga_object: str | None = None
+    #: The object of the namespace that its name says it is in. `None` when that namespace was not read, or a request is
+    #: changing the table; the repair then does not ask for its link.
+    container: str | None = None
+    #: The halves of the link that are missing. The container's `child` tuple may stand, as the table does not hold it.
+    missing: list[Literal["parent", "child"]] = Field(default_factory=list)
+
+
+class UnlinkedObject(BaseModel):
+    """A table or namespace that lost the link to its container in OpenFGA, or is linked to another container.
+
+    What is granted on its container misses it, or what is granted on the other reaches it. The link is two tuples: the
+    object's `parent` names the container, and the container's `child` names the object. A table that holds no tuple at all
+    lost its link too, and is reported once, as an `UngovernedTable`.
+    """
+
+    kind: Literal["table", "namespace"]
+    id: str
+    fga_object: str
+    name: str
+    #: The object of the namespace or warehouse that the name says it is in.
+    container: str
+    #: The halves of the link that are missing.
+    missing: list[Literal["parent", "child"]]
+    #: Other containers that its `parent` tuples name. The repair leaves an object that has one alone.
+    linked_elsewhere: list[str] = Field(default_factory=list)
 
 
 class OrphanBucket(BaseModel):
@@ -192,6 +225,7 @@ class ReconcileReport(BaseModel):
     untenanted_warehouses: list[UntenantedWarehouse] = Field(default_factory=list)
     unreachable_namespaces: list[UnreachableNamespace] = Field(default_factory=list)
     ungoverned_tables: list[UngovernedTable] = Field(default_factory=list)
+    unlinked_objects: list[UnlinkedObject] = Field(default_factory=list)
     ghost_tables: list[GhostObject] = Field(default_factory=list)
     ghost_namespaces: list[GhostObject] = Field(default_factory=list)
     orphan_buckets: list[OrphanBucket] = Field(default_factory=list)
@@ -418,18 +452,80 @@ def _absent_datasets(*, registered: dict[str, tuple[str, str | None]], discovere
     return sorted(findings, key=lambda finding: (finding.table, finding.location))
 
 
-def _ungoverned_tables(tables: Iterable[tuple[str, str]], uuids: Mapping[str, str], governed: Mapping[str, int]) -> list[UngovernedTable]:
-    """The tables that hold no grant.
+def _ungoverned_tables(sources: Sources) -> list[UngovernedTable]:
+    """The tables that hold no tuple, those without a uuid among them."""
+    uuids, governed = sources.table_uuids or {}, _by_type(sources, "table")
+    settled, containers = sources.settled_tables or {}, _namespace_objects(sources)
+    findings: list[UngovernedTable] = []
+    for table, root in sorted(sources.tables or []):
+        uuid = uuids.get(table)
+        if uuid is None:
+            findings.append(UngovernedTable(table=table, root=root))
+        elif not governed.get(uuid):
+            obj = f"table:{uuid}"
+            container = containers.get(table.rpartition(CATALOG_DELIMITER)[0]) if settled.get(uuid) == table else None
+            missing = _missing_halves(sources, obj, container) if container is not None else []
+            findings.append(UngovernedTable(table=table, root=root, fga_object=obj, container=container, missing=missing))
+    return findings
 
-    Args:
-        tables: `(table, root)` pairs.
-        uuids: Each table's uuid, which its grants are held under. A table without one can hold no grant.
-        governed: How many grants each uuid holds.
+
+def _missing_halves(sources: Sources, obj: str, container: str) -> list[Literal["parent", "child"]]:
+    """The halves of the link between `obj` and `container` that OpenFGA lacks."""
+    parents = (sources.tuples.parents if sources.tuples else None) or {}
+    named_by = (sources.tuples.named_by if sources.tuples else None) or {}
+    missing: list[Literal["parent", "child"]] = []
+    if container not in parents.get(obj, []):
+        missing.append("parent")
+    if container not in named_by.get(obj, []):
+        missing.append("child")
+    return missing
+
+
+def _namespace_objects(sources: Sources) -> dict[str, str]:
+    """The OpenFGA object of each namespace by its name. A name of one segment is a warehouse, which holds its grants as one."""
+    return {name: f"namespace:{uuid}" for uuid, name in (sources.namespaces_after or {}).items() if CATALOG_DELIMITER in name}
+
+
+def _unlinked_objects(sources: Sources, *, warehouses: set[str]) -> list[UnlinkedObject]:
+    """The standing tables and namespaces that lack a half of their link, or have a `parent` tuple naming another container.
+
+    Each stood under one name before the census and after it. One that a request is moving or ending as the rows are read is
+    left out. Two that a request was still writing as the census read them are reported all the same, and the catalog
+    answers that their link stands: a namespace between its index entry and its `child` tuple, and a table renamed into
+    another namespace, between its new name and the `child` tuple there, when the rename ended before the rows were read.
     """
-    return sorted(
-        (UngovernedTable(table=table, root=root) for table, root in tables if not governed.get(uuids.get(table, ""))),
-        key=lambda finding: (finding.table, finding.root),
-    )
+    grants = _by_type(sources, "table")
+    settled, names = sources.settled_tables or {}, sources.namespaces_after or {}
+    standing = {
+        f"table:{uuid}": table
+        for table, _root in sources.tables or []
+        if (uuid := (sources.table_uuids or {}).get(table)) is not None and settled.get(uuid) == table and grants.get(uuid)
+    }
+    before = sources.namespaces_before or {}
+    settled_namespaces = sources.settled_namespaces or set()
+    standing |= {f"namespace:{uuid}": name for uuid, name in names.items() if uuid in settled_namespaces and before.get(uuid) == name}
+    containers = _namespace_objects(sources) | {warehouse: f"warehouse:{warehouse}" for warehouse in warehouses}
+    parents = (sources.tuples.parents if sources.tuples else None) or {}
+    findings: list[UnlinkedObject] = []
+    for obj, name in sorted(standing.items()):
+        if (container := containers.get(name.rpartition(CATALOG_DELIMITER)[0])) is None:
+            continue
+        missing = _missing_halves(sources, obj, container)
+        elsewhere = sorted(set(parents.get(obj, [])) - {container})
+        if missing or elsewhere:
+            kind, _, key = obj.partition(":")
+            findings.append(
+                UnlinkedObject(
+                    kind="table" if kind == "table" else "namespace",
+                    id=key,
+                    fga_object=obj,
+                    name=name,
+                    container=container,
+                    missing=missing,
+                    linked_elsewhere=elsewhere,
+                )
+            )
+    return findings
 
 
 def _unreachable_namespaces(namespaces: Iterable[tuple[str, str]], served: Mapping[str, str]) -> list[UnreachableNamespace]:
@@ -499,8 +595,17 @@ class Sources(BaseModel):
     #: The uuid of every table row, whether in the trash or still being created. While its row stands, a table's grants are
     #: no ghost's.
     row_uuids: set[str] | None = None
+    #: The name of each table that is live and that no request is changing, by uuid.
+    settled_tables: dict[str, str] | None = None
     uuids_error: str | None = None
-    #: The uuid of every namespace that stands (`_standing_namespaces`).
+    #: The name of each namespace the indexes recorded before the grants were read, by uuid.
+    namespaces_before: dict[str, str] | None = None
+    namespaces_before_error: str | None = None
+    #: The same, read after the grants.
+    namespaces_after: dict[str, str] | None = None
+    #: The recorded namespaces that no request is changing.
+    settled_namespaces: set[str] | None = None
+    #: The uuid of every namespace that stands (`_read_standing_namespaces`).
     namespace_uuids: set[str] | None = None
     namespace_uuids_error: str | None = None
     buckets: list[str] | None = None
@@ -523,6 +628,7 @@ class Sources(BaseModel):
 _FGA_ABSENT = "no grant census is wired into this process, so authz-vs-registry drift cannot be checked"
 _FGA_OFF = "authorization is off in the catalog, so authz-vs-registry drift cannot be checked"
 _EDGES_UNNAMED = "the catalog's grant census does not name the warehouses that hold their edge to a project"
+_LINKS_UNNAMED = "the catalog's grant census does not name the links of tables and namespaces"
 
 #: Counts the grants OpenFGA holds, or answers `None` when authorization is off in the catalog. Raises when it cannot.
 type GrantCensusReader = Callable[[], fga_reads.GrantCensus | None]
@@ -620,7 +726,11 @@ async def _settled(database: Database, *, within: float) -> str | None:
 
 
 async def _scan_manifests(sources: Sources, *, roots: list[str], storage_options: StorageOptions) -> None:
-    """Read every root's index for its top-level namespaces and its tables, into `sources`."""
+    """Read every root's index for its namespaces and its tables, into `sources`."""
+    recorded, sources.namespaces_before_error = await _read_blocking(
+        "catalog:namespace_index", partial(namespace_index.recorded_namespaces, session=shared_lance_session()), roots, storage_options
+    )
+    sources.namespaces_before = None if recorded is None else recorded.by_uuid
     scanned, sources.namespaces_error = await _read_blocking("catalog:namespaces", _top_level_namespaces_across, roots, storage_options)
     if scanned is not None:
         sources.namespaces, unreadable_roots = scanned
@@ -665,7 +775,7 @@ async def load_sources(
     )
     sources.projects_before = None if before is None else {record.id for record in before}
     if sources.warehouses_scanned is None:
-        sources.namespaces_error = sources.tables_error = sources.warehouses_scanned_error
+        sources.namespaces_error = sources.namespaces_before_error = sources.tables_error = sources.warehouses_scanned_error
     else:
         warehouse_roots = sorted({record.root_uri for record in sources.warehouses_scanned})
         await _scan_manifests(sources, roots=[namespace_root, *(r for r in warehouse_roots if r != namespace_root)], storage_options=storage_options)
@@ -688,11 +798,10 @@ async def load_sources(
     )
     if rows is not None:
         sources.row_uuids = {row.uuid for row in rows}
+        sources.settled_tables = {row.uuid: row.name for row in rows if not row.dropped and row.owed_step is None}
         if sources.table_locations is not None:
             sources.table_uuids = _uuids_of(sources.table_locations, rows)
-    sources.namespace_uuids, sources.namespace_uuids_error = await _standing_namespaces(
-        sources, database, namespace_root=namespace_root, storage_options=storage_options
-    )
+    sources.namespace_uuids_error = await _read_standing_namespaces(sources, database, namespace_root=namespace_root, storage_options=storage_options)
     claimed = {record.bucket for record in sources.warehouse_records or []}
     if unclaimed := [bucket for bucket in sources.young_buckets if bucket not in claimed]:
         reason = (
@@ -703,30 +812,32 @@ async def load_sources(
     return sources
 
 
-async def _standing_namespaces(
-    sources: Sources, database: Database, *, namespace_root: str, storage_options: StorageOptions
-) -> tuple[set[str] | None, str | None]:
-    """The uuid of every namespace that an index records or whose row keeps its grants, or `None` and why.
+async def _read_standing_namespaces(sources: Sources, database: Database, *, namespace_root: str, storage_options: StorageOptions) -> str | None:
+    """Read into `sources` every namespace that an index records or whose row keeps its grants, or answer why it is unknown.
 
-    One root that cannot be read, or one namespace with no uuid, makes the whole answer `None`: a short answer would report
+    One root that cannot be read, or one namespace with no uuid, leaves all of it unread: a short answer would report
     live namespaces as ghosts. A request can move a namespace between the two reads here, so a ghost found with this is only
     a candidate, which the catalog judges again before it revokes anything.
     """
     if sources.warehouse_records is None:
-        return None, sources.warehouse_records_error
+        return sources.warehouse_records_error
     rows, error = await _registry_rows("rows:namespaces", database, governed_objects.namespace_rows)
     if rows is None:
-        return None, error
+        return error
     roots = list(dict.fromkeys(root.rstrip("/") for root in [namespace_root, *(record.root_uri for record in sources.warehouse_records)]))
     # A session of its own: the shared one can answer from its cache for files that are gone.
     recorded, error = await _read_blocking(
         "catalog:namespace_index", partial(namespace_index.recorded_namespaces, session=fresh_session()), roots, storage_options
     )
     if recorded is None:
-        return None, error
+        return error
     if recorded.unidentified:
-        return None, f"catalog:namespace_index: namespaces carrying no uuid, whose grants cannot be told apart: {', '.join(recorded.unidentified)}"
-    return set(recorded.by_uuid) | {uuid for uuid, row in rows.items() if row.keeps_its_grants}, None
+        return f"catalog:namespace_index: namespaces carrying no uuid, whose grants cannot be told apart: {', '.join(recorded.unidentified)}"
+    changing = {uuid for uuid, row in rows.items() if row.keeps_its_grants}
+    sources.namespaces_after = recorded.by_uuid
+    sources.settled_namespaces = set(recorded.by_uuid) - changing
+    sources.namespace_uuids = set(recorded.by_uuid) | changing
+    return None
 
 
 def _uuids_of(registered: dict[str, tuple[str, str | None]], rows: list[table_rows.TableRow]) -> dict[str, str]:
@@ -840,7 +951,14 @@ def build_report(
         report,
         "ungoverned_tables",
         inputs=(sources.tables_error, sources.tuples_error, sources.uuids_error),
-        detect=lambda: _ungoverned_tables(sources.tables or [], sources.table_uuids or {}, _by_type(sources, "table")),
+        detect=lambda: _ungoverned_tables(sources),
+    )
+    links_unnamed = _LINKS_UNNAMED if sources.tuples is not None and (sources.tuples.parents is None or sources.tuples.named_by is None) else None
+    report.unlinked_objects = _run_category(
+        report,
+        "unlinked_objects",
+        inputs=(sources.tables_error, sources.tuples_error, sources.uuids_error, sources.namespaces_before_error, sources.namespace_uuids_error, links_unnamed),
+        detect=lambda: _unlinked_objects(sources, warehouses=set(served.values())),
     )
 
     report.orphan_buckets = _run_category(

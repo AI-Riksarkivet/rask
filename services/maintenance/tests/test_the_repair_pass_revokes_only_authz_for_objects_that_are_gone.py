@@ -1,6 +1,7 @@
 """The repair of drift revokes the grants on objects that no longer exist, which takes access from nobody.
 
-Every other finding names a real record or real bytes, so the repair must leave it alone.
+Every other finding names a real record or real bytes, so the repair revokes nothing for it. A table or namespace that
+lost the link to its container is linked again.
 """
 
 import json
@@ -22,6 +23,7 @@ from maintenance.services.reconcile import (
     OrphanedTrash,
     ReconcileReport,
     UngovernedTable,
+    UnlinkedObject,
     UnreachableNamespace,
     UnreferencedProject,
 )
@@ -79,10 +81,21 @@ async def _repair(settings: MaintenanceSettings) -> RepairReport:
 @pytest.mark.asyncio
 async def test_a_dry_run_plans_and_asks_nothing(door: respx.MockRouter) -> None:
     """An operator reads the plan before turning the repair on. No route is set here, so any request fails the test."""
-    out = await _repair(_settings())
+    raw, other, bare, strayed = "namespace:raw", "namespace:other", "table:bare", "table:strayed"
+    report = _report()
+    report.ungoverned_tables += [UngovernedTable(table="wh$raw$bare", root="s3://wh", fga_object=bare, container=raw, missing=["parent", "child"])]
+    report.unlinked_objects = [
+        UnlinkedObject(
+            kind="table", id="strayed", fga_object=strayed, name="wh$raw$strayed", container=raw, missing=["parent", "child"], linked_elsewhere=[other]
+        )
+    ]
 
-    assert (out.dry_run, len(out.revoked)) == (True, 3), out.model_dump()
-    assert sorted(out.refused) == ["orphan_buckets", "orphaned_trash", "ungoverned_tables", "unreachable_namespaces", "unreferenced_projects"]
+    # Room for the three ghosts and one link: the table linked elsewhere, which the catalog always refuses, takes none.
+    out = await repair.repair_drift(_settings(MAINTENANCE_DRIFT_REPAIR_MAX_PER_TICK=4), report=report)
+
+    assert (out.dry_run, len(out.revoked), out.capped) == (True, 3, 0), out.model_dump()
+    assert [(link.fga_object, link.written) for link in out.linked] == [(bare, [f"{raw} parent {bare}", f"{bare} child {raw}"])]
+    assert sorted(out.refused) == ["orphan_buckets", "orphaned_trash", "unreachable_namespaces", "unreferenced_projects"]
 
 
 @pytest.mark.asyncio
@@ -153,12 +166,12 @@ def test_a_cap_above_what_one_request_names_is_refused_at_boot(cap: str) -> None
         _settings(**{cap: MAX_OBJECTS_PER_REQUEST + 1})
 
 
-def test_every_drift_category_is_either_revocable_or_refused_by_name() -> None:
+def test_every_drift_category_is_either_handled_or_refused_by_name() -> None:
     """Whoever adds a category must decide which it is. In neither list, it would be skipped and nobody told."""
     from maintenance.services.reconcile import CATEGORIES
 
-    revocable, refused = set(repair._REVOCABLE), set(repair._REFUSED)
-    unclassified = sorted(set(CATEGORIES) - (revocable | refused))
+    handled, refused = {*repair._REVOCABLE, *repair._RELINKED}, set(repair._REFUSED)
+    unclassified = sorted(set(CATEGORIES) - (handled | refused))
 
-    assert unclassified == [], f"{unclassified} are drift categories this pass neither revokes nor refuses by name — classify them in `repair.py`"
-    assert not (revocable & refused), "a category cannot be both handled and refused"
+    assert unclassified == [], f"{unclassified} are drift categories this pass neither handles nor refuses by name — classify them in `repair.py`"
+    assert not (handled & refused), "a category cannot be both handled and refused"

@@ -31,6 +31,7 @@ __all__ = [
     "claim",
     "end",
     "hand_over",
+    "hold_as_read",
     "left_owed",
     "mark",
     "only_protected",
@@ -272,6 +273,15 @@ async def mark(session: AsyncSession, read: TableRow, *, step: NameStep, by: str
     )
     row = (await session.exec(marked)).scalars().first()
     return table_row(row) if row is not None else None
+
+
+async def hold_as_read(session: AsyncSession, read: TableRow) -> bool:
+    """Whether the table is live, owes nothing and has not changed since `read`.
+
+    If so, its row stays locked until the transaction ends, so no step of its name and no drop of it begins before then.
+    """
+    held = await session.exec(select(col(Row.object_uuid)).where(_as_read(read)).with_for_update())
+    return held.first() is not None
 
 
 async def only_protected(session: AsyncSession, read: TableRow) -> bool:

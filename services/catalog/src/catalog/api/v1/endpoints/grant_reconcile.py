@@ -6,12 +6,20 @@ own reads before it writes. The router guard does not cover these paths; this ro
 
 from fastapi import APIRouter, Depends
 
-from catalog.api.authz import decisions, door_gates, object_grants
+from catalog.api.authz import decisions, door_gates, link_repair, object_grants
 from catalog.api.authz.context import AuthzContextDep
-from catalog.api.dependencies import DatabaseDep, FgaClientDep, SettingsDep
+from catalog.api.dependencies import DatabaseDep, FgaClientDep, ResolverDep, SettingsDep
 from catalog.services import grant_reconcile
 from lakehouse.governed import fga_reads, fga_writes
-from lakehouse.maintenance_doors import GhostRevokeRequest, GhostRevokeResponse, GrantCensusResponse, TenancyRebuildRequest, TenancyRebuildResponse
+from lakehouse.maintenance_doors import (
+    GhostRevokeRequest,
+    GhostRevokeResponse,
+    GrantCensusResponse,
+    LinkRebuildRequest,
+    LinkRebuildResponse,
+    TenancyRebuildRequest,
+    TenancyRebuildResponse,
+)
 from lakehouse.records import warehouse_records
 
 
@@ -27,6 +35,8 @@ management_router = APIRouter(prefix="/management/v1/grants", tags=["grant-recon
 async def grant_census(settings: SettingsDep, client: FgaClientDep) -> GrantCensusResponse:
     """How many grants each object holds, by object type, the deployment's own root objects left out.
 
+    `parents` and `named_by` are the two halves of the link between each table or namespace and its container.
+
     The count is whole: grants that cannot all be read within the request deadline (300 s by default) are answered 503
     (code 17). `enabled` is false when the catalog runs with authorization off, and nothing was counted. Asks
     `can_reconcile_grants` on the estate root.
@@ -34,7 +44,13 @@ async def grant_census(settings: SettingsDep, client: FgaClientDep) -> GrantCens
     if (client := decisions.wired(settings, client)) is None:
         return GrantCensusResponse(enabled=False)
     counted = await fga_reads.census(client, deadline_seconds=settings.request_deadline_seconds, exclude=grant_reconcile.platform_objects(settings))
-    return GrantCensusResponse(enabled=True, counts_by_type=counted.counts_by_type, tenanted_warehouses=sorted(counted.tenanted_warehouses or ()))
+    return GrantCensusResponse(
+        enabled=True,
+        counts_by_type=counted.counts_by_type,
+        tenanted_warehouses=sorted(counted.tenanted_warehouses or ()),
+        parents=counted.parents,
+        named_by=counted.named_by,
+    )
 
 
 @management_router.post("/ghosts/revoke")
@@ -87,3 +103,18 @@ async def rebuild_warehouse_tenancy(*, body: TenancyRebuildRequest, context: Aut
     await object_grants.write_registry_edges(context, edges)
     answer.written = [f"{edge.user} {edge.relation} {edge.object}" for edge in edges]
     return answer
+
+
+@management_router.post("/links/rebuild")
+async def rebuild_links(*, body: LinkRebuildRequest, context: AuthzContextDep, resolver: ResolverDep, database: DatabaseDep) -> LinkRebuildResponse:
+    """Write back the link between each named table or namespace and its container, and never a grant.
+
+    The link is `<container> parent <object>` and `<object> child <container>`. The container is the namespace or warehouse
+    that the object's own name says. Only the missing tuples are written, and `written` names them.
+
+    The catalog judges each object again as it writes. One that is gone, in the trash or being changed is answered in
+    `refused` with the reason, and so is one whose link stands or whose `parent` tuple names another container. While the
+    request runs, a recoverable drop of a namespace it names, and a change of that namespace's labels, answer 409 (code
+    14); if the request is cut short, that lasts about 15 minutes more. Asks `can_reconcile_grants` on the estate root.
+    """
+    return await link_repair.rebuild_links(context, body.objects, resolver=resolver, database=database)
